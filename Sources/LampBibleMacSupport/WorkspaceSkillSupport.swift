@@ -790,21 +790,28 @@ public enum WorkspaceSkillStore {
         // or a file where another needs a folder, fail here, before anything
         // is written.
         if references.count > 1 {
+            // Every path a reference's before the probe makes anything.
+            guard references.keys.allSatisfy(isReferencePath) else { throw unsafeSkillStorageError() }
             let scratch = directory.appendingPathComponent(".lamp-preflight-\(UUID().uuidString)", isDirectory: true)
             try fileManager.createDirectory(at: scratch, withIntermediateDirectories: false)
             defer { try? fileManager.removeItem(at: scratch) }
+            let root = open(scratch.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard root >= 0 else { throw unsafeSkillStorageError() }
+            defer { close(root) }
+            // One name at a time, from the folder before it, so the scratch
+            // folder's longer path never meets the system's path limit.
             for path in references.keys.sorted() {
-                var folder = scratch
-                for part in referenceParts(path).dropLast() {
-                    folder = folder.appendingPathComponent(part, isDirectory: true)
-                    var folderInfo = stat()
-                    if lstat(folder.path, &folderInfo) != 0 {
-                        guard mkdir(folder.path, 0o755) == 0 else { throw clash(path) }
-                    } else if folderInfo.st_mode & S_IFMT != S_IFDIR {
-                        throw clash(path)
-                    }
+                var folder = dup(root)
+                defer { close(folder) }
+                let parts = referenceParts(path)
+                for part in parts.dropLast() {
+                    if mkdirat(folder, part, 0o755) != 0, errno != EEXIST { throw clash(path) }
+                    let next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                    guard next >= 0 else { throw clash(path) }
+                    close(folder)
+                    folder = next
                 }
-                let made = open(scratch.appendingPathComponent(path).path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+                let made = openat(folder, parts[parts.count - 1], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
                 guard made >= 0 else { throw clash(path) }
                 close(made)
             }
