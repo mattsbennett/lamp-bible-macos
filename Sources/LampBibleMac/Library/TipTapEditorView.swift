@@ -702,8 +702,14 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
         // An undo or a redo can bring back words a passage could be put
         // back from, or a mark that was deleted, so what the page was told
-        // no longer describes it.
+        // no longer describes it. And the marks sent next go to it even if
+        // they are the ones it was last sent: the undo may have taken every
+        // mark off the page — one of a whole-document replace does — and
+        // the host, working from the same text, works out the same marks.
+        // Held back as "already sent", they were lost until the writing was
+        // opened again.
         case "reviewMarksStale":
+            pageClearedSinceMarks = true
             onReviewMarksRejected?(reviewMarksAskedIn)
 
 
@@ -1002,7 +1008,15 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             guard let self, let answer = answer as? [String: Any],
                   answer["known"] as? Bool == true else { return completion(.unsupported) }
             guard let held = answer["held"] as? String else { return completion(.refused) }
-            completion(.done(self.portableMarkdown(from: held)))
+            // What the page now holds, known here as soon as it holds it.
+            // The host writes the same text back to its binding, and an
+            // update that found it newer than this would hand it to the page
+            // again as a whole-document replace — a step of the page's undo
+            // history that changes nothing, whose undo takes every mark off.
+            let markdown = self.portableMarkdown(from: held)
+            self.hasEdits = true
+            self.lastKnownMarkdown = markdown
+            completion(.done(markdown))
         }
     }
 

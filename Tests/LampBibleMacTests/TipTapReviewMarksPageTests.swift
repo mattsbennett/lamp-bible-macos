@@ -1,0 +1,109 @@
+import AppKit
+import Foundation
+import LampCore
+import Testing
+import WebKit
+@testable import LampBibleMac
+
+/// The writing page's review marks across an undo, driven in the bundled page
+/// itself: a real WebKit view, the real coordinator, a real ⌘Z.
+@MainActor
+@Suite(.serialized)
+struct TipTapReviewMarksPageTests {
+    private let text = "Alpha beta gamma.\n\nDelta epsilon zeta."
+
+    /// A coordinator on a fresh page holding `text`, ready.
+    private func editor() async throws -> (TipTapEditorCoordinator, WKWebView) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "page-test")
+        coordinator.attach(page)
+        try await waitUntil("the page is ready") { page.isReady }
+        coordinator.setContent(text)
+        try await waitUntil("the text is on the page") {
+            await self.evaluate(page.webView, "window.editorAPI.getContent()") as? String == text
+        }
+        return (coordinator, page.webView)
+    }
+
+    private func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
+        await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript(script) { result, _ in continuation.resume(returning: result) }
+        }
+    }
+
+    private func waitUntil(
+        _ what: String, seconds: Double = 10, _ condition: @MainActor () async -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("Timed out waiting until \(what)")
+        throw CancellationError()
+    }
+
+    private func marksShown(_ webView: WKWebView) async -> Int {
+        await evaluate(webView, "document.querySelectorAll('.review-mark').length") as? Int ?? -1
+    }
+
+    /// ⌘Z in the page, as the keyboard sends it.
+    private func pressUndo(_ webView: WKWebView) async {
+        _ = await evaluate(webView, """
+            (() => {
+              const target = document.querySelector('.ProseMirror');
+              target.focus();
+              target.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'z', code: 'KeyZ', keyCode: 90, metaKey: true, bubbles: true, cancelable: true
+              }));
+              return true;
+            })()
+            """)
+    }
+
+    /// Marks that an undo took off the page come back, though the host
+    /// works out the same marks it last sent. The host's answer to the
+    /// page's "stale" was held back as already sent, and the marks stayed
+    /// gone until the writing was opened again.
+    @Test func marksAnUndoTookOffComeBack() async throws {
+        let (coordinator, webView) = try await editor()
+        defer { coordinator.detach() }
+        let marked = "Alpha \(LampWritingReview.markStart)beta\(LampWritingReview.markEnd) gamma.\n\nDelta epsilon zeta."
+        coordinator.onReviewMarksRejected = { [weak coordinator] _ in
+            // The session's answer to a refusal: the same marks, as it
+            // works them out from the same text.
+            coordinator?.setReviewMarks(marked)
+        }
+        coordinator.setReviewMarks(marked)
+        try await waitUntil("the mark is drawn") { await marksShown(webView) > 0 }
+
+        // The same text written back as a whole-document replace — what the
+        // host's binding write did after a restore — then undone.
+        coordinator.setContent(text)
+        try await Task.sleep(for: .milliseconds(100))
+        await pressUndo(webView)
+
+        try await waitUntil("the mark is drawn again") { await marksShown(webView) > 0 }
+    }
+
+    /// A restore the page carried out is the text the coordinator knows, so
+    /// the host writing the same text back hands nothing to the page — no
+    /// whole-document replace for ⌘Z to undo.
+    @Test func aRestoreThePageMadeIsTheTextTheCoordinatorKnows() async throws {
+        let (coordinator, webView) = try await editor()
+        defer { coordinator.detach() }
+        let restored = "Alpha beta gamma.\n\nDelta eta zeta."
+        var answer: TipTapRestore?
+        coordinator.restoreWording(restored, expected: text) { answer = $0 }
+        try await waitUntil("the page answers") { answer != nil }
+
+        guard case .done(let held)? = answer else {
+            Issue.record("restore answered \(String(describing: answer))")
+            return
+        }
+        #expect(coordinator.lastKnownMarkdown == held, "the host's write of it is not news to the page")
+        #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == held)
+    }
+}
