@@ -1666,6 +1666,8 @@ extension LibrarySyncController {
                 guard let copy = try await store.read(path: path, into: scratch) else { return nil }
                 return try LampSyncContentRevision.digest(forFileAt: copy.url)
             }
+            // Nothing there: a server refusing every conditional write.
+            guard let kept else { throw LibrarySyncError.oldLibraryRefused }
             guard kept == digest else { throw LibrarySyncError.oldLibraryNotKept(path) }
             Self.log.info("The old library was already kept on the server")
         }
@@ -2671,6 +2673,7 @@ private enum LibrarySyncError: LocalizedError {
     case archiveUnreadable
     case libraryMovedOn
     case oldLibraryNotKept(String)
+    case oldLibraryRefused
     case notMovedYet
     case weakBundleETag(String)
 
@@ -2712,6 +2715,8 @@ private enum LibrarySyncError: LocalizedError {
             "This library is still in the older layout, so it was not synced. Move it to the new one from Sync settings, after updating Lamp Bible on your other devices."
         case .libraryMovedOn:
             "The library on the server changed after the last sync, so the move was not started. Nothing was changed. Sync Now again, then move."
+        case .oldLibraryRefused:
+            "The server wouldn't keep a copy of the old library, so the move was not started. Nothing was changed."
         case .oldLibraryNotKept(let path):
             "Lamp couldn't confirm a copy of the old library was kept on the server: “\(path)” there isn't it, so the move was not started. Nothing was changed. If that file is left from an earlier try, move it aside on the server, then move again."
         }

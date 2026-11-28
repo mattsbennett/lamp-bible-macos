@@ -105,6 +105,28 @@ extension LibrarySyncControllerPassTests {
         #expect(!harness.server.writes.contains { $0.path == LampSyncSettingsStore.path })
     }
 
+    /// A server that refuses the write and holds nothing there — one that
+    /// refuses every conditional write — stops the Move, and is not told
+    /// to move a file that isn't there.
+    @Test func aMoveStopsIfTheServerRefusesToKeepTheOldLibrary() async throws {
+        let archive = try Self.macArchive().compressedData()
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        harness.server.put(archive, at: LampSyncSettingsStore.path)
+        _ = await harness.controller.sync(library: harness.library)
+        harness.server.onRequest { request in
+            if request.method == .put, request.path.hasPrefix("lamp-bible-before-move-") {
+                throw LampSyncError.remoteChanged
+            }
+        }
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.server.data(at: LampSyncSettingsStore.path) == archive, "still the archive")
+        #expect(harness.controller.errorMessage?.contains("wouldn't keep a copy") == true,
+                "\(harness.controller.errorMessage ?? "")")
+    }
+
     /// Interrupted after keeping it and pressed again, the Move keeps one
     /// copy and finishes.
     @Test func aMoveRunAgainKeepsOneCopy() async throws {
