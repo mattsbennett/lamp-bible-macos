@@ -180,6 +180,9 @@ struct WorkspaceSkillStoreTests {
         // Counted as the volume counts, in UTF-16 units, not bytes.
         #expect(WorkspaceSkillStore.isReferencePath("references/" + String(repeating: "文", count: 150) + ".md"))
         #expect(!WorkspaceSkillStore.isReferencePath("references/" + String(repeating: "a", count: 300) + ".md"))
+        #expect(!WorkspaceSkillStore.isReferencePath("references/a\u{0}b.md"))
+        // A part that begins with a combining mark is still a part of its own.
+        #expect(WorkspaceSkillStore.referenceParts("references/\u{0301}x/a.md").count == 3)
     }
 
     /// A new skill under the name of one removed elsewhere takes in what

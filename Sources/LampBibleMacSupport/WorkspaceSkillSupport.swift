@@ -596,7 +596,7 @@ public enum WorkspaceSkillStore {
     /// Whether `relativePath` is a reference the editor may write: Markdown
     /// under `references/`, every part a plain name.
     public static func isReferencePath(_ relativePath: String) -> Bool {
-        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = referenceParts(relativePath)
         guard parts.count >= 2, parts.count <= 4, parts[0] == referencesFolder,
               let file = parts.last, file.hasSuffix(".md"), file.count > 3,
               file != "SKILL.md"
@@ -606,7 +606,17 @@ public enum WorkspaceSkillStore {
         // a name too long to exist.
         return !parts.contains {
             $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") || $0.utf16.count > 255
+                || $0.unicodeScalars.contains("\u{0}")
         }
+    }
+
+    /// A reference path's parts, split on the slash scalar rather than on
+    /// `Character`s: a name that begins with a combining mark joins the
+    /// slash before it into one character, and the folder before it would
+    /// go unchecked.
+    static func referenceParts(_ relativePath: String) -> [String] {
+        relativePath.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+            .map { String(String.UnicodeScalarView($0)) }
     }
 
     /// A skill's Markdown, by path in its folder: SKILL.md, then each
@@ -659,7 +669,7 @@ public enum WorkspaceSkillStore {
         // Each folder made one at a time, checked before the next, so a
         // link on the way is never written through.
         var folder = directory
-        for part in relativePath.split(separator: "/").dropLast() {
+        for part in referenceParts(relativePath).dropLast() {
             folder = folder.appendingPathComponent(String(part), isDirectory: true)
             var info = stat()
             if lstat(folder.path, &info) != 0 {
@@ -780,7 +790,7 @@ public enum WorkspaceSkillStore {
                 ])
             }
             var folder = directory
-            for part in path.split(separator: "/").dropLast() {
+            for part in referenceParts(path).dropLast() {
                 folder = folder.appendingPathComponent(String(part), isDirectory: true)
                 var folderInfo = stat()
                 if lstat(folder.path, &folderInfo) == 0, folderInfo.st_mode & S_IFMT != S_IFDIR {
@@ -862,7 +872,7 @@ public enum WorkspaceSkillStore {
         _ text: String, at relativePath: String, in directory: URL, fileManager: FileManager
     ) throws {
         var folder = directory
-        for part in relativePath.split(separator: "/").dropLast() {
+        for part in referenceParts(relativePath).dropLast() {
             folder = folder.appendingPathComponent(String(part), isDirectory: true)
             var info = stat()
             if lstat(folder.path, &info) != 0 {
