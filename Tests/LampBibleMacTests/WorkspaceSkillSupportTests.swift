@@ -216,6 +216,117 @@ struct WorkspaceSkillStoreTests {
         #expect(defaults.stringArray(forKey: LampSkillChoices.readerNamesKey) == [])
     }
 
+    // MARK: The editor's whole save
+
+    private func skillText(_ fixture: Fixture) throws -> String {
+        try String(contentsOf: WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
+            .appendingPathComponent("series-planner/SKILL.md"), encoding: .utf8)
+    }
+
+    /// Saved over the copy the editor read, or not at all: a copy changed or
+    /// removed since is refused, and nothing is written.
+    @Test func aWholeSaveRefusesACopyChangedSince() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let made = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Plan.",
+            references: ["references/a.md": "A."], creating: ["references/a.md"],
+            expecting: nil, isNew: true, in: fixture.libraryRoot
+        )
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Changed elsewhere.", in: fixture.libraryRoot
+        )
+        let elsewhere = try skillText(fixture)
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Plans", instructions: "Mine.",
+                references: ["references/a.md": "Mine."], creating: [],
+                expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
+            )
+        }
+        #expect(try skillText(fixture) == elsewhere)
+        let reference = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
+            .appendingPathComponent("series-planner/references/a.md")
+        #expect(try String(contentsOf: reference, encoding: .utf8) == "A.")
+        // Against the copy as it now is, it goes through, and says what it wrote.
+        let saved = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Mine.",
+            references: [:], creating: [], expecting: elsewhere, isNew: false, in: fixture.libraryRoot
+        )
+        #expect(saved.skillFile == (try skillText(fixture)))
+    }
+
+    /// Every reference is checked before anything is written: a new one the
+    /// disk already has refuses the save, SKILL.md included.
+    @Test func aWholeSaveChecksEveryReferenceFirst() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let made = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Plan.",
+            references: ["references/a.md": "A."], creating: ["references/a.md"],
+            expecting: nil, isNew: true, in: fixture.libraryRoot
+        )
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Plans", instructions: "Changed.",
+                references: ["references/a.md": "Over."], creating: ["references/a.md"],
+                expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
+            )
+        }
+        #expect(try skillText(fixture) == made.skillFile)
+        // A skill already over the count can still have its instructions saved.
+        let references = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
+            .appendingPathComponent("series-planner/references", isDirectory: true)
+        for index in 0..<70 {
+            try "R.".write(to: references.appendingPathComponent("r\(index).md"), atomically: true, encoding: .utf8)
+        }
+        _ = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Still saves.",
+            references: [:], creating: [], expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
+        )
+    }
+
+    /// A save whose writings could not all be updated is still a save: the
+    /// skill is in the catalog, and the failure is reported beside it.
+    @Test func aWholeSaveKeepsWhatItWroteWhenAWritingFails() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let selection = WorkspaceSkillStore.selectionURL(in: fixture.firstWorkspace)
+        try FileManager.default.createDirectory(at: selection.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: selection)
+        let saved = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Plan.",
+            references: ["references/a.md": "A."], creating: ["references/a.md"],
+            expecting: nil, isNew: true, in: fixture.libraryRoot
+        )
+        #expect(saved.writingsNotUpdated != nil)
+        #expect(try skillText(fixture) == saved.skillFile)
+    }
+
+    /// A SKILL.md that is there but can't be read is somebody's skill, and a
+    /// new one is never made over it.
+    @Test func aNewSkillIsNotMadeOverAnUnreadableOne() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let folder = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
+            .appendingPathComponent("series-planner", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([0xFF, 0xFE, 0x00, 0xD8]).write(to: folder.appendingPathComponent("SKILL.md"))
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "New", instructions: "New.", in: fixture.libraryRoot, isNew: true
+            )
+        }
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "New", instructions: "New.",
+                references: [:], creating: [], expecting: nil, isNew: true, in: fixture.libraryRoot
+            )
+        }
+        #expect(try Data(contentsOf: folder.appendingPathComponent("SKILL.md")) == Data([0xFF, 0xFE, 0x00, 0xD8]))
+    }
+
     /// Lamp's own skills are turned off, never removed.
     @Test func aBuiltInSkillCannotBeRemoved() async throws {
         let fixture = try Fixture()

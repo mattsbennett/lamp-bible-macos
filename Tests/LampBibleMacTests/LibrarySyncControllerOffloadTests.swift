@@ -1,0 +1,417 @@
+import Foundation
+import LampBibleMacSupport
+import LampCore
+import LampModuleKit
+import Testing
+@testable import LampBibleMac
+
+/// The offloads after a pass, driven through the controller: the read-back
+/// that proves each one, and what stops a run part way (`decisions/0022`,
+/// `0024`).
+extension LibrarySyncControllerPassTests {
+    // MARK: The proof
+
+    /// The read-back goes through a store made as the pass's was: the same
+    /// address and credentials.
+    @Test func aSourceGoesThroughAConnectionMadeAsThePassWas() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        let before = harness.server.connections.count
+
+        #expect(await harness.controller.sync(library: harness.library))
+
+        #expect(!harness.isHere("history.pdf"))
+        #expect(harness.controller.statusMessage == "1 source put back on the server.")
+        #expect(await harness.leaving().isEmpty)
+        let made = harness.server.connections.dropFirst(before)
+        #expect(made.count == 2, "the pass's and the offloads'")
+        #expect(Set(made).count == 1, "both alike: \(made)")
+        #expect(harness.server.readBacks == [try #require(harness.serverPath(of: "history.pdf"))])
+    }
+
+    enum ServerCopy: String, CaseIterable, Sendable {
+        case otherBytes, gone, unreadable
+    }
+
+    /// The server's copy is not these bytes — another device wrote it, it
+    /// went, or it could not be read — so the source stays and the request
+    /// waits for a pass whose read matches.
+    @Test(arguments: ServerCopy.allCases)
+    func aSourceStaysWhenTheServersCopyIsNot(_ copy: ServerCopy) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        let path = try #require(harness.serverPath(of: "history.pdf"))
+        let server = harness.server
+        server.onRequest { request in
+            guard request.isAReadBack else { return }
+            switch copy {
+            case .otherBytes: server.put(Data("Daniell, 1871".utf8), at: path)
+            case .gone: server.remove(path)
+            case .unreadable: throw URLError(.timedOut)
+            }
+        }
+
+        #expect(await harness.controller.sync(library: harness.library))
+
+        #expect(harness.server.readBacks.count == 1)
+        #expect(harness.isHere("history.pdf"))
+        #expect(await harness.leaving() == ["history.pdf"], "still asked for")
+        #expect(harness.refusal()?.contains("didn't match") == true, "\(harness.refusal() ?? "none")")
+        #expect(!harness.controller.destinationIsLocked, "nothing is only on the server")
+    }
+
+    /// Requested before any pass listed it: the pass that uploads it took
+    /// its listing before the upload, so it waits, and says so.
+    @Test func aSourceNotYetListedWaitsAndSaysSo() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.attach("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+
+        #expect(await harness.controller.sync(library: harness.library))
+
+        #expect(harness.isHere("history.pdf"))
+        #expect(harness.refusal()?.contains("hasn't listed it yet") == true, "\(harness.refusal() ?? "none")")
+        #expect(harness.server.passes == 1)
+        #expect(harness.server.readBacks.isEmpty)
+    }
+
+    /// The Offload button's own sync is allowed one more pass for that
+    /// listing, and the source goes in it.
+    @Test func syncForOffloadAllowsOneMorePassThenTheSourceGoes() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.attach("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+
+        await harness.controller.syncForOffload(library: harness.library, workspace: harness.workspace)
+
+        #expect(!harness.isHere("history.pdf"), "\(harness.refusal() ?? "none")")
+        #expect(harness.server.passes == 2)
+        #expect(harness.refusal() == nil)
+    }
+
+    // MARK: What stops a run
+
+    enum Change: String, CaseIterable, Sendable {
+        case username, endpoint, workspaceSync, provider, passwordUnreadable
+    }
+
+    /// Changed under a run, behind the setters' backs, each stops what is
+    /// left: the read in flight is not acted on and nothing after it is
+    /// read.
+    @Test(arguments: Change.allCases)
+    func whatChangesUnderARunStopsTheRest(_ change: Change) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.attach(name, "bytes of \(name)") }
+        _ = await harness.controller.sync(library: harness.library)
+        _ = await harness.controller.sync(library: harness.library)
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.request(name) }
+        let defaults = harness.defaults
+        let passwords = harness.passwords
+        harness.onReadBack(2) {
+            switch change {
+            case .username: defaults.set("other", forKey: "sync.webdav.username")
+            case .endpoint: defaults.set("https://lamp.invalid/elsewhere/", forKey: "sync.webdav.endpoint")
+            case .workspaceSync: defaults.set(false, forKey: WorkspaceFilesSync.key)
+            case .provider: defaults.set(LibrarySyncController.Provider.off.rawValue, forKey: "sync.provider")
+            case .passwordUnreadable: passwords.unreadable = true
+            }
+        }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        let here = ["a.pdf", "b.pdf", "c.pdf"].filter { harness.isHere($0) }
+        #expect(here.count == 2, "one went before the change: \(here)")
+        #expect(harness.server.readBacks.count == 2, "none read after it")
+        let second = try #require(harness.server.readBacks.last)
+        #expect(here.contains { second.hasSuffix("/\($0)") }, "the one read as it changed stays")
+    }
+
+    /// With no username, a password is what makes the requests signed in:
+    /// cleared under a run, the next request would be anonymous — another
+    /// account.
+    @Test func anAnonymousFlipUnderARunStopsTheRest() async throws {
+        let harness = try SyncHarness(username: "", password: "secret")
+        defer { harness.tearDown() }
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.attach(name, "bytes of \(name)") }
+        _ = await harness.controller.sync(library: harness.library)
+        _ = await harness.controller.sync(library: harness.library)
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.request(name) }
+        let passwords = harness.passwords
+        harness.onReadBack(2) { passwords.password = nil }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(["a.pdf", "b.pdf", "c.pdf"].filter { harness.isHere($0) }.count == 2)
+        #expect(harness.server.readBacks.count == 2)
+    }
+
+    /// A new password for the same username is the same account: the run
+    /// goes on.
+    @Test func aNewPasswordForTheSameAccountDoesNotStopARun() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.attach(name, "bytes of \(name)") }
+        _ = await harness.controller.sync(library: harness.library)
+        _ = await harness.controller.sync(library: harness.library)
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.request(name) }
+        let passwords = harness.passwords
+        harness.onReadBack(2) { passwords.password = "new" }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(["a.pdf", "b.pdf", "c.pdf"].allSatisfy { !harness.isHere($0) })
+    }
+
+    /// An agent turn begun on the writing part way through — from the
+    /// phone, say — is using its sources: the rest stay.
+    @Test func aBusyChatHoldsTheRest() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.attach(name, "bytes of \(name)") }
+        _ = await harness.controller.sync(library: harness.library)
+        _ = await harness.controller.sync(library: harness.library)
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.request(name) }
+        let workspace = harness.workspace
+        harness.onReadBack(2) { KeptAgentChats.beginTurn(in: workspace) }
+        defer { KeptAgentChats.endTurn(in: workspace) }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(["a.pdf", "b.pdf", "c.pdf"].filter { harness.isHere($0) }.count == 2)
+        #expect(await harness.leaving().count == 2, "still asked for")
+    }
+
+    /// The reader pressed Offload in the open editor: an open editor does
+    /// not hold a request, as it holds the sweep.
+    @Test func aRequestedSourceGoesWithItsEditorOpen() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        let token = UUID()
+        OpenWritingEditors.register(PaneVisibility(), writingID: SyncHarness.writingID, token: token)
+        defer { OpenWritingEditors.unregister(writingID: SyncHarness.writingID, token: token) }
+
+        #expect(await harness.controller.sync(library: harness.library))
+
+        #expect(!harness.isHere("history.pdf"))
+    }
+
+    /// A pass asked for while the offloads run waits for them, and runs
+    /// once they are done.
+    @Test func aPassAskedForDuringTheReadBacksWaits() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        let passes = harness.server.passes
+        let controller = harness.controller!
+        let library = harness.library
+        let server = harness.server
+        let answered = Counter()
+        let connections = Counter()
+        harness.onReadBack(1) {
+            let before = server.connections.count
+            if await !controller.sync(library: library) { _ = answered.next() }
+            if server.connections.count == before { _ = connections.next() }
+        }
+
+        #expect(await harness.controller.sync(library: harness.library))
+
+        #expect(answered.next() == 2, "the asked-for pass answered false")
+        #expect(connections.next() == 2, "and reached nothing then")
+        #expect(!harness.isHere("history.pdf"))
+        #expect(harness.server.passes == passes + 2, "it ran after the offloads")
+    }
+
+    /// A pass at the locked server as another account is refused before it
+    /// makes a store, and no offload runs.
+    @Test func aRefusedPassReachesNothing() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.attach("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        harness.defaults.set(
+            try JSONEncoder().encode(OffloadLock(source: SyncHarness.source, account: "user:other")),
+            forKey: "sync.offloadLock"
+        )
+        let controller = LibrarySyncController(
+            defaults: harness.defaults, passwords: harness.passwords.seam,
+            makeWebDAVStore: { [server = harness.server] in server.store(at: $0, credentials: $1) }
+        )
+
+        #expect(await !controller.sync(library: harness.library))
+
+        #expect(controller.errorMessage != nil)
+        #expect(harness.server.connections.isEmpty)
+        #expect(harness.server.requests.isEmpty)
+        #expect(harness.isHere("history.pdf"))
+        #expect(await harness.leaving() == ["history.pdf"])
+    }
+
+    /// A pass that failed leaves no look, so the offloads after it do not
+    /// run on the one before.
+    @Test func aPassThatFailsLeavesTheLastLookUnused() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        harness.server.onRequest { request in
+            if request.path == "lamp-bible.lampsync" { throw URLError(.networkConnectionLost) }
+        }
+
+        #expect(await !harness.controller.sync(library: harness.library))
+
+        #expect(harness.server.readBacks.isEmpty)
+        #expect(harness.isHere("history.pdf"))
+    }
+
+    /// Sync pointed at another account while the pass ran: the pass's look
+    /// is not this account's, so no offload connection is even made.
+    @Test func settingsChangedDuringThePassMeanNoOffloads() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        let before = harness.server.connections.count
+        let defaults = harness.defaults
+        harness.duringThePass { defaults.set("other", forKey: "sync.webdav.username") }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(harness.server.connections.count == before + 1, "the pass's alone")
+        #expect(harness.server.readBacks.isEmpty)
+        #expect(harness.isHere("history.pdf"))
+    }
+
+    /// Workspace sync turned off while the pass ran: the waiting request is
+    /// withdrawn and said, not carried out.
+    @Test func workspaceSyncTurnedOffDuringThePassWithdraws() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        let controller = harness.controller!
+        harness.duringThePass { controller.syncsWorkspaceFiles = false }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(!harness.controller.syncsWorkspaceFiles)
+        #expect(harness.server.readBacks.isEmpty)
+        #expect(harness.isHere("history.pdf"))
+        #expect(await harness.leaving().isEmpty, "withdrawn")
+        #expect(harness.refusal()?.contains("workspace sync") == true, "\(harness.refusal() ?? "none")")
+    }
+
+    /// Turned on while a pass that began with it off ran: that pass gathered
+    /// no sources, so it carries out nothing — and withdraws nothing, since
+    /// the request is now one a later pass can carry out.
+    @Test func workspaceSyncTurnedOnDuringThePassWaits() async throws {
+        let harness = try SyncHarness(workspaceSync: false)
+        defer { harness.tearDown() }
+        try await harness.attach("history.pdf", "Daniell, 1870")
+        try await harness.request("history.pdf")
+        let controller = harness.controller!
+        harness.duringThePass { controller.syncsWorkspaceFiles = true }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(harness.server.readBacks.isEmpty)
+        #expect(harness.isHere("history.pdf"))
+        #expect(await harness.leaving() == ["history.pdf"])
+        #expect(harness.controller.offloadRefusals.isEmpty)
+    }
+
+    /// Each writing's pane is told its own reason, and the next press of
+    /// Offload clears it.
+    @Test func eachWorkspaceIsToldItsOwnReason() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let tagged = try await harness.attach("tagged.pdf", "tagged", to: "lent", tags: ["Reading"])
+        #expect((try tagged.resourceValues(forKeys: [.tagNamesKey])).tagNames == ["Reading"])
+        try await harness.attach("history.pdf", "Daniell, 1870")
+        _ = await harness.controller.sync(library: harness.library)
+        _ = await harness.controller.sync(library: harness.library)
+        try await harness.request("tagged.pdf", in: "lent")
+        try await harness.request("history.pdf")
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(harness.refusal(in: "lent")?.contains("can't go back to the server") == true,
+                "\(harness.refusal(in: "lent") ?? "none")")
+        #expect(await harness.leaving(in: "lent").isEmpty, "a lasting refusal drops the request")
+        #expect(harness.isHere("tagged.pdf", in: "lent"))
+        #expect(harness.refusal() == nil)
+        #expect(!harness.isHere("history.pdf"))
+
+        await harness.controller.syncForOffload(library: harness.library, workspace: harness.workspace("lent"))
+        #expect(harness.refusal(in: "lent") == nil)
+    }
+
+    // MARK: The lock
+
+    enum Setter: String, CaseIterable, Sendable {
+        case username, endpoint, workspaceSync, forget
+    }
+
+    /// While sources are going, where sync points is locked: every way of
+    /// pointing it elsewhere is refused and said, and the run goes on.
+    /// (Turning sync off points it nowhere, and is allowed: see below.)
+    @Test(arguments: Setter.allCases)
+    func theLockHoldsTheSettingsWhileSourcesGo(_ setter: Setter) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.attach(name, "bytes of \(name)") }
+        _ = await harness.controller.sync(library: harness.library)
+        _ = await harness.controller.sync(library: harness.library)
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.request(name) }
+        let controller = harness.controller!
+        let said = Counter()
+        harness.onReadBack(2) {
+            switch setter {
+            case .username: controller.username = "other"
+            case .endpoint: controller.endpoint = "https://lamp.invalid/elsewhere/"
+            case .workspaceSync: controller.syncsWorkspaceFiles = false
+            case .forget: controller.forgetSyncDetails()
+            }
+            if controller.errorMessage != nil { _ = said.next() }
+        }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(controller.username == SyncHarness.username)
+        #expect(controller.endpoint == SyncHarness.endpoint)
+        #expect(controller.provider == .webDAV)
+        #expect(controller.syncsWorkspaceFiles)
+        #expect(said.next() == 2, "the refusal was said")
+        #expect(["a.pdf", "b.pdf", "c.pdf"].allSatisfy { !harness.isHere($0) })
+        #expect(harness.passwords.writes.isEmpty, "the password kept")
+    }
+
+    /// Turning sync off is not refused by the lock — it points sync at no
+    /// server — and what is left of the run stops.
+    @Test func turningSyncOffWhileSourcesGoStopsTheRest() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.attach(name, "bytes of \(name)") }
+        _ = await harness.controller.sync(library: harness.library)
+        _ = await harness.controller.sync(library: harness.library)
+        for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.request(name) }
+        let controller = harness.controller!
+        harness.onReadBack(2) { controller.provider = .off }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(controller.provider == .off)
+        #expect(["a.pdf", "b.pdf", "c.pdf"].filter { harness.isHere($0) }.count == 2)
+        #expect(harness.server.readBacks.count == 2)
+        #expect(controller.destinationIsLocked, "one is only on the server")
+    }
+}

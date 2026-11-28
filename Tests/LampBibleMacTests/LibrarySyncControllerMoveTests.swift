@@ -1,0 +1,173 @@
+import Foundation
+import LampBibleMacSupport
+import LampCore
+import LampModuleKit
+import Testing
+@testable import LampBibleMac
+
+/// The one-time Move from the archive layout, driven through the controller.
+/// Kept to what a reader meets: offered, done, refused, and the pass after.
+extension LibrarySyncControllerPassTests {
+    /// A Mac's archive: entries the phone never writes, with the phone's
+    /// settings in it as the phone publishes them.
+    static func macArchive(adding extra: [String: Data] = [:]) throws -> LampSyncArchive {
+        var archive = try LampSyncSettingsArchive.replacingData(Data("phone settings".utf8), in: nil)
+        let entries: [String: Data] = [
+            "settings.plist": try PropertyListSerialization.data(
+                fromPropertyList: ["reader.fontSize": 19], format: .xml, options: 0
+            ),
+            "Modules/9f86d081884c7d65.lamp": Data("module".utf8),
+            "Study/Notes/john.json": Data("{}".utf8),
+        ].merging(extra) { _, new in new }
+        for (path, data) in entries.sorted(by: { $0.key < $1.key }) {
+            archive = try archive.replacingEntry(at: path, with: data)
+        }
+        return archive
+    }
+
+    private func harnessOnAnArchive(_ archive: LampSyncArchive) throws -> SyncHarness {
+        let harness = try SyncHarness()
+        harness.server.put(try archive.compressedData(), at: LampSyncSettingsStore.path)
+        return harness
+    }
+
+    /// A library still in the archive layout is offered the Move and not
+    /// synced. Asked again, only the layout check reads the archive: whose
+    /// library it is was decided once.
+    @Test func anArchiveIsOfferedTheMoveAndNotSynced() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+
+        #expect(await !harness.controller.sync(library: harness.library))
+
+        #expect(harness.controller.moveOffer == .migrate)
+        #expect(harness.controller.errorMessage?.contains("older layout") == true)
+        #expect(harness.server.writes.isEmpty)
+        let reads = harness.server.requests.filter { $0.method == .streamedGet }.count
+        #expect(await !harness.controller.sync(library: harness.library))
+        #expect(harness.server.requests.filter { $0.method == .streamedGet }.count == reads + 1)
+        #expect(harness.server.writes.isEmpty)
+    }
+
+    /// The archive the last pass imported becomes the bundle, and the pass
+    /// after the Move runs on it, through the controller's one way of making
+    /// a store.
+    @Test func movingReplacesTheArchiveItImportedThenSyncs() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        let before = harness.server.connections.count
+
+        #expect(await harness.controller.move(library: harness.library))
+
+        #expect(harness.controller.moveOffer == nil)
+        #expect(harness.controller.errorMessage == nil, "\(harness.controller.errorMessage ?? "")")
+        let store = harness.server.store(at: URL(string: SyncHarness.endpoint)!, credentials: nil)
+        let layout = try await LampSyncLibraryLayout.of(store)
+        guard case .perFile = layout else { Issue.record("still \(layout)"); return }
+        let made = harness.server.connections.dropFirst(before).dropLast()
+        #expect(made.count == 1)
+        #expect(made.first?.username == SyncHarness.username && made.first?.password == "secret")
+        #expect(harness.defaults.object(forKey: "sync.lastCompleted") != nil)
+        #expect(await harness.controller.sync(library: harness.library), "and syncs as moved")
+    }
+
+    /// Another device wrote the archive after this Mac imported it: the Move
+    /// would drop what it holds, so it does not start.
+    @Test func anArchiveWrittenSinceStopsTheMove() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        harness.server.put(
+            try Self.macArchive(adding: ["Study/Notes/romans.json": Data("{}".utf8)]).compressedData(),
+            at: LampSyncSettingsStore.path
+        )
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.controller.errorMessage?.contains("changed after the last sync") == true,
+                "\(harness.controller.errorMessage ?? "")")
+        #expect(harness.server.writes.isEmpty)
+        #expect(harness.controller.moveOffer == .migrate)
+    }
+
+    /// An entry the Move has no place for is named before anything is
+    /// written.
+    @Test func anEntryTheMoveCannotPlaceIsNamedFirst() async throws {
+        let harness = try harnessOnAnArchive(
+            try Self.macArchive(adding: ["Backups/old.zip": Data("zip".utf8)])
+        )
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        // The controller's own sentence, listing what it found before
+        // anything was asked of the server: core's migration also refuses
+        // such an archive, but only once it is under way.
+        #expect(harness.controller.errorMessage?.hasPrefix("Sync cannot place these") == true)
+        #expect(harness.controller.errorMessage?.contains("Backups/old.zip") == true,
+                "\(harness.controller.errorMessage ?? "")")
+        #expect(harness.server.writes.isEmpty)
+    }
+
+    /// Pressed while a pass is running, the Move does not start.
+    @Test func aMoveDoesNotStartUnderAPass() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        let controller = harness.controller!
+        let library = harness.library
+        let refused = Counter()
+        let count = Counter()
+        harness.server.onRequest { _ in
+            guard count.next() == 1 else { return }
+            if await !controller.move(library: library) { _ = refused.next() }
+        }
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(refused.next() == 2)
+        #expect(harness.server.writes.isEmpty)
+        #expect(harness.controller.moveOffer == .migrate)
+    }
+
+    /// A Move runs its own pass, not `sync`, so the offloads after a pass
+    /// do not follow it: one waiting gets a pass of its own once the Move is
+    /// done.
+    @Test func aMoveWithAnOffloadWaitingRunsOnePassAfter() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+        try await harness.attach("history.pdf", "Daniell, 1870")
+        _ = await harness.controller.sync(library: harness.library)
+        try await harness.request("history.pdf")
+
+        #expect(await harness.controller.move(library: harness.library))
+        let passes = harness.server.passes
+        #expect(await settle(harness) { harness.server.passes > passes })
+
+        #expect(harness.server.passes == passes + 1)
+    }
+
+    /// With nothing waiting, none follows.
+    @Test func aMoveWithNothingWaitingRunsNoPassAfter() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(await harness.controller.move(library: harness.library))
+        let passes = harness.server.passes
+        // The twin above shows a follow-up arrives well inside this.
+        #expect(await !settle(harness) { harness.server.passes > passes })
+    }
+
+    /// Waits for `condition` and for no pass to be running, or two seconds.
+    private func settle(_ harness: SyncHarness, until condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if condition(), !harness.controller.isPassRunning { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+}

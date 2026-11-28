@@ -23,7 +23,7 @@ struct WorkspaceSyncSettingTests {
             try JSONEncoder().encode(OffloadLock(source: "webdav:https://nas/s/", account: "user:a")),
             forKey: "sync.offloadLock"
         )
-        let controller = LibrarySyncController(defaults: defaults)
+        let controller = LibrarySyncController(defaults: defaults, passwords: FakeSyncPasswords().seam)
 
         controller.syncsWorkspaceFiles = false
         #expect(controller.syncsWorkspaceFiles, "refused")
@@ -50,7 +50,7 @@ struct WorkspaceSyncSettingTests {
         try await WorkspaceContextFileStore.queueOffload(relativePath: "history.pdf", in: workspace)
         #expect(await LampWorkspaceSync.leavingSourceNames(in: workspace) == ["history.pdf"])
 
-        let controller = LibrarySyncController(defaults: defaults)
+        let controller = LibrarySyncController(defaults: defaults, passwords: FakeSyncPasswords().seam)
         await controller.withdrawRequestsOffAWebDAVServer(library: LampLibrary(rootURL: root))
 
         #expect(await LampWorkspaceSync.leavingSourceNames(in: workspace).isEmpty)
@@ -85,7 +85,7 @@ struct WorkspaceSyncSettingTests {
         let (root, workspace) = try await libraryWithAWaitingOffload()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let controller = LibrarySyncController(defaults: defaults)
+        let controller = LibrarySyncController(defaults: defaults, passwords: FakeSyncPasswords().seam)
         await controller.withdrawRequestsOffAWebDAVServer(library: LampLibrary(rootURL: root))
         #expect(await LampWorkspaceSync.leavingSourceNames(in: workspace) == ["history.pdf"])
         #expect(controller.offloadRefusals.isEmpty)
@@ -104,7 +104,7 @@ struct WorkspaceSyncSettingTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: lamp.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
 
-        let controller = LibrarySyncController(defaults: defaults)
+        let controller = LibrarySyncController(defaults: defaults, passwords: FakeSyncPasswords().seam)
         await controller.withdrawRequestsOffAWebDAVServer(library: LampLibrary(rootURL: root))
         #expect(await LampWorkspaceSync.leavingSourceNames(in: workspace) == ["history.pdf"], "still standing")
         #expect(controller.offloadRefusals.first?.value.contains("couldn't withdraw") == true)

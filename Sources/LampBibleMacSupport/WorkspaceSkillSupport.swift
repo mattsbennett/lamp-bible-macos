@@ -384,6 +384,15 @@ public enum WorkspaceSkillStore {
         // takes those files in, which is how the edit is recovered, and the
         // editor shows them. Refusing the name would keep it for ever.
         let folder = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
+        // Only where SKILL.md is truly absent: one that is there but can't be
+        // read is somebody's skill, not leftovers, and is never written over.
+        var skillInfo = stat()
+        if isNew, lstat(folder.appendingPathComponent("SKILL.md").path, &skillInfo) == 0,
+           try definition(in: folder) == nil {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "There is already a skill called \(name) that Lamp can't read. Choose another name.",
+            ])
+        }
         if isNew, let existing = try definition(in: folder) {
             // The same skill saved again is not a clash: a sheet whose save
             // went through but whose next step failed is retried with what it
@@ -680,6 +689,129 @@ public enum WorkspaceSkillStore {
         }
         try bytes.write(to: file, options: .atomic)
         try synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
+    }
+
+    /// What a whole save committed: SKILL.md as now written, and whether the
+    /// writings using the skill were all brought up to date. A failure there
+    /// is not a failed save: the catalog holds the skill, and the next
+    /// preparation of each writing copies it.
+    public struct SkillSave: Sendable {
+        public let skillFile: String
+        public let writingsNotUpdated: String?
+    }
+
+    /// Saves a skill as the editor holds it, in one turn on the owner: the
+    /// check that SKILL.md is the copy the editor read (`expecting`, nil for
+    /// a new skill), every reference checked before anything is written,
+    /// then the writes, then the writings.
+    ///
+    /// One call rather than a check and a write: a sync taking a turn between
+    /// them could be written over, or a reference it added be refused only
+    /// after SKILL.md was written. `creating` names the references new to
+    /// the editor, refused if the disk already has them. A new skill made
+    /// from a writing is ticked there (`enableIn`).
+    @WritingWorkspaceFiles
+    public static func saveSkill(
+        name: String,
+        description: String,
+        instructions: String,
+        references: [String: String],
+        creating: Set<String>,
+        expecting: String?,
+        isNew: Bool,
+        enableIn workspace: URL? = nil,
+        in libraryRootURL: URL,
+        fileManager: FileManager = .default
+    ) throws -> SkillSave {
+        guard isValidSkillName(name), !builtInSkillNames.contains(name) else { throw invalidSkillNameError() }
+        let catalog = catalogDirectory(in: libraryRootURL)
+        let directory = catalog.appendingPathComponent(name, isDirectory: true)
+        let skillURL = directory.appendingPathComponent("SKILL.md")
+        let document = skillDocument(name: name, description: description, instructions: instructions)
+        var info = stat()
+        let current: String? = lstat(skillURL.path, &info) == 0
+            ? try String(contentsOf: skillURL, encoding: .utf8)
+            : nil
+        if isNew {
+            // A retry of this same skill is not a clash; anything else is.
+            if let current, current != document {
+                throw CocoaError(.fileWriteFileExists, userInfo: [
+                    NSLocalizedDescriptionKey: "You already have a skill called \(name). Edit that one, or choose another name.",
+                ])
+            }
+        } else if current != expecting {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: current == nil
+                    ? "This skill was removed on another Mac. Copy what you need, then close this window."
+                    : "This skill was changed on another Mac. Close this window and open it again to see the change.",
+            ])
+        }
+        // Every reference checked first, so a refusal writes nothing.
+        let held = isSafeDirectory(directory, fileManager: fileManager)
+            ? try publishedFiles(in: directory, fileManager: fileManager).filter(isReferencePath)
+            : []
+        for (path, text) in references {
+            guard isReferencePath(path) else { throw unsafeSkillStorageError() }
+            guard Data(text.utf8).count <= 256 * 1024 else {
+                throw CocoaError(.fileWriteOutOfSpace, userInfo: [
+                    NSLocalizedDescriptionKey: "\(path) is over 256 KB, the most a reference can hold.",
+                ])
+            }
+            var referenceInfo = stat()
+            if creating.contains(path),
+               lstat(directory.appendingPathComponent(path).path, &referenceInfo) == 0 {
+                throw CocoaError(.fileWriteFileExists, userInfo: [
+                    NSLocalizedDescriptionKey: "This skill already has a file at \(path).",
+                ])
+            }
+        }
+        let adding = creating.intersection(references.keys).count
+        if adding > 0, held.count + adding > 64 {
+            throw CocoaError(.fileWriteOutOfSpace, userInfo: [
+                NSLocalizedDescriptionKey: "A skill can hold at most 64 references.",
+            ])
+        }
+        if current != document {
+            try ensureSafeDirectory(catalog, fileManager: fileManager)
+            try ensureSafeDirectory(directory, fileManager: fileManager)
+            guard isConfined(directory, in: libraryRootURL, fileManager: fileManager) else {
+                throw unsafeSkillStorageError()
+            }
+            try document.write(to: skillURL, atomically: true, encoding: .utf8)
+        }
+        for (path, text) in references.sorted(by: { $0.key < $1.key }) {
+            try writeReference(text, at: path, in: directory, fileManager: fileManager)
+        }
+        var notUpdated: String?
+        do {
+            try synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
+            if let workspace {
+                try enableSkill(named: name, in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
+            }
+        } catch {
+            notUpdated = error.localizedDescription
+        }
+        return SkillSave(skillFile: document, writingsNotUpdated: notUpdated)
+    }
+
+    /// One reference written into a skill's folder through real folders
+    /// only, each made and checked before the next.
+    private static func writeReference(
+        _ text: String, at relativePath: String, in directory: URL, fileManager: FileManager
+    ) throws {
+        var folder = directory
+        for part in relativePath.split(separator: "/").dropLast() {
+            folder = folder.appendingPathComponent(String(part), isDirectory: true)
+            var info = stat()
+            if lstat(folder.path, &info) != 0 {
+                try fileManager.createDirectory(at: folder, withIntermediateDirectories: false)
+            }
+            guard isSafeDirectory(folder, fileManager: fileManager) else { throw unsafeSkillStorageError() }
+        }
+        let file = directory.appendingPathComponent(relativePath)
+        var info = stat()
+        if lstat(file.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
+        try Data(text.utf8).write(to: file, options: .atomic)
     }
 
     /// Removes one reference, on every Mac: queued by its published path

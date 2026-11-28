@@ -148,7 +148,7 @@ struct LampBibleMacApp: App {
 
     @NSApplicationDelegateAdaptor(LampAppDelegate.self) private var appDelegate
     @StateObject private var libraryModel = LibraryModel()
-    @StateObject private var syncController = LibrarySyncController()
+    @StateObject private var syncController = LibrarySyncController(passwords: .keychain)
     @StateObject private var scrollLink = ReaderScrollLink()
     @StateObject private var presentationRemoteHost = LampPresentationRemoteHost()
     @StateObject private var agentRemoteHost = AgentRemoteHost()

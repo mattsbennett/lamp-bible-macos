@@ -255,72 +255,45 @@ struct SkillEditorWindow: View {
     }
 
     /// What is written is taken before the first wait, and only that is
-    /// marked saved: typing on through a slow save leaves those edits unsaved,
-    /// and Save still on for them.
+    /// marked saved. The check, the writes and the writings' update are one
+    /// call on the files' owner (`WorkspaceSkillStore.saveSkill(...references:)`),
+    /// so nothing can land between the check and the write.
     private func save() async {
         let root = model.library.rootURL
         let wasNew = isNew
         let skillName = name
         let writtenDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let writtenInstructions = instructions
-        let writtenReferences = references
-        let changedReferences = writtenReferences.filter { savedReferences[$0.key] != $0.value }
-        // The whole save checked before anything is written, so a refusal
-        // leaves nothing half saved.
-        if let big = changedReferences.first(where: { Data($0.value.utf8).count > 256 * 1024 }) {
-            errorMessage = "\(big.key) is over 256 KB, the most a reference can hold."
-            return
-        }
-        if writtenReferences.count > 64 {
-            errorMessage = "A skill can hold at most 64 references."
-            return
-        }
+        let changedReferences = references.filter { savedReferences[$0.key] != $0.value }
+        let creating = Set(changedReferences.keys.filter { savedReferences[$0] == nil })
         isSaving = true
         defer { isSaving = false }
-        // Not over a copy changed on another Mac since this window read it.
-        if !wasNew {
-            let current = try? await WorkspaceSkillStore.markdownFiles(ofSkill: skillName, in: root)
-                .first { $0.path == "SKILL.md" }?.text
-            guard current == loadedSkillFile else {
-                errorMessage = current == nil
-                    ? "This skill was removed on another Mac. Copy what you need, then close this window."
-                    : "This skill was changed on another Mac. Close this window and open it again to see the change."
-                return
-            }
-        }
+        let result: WorkspaceSkillStore.SkillSave
         do {
-            if wasNew || writtenDescription != savedDescription || writtenInstructions != savedInstructions {
-                if wasNew, let path = request.writingWorkspacePath {
-                    try await DevotionalAgentWorkspaceStore.writeSkill(
-                        name: skillName, description: writtenDescription, instructions: writtenInstructions,
-                        to: URL(fileURLWithPath: path, isDirectory: true), libraryRootURL: root, isNew: true
-                    )
-                } else {
-                    try await WorkspaceSkillStore.saveSkill(
-                        name: skillName, description: writtenDescription, instructions: writtenInstructions,
-                        in: root, isNew: wasNew
-                    )
-                }
-            }
-            for (path, text) in changedReferences.sorted(by: { $0.key < $1.key }) {
-                try await WorkspaceSkillStore.saveReference(
-                    ofSkill: skillName, relativePath: path, text: text, in: root,
-                    creating: savedReferences[path] == nil
-                )
-                savedReferences[path] = text
-            }
+            result = try await WorkspaceSkillStore.saveSkill(
+                name: skillName, description: writtenDescription, instructions: writtenInstructions,
+                references: changedReferences, creating: creating,
+                expecting: wasNew ? nil : loadedSkillFile, isNew: wasNew,
+                enableIn: wasNew ? request.writingWorkspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) } : nil,
+                in: root
+            )
         } catch {
             errorMessage = error.localizedDescription
             return
         }
-        errorMessage = nil
+        // A new skill starts out of reader chats, whatever an earlier skill
+        // of the name was given; written only if the name was there.
+        if wasNew { LampSkillChoices.setInReaderChats(false, yourSkill: skillName) }
+        errorMessage = result.writingsNotUpdated.map {
+            "Saved. Some writings will take the change when next opened: \($0)"
+        }
         if description.trimmingCharacters(in: .whitespacesAndNewlines) == writtenDescription {
             description = writtenDescription
         }
         savedDescription = writtenDescription
         savedInstructions = writtenInstructions
-        loadedSkillFile = try? await WorkspaceSkillStore.markdownFiles(ofSkill: skillName, in: root)
-            .first { $0.path == "SKILL.md" }?.text
+        savedReferences.merge(changedReferences) { _, written in written }
+        loadedSkillFile = result.skillFile
         isNew = false
         // A new skill's window becomes the skill's own, so New Skill… opens
         // a fresh one and Edit… finds this one rather than a second.
