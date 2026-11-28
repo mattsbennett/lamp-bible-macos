@@ -1517,8 +1517,9 @@ extension LibrarySyncController {
                 guard let url = URL(string: endpoint) else {
                     throw LibrarySyncError.invalidWebDAVURL
                 }
-                let storedPassword = passwords.peek() ?? ""
-                let credentials = username.isEmpty && storedPassword.isEmpty
+                // Unreadable is not none: see `withConnection`.
+                let storedPassword = try passwords.read()
+                let credentials = SyncAccount.identity(username: username, password: storedPassword).isEmpty
                     ? nil : LampWebDAVCredentials(username: username, password: storedPassword)
                 store = makeWebDAVStore(url, credentials)
                 source = LampSyncFileRecords.webDAVSource(url)

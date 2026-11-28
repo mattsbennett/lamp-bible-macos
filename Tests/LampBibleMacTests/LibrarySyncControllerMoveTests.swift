@@ -201,6 +201,26 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.server.writes.isEmpty)
     }
 
+    /// A keychain that will not answer is not an empty password: with no
+    /// username, that would make the Move's requests anonymous — another
+    /// account, and on some servers another library.
+    @Test func aMoveStopsWhenThePasswordCannotBeRead() async throws {
+        let harness = try SyncHarness(username: "", password: "secret")
+        defer { harness.tearDown() }
+        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
+        _ = await harness.controller.sync(library: harness.library)
+        #expect(harness.controller.moveOffer == .migrate)
+        let connections = harness.server.connections.count
+        harness.passwords.unreadable = true
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.server.connections.count == connections, "no store was made")
+        #expect(harness.server.writes.isEmpty)
+        #expect(harness.controller.errorMessage != nil)
+        #expect(harness.controller.moveOffer == .migrate)
+    }
+
     /// Waits for `condition` and for no pass to be running, or two seconds.
     private func settle(_ harness: SyncHarness, until condition: @MainActor () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(2)
