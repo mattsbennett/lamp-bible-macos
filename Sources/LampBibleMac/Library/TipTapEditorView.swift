@@ -1228,13 +1228,12 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         evaluate("document.documentElement.classList.toggle('lamp-serif', \(typeface == .serif))")
     }
 
-    /// How wide the writing page is, edge to edge, at a text size: the
-    /// `max-width` of `writingPageStyleScript`, 35 of the page's `em`s and
-    /// its 56-point sides. The page sets its type at the size handed it,
-    /// whole points (`setFontSize`), times 1.13.
-    static func writingPageWidth(forFontSize fontSize: Double) -> CGFloat {
-        CGFloat(35 * Double(Int(fontSize)) * 1.13 + 112)
-    }
+    /// How wide the writing page is, edge to edge: the `max-width` of
+    /// `writingPageStyleScript`. Fixed, whatever the text size: it is the
+    /// width 35 `em`s and the 56-point sides made at the default size, 17,
+    /// when the column was in `em`s and narrowed as the type shrank — which
+    /// read as the margins closing in (owner, 2026-11-28).
+    static let writingPageWidth: CGFloat = 784
 
     /// How far in from the page's edges its text starts while it is read:
     /// the bundle's padding in read mode, which takes the place of the
@@ -1247,7 +1246,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// margin, which on a Mac window made lines of 150 characters. Here the
     /// text sits in a centred column of about 70 characters, with the leading
     /// and list spacing of the preview, so writing and reading look alike.
-    /// The column is in `em`s, so it keeps its measure as the size changes.
+    /// The column is a fixed width, so changing the size changes the type and
+    /// not the page: smaller type sets more words to the line.
     /// Every rule leads with `html`: this sheet goes in at document start,
     /// before the bundle's, which would otherwise win each tie.
     ///
@@ -1260,7 +1260,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
       var style = document.createElement('style');
       style.id = 'lamp-writing-page';
       style.textContent = [
-        'html #tiptap-editor { font-size: calc(var(--font-size) * 1.13); max-width: calc(35em + 112px);',
+        'html #tiptap-editor { font-size: calc(var(--font-size) * 1.13); max-width: 784px;',
         '  margin: 0 auto; padding: 48px 56px 160px; }',
         'html.lamp-serif .tiptap { font-family: ui-serif, "New York", "Iowan Old Style", Georgia, serif; }',
         'body:not(.dark) { --text-color: #1f1f21 !important; }',

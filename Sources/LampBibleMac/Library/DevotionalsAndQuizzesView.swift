@@ -1053,7 +1053,7 @@ struct DevotionalsView: View {
             // title's lines are balanced (owner, 2026-11-26).
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, TipTapEditorCoordinator.readingPageSideInset)
-            .frame(maxWidth: TipTapEditorCoordinator.writingPageWidth(forFontSize: devotionalFontSize))
+            .frame(maxWidth: TipTapEditorCoordinator.writingPageWidth)
             .padding(.top, 20)
             .padding(.bottom, 14)
             .frame(maxWidth: .infinity)

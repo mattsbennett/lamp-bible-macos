@@ -107,3 +107,39 @@ struct TipTapReviewMarksPageTests {
         #expect(await evaluate(webView, "window.editorAPI.getContent()") as? String == held)
     }
 }
+
+/// The writing page's column in the bundled page itself.
+@MainActor
+@Suite(.serialized)
+struct WritingPageColumnTests {
+    /// The column keeps its width as the type changes size: it narrowed
+    /// with the type, which read as the margins closing in.
+    @Test func theColumnKeepsItsWidthWhateverTheTextSize() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "page-test")
+        coordinator.attach(page)
+        defer { coordinator.detach() }
+        page.webView.frame = NSRect(x: 0, y: 0, width: 1400, height: 900)
+        let deadline = Date().addingTimeInterval(10)
+        while !page.isReady, Date() < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(page.isReady)
+        coordinator.setContent("Alpha beta gamma.")
+
+        func columnWidth(at size: Double) async throws -> Double {
+            coordinator.setFontSize(size)
+            try await Task.sleep(for: .milliseconds(150))
+            return try #require(await withCheckedContinuation { continuation in
+                page.webView.evaluateJavaScript(
+                    "document.getElementById('tiptap-editor').getBoundingClientRect().width"
+                ) { result, _ in continuation.resume(returning: result as? Double) }
+            })
+        }
+        let small = try await columnWidth(at: 13)
+        let large = try await columnWidth(at: 24)
+
+        #expect(small == large, "\(small) at 13, \(large) at 24")
+        #expect(small == Double(TipTapEditorCoordinator.writingPageWidth), "the width the reading header takes")
+    }
+}
