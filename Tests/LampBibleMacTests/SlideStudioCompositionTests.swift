@@ -2,6 +2,7 @@ import Foundation
 import LampCore
 import Testing
 @testable import LampBibleMac
+@testable import LampBibleMacSupport
 
 /// Slide Studio on a composed slide (core record 0054), which draws a
 /// picture only behind its frames: a picture or video added there goes
@@ -41,5 +42,25 @@ struct SlideStudioCompositionTests {
         var playing = slide
         playing.blocks[0].video = "Assets/loop.mp4"
         #expect(SlideStudioView.stillTaking(picture, on: playing) == nil)
+    }
+}
+
+/// `render_deck` judges a frame's type by the size its words to be read are
+/// drawn at: a title larger than the frame's prose, a citation not counted.
+@MainActor
+struct DeckPreviewFrameSizeTests {
+    private static func placed(_ kinds: [LampPresentationBlockKind]) -> LampPresentationComposedPlan.Placed {
+        .init(
+            frame: .init(name: "f", x: 0, y: 0, width: 1, height: 1, size: 21),
+            blocks: kinds.map { LampPresentationBlock(kind: $0, text: "Words") }
+        )
+    }
+
+    @Test func aFramesTypeIsJudgedAtTheSizeItsWordsAreDrawn() throws {
+        // A title alone at 21 is drawn at 33.6: not small.
+        let title = try #require(LampDeckPreview.readingSize(of: Self.placed([.title]), at: 21))
+        #expect(title > LampDeckPreview.smallestComfortableFrameSize)
+        #expect(LampDeckPreview.readingSize(of: Self.placed([.title, .body]), at: 21) == 21)
+        #expect(LampDeckPreview.readingSize(of: Self.placed([.citation, .caption]), at: 21) == nil)
     }
 }

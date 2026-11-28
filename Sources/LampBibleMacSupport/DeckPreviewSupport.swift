@@ -18,6 +18,19 @@ enum LampDeckPreview {
     /// the slide's 900 rows a line.
     static let smallestComfortableFrameSize = 22.0
 
+    /// The smallest size a frame's words to be read are drawn at, its prose
+    /// set at `size`: a title larger, as the canvas sets it. A citation and a
+    /// caption are small by design, and not counted; nil where only they are.
+    static func readingSize(of placed: LampPresentationComposedPlan.Placed, at size: Double) -> Double? {
+        placed.blocks.compactMap { block -> Double? in
+            switch block.kind {
+            case .title: size * LampPresentationComposition.headingScale
+            case .subtitle, .body, .scripture, .quotation: size
+            case .citation, .caption, .image, .chart: nil
+            }
+        }.min()
+    }
+
     struct SlideReport: Codable {
         var index: Int
         var id: String
@@ -225,10 +238,17 @@ enum LampDeckPreview {
             // A composed slide's frames each fit their own words, so each is
             // judged by the size it set them at; a slide-wide median would let
             // one roomy frame hide a cramped one.
-            for fit in frameFits where !fit.overflows && fit.size < Self.smallestComfortableFrameSize {
+            for fit in frameFits where !fit.overflows {
+                guard let placed = composed?.frames.first(where: { $0.id == fit.name }),
+                      let read = Self.readingSize(of: placed, at: fit.size),
+                      read < Self.smallestComfortableFrameSize
+                else { continue }
                 notes.append(
-                    "The words in frame '\(fit.name)' were set at about \(Int(fit.size.rounded())) of the "
-                        + "slide's 900 units to fit it; make the frame larger or its words fewer."
+                    fit.size < placed.frame.drawnSize
+                        ? "The words in frame '\(fit.name)' were set at about \(Int(read.rounded())) of the "
+                            + "slide's 900 units to fit it; make the frame larger or its words fewer."
+                        : "The words in frame '\(fit.name)' are set at about \(Int(read.rounded())) of the "
+                            + "slide's 900 units, small to read across a room; give the frame a larger size."
                 )
             }
             if composed == nil, measurement.textHeight > 0 && Double(measurement.textHeight) < floor {

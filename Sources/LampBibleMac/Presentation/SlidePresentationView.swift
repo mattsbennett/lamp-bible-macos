@@ -233,7 +233,10 @@ struct SlidePresentationView: View {
                 isBlackout: isBlack,
                 canGoPrevious: position.retreated(in: visibleSlides) != nil,
                 canGoNext: position.advanced(in: visibleSlides) != nil,
-                currentRevealStep: position.step,
+                // A remote that draws only the layout is not handed a
+                // composed slide's step, where the two reveal apart.
+                currentRevealStep: LampPresentationRemoteState.revealSteps(for: currentSlide, at: position.step).current,
+                composedRevealStep: LampPresentationRemoteState.revealSteps(for: currentSlide, at: position.step).composed,
                 isClipPaused: isClipPaused
             )
         )

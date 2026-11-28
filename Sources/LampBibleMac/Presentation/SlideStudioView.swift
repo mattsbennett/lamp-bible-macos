@@ -2106,8 +2106,19 @@ struct SlideStudioView: View {
             }
             // Where the slide already draws a still picture in that place, the
             // new one takes it: a second picture there would never be drawn.
-            if let slide = deck?.slides[index], let taken = Self.stillTaking(picture, on: slide) {
+            if let slide = deck?.slides[index], let taken = Self.stillTaking(picture, on: slide),
+               let takenIndex = slide.blocks.firstIndex(where: { $0.id == taken }) {
+                // The old picture's description goes with it, or VoiceOver
+                // would read it of the new one; it comes back if none is
+                // chosen.
+                let before = slide.blocks[takenIndex]
+                deck?.slides[index].blocks[takenIndex].altText = nil
                 chooseImage(for: taken)
+                if let slideIndex = deck?.slides.firstIndex(where: { $0.id == slideID }),
+                   let after = deck?.slides[slideIndex].blocks.firstIndex(where: { $0.id == taken }),
+                   deck?.slides[slideIndex].blocks[after].assetPath == before.assetPath {
+                    deck?.slides[slideIndex].blocks[after].altText = before.altText
+                }
                 return
             }
             deck?.slides[index].blocks.append(picture)

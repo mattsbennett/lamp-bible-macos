@@ -2124,11 +2124,19 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 if not isinstance(asset, str) or not safe_asset_path(asset):
                     continue
                 if not (deck_directory / asset).is_file():
-                    warnings.append(
-                        f"{path}.blocks[{index}].assetPath: no file at {asset!r}; "
-                        "the slide renders a placeholder until the image is delivered "
-                        "beside the deck"
-                    )
+                    # A composed slide draws only the picture behind it; the
+                    # file still matters to a Lamp that draws the layout.
+                    if composed is not None and index in composed["ignored"]:
+                        warnings.append(
+                            f"{path}.blocks[{index}].assetPath: no file at {asset!r}; the composed slide "
+                            "doesn't draw this picture, but a Lamp that draws its layout shows a placeholder for it"
+                        )
+                    else:
+                        warnings.append(
+                            f"{path}.blocks[{index}].assetPath: no file at {asset!r}; "
+                            "the slide renders a placeholder until the image is delivered "
+                            "beside the deck"
+                        )
                 clip = block.get("clip")
                 origin = clip_origin(clip.get("source")) if isinstance(clip, dict) else None
                 if origin and origin[0] == "file" and not (deck_directory / origin[1]).is_file():
