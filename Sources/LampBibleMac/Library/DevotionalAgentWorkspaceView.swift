@@ -335,6 +335,7 @@ struct AIProviderAccountsSettingsView: View {
     )
     @State private var authenticationProvider: AIProviderCLI?
     @State private var terminalRequest: AIProviderTerminalRequest?
+    @ObservedObject private var updates = AgentCLIUpdateService.shared
 
     var body: some View {
         ForEach(AIProviderCLI.allCases, id: \.rawValue) { provider in
@@ -356,6 +357,9 @@ struct AIProviderAccountsSettingsView: View {
                     if states[provider] == .connected, AgentUsageService.reports(provider) {
                         AgentUsageSummary(provider: provider)
                     }
+                    if states[provider] != .notInstalled, let update = updates.statuses[provider] {
+                        updateLine(update, for: provider)
+                    }
                 }
                 Spacer()
                 accountActions(for: provider)
@@ -363,7 +367,7 @@ struct AIProviderAccountsSettingsView: View {
             .padding(.vertical, 3)
         }
         HStack {
-            Text("Lamp launches each provider’s own authentication flow and never reads or stores its credentials.")
+            Text("Lamp launches each provider’s own authentication flow and never reads or stores its credentials. It looks up each installed CLI’s newest version on npm, GitHub or Homebrew when you open this page, at most every six hours; nothing about you or your library is sent.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -373,12 +377,18 @@ struct AIProviderAccountsSettingsView: View {
                     for provider in AIProviderCLI.allCases where states[provider] == .connected {
                         AgentUsageService.shared.refresh(provider)
                     }
+                    await checkForUpdates(force: true)
                 }
             }
             .controlSize(.small)
         }
         .sheet(item: $terminalRequest, onDismiss: {
-            Task { await refreshStates() }
+            Task {
+                await refreshStates()
+                // After an update, what is installed now, with no request:
+                // the newest already learned still answers.
+                await checkForUpdates(asking: false)
+            }
         }) { request in
             AIProviderAuthenticationTerminal(request: request)
         }
@@ -387,7 +397,44 @@ struct AIProviderAccountsSettingsView: View {
         }) { provider in
             AIProviderBrowserAuthenticationView(provider: provider)
         }
-        .task { await refreshStates() }
+        .task {
+            await refreshStates()
+            await checkForUpdates()
+        }
+    }
+
+    private func checkForUpdates(force: Bool = false, asking: Bool = true) async {
+        for provider in AIProviderCLI.allCases where states[provider] != .notInstalled {
+            await updates.check(provider, force: force, asking: asking)
+        }
+    }
+
+    /// The installed version, and whether a newer one is out, with the
+    /// CLI's own update a click away. A status line in a grouped form, so an
+    /// HStack rather than a Label.
+    private func updateLine(_ update: AgentCLIUpdateStatus, for provider: AIProviderCLI) -> some View {
+        HStack(spacing: 4) {
+            Text(update.line)
+            if let title = update.buttonTitle {
+                Button(title) { runUpdate(provider) }
+                    .buttonStyle(.link)
+                    .help("Runs “\(provider.executable) \(provider.updateArguments)” in a terminal.")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .help(update.explanation ?? "")
+    }
+
+    /// The CLI's own documented update, run on the copy Lamp launches.
+    private func runUpdate(_ provider: AIProviderCLI) {
+        let executable = updates.launchPaths[provider].map { AgentTerminalLaunchPlanner.shellQuote($0.path) }
+            ?? provider.executable
+        terminalRequest = AIProviderTerminalRequest(
+            provider: provider,
+            title: "Update \(provider.name)",
+            command: "\(executable) \(provider.updateArguments)"
+        )
     }
 
     @ViewBuilder
@@ -422,6 +469,9 @@ struct AIProviderAccountsSettingsView: View {
                     )
                 }
                 .disabled(state != .connected)
+                Button("Check for Update…", systemImage: "arrow.down.circle") {
+                    runUpdate(provider)
+                }
                 Link(destination: provider.documentationURL) {
                     Label("Open Documentation", systemImage: "questionmark.circle")
                 }

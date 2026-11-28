@@ -1276,16 +1276,24 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// under a running app, and this is a process launch per chat message
     /// otherwise.
     func majorVersion(ofExecutableNamed name: String) -> Int? {
+        versionOutput(ofExecutableNamed: name).flatMap {
+            AgentChatCLIVersion.major(fromVersionOutput: $0.output)
+        }
+    }
+
+    /// What the installed CLI prints for `--version`, with where it is, or nil
+    /// when it can't be found or run. Kept by the program itself, as
+    /// `helpLists` keeps its answers: one updated while Lamp is open — by
+    /// Settings' Update, say — is asked again.
+    func versionOutput(ofExecutableNamed name: String) -> (url: URL, output: String)? {
         guard let url = try? resolveExecutable(named: name) else { return nil }
-        // Kept by the program itself, as `helpLists` keeps its answers: one
-        // updated while Lamp is open is asked again.
         var info = stat()
         guard stat(url.path, &info) == 0 else { return nil }
         let identity = "\(url.path) \(info.st_ino) \(info.st_mtimespec.tv_sec) \(info.st_size)"
         Self.versionLock.lock()
-        let known = Self.versionsByName[identity]
+        let known = Self.versionOutputs[identity]
         Self.versionLock.unlock()
-        if let known { return known }
+        if let known { return (url, known) }
         let process = AgentSpawnedProcess()
         let output = Pipe()
         process.executableURL = url
@@ -1297,13 +1305,11 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         process.waitUntilExit()
         AgentHelperProcesses.untrack(process)
         process.release()
-        let major = AgentChatCLIVersion.major(
-            fromVersionOutput: String(decoding: data, as: UTF8.self)
-        )
+        let text = String(decoding: data, as: UTF8.self)
         Self.versionLock.lock()
-        Self.versionsByName[identity] = major
+        Self.versionOutputs[identity] = text
         Self.versionLock.unlock()
-        return major
+        return (url, text)
     }
 
     /// Whether `codex exec --help` lists `flag`, asked once per executable
@@ -1350,7 +1356,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     // Shared across runners — a reader chat and a writing chat each have their
     // own — so it is guarded. Two chats answering at once would otherwise be
     // writing this dictionary from two threads.
-    private nonisolated(unsafe) static var versionsByName: [String: Int?] = [:]
+    private nonisolated(unsafe) static var versionOutputs: [String: String] = [:]
     private static let versionLock = NSLock()
 
     func resolveExecutable(named name: String) throws -> URL {
