@@ -877,6 +877,12 @@ struct DevotionalEditorView: View {
     /// after the selection settles, while the agent pane is open to be told.
     @State private var visualSelectedText = ""
     @State private var visualSelectionRead: Task<Void, Never>?
+    /// The words selected in the page, or nil with nothing selected: read
+    /// once the selection holds still, never as it is dragged.
+    @State private var selectedWordCount: Int?
+    /// Whether the count, and the reading time with it, take in the
+    /// headings and the footnotes under the prose (owner, 2026-11-28).
+    @AppStorage(WordCountMenu.countsEverythingKey) private var countsEverything = true
     @State private var visualEditorIsReady = false
     @State private var find = WritingFindController()
     @State private var markdownFinder = MarkdownTextFinder()
@@ -1071,15 +1077,26 @@ struct DevotionalEditorView: View {
     /// The page's selection, read once it has stopped changing: it reports a
     /// change for every caret move, which is every keystroke, and the text is
     /// a trip into the page.
+    /// Reads what is selected once the selection holds still: for the
+    /// assistant, while it is open, and for the count of selected words.
     private func readVisualSelectionSoon() {
         visualSelectionRead?.cancel()
-        guard showingAgentWorkspace else { return }
         visualSelectionRead = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let tipTapCoordinator else { return }
             tipTapCoordinator.getSelectedText { text in
                 let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if visualSelectedText != text { visualSelectedText = text }
+                if showingAgentWorkspace, visualSelectedText != text { visualSelectedText = text }
+                Task {
+                    // Counted off the main thread: a selection can be the
+                    // whole writing.
+                    let count = text.isEmpty ? 0 : await Task.detached(priority: .utility) {
+                        WritingStatistics.words(inPlainText: text)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    let selected = count > 0 ? count : nil
+                    if selectedWordCount != selected { selectedWordCount = selected }
+                }
             }
         }
     }
@@ -1370,6 +1387,7 @@ struct DevotionalEditorView: View {
         }
         .onChange(of: selectedWorkspaceDocumentID) {
             visualSelectedText = ""
+            selectedWordCount = nil
             readVisualSelectionSoon()
         }
         .sheet(isPresented: $showingAudioRecorder) {
@@ -2039,11 +2057,18 @@ struct DevotionalEditorView: View {
 
             Spacer(minLength: 8)
 
-            Text(statistics.wordCountDescription)
-                .monospacedDigit()
+            // Its own figure, beside the writing's: the writing's count and
+            // its reading time stay what they are while text is selected.
+            if let selectedWordCount, isEditingVisually {
+                Text(selectedWordCount == 1 ? "1 selected" : "\(selectedWordCount.formatted()) selected")
+                    .monospacedDigit()
+                Text("·")
+                    .foregroundStyle(.tertiary)
+            }
+            WordCountMenu(statistics: statistics)
             Text("·")
                 .foregroundStyle(.tertiary)
-            ReadingTimeMenu(statistics: statistics)
+            ReadingTimeMenu(statistics: statistics.counted(everything: countsEverything))
         }
         .font(.subheadline)
         .foregroundStyle(Color.primary.opacity(0.72))

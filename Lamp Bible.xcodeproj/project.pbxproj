@@ -83,6 +83,7 @@
 		A10000000000000000000016 /* LibrarySyncController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000015 /* LibrarySyncController.swift */; };
 		A10000000000000000000017 /* DevotionalContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000016 /* DevotionalContentView.swift */; };
 		A10000000000000000000052 /* ReadingTimeMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000052 /* ReadingTimeMenu.swift */; };
+		A1000000000000000000F81C /* WordCountMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F81C /* WordCountMenu.swift */; };
 		A1000000000000000000A0A1 /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000A0A1 /* TodayView.swift */; };
 		A10000000000000000000018 /* LampMenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000017 /* LampMenuBarView.swift */; };
 		A10000000000000000000019 /* DevotionalAudioRecorderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000018 /* DevotionalAudioRecorderView.swift */; };
@@ -245,6 +246,7 @@
 		B10000000000000000000015 /* LibrarySyncController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/LibrarySyncController.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000016 /* DevotionalContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DevotionalContentView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000052 /* ReadingTimeMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/ReadingTimeMenu.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000F81C /* WordCountMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/WordCountMenu.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000A0A1 /* TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/TodayView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000017 /* LampMenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/LampMenuBarView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000018 /* DevotionalAudioRecorderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DevotionalAudioRecorderView.swift; sourceTree = SOURCE_ROOT; };
@@ -485,6 +487,7 @@
 				B10000000000000000000010 /* DevotionalEditorView.swift */,
 				B10000000000000000000016 /* DevotionalContentView.swift */,
 				B10000000000000000000052 /* ReadingTimeMenu.swift */,
+				B1000000000000000000F81C /* WordCountMenu.swift */,
 				B1000000000000000000A0A1 /* TodayView.swift */,
 				B10000000000000000000018 /* DevotionalAudioRecorderView.swift */,
 				B10000000000000000000011 /* ReadAloudController.swift */,
@@ -924,6 +927,7 @@
 				A10000000000000000000011 /* DevotionalEditorView.swift in Sources */,
 				A10000000000000000000017 /* DevotionalContentView.swift in Sources */,
 				A10000000000000000000052 /* ReadingTimeMenu.swift in Sources */,
+				A1000000000000000000F81C /* WordCountMenu.swift in Sources */,
 				A1000000000000000000A0A1 /* TodayView.swift in Sources */,
 				A10000000000000000000019 /* DevotionalAudioRecorderView.swift in Sources */,
 				A10000000000000000000012 /* ReadAloudController.swift in Sources */,

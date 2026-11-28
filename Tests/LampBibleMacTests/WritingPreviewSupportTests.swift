@@ -26,6 +26,51 @@ struct WritingStatisticsTests {
         #expect(statistics.wordCount == 8)
     }
 
+    /// A footnote's marker is no word, wherever it stands, and an empty
+    /// or broken one is text, not a crash.
+    @Test func footnoteMarkersAreNotWords() {
+        #expect(WritingStatistics.measuring(markdown: "grace upon grace[^1] and truth").wordCount == 5)
+        #expect(WritingStatistics.measuring(markdown: "grace upon grace [^note] and truth").wordCount == 5)
+        #expect(WritingStatistics.measuring(markdown: "a [^] b [^ c").wordCount == 3)
+    }
+
+    /// The body alone leaves out headings and the footnotes under the prose,
+    /// a definition's continued lines with it; the whole count keeps both.
+    @Test func theBodyLeavesOutHeadingsAndFootnotes() {
+        let statistics = WritingStatistics.measuring(markdown: """
+        # The Weight of Glory
+
+        Grace upon grace[^1] and truth.
+
+        ## Second Part
+
+        Four words stand here.
+        #hashtag is prose, not a heading.
+
+        [^1]: John one sixteen,
+            continued on this line.
+        """)
+
+        #expect(statistics.bodyWordCount == 5 + 4 + 6)
+        #expect(statistics.wordCount == 4 + 5 + 2 + 4 + 6 + 3 + 4)
+    }
+
+    /// The count chosen is the count the reading time is made from.
+    @Test func theReadingTimeFollowsTheCountChosen() {
+        let heading = String(repeating: "word ", count: 200)
+        let statistics = WritingStatistics.measuring(markdown: "# \(heading)\n\n" + String(repeating: "body ", count: 200))
+        #expect(statistics.counted(everything: true).wordCount == 400)
+        #expect(statistics.counted(everything: false).wordCount == 200)
+        #expect(statistics.counted(everything: true).readingMinutes(wordsPerMinute: 200) == 2)
+        #expect(statistics.counted(everything: false).readingMinutes(wordsPerMinute: 200) == 1)
+    }
+
+    /// Plain text, as a selection is read, is counted by the same rule.
+    @Test func plainTextIsCountedByTheSameRule() {
+        #expect(WritingStatistics.words(inPlainText: "So loved the world, that he gave") == 7)
+        #expect(WritingStatistics.words(inPlainText: "  \n ") == 0)
+    }
+
     @Test func listBulletsAreNotWords() {
         let statistics = WritingStatistics.measuring(markdown: """
         - first point

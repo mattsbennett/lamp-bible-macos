@@ -69,23 +69,75 @@ public enum LampReadingMode: String, CaseIterable, Identifiable, Sendable {
 public struct WritingStatistics: Equatable, Sendable {
     public let wordCount: Int
     public let characterCount: Int
+    /// The words of the body alone: without its headings, and without the
+    /// footnotes written under it.
+    public let bodyWordCount: Int
 
-    public init(wordCount: Int, characterCount: Int) {
+    public init(wordCount: Int, characterCount: Int, bodyWordCount: Int? = nil) {
         self.wordCount = wordCount
         self.characterCount = characterCount
+        self.bodyWordCount = bodyWordCount ?? wordCount
     }
 
     /// Counts the prose a reader would hear, not the Markdown that produces it.
     /// Syntax markers are dropped so adding emphasis to a sentence never changes
-    /// its word count, and link labels are kept while their URLs are not.
+    /// its word count, and link labels are kept while their URLs are not. A
+    /// footnote's marker, `[^1]`, is no word either.
     public static func measuring(markdown: String) -> WritingStatistics {
         let prose = plainProse(from: markdown)
-        let words = prose.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .filter { word in word.contains { $0.isLetter || $0.isNumber } }
         return WritingStatistics(
-            wordCount: words.count,
-            characterCount: prose.count
+            wordCount: words(in: prose),
+            characterCount: prose.count,
+            bodyWordCount: words(in: plainProse(from: body(of: markdown)))
         )
+    }
+
+    /// These statistics with the count that was chosen: every word, or the
+    /// body's alone. A reading time made from them follows that choice.
+    public func counted(everything: Bool) -> WritingStatistics {
+        everything ? self : WritingStatistics(
+            wordCount: bodyWordCount, characterCount: characterCount, bodyWordCount: bodyWordCount
+        )
+    }
+
+    /// The words of plain text, such as a selection, by the same rule.
+    public static func words(inPlainText text: String) -> Int {
+        words(in: plainProse(from: text))
+    }
+
+    private static func words(in prose: String) -> Int {
+        prose.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+            .filter { word in word.contains { $0.isLetter || $0.isNumber } }
+            .count
+    }
+
+    /// The Markdown without its headings, and without its footnote
+    /// definitions — `[^label]: text`, and the indented lines that continue
+    /// one — which sit under the prose.
+    private static func body(of markdown: String) -> String {
+        var kept: [Substring] = []
+        var inDefinition = false
+        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop { $0 == " " }
+            let indent = line.count - trimmed.count
+            if inDefinition {
+                if trimmed.isEmpty || indent >= 4 || line.first == "\t" { continue }
+                inDefinition = false
+            }
+            if indent < 4, trimmed.hasPrefix("[^"),
+               let close = trimmed.firstIndex(of: "]"),
+               trimmed[trimmed.index(after: close)...].hasPrefix(":") {
+                inDefinition = true
+                continue
+            }
+            if indent < 4, trimmed.hasPrefix("#") {
+                let hashes = trimmed.prefix { $0 == "#" }
+                let rest = trimmed.dropFirst(hashes.count)
+                if hashes.count <= 6, rest.isEmpty || rest.first == " " || rest.first == "\t" { continue }
+            }
+            kept.append(line)
+        }
+        return kept.joined(separator: "\n")
     }
 
     /// 200 words per minute, the middle of the range for adult silent reading and
@@ -210,6 +262,15 @@ public struct WritingStatistics: Equatable, Sendable {
             switch character {
             case "*", "_", "`":
                 index += 1
+            case "[" where index + 1 < characters.count && characters[index + 1] == "^":
+                // A footnote's marker: `[^label]`, which reads as no word.
+                if let close = characters[index...].firstIndex(of: "]"), close > index + 2,
+                   !characters[(index + 2)..<close].contains(where: \.isWhitespace) {
+                    index = close + 1
+                } else {
+                    result.append(character)
+                    index += 1
+                }
             case "!":
                 // `![caption](url)` — skip the whole image.
                 if let closing = linkRange(in: characters, startingAt: index + 1) {
