@@ -2218,8 +2218,10 @@ struct SlideStudioView: View {
     ) -> LampPresentationImagePlacement? {
         if placesBehind(picture, on: slide) { return .background }
         // An image slide's picture is the slide, not a picture beside its
-        // words: a new one takes its place there.
-        if slide.layout == .image { return nil }
+        // words: a new one takes its place there. And a video or clip takes
+        // the place of the one beside the words, since a slide plays one,
+        // behind first.
+        if slide.layout == .image || picture.video != nil || picture.clip != nil { return nil }
         var beside = picture
         beside.placement = nil
         return !slide.wouldDraw(beside) && slide.pictureBehind == nil ? .background : nil
@@ -2531,8 +2533,11 @@ private struct LampSlideBlockEditor: View {
                         // An arranged slide draws no chart, and a picture only
                         // behind it, which Add Content places; so a block
                         // can't become either there.
+                        // A block that still carries a chart's data may go
+                        // back to being one.
                         ForEach(LampPresentationBlockKind.authorableHere(including: block.kind).filter {
-                            !(isArranged && ($0 == .chart || $0 == .image) && block.kind != $0)
+                            !(isArranged && ($0 == .chart || $0 == .image) && block.kind != $0
+                                && !($0 == .chart && block.chart != nil))
                         }) { kind in
                             // The picture's row named as the heading is, so
                             // the checked role is the one shown.
