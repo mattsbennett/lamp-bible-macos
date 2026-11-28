@@ -696,7 +696,7 @@ struct DeckValidatorAgreementTests {
                       clip: .init(source: "https://youtu.be/dQw4w9WgXcQ")),
             ]),
         ]),
-        // Composition (record 0057): frames named twice, off the slide, with
+        // Composition (record 0058): frames named twice, off the slide, with
         // nothing in them or values Lamp doesn't draw; blocks naming a frame
         // that isn't there, or naming one when they aren't words; what a
         // composed slide leaves out, and what only its layout would.

@@ -884,7 +884,7 @@ struct SlideStudioView: View {
                                 let composed = slideBinding.wrappedValue.composedPlan
                                 Divider().padding(.vertical, 18)
                                 // Frames are the deck agent's until Studio
-                                // draws them (core record 0057); what Studio
+                                // draws them (core record 0058); what Studio
                                 // can do is say so, and take them away.
                                 StudioInspectorSection("Arrangement") {
                                     VStack(alignment: .leading, spacing: 10) {
@@ -2204,7 +2204,7 @@ struct SlideStudioView: View {
     /// Whether a new picture goes behind `slide` rather than beside its
     /// words: where it draws none beside them, as an arranged slide never
     /// does. Asked of core, which says what a slide draws in one place
-    /// (record 0057).
+    /// (record 0058).
     static func placesBehind(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
         !slide.drawsPictureBeside
     }

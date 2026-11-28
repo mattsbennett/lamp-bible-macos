@@ -225,7 +225,7 @@ enum LampDeckPreview {
             }
             // A composed slide's frames may stand at the slide's edge, so ink
             // there proves nothing; whether its words were cut is its
-            // frames' to say (record 0057).
+            // frames' to say (record 0058).
             let composed = slide.composedPlan
             let overflowing = frameFits.filter(\.overflows).map(\.name)
             let clipped = composed == nil ? measurement.clipped : !overflowing.isEmpty
@@ -258,7 +258,7 @@ enum LampDeckPreview {
                 )
             }
             // What the drawing left out: a composed slide's own, else its
-            // layout's (record 0057).
+            // layout's (record 0058).
             if let composed {
                 for ignored in composed.ignored {
                     notes.append("A composed slide draws words in its frames and one picture behind "

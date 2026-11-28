@@ -235,7 +235,7 @@ public enum LampDeckTools {
 
     /// `deckJSON` with every slide's composition and every block's frame
     /// taken out, and nothing else changed, so its slides draw by their
-    /// layouts as an app that knows no composition draws them (record 0057).
+    /// layouts as an app that knows no composition draws them (record 0058).
     /// Edited as JSON rather than decoded, which would drop what this build
     /// doesn't read either. JSON that isn't a deck's is left for the
     /// renderer to refuse; JSON this can't edit but the renderer might still
