@@ -43,18 +43,25 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.controller.moveOffer == .migrate)
         #expect(harness.controller.errorMessage?.contains("older layout") == true)
         #expect(harness.server.writes.isEmpty)
-        let reads = harness.server.requests.filter { $0.method == .streamedGet }.count
+        func reads(_ method: FakeWebDAVServer.Request.Method) -> Int {
+            harness.server.requests.filter { $0.method == method && $0.path == LampSyncSettingsStore.path }.count
+        }
+        let whole = reads(.streamedGet), starts = reads(.prefixGet)
+        #expect(starts > 0, "judged from its start")
         #expect(await !harness.controller.sync(library: harness.library))
-        #expect(harness.server.requests.filter { $0.method == .streamedGet }.count == reads + 1)
+        #expect(reads(.streamedGet) == whole + 1, "the layout check alone")
+        #expect(reads(.prefixGet) == starts, "not judged again")
         #expect(harness.server.writes.isEmpty)
     }
 
-    /// The archive the last pass imported becomes the bundle, and the pass
-    /// after the Move runs on it, through the controller's one way of making
-    /// a store.
-    @Test func movingReplacesTheArchiveItImportedThenSyncs() async throws {
-        let harness = try harnessOnAnArchive(try Self.macArchive())
+    /// The archive is kept on the server, byte for byte, before the first
+    /// bundle takes its place, and the pass after the Move runs on that
+    /// bundle through the controller's one way of making a store.
+    @Test func movingKeepsTheOldLibraryBesideTheBundle() async throws {
+        let archive = try Self.macArchive().compressedData()
+        let harness = try SyncHarness()
         defer { harness.tearDown() }
+        harness.server.put(archive, at: LampSyncSettingsStore.path)
         _ = await harness.controller.sync(library: harness.library)
         let before = harness.server.connections.count
 
@@ -62,6 +69,13 @@ extension LibrarySyncControllerPassTests {
 
         #expect(harness.controller.moveOffer == nil)
         #expect(harness.controller.errorMessage == nil, "\(harness.controller.errorMessage ?? "")")
+        let kept = harness.server.paths.filter { $0.hasPrefix("lamp-bible-before-move-") }
+        #expect(kept.count == 1)
+        #expect(kept.first.flatMap(harness.server.data(at:)) == archive, "the archive, byte for byte")
+        let puts = harness.server.writes.map(\.path)
+        let keptAt = try #require(puts.firstIndex { $0.hasPrefix("lamp-bible-before-move-") })
+        let bundleAt = try #require(puts.firstIndex(of: LampSyncSettingsStore.path))
+        #expect(keptAt < bundleAt, "kept before it is replaced")
         let store = harness.server.store(at: URL(string: SyncHarness.endpoint)!, credentials: nil)
         let layout = try await LampSyncLibraryLayout.of(store)
         guard case .perFile = layout else { Issue.record("still \(layout)"); return }
@@ -72,8 +86,47 @@ extension LibrarySyncControllerPassTests {
         #expect(await harness.controller.sync(library: harness.library), "and syncs as moved")
     }
 
-    /// Another device wrote the archive after this Mac imported it: the Move
-    /// would drop what it holds, so it does not start.
+    /// The old library could not be kept: nothing is replaced.
+    @Test func aMoveStopsIfTheOldLibraryCannotBeKept() async throws {
+        let archive = try Self.macArchive().compressedData()
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        harness.server.put(archive, at: LampSyncSettingsStore.path)
+        _ = await harness.controller.sync(library: harness.library)
+        harness.server.onRequest { request in
+            if request.method == .put, request.path.hasPrefix("lamp-bible-before-move-") {
+                throw URLError(.networkConnectionLost)
+            }
+        }
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.server.data(at: LampSyncSettingsStore.path) == archive, "still the archive")
+        #expect(!harness.server.writes.contains { $0.path == LampSyncSettingsStore.path })
+    }
+
+    /// Interrupted after keeping it and pressed again, the Move keeps one
+    /// copy and finishes.
+    @Test func aMoveRunAgainKeepsOneCopy() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        let count = Counter()
+        harness.server.onRequest { request in
+            if request.method == .put, request.path == LampSyncSettingsStore.path, count.next() == 1 {
+                throw URLError(.networkConnectionLost)
+            }
+        }
+
+        #expect(await !harness.controller.move(library: harness.library))
+        #expect(await harness.controller.move(library: harness.library),
+                "\(harness.controller.errorMessage ?? "")")
+
+        #expect(harness.server.paths.filter { $0.hasPrefix("lamp-bible-before-move-") }.count == 1)
+    }
+
+    /// Another device wrote the archive after the offer was judged: it is
+    /// not the library the reader was offered, so the Move does not start.
     @Test func anArchiveWrittenSinceStopsTheMove() async throws {
         let harness = try harnessOnAnArchive(try Self.macArchive())
         defer { harness.tearDown() }

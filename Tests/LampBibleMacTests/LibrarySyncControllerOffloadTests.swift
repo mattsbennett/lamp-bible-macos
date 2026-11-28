@@ -279,11 +279,12 @@ extension LibrarySyncControllerPassTests {
             }
         }
 
+        let before = harness.server.requests.count
         #expect(await !harness.controller.sync(library: harness.library))
         #expect(failed.next() == 2, "the failure injected was the one that stopped it")
         if afterTheGather {
-            #expect(harness.server.requests.contains { $0.method == .list && $0.path == "Notes" },
-                    "it failed after the gather")
+            #expect(harness.server.requests.dropFirst(before).contains { $0.method == .list && $0.path == "Notes" },
+                    "this pass gathered before it failed")
         }
 
         #expect(harness.controller.offloadObservation() == nil)

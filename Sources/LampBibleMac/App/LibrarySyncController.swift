@@ -76,19 +76,19 @@ final class LibrarySyncController: ObservableObject {
     /// reader writes to while the pass is running.
     private let readingState = LampBookReadingStateStore()
 
-    /// The revision of the archive the last pass imported.
+    /// The revision of the archive the move offer was judged from.
     ///
     /// The revision, not the archive: an archive holds every file's bytes, so
     /// keeping one to offer a move with would pin a whole library — on this
     /// user's, better than half a gigabyte — resident until the app quit. The
     /// move reads it again when it is actually pressed.
     ///
-    /// It is load-bearing rather than a convenience. On WebDAV the move
-    /// replaces the archive with the bundle, so anything living only in an
-    /// archive this Mac never imported would be lost; passing the revision
-    /// that *was* imported makes the write refuse if the archive has moved
-    /// since.
-    private var importedArchiveRevision: String??
+    /// This Mac does not import an archive: the move publishes this Mac's own
+    /// library, and keeps the archive it replaces on the server beside it
+    /// (`keepOldLibrary`). The revision makes a move refuse if the archive
+    /// has changed since the offer was judged, so what it keeps is what was
+    /// offered.
+    private var judgedArchiveRevision: String??
 
     private let defaults: UserDefaults
     private let fileManager: FileManager
@@ -1475,7 +1475,7 @@ extension LibrarySyncController {
     /// refusal halfway through.
     @discardableResult
     func move(library: LampLibrary) async -> Bool {
-        guard let offer = moveOffer, let imported = importedArchiveRevision,
+        guard let offer = moveOffer, let imported = judgedArchiveRevision,
               !isSyncing, !passGate
         else { return false }
         // A move runs its own pass, not through `sync(library:)`, so the
@@ -1513,6 +1513,9 @@ extension LibrarySyncController {
             var account = ""
             let preferenceSource: String
             var folderScope: URL?
+            // On WebDAV the first bundle is written where the archive is, so
+            // the archive is kept first. A folder's old tree stays as it is.
+            var keepsTheArchive = false
             switch provider {
             case .webDAV:
                 guard let url = URL(string: endpoint) else {
@@ -1526,6 +1529,7 @@ extension LibrarySyncController {
                 store = makeWebDAVStore(url, credentials)
                 source = LampSyncFileRecords.webDAVSource(url)
                 preferenceSource = "webdav:\(url.absoluteString)"
+                keepsTheArchive = true
             case .folder:
                 let folder = try resolveFolderURL()
                 if folder.startAccessingSecurityScopedResource() { folderScope = folder }
@@ -1544,7 +1548,11 @@ extension LibrarySyncController {
             switch offer {
             case .migrate:
                 statusMessage = "Reading the library one more time…"
-                let archive = try await archiveToMove(from: store, importedRevision: imported)
+                let body = keepsTheArchive ? LampSyncScratchFile.url() : nil
+                defer { if let body { try? fileManager.removeItem(at: body) } }
+                let archive = try await archiveToMove(
+                    from: store, importedRevision: imported, keepingBodyAt: body
+                )
 
                 // Named before anything is written, so the reason is legible
                 // rather than a refusal halfway through.
@@ -1555,6 +1563,10 @@ extension LibrarySyncController {
                     return false
                 }
 
+                if let body {
+                    statusMessage = "Keeping the old library on the server…"
+                    try await keepOldLibrary(at: body, in: store)
+                }
                 statusMessage = "Moving the library…"
                 _ = try await LampSyncLibraryMigration.migrate(
                     in: store, imported: archive, revision: imported
@@ -1571,7 +1583,7 @@ extension LibrarySyncController {
             }
 
             moveOffer = nil
-            importedArchiveRevision = nil
+            judgedArchiveRevision = nil
             statusMessage = "Moved. Checking every file once…"
             try await runBundlePass(
                 library: library,
@@ -1591,18 +1603,14 @@ extension LibrarySyncController {
     /// Reads the library to move, now that someone has asked for it.
     ///
     /// Read rather than remembered, so no archive is held between passes. On
-    /// WebDAV it must still be the one this Mac's last pass left there: the
-    /// move replaces the archive with the bundle, so an archive another
-    /// device wrote since holds content this library never took in, and
-    /// publishing from this library afterwards would drop it.
-    ///
-    /// The revision to compare is the one that pass *published*, not the one
-    /// it read — the pass replaces the archive at its end, so comparing
-    /// against the read revision compares against this Mac's own write and
-    /// refuses every time.
+    /// WebDAV it must still be the archive the offer was judged from: one
+    /// another device wrote since is not the one the reader was offered, and
+    /// the move would keep and replace it unseen. Its bytes are left at
+    /// `keepingBodyAt`, for `keepOldLibrary`.
     private func archiveToMove(
         from store: any LampSyncRemoteStore,
-        importedRevision: String?
+        importedRevision: String?,
+        keepingBodyAt kept: URL? = nil
     ) async throws -> LampSyncArchive {
         if case .folder = provider {
             // A folder's files are left where they are by the move, so
@@ -1612,15 +1620,46 @@ extension LibrarySyncController {
                 from: try resolveFolderURL(), fileManager: fileManager
             )
         }
-        guard let snapshot = try await LampSyncArchiveRemote.read(from: store) else {
+        let scratch = kept ?? LampSyncScratchFile.url()
+        defer { if kept == nil { try? fileManager.removeItem(at: scratch) } }
+        // Streamed to disk: the archive is the whole library.
+        guard let body = try await store.read(path: LampSyncLayout.archivePath, into: scratch) else {
             throw LibrarySyncError.archiveUnreadable
         }
         guard importedRevision == nil || LampSyncConditionalWrite.namesSameRevision(
-            snapshot.revision, importedRevision
+            body.revision, importedRevision
         ) else {
             throw LibrarySyncError.libraryMovedOn
         }
-        return snapshot.archive
+        return try LampSyncArchiveRemote.decode(LampSyncRemoteFile(
+            data: Data(contentsOf: body.url, options: .alwaysMapped), revision: body.revision
+        )).archive
+    }
+
+    /// Where the move keeps the archive it replaces: at the root, where no
+    /// listing a pass makes looks, named by its bytes so a move run again
+    /// keeps one copy.
+    static func keptArchivePath(digest: String) -> String {
+        "lamp-bible-before-move-\(digest.filter(\.isHexDigit).prefix(16)).lampsync"
+    }
+
+    /// Keeps the archive on the server before the first bundle replaces it.
+    ///
+    /// The move publishes this Mac's library, and core's migration carries
+    /// only the settings and ledgers into the bundle: whatever lived only in
+    /// the archive — another Mac's work this one never had — would otherwise
+    /// go. Kept, not brought across: Lamp imports no archive any more, so it
+    /// is there to be recovered from, by hand or by a later importer.
+    ///
+    /// Written only where absent; refused, it is already kept. Any other
+    /// failure stops the move before anything is replaced.
+    private func keepOldLibrary(at body: URL, in store: any LampSyncRemoteStore) async throws {
+        let path = Self.keptArchivePath(digest: try LampSyncContentRevision.digest(forFileAt: body))
+        do {
+            _ = try await store.write(fileAt: body, to: path, condition: .ifAbsent)
+        } catch let error where LampSyncConditionalWrite.isRefusal(error) {
+            Self.log.info("The old library was already kept on the server")
+        }
     }
 
     /// Syncs a library that has moved to the per-file layout, or says that it
@@ -1640,7 +1679,7 @@ extension LibrarySyncController {
     ) async throws {
         if case .perFile = try await LampSyncLibraryLayout.of(store) {
             moveOffer = nil
-            importedArchiveRevision = nil
+            judgedArchiveRevision = nil
             try await runBundlePass(
                 library: library,
                 store: store,
@@ -1658,14 +1697,14 @@ extension LibrarySyncController {
         // where nothing is there, a folder's tree, whose judging is a
         // listing. Otherwise an offer refused there stayed on offer for ever.
         let revision = (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
-        if moveOffer == nil || revision == nil || importedArchiveRevision != .some(revision) {
+        if moveOffer == nil || revision == nil || judgedArchiveRevision != .some(revision) {
             statusMessage = "Reading the library…"
             // Core's judgement, from the archive's start or the folder's
             // listing, as Join's claim judges it. A folder judged as if its
             // tree were an archive read a phone's notes as the Mac's.
             moveOffer = try await LampSyncSettingsStore.earlierLibrary(in: store) == .phone
                 ? .join : .migrate
-            importedArchiveRevision = .some(revision)
+            judgedArchiveRevision = .some(revision)
         }
         throw LibrarySyncError.notMovedYet
     }

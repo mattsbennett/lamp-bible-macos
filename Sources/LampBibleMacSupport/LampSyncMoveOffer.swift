@@ -59,8 +59,10 @@ public enum LampSyncMoveOffer: Equatable, Sendable {
             server once, so it will take considerably longer than usual. \
             After that, only what has changed is carried.
 
-            Nothing is deleted from the server by the move, and it is safe to \
-            run again if it is interrupted.
+            The move publishes this Mac's library. The old library is kept \
+            on the server beside the new one, so nothing is deleted, but \
+            anything only it held — from another Mac, say — is not brought \
+            across. It is safe to run again if it is interrupted.
             """
         case .join:
             """
