@@ -783,6 +783,15 @@ enum DevotionalAgentWorkspaceStore {
         try updateInstructions(in: workspace)
     }
 
+    /// Lamp's skills brought to what Settings has now, and the instructions
+    /// with them: one turned off leaves the workspace and stops being named,
+    /// one turned on is installed again.
+    @WritingWorkspaceFiles
+    static func refreshBundledSkills(in workspace: URL) throws {
+        try installBundledSkillsIfNeeded(in: workspace)
+        try updateInstructions(in: workspace)
+    }
+
     /// Writes Lamp's provider files again (`.mcp.json`, `.codex/config.toml`,
     /// `opencode.json`), whole, as preparing the workspace does: run before
     /// a Terminal opens, so a server an agent wrote into one is gone before
@@ -860,7 +869,10 @@ enum DevotionalAgentWorkspaceStore {
         let rows = WorkspaceSourceOffload.rows(inWorkspaceAt: workspace)
         let here = rows.filter(\.isHere).map(\.relativePath)
         let offloaded = rows.filter { !$0.isHere && $0.state != .noLongerOnTheServer }.map(\.relativePath)
-        return instructions(contextFiles: here, offloadedSources: offloaded, reviewMarks: WritingReviewMarks.isEnabledNow)
+        return instructions(
+            contextFiles: here, offloadedSources: offloaded, reviewMarks: WritingReviewMarks.isEnabledNow,
+            bundledSkills: LampSkillChoices.current().bundledSkillNames(for: .writing)
+        )
     }
 
     @WritingWorkspaceFiles
@@ -999,7 +1011,7 @@ enum DevotionalAgentWorkspaceStore {
     @WritingWorkspaceFiles
     private static func installBundledSkillsIfNeeded(in workspace: URL) throws {
         try WorkspaceSkillStore.installBundledSkills(
-            named: WorkspaceSkillStore.bundledSkillNames(for: .writing),
+            named: LampSkillChoices.current().bundledSkillNames(for: .writing),
             from: LampBundledSkills.catalogURL,
             intoSkillDirectoriesOf: workspace
         )
@@ -1634,6 +1646,19 @@ struct DevotionalAgentWorkspaceView: View {
         // preparation's own copy of the focus and the marks froze when the
         // pane opened, and either can move while it waits on the owner,
         // with nowhere to write it yet.
+        // A skill turned off or on in Settings, here or on another Mac,
+        // reaches this writing's folder and instructions while it is open.
+        .onChange(of: libraryModel.skillChoices) { _, _ in
+            guard let workspaceURL else { return }
+            Task {
+                do {
+                    try await DevotionalAgentWorkspaceStore.refreshBundledSkills(in: workspaceURL)
+                    await refreshWorkspaceMetadata(in: workspaceURL)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
         .onChange(of: workspaceURL) { _, _ in
             writeEditorFocus(sentFocus, reviewNote: reviewNote)
             // And the instructions again: marks turned on or off after the

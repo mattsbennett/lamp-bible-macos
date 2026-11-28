@@ -66,6 +66,15 @@ public actor LampMCPToolHandler {
             .allowsExternalReadingPlans ?? false
     }
 
+    /// Lamp's skills turned off in Settings, read at each call for the same
+    /// reason as the switches: one turned off while an app is connected is
+    /// refused on its next read.
+    var skillsTurnedOff: Set<String> {
+        guard let applicationSupportURL else { return [] }
+        return Set((try? LampAgentDescriptorStore.read(inApplicationSupport: applicationSupportURL))?
+            .skillsTurnedOff ?? [])
+    }
+
     /// Whether an agent may start a writing, read at each call for the same
     /// reason as the other switches.
     private var allowsWritingStarts: Bool {
@@ -937,8 +946,13 @@ public actor LampMCPToolHandler {
             roots.append(SkillRoot(url: catalog, externalOnly: true))
         }
         guard !roots.isEmpty else { throw LampMCPToolError.noSkills }
+        // A bundled skill turned off is refused from every root, not only the
+        // catalog: a workspace prepared before it was turned off still holds
+        // a copy until it is next prepared.
+        let off = skillsTurnedOff.intersection(LampBundledSkills.names)
         func readable(_ skill: String, from root: SkillRoot) -> Bool {
-            !root.externalOnly || LampBundledSkills.externalSkillNames.contains(skill)
+            !off.contains(skill)
+                && (!root.externalOnly || LampBundledSkills.externalSkillNames.contains(skill))
         }
         let names = roots.reduce(into: Set<String>()) { names, root in
             let entries = ((try? fileManager.contentsOfDirectory(atPath: root.url.path)) ?? [])

@@ -41,6 +41,11 @@ public struct LampAgentDescriptor: Codable, Equatable, Sendable {
     /// switch, off until turned on. It grants adding a writing that was not
     /// there, and nothing else — never changing one that was.
     public var allowsWritingStarts: Bool
+    /// Lamp's skills the reader turned off in Settings, which the helper
+    /// neither lists nor serves, as a skill or as a prompt. Written each time
+    /// the settings are applied, so an app already connected sees the next
+    /// change on its next call.
+    public var skillsTurnedOff: [String]
 
     public init(
         version: Int = currentVersion,
@@ -50,7 +55,8 @@ public struct LampAgentDescriptor: Codable, Equatable, Sendable {
         allowsExternalApps: Bool = false,
         allowsExternalWriting: Bool = false,
         allowsExternalReadingPlans: Bool = false,
-        allowsWritingStarts: Bool = false
+        allowsWritingStarts: Bool = false,
+        skillsTurnedOff: [String] = []
     ) {
         self.version = version
         self.libraryRootPath = libraryRootPath
@@ -60,6 +66,7 @@ public struct LampAgentDescriptor: Codable, Equatable, Sendable {
         self.allowsExternalWriting = allowsExternalWriting
         self.allowsExternalReadingPlans = allowsExternalReadingPlans
         self.allowsWritingStarts = allowsWritingStarts
+        self.skillsTurnedOff = skillsTurnedOff
     }
 
     public init(from decoder: Decoder) throws {
@@ -84,6 +91,11 @@ public struct LampAgentDescriptor: Codable, Equatable, Sendable {
         allowsWritingStarts = try container.decodeIfPresent(
             Bool.self, forKey: .allowsWritingStarts
         ) ?? false
+        // Absent means nothing is off, which is what a descriptor from before
+        // this field said.
+        skillsTurnedOff = try container.decodeIfPresent(
+            [String].self, forKey: .skillsTurnedOff
+        ) ?? []
     }
 
     public var libraryRootURL: URL {

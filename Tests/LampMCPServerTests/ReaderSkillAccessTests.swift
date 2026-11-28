@@ -59,7 +59,7 @@ struct ReaderSkillAccessTests {
 
     private func handler(_ workspace: URL) -> LampMCPToolHandler {
         LampMCPToolHandler(
-            library: LampAgentLibrary(libraryRootURL: workspace),
+            library: LampAgentLibrary(libraryRootURL: workspace), applicationSupportURL: nil,
             workspaceURL: workspace
         )
     }
@@ -214,7 +214,7 @@ struct ReaderSkillAccessTests {
         }
         #expect(value(of: "--workspace") == nil, "a reader chat has no writing to serve")
         let handler = LampMCPToolHandler(
-            library: LampAgentLibrary(libraryRootURL: library),
+            library: LampAgentLibrary(libraryRootURL: library), applicationSupportURL: nil,
             workspaceURL: value(of: "--workspace"),
             skillsURL: value(of: "--skills")
         )
@@ -232,7 +232,7 @@ struct ReaderSkillAccessTests {
     /// needs to retrieve supporting references.
     @Test func anExternalSessionCanDiscoverBundledStudySkills() async throws {
         let handler = LampMCPToolHandler(
-            library: LampAgentLibrary(libraryRootURL: FileManager.default.temporaryDirectory)
+            library: LampAgentLibrary(libraryRootURL: FileManager.default.temporaryDirectory), applicationSupportURL: nil
         )
         let listing = try await handler.call(name: "read_skill", arguments: nil)
         let names = listing.structuredContent?.objectValue?["available"]?.arrayValue?
@@ -307,7 +307,7 @@ struct ReaderSkillAccessTests {
             intoSkillDirectoriesOf: root
         )
         let handler = LampMCPToolHandler(
-            library: LampAgentLibrary(libraryRootURL: root), skillsURL: root
+            library: LampAgentLibrary(libraryRootURL: root), applicationSupportURL: nil, skillsURL: root
         )
 
         let listing = try await handler.call(name: "read_skill", arguments: nil)
@@ -327,7 +327,7 @@ struct ReaderSkillAccessTests {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-empty-skills-\(UUID().uuidString)")
         let handler = LampMCPToolHandler(
-            library: LampAgentLibrary(libraryRootURL: root), skillsURL: root
+            library: LampAgentLibrary(libraryRootURL: root), applicationSupportURL: nil, skillsURL: root
         )
         let listing = try await handler.call(name: "read_skill", arguments: nil)
         #expect(listing.structuredContent?.objectValue?["available"]?.arrayValue == [])

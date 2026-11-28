@@ -111,6 +111,7 @@ enum AgentModuleAccessPreferences {
         allowsExternalWriting: Bool,
         allowsExternalReadingPlans: Bool,
         allowsWritingStarts: Bool,
+        skillsTurnedOff: Set<String> = LampSkillChoices.current().offEverywhere,
         applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
     ) throws -> URL {
         let policyURL = try writePolicy(policy, libraryRootURL: libraryRootURL)
@@ -129,7 +130,8 @@ enum AgentModuleAccessPreferences {
                 allowsExternalApps: allowsExternalApps,
                 allowsExternalWriting: allowsExternalWriting,
                 allowsExternalReadingPlans: allowsExternalReadingPlans,
-                allowsWritingStarts: allowsWritingStarts
+                allowsWritingStarts: allowsWritingStarts,
+                skillsTurnedOff: skillsTurnedOff.sorted()
             ),
             inApplicationSupport: applicationSupportURL
         )

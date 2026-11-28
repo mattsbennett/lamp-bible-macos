@@ -452,8 +452,23 @@ final class LibraryModel: ObservableObject {
             await Task.yield()
             guard let self else { return }
             self.aiSettleTask = nil
-            self.settleAIFeatures()
+            self.settleSkillChoices(aiFeaturesEnabled: self.settleAIFeatures())
         }
+    }
+
+    /// Lamp's skills as Settings has them, for an open writing or reader chat
+    /// to prepare its folder again when they change, from Settings here or
+    /// from another Mac's.
+    @Published private(set) var skillChoices = LampSkillChoices.current()
+
+    /// The helper reads what is off from the descriptor, so a change has to
+    /// be published there too, or an app already connected goes on being
+    /// served a skill turned off on another Mac.
+    private func settleSkillChoices(aiFeaturesEnabled: Bool) {
+        let now = LampSkillChoices.current(defaults: defaults)
+        guard now != skillChoices else { return }
+        skillChoices = now
+        if aiFeaturesEnabled { republishAgentAccess() }
     }
 
     /// Offers outside apps what the AI settings allow, as Settings would on
@@ -475,7 +490,8 @@ final class LibraryModel: ObservableObject {
             allowsExternalApps: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalAppsKey),
             allowsExternalWriting: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalWritingKey),
             allowsExternalReadingPlans: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalReadingPlansKey),
-            allowsWritingStarts: defaults.bool(forKey: AgentModuleAccessPreferences.allowsWritingStartsKey)
+            allowsWritingStarts: defaults.bool(forKey: AgentModuleAccessPreferences.allowsWritingStartsKey),
+            skillsTurnedOff: LampSkillChoices.current(defaults: defaults).offEverywhere
         )
     }
 

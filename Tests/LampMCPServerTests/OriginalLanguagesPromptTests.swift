@@ -32,9 +32,9 @@ struct StudySkillDeliveryTests {
         try WorkspaceSkillStore.installBundledSkills(
             named: [name], from: catalog, intoSkillDirectoriesOf: workspace
         )
-        let external = LampMCPToolHandler(library: LampAgentLibrary(libraryRootURL: workspace))
+        let external = LampMCPToolHandler(library: LampAgentLibrary(libraryRootURL: workspace), applicationSupportURL: nil)
         let installed = LampMCPToolHandler(
-            library: LampAgentLibrary(libraryRootURL: workspace), skillsURL: workspace
+            library: LampAgentLibrary(libraryRootURL: workspace), applicationSupportURL: nil, skillsURL: workspace
         )
         // Resolved, because the enumerator below resolves whatever it is
         // given. With the checkout under /tmp — which every install build is,

@@ -375,10 +375,14 @@ public enum WorkspaceSkillStore {
         )
     }
 
+    /// `bundledSkills` is what this writing is given of Lamp's own; one
+    /// left out of it is taken away here, and installed again only when the
+    /// workspace is next prepared.
     @WritingWorkspaceFiles
     public static func synchronizeWorkspace(
         _ workspaceURL: URL,
         libraryRootURL: URL,
+        bundledSkills: Set<String> = LampSkillChoices.current().bundledSkillNames(for: .writing),
         fileManager: FileManager = .default
     ) throws {
         let workspace = try validatedWorkspace(
@@ -402,13 +406,13 @@ public enum WorkspaceSkillStore {
             for installed in try safeChildDirectories(in: providerRoot, fileManager: fileManager) {
                 let name = installed.lastPathComponent
                 if builtInSkillNames.contains(name) {
-                    // A built-in is not the reader's to enable or disable, so
-                    // the rule below does not apply to it. One that no longer
-                    // belongs in a writing's workspace is still taken out:
-                    // `import-lamp-writing` left here by an older build would
-                    // otherwise be read by an agent in place of the catalog's,
+                    // A built-in is not ticked per writing, so the rule below
+                    // does not apply to it. One this writing is not given is
+                    // still taken out: turned off in Settings, or
+                    // `import-lamp-writing` left here by an older build, which
+                    // an agent would otherwise read in place of the catalog's
                     // for as long as this workspace is never prepared again.
-                    if !bundledSkillNames(for: .writing).contains(name) {
+                    if !bundledSkills.contains(name) {
                         try fileManager.removeItem(at: installed)
                     }
                     continue

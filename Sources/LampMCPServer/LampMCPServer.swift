@@ -60,9 +60,14 @@ public enum LampMCPServerFactory {
         // Lamp's skills, for an app with no workspace folder to read them
         // from. The deck skill's shell steps become the deck tools.
         await server.withMethodHandler(ListPrompts.self) { _ in
-            .init(prompts: LampMCPPromptCatalog.prompts)
+            .init(prompts: LampMCPPromptCatalog.prompts(excluding: await handler.skillsTurnedOff))
         }
         await server.withMethodHandler(GetPrompt.self) { parameters in
+            guard !(await handler.skillsTurnedOff).contains(parameters.name) else {
+                throw MCPError.invalidParams(
+                    "\(parameters.name) is turned off in Lamp's Settings, under Skills."
+                )
+            }
             guard let messages = try LampMCPPromptCatalog.messages(
                 for: parameters.name,
                 arguments: parameters.arguments

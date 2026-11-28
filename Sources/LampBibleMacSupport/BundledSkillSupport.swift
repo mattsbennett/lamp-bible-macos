@@ -163,3 +163,75 @@ public struct LampBundledSkill: Equatable, Sendable {
         }
     }
 }
+
+/// What the reader chose in Settings for Lamp's own skills: off everywhere,
+/// or kept to writings and out of reader chats.
+///
+/// Each choice is its own boolean in the Mac's settings, which sync per key
+/// (`LampPortableSettingsCodec.syncedKeys`). Absent means on, so a Mac whose
+/// build never knew a key changes nothing. Turning a skill back on writes
+/// `false` rather than removing the key: a key a Mac's settings lack is no
+/// news to the others, so a removal would never reach them.
+public struct LampSkillChoices: Equatable, Sendable {
+    public var offEverywhere: Set<String>
+    public var offInReaderChats: Set<String>
+
+    public init(offEverywhere: Set<String> = [], offInReaderChats: Set<String> = []) {
+        self.offEverywhere = offEverywhere
+        self.offInReaderChats = offInReaderChats
+    }
+
+    public static func offKey(_ name: String) -> String { "agent.skills.off.\(name)" }
+    public static func readerOffKey(_ name: String) -> String { "agent.skills.readerOff.\(name)" }
+
+    /// Every key a choice is kept under: one for each skill that can be
+    /// turned off, and a reader-chat one for each that a reader chat is
+    /// given at all.
+    public static var keys: [String] {
+        LampBundledSkills.table.filter(\.canBeTurnedOff).flatMap { skill in
+            [offKey(skill.name)] + (skill.belongs(on: .readerChat) ? [readerOffKey(skill.name)] : [])
+        }
+    }
+
+    public static func current(defaults: UserDefaults = .standard) -> LampSkillChoices {
+        let skills = LampBundledSkills.table.filter(\.canBeTurnedOff)
+        return LampSkillChoices(
+            offEverywhere: Set(skills.lazy.filter { defaults.bool(forKey: offKey($0.name)) }.map(\.name)),
+            offInReaderChats: Set(skills.lazy.filter {
+                $0.belongs(on: .readerChat) && defaults.bool(forKey: readerOffKey($0.name))
+            }.map(\.name))
+        )
+    }
+
+    /// The skills a surface is given under these choices.
+    public func bundledSkillNames(for surface: LampSkillSurface) -> Set<String> {
+        LampBundledSkills.names(
+            for: surface,
+            offEverywhere: offEverywhere,
+            offOnSurface: surface == .readerChat ? offInReaderChats : []
+        )
+    }
+
+    /// Where a skill is used, as Settings offers it.
+    public enum Use: String, CaseIterable, Sendable {
+        case writingsAndReaderChats
+        case writingsOnly
+        case off
+    }
+
+    public func use(of name: String) -> Use {
+        if offEverywhere.contains(name) { return .off }
+        if offInReaderChats.contains(name) { return .writingsOnly }
+        return .writingsAndReaderChats
+    }
+
+    /// Writes one skill's choice, each of its keys explicitly.
+    public static func set(_ use: Use, for name: String, defaults: UserDefaults = .standard) {
+        guard let skill = LampBundledSkills.table.first(where: { $0.name == name }),
+              skill.canBeTurnedOff else { return }
+        defaults.set(use == .off, forKey: offKey(name))
+        if skill.belongs(on: .readerChat) {
+            defaults.set(use == .writingsOnly, forKey: readerOffKey(name))
+        }
+    }
+}

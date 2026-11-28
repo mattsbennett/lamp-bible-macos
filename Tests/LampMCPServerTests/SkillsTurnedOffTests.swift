@@ -1,0 +1,78 @@
+import Foundation
+@testable import LampBibleMacSupport
+import LampCore
+@testable import LampMCPServer
+import MCP
+import Testing
+
+/// A skill turned off in Settings is neither listed nor served by the
+/// helper, whoever asks: an app outside Lamp, or an agent in a workspace
+/// prepared before it was turned off.
+struct SkillsTurnedOffTests {
+    private func support(turningOff names: [String]) throws -> URL {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-skills-off-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try LampAgentDescriptorStore.write(
+            LampAgentDescriptor(
+                libraryRootPath: support.path, policyPath: support.appendingPathComponent("p.json").path,
+                allowsExternalApps: true, skillsTurnedOff: names
+            ),
+            inApplicationSupport: support
+        )
+        return support
+    }
+
+    private func names(_ result: CallTool.Result) -> Set<String> {
+        Set(result.structuredContent?.objectValue?["available"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    }
+
+    @Test func anOutsideAppIsNotServedASkillTurnedOff() async throws {
+        let support = try support(turningOff: ["sola-scriptura"])
+        defer { try? FileManager.default.removeItem(at: support) }
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: support), applicationSupportURL: support
+        )
+        let listing = try await handler.call(name: "read_skill", arguments: nil)
+        #expect(names(listing) == LampBundledSkills.externalSkillNames.subtracting(["sola-scriptura"]))
+        await #expect(throws: (any Error).self) {
+            try await handler.call(name: "read_skill", arguments: ["name": .string("sola-scriptura")])
+        }
+        #expect(await handler.skillsTurnedOff == ["sola-scriptura"])
+    }
+
+    /// A workspace prepared before the skill was turned off still holds a
+    /// copy, and the helper refuses that too.
+    @Test func aStaleWorkspaceCopyIsRefusedToo() async throws {
+        let support = try support(turningOff: ["original-languages"])
+        defer { try? FileManager.default.removeItem(at: support) }
+        let workspace = support.appendingPathComponent("chat", isDirectory: true)
+        let shipped = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AgentSkills", isDirectory: true)
+        try WorkspaceSkillStore.installBundledSkills(
+            named: LampBundledSkills.names(for: .readerChat), from: shipped, intoSkillDirectoriesOf: workspace
+        )
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: support), applicationSupportURL: support,
+            skillsURL: workspace
+        )
+        let listing = try await handler.call(name: "read_skill", arguments: nil)
+        #expect(names(listing) == ["sola-scriptura"])
+    }
+
+    @Test func aPromptTurnedOffIsNotListed() {
+        let left = Set(LampMCPPromptCatalog.prompts(excluding: ["build-lamp-deck"]).map(\.name))
+        #expect(left == Set(LampMCPPromptCatalog.prompts.map(\.name)).subtracting(["build-lamp-deck"]))
+    }
+
+    /// With no descriptor, nothing is off: a helper Lamp started with nowhere
+    /// to read settings from serves what it always did.
+    @Test func withNoDescriptorNothingIsOff() async {
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: FileManager.default.temporaryDirectory),
+            applicationSupportURL: nil
+        )
+        #expect(await handler.skillsTurnedOff.isEmpty)
+    }
+}

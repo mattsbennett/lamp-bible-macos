@@ -643,14 +643,15 @@ public enum ReaderChatWorkspaceStore {
     public static func prepare(
         workspace: URL,
         configuration: LampAgentMCPConfiguration,
-        bundledSkillsCatalog: URL? = nil
+        bundledSkillsCatalog: URL? = nil,
+        choices: LampSkillChoices = .current()
     ) throws {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         // Only the skills a read-only chat can carry out in full. The deck skill
         // ends in a file this workspace cannot write, and an agent that follows
         // it to that point has spent the reader's time for nothing. Worked out
         // once, so the folder and every file naming its skills agree.
-        let skills = WorkspaceSkillStore.bundledSkillNames(for: .readerChat)
+        let skills = choices.bundledSkillNames(for: .readerChat)
         let instructions = ReaderChatContext.instructionsNaming(skills: skills.sorted())
         for filename in ["AGENTS.md", "CLAUDE.md"] {
             try (instructions + "\n").write(

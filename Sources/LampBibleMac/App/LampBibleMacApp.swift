@@ -973,6 +973,9 @@ private struct ReaderSettingsView: View {
                     }
                     .id(SettingsAnchor.readerChats)
 
+                    SkillsSettingsSection()
+                        .id(SettingsAnchor.skills)
+
                     AgentRemoteSettingsSection()
 
                     Section("Use Lamp in Other Apps") {
@@ -1847,6 +1850,9 @@ final class SettingsDestination {
 /// A part of a settings section that something elsewhere can mean.
 enum SettingsAnchor: Hashable {
     case readerChats
+    /// Where Lamp's skills and the reader's own are managed, which a
+    /// writing's Manage Skills points at.
+    case skills
     /// How another app is given access to the library, which the writing
     /// import points at: an agent cannot prepare an import until Lamp's
     /// server is set up in it.
