@@ -783,35 +783,35 @@ public enum WorkspaceSkillStore {
         // Every reference checked first, so a refusal writes nothing: its
         // folders are folders or absent, its file a regular file or absent.
         let held = try publishedFiles(in: directory, fileManager: fileManager).filter(isReferencePath)
-        // Compared as the Mac's disk compares names, canonical form and case
-        // folded: two pending references it would take for one file, or one
-        // file where another pending reference needs a folder, are refused
-        // before anything is written.
-        // As APFS compares: decomposed, case folded where the volume ignores
-        // case, and composed again.
-        let foldsCase = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
-            .volumeSupportsCaseSensitiveNames != true
-        func onDisk(_ path: String) -> String {
-            let decomposed = path.decomposedStringWithCanonicalMapping
-            return (foldsCase ? decomposed.folding(options: .caseInsensitive, locale: nil) : decomposed)
-                .precomposedStringWithCanonicalMapping
-        }
-        var pendingFiles: [String: String] = [:]
-        for path in references.keys.sorted() {
-            if let other = pendingFiles[onDisk(path)] {
-                throw CocoaError(.fileWriteFileExists, userInfo: [
-                    NSLocalizedDescriptionKey: "\(path) and \(other) would be the same file on this Mac.",
-                ])
+        // The pending references asked of the volume itself, which alone
+        // knows how it compares names (case, normalisation, length): each
+        // created exclusively, empty, in a scratch folder inside the skill,
+        // then the folder removed. Two the volume would take for one file,
+        // or a file where another needs a folder, fail here, before anything
+        // is written.
+        if references.count > 1 {
+            let scratch = directory.appendingPathComponent(".lamp-preflight-\(UUID().uuidString)", isDirectory: true)
+            try fileManager.createDirectory(at: scratch, withIntermediateDirectories: false)
+            defer { try? fileManager.removeItem(at: scratch) }
+            for path in references.keys.sorted() {
+                var folder = scratch
+                for part in referenceParts(path).dropLast() {
+                    folder = folder.appendingPathComponent(part, isDirectory: true)
+                    var folderInfo = stat()
+                    if lstat(folder.path, &folderInfo) != 0 {
+                        guard mkdir(folder.path, 0o755) == 0 else { throw clash(path) }
+                    } else if folderInfo.st_mode & S_IFMT != S_IFDIR {
+                        throw clash(path)
+                    }
+                }
+                let made = open(scratch.appendingPathComponent(path).path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+                guard made >= 0 else { throw clash(path) }
+                close(made)
             }
-            pendingFiles[onDisk(path)] = path
         }
-        let pendingFolders = Set(references.keys.flatMap { path -> [String] in
-            let parts = referenceParts(path)
-            return (1..<parts.count).map { onDisk(parts[..<$0].joined(separator: "/")) }
-        })
-        if let clash = references.keys.first(where: { pendingFolders.contains(onDisk($0)) }) {
-            throw CocoaError(.fileWriteFileExists, userInfo: [
-                NSLocalizedDescriptionKey: "\(clash) can't be both a reference and a folder of references.",
+        func clash(_ path: String) -> CocoaError {
+            CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "\(path) clashes with another reference in this save, as this Mac names files.",
             ])
         }
         var adding = 0

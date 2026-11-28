@@ -292,11 +292,16 @@ struct WorkspaceSkillStoreTests {
                 expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
             )
         }
-        for pair in [
+        // Pairs the volume itself takes for one file, as it says.
+        let foldsCase = (try? fixture.libraryRoot.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames != true
+        let pairs: [[String]] = foldsCase ? [
             ["references/Notes.md", "references/notes.md/child.md"],
             ["references/Sources.md", "references/\u{017F}ources.md"],
             ["references/\u{03B1}\u{0323}\u{0345}.md", "references/\u{03B1}\u{0323}\u{03B9}.md"],
-        ] {
+            ["references/\u{0432}.md", "references/\u{1C80}.md"],
+        ] : [["references/notes.md", "references/notes.md/child.md"]]
+        for pair in pairs {
             await #expect(throws: (any Error).self) {
                 try await WorkspaceSkillStore.saveSkill(
                     name: "series-planner", description: "Plans", instructions: "Changed.",
