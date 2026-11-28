@@ -300,10 +300,16 @@ final class LibraryModel: ObservableObject {
 
     var readerLocation: ReaderLocation? { currentReaderLocation }
 
+    /// `agentApplicationSupportURL` is where the helper's descriptor is
+    /// published. A test's model passes nil: given the real one, a model
+    /// over a throwaway library withdrew the reader's own descriptor on every
+    /// test run, pointing it at that library with outside apps turned off.
     init(
         library: LampLibrary? = nil,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        agentApplicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
     ) {
+        self.agentApplicationSupportURL = agentApplicationSupportURL
         let resolvedLibrary = library ?? LampLibrary(
             bundledModulesArchiveURL: Bundle.main.url(
                 forResource: "bundled_modules.db",
@@ -417,13 +423,17 @@ final class LibraryModel: ObservableObject {
         let isFirst = lastAIFeaturesEnabled == nil
         lastAIFeaturesEnabled = enabled
         if !enabled {
-            AgentModuleAccessPreferences.withdrawIfPublished(libraryRootURL: library.rootURL)
+            AgentModuleAccessPreferences.withdrawIfPublished(
+                libraryRootURL: library.rootURL, applicationSupportURL: agentApplicationSupportURL
+            )
         } else if !isFirst {
             republishAgentAccess()
         }
         return enabled
     }
 
+    /// Where the helper's descriptor is published, or nil for none.
+    private let agentApplicationSupportURL: URL?
     /// The switch as last worked out; nil until it first is.
     private var lastAIFeaturesEnabled: Bool?
     private var aiFeaturesObserver: NSObjectProtocol?
@@ -472,7 +482,7 @@ final class LibraryModel: ObservableObject {
     private func settleSkillChoices(aiFeaturesEnabled: Bool) {
         let now = LampSkillChoices.current(defaults: defaults)
         if now != skillChoices { skillChoices = now }
-        guard aiFeaturesEnabled, let support = LampAgentDescriptorStore.defaultApplicationSupportURL() else { return }
+        guard aiFeaturesEnabled, let support = agentApplicationSupportURL else { return }
         try? LampAgentDescriptorStore.updateSkillsTurnedOff(now.offEverywhere, inApplicationSupport: support)
     }
 
@@ -496,7 +506,8 @@ final class LibraryModel: ObservableObject {
             allowsExternalWriting: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalWritingKey),
             allowsExternalReadingPlans: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalReadingPlansKey),
             allowsWritingStarts: defaults.bool(forKey: AgentModuleAccessPreferences.allowsWritingStartsKey),
-            skillsTurnedOff: LampSkillChoices.current(defaults: defaults).offEverywhere
+            skillsTurnedOff: LampSkillChoices.current(defaults: defaults).offEverywhere,
+            applicationSupportURL: agentApplicationSupportURL
         )
     }
 

@@ -295,9 +295,13 @@ public enum WorkspaceSkillStore {
         fileManager: FileManager = .default
     ) throws -> WorkspaceSkillDefinition {
         guard isValidSkillName(name) else { throw invalidSkillNameError() }
-        if isNew, try definition(
+        // The same skill saved again is not a clash: a sheet whose save went
+        // through but whose next step failed is retried with what it holds.
+        if isNew, let existing = try definition(
             in: catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
-        ) != nil {
+        ), existing.description != description
+            || existing.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+                != instructions.trimmingCharacters(in: .whitespacesAndNewlines) {
             throw CocoaError(.fileWriteFileExists, userInfo: [
                 NSLocalizedDescriptionKey: "You already have a skill called \(name). Edit that one, or choose another name.",
             ])
@@ -480,6 +484,12 @@ public enum WorkspaceSkillStore {
         var wrote: Set<String> = []
         for root in [codexSkillsDirectory(in: chat), claudeSkillsDirectory(in: chat)] {
             try ensureSafeDirectory(root, fileManager: fileManager)
+            // Every folder from the chat down, not only the last: a provider
+            // folder that is a link would lead the sweep below into another
+            // place's skills.
+            guard isConfined(root, in: chat, fileManager: fileManager) else {
+                throw unsafeSkillStorageError()
+            }
             for installed in try safeChildDirectories(in: root, fileManager: fileManager) {
                 let name = installed.lastPathComponent
                 guard !builtInSkillNames.contains(name), !wanted.contains(name) else { continue }
@@ -512,24 +522,6 @@ public enum WorkspaceSkillStore {
             }
         }
         return wrote.sorted()
-    }
-
-    /// Takes the reader's own skills not in `names` out of a reader chat's
-    /// folders, Lamp's own left alone. Needs no catalog, so it runs wherever
-    /// the chat is prepared.
-    public static func removeReaderSkills(
-        notIn names: Set<String>,
-        fromSkillDirectoriesOf chat: URL,
-        fileManager: FileManager = .default
-    ) throws {
-        for root in [codexSkillsDirectory(in: chat), claudeSkillsDirectory(in: chat)]
-        where isSafeDirectory(root, fileManager: fileManager) {
-            for installed in try safeChildDirectories(in: root, fileManager: fileManager) {
-                let name = installed.lastPathComponent
-                guard !builtInSkillNames.contains(name), !names.contains(name) else { continue }
-                try fileManager.removeItem(at: installed)
-            }
-        }
     }
 
     @WritingWorkspaceFiles
@@ -975,6 +967,21 @@ public enum WorkspaceSkillStore {
         } else {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         }
+    }
+
+    /// Whether `directory` is reached from `root` through real folders only,
+    /// none of them a link.
+    private static func isConfined(_ directory: URL, in root: URL, fileManager: FileManager) -> Bool {
+        let base = root.standardizedFileURL.pathComponents
+        let parts = directory.standardizedFileURL.pathComponents
+        guard parts.count > base.count, Array(parts.prefix(base.count)) == base,
+              isSafeDirectory(root, fileManager: fileManager) else { return false }
+        var current = root
+        for part in parts.dropFirst(base.count) {
+            current = current.appendingPathComponent(part, isDirectory: true)
+            guard isSafeDirectory(current, fileManager: fileManager) else { return false }
+        }
+        return true
     }
 
     private static func isSafeDirectory(_ directory: URL, fileManager: FileManager) -> Bool {

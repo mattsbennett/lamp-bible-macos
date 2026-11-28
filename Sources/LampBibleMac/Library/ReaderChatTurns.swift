@@ -108,11 +108,12 @@ enum ReaderChatTurns {
     /// every file that names them. A chat followed only from a phone has no
     /// pane to do this when Settings changes. Returns what the chat holds,
     /// for the turn's prompt to name.
-    static func prepareTurn(
-        workspace: URL,
-        policy: LampAgentAccessPolicy,
-        libraryRootURL: URL
-    ) async throws -> [String] {
+    ///
+    /// The policy is read after the copy, not before: access narrowed while
+    /// it waited would otherwise be written back over by the wider one.
+    @MainActor
+    static func prepareTurn(workspace: URL, libraryModel: LibraryModel) async throws -> [String] {
+        let libraryRootURL = libraryModel.library.rootURL
         // The reader's own first, from the catalog on its owner, so the
         // preparation after names them.
         try await WorkspaceSkillStore.installReaderSkills(
@@ -120,7 +121,11 @@ enum ReaderChatTurns {
             from: libraryRootURL,
             intoSkillDirectoriesOf: workspace
         )
-        _ = try prepare(workspace: workspace, policy: policy, libraryRootURL: libraryRootURL)
+        _ = try prepare(
+            workspace: workspace,
+            policy: currentAccessPolicy(libraryModel: libraryModel),
+            libraryRootURL: libraryRootURL
+        )
         return ReaderChatWorkspaceStore.installedSkillNames(in: workspace)
     }
 

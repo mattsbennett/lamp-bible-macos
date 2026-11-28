@@ -339,8 +339,7 @@ struct ReaderChatSidebarView: View {
                             ])
                         }
                         let skills = try await ReaderChatTurns.prepareTurn(
-                            workspace: workspace, policy: accessPolicy,
-                            libraryRootURL: libraryModel.library.rootURL
+                            workspace: workspace, libraryModel: libraryModel
                         )
                         let notes = await ReaderChatTurns.notes(on: capture.noteReferences, libraryModel: libraryModel)
                         return capture.context(notes: notes).prompt(for: question, skills: skills)
@@ -654,12 +653,10 @@ struct ReaderChatSidebarView: View {
         }
         // The reader's own skills chosen for reader chats, which are copied
         // on the workspace files' owner, so not before the pane can mount.
-        let workspace = workspace, policy = accessPolicy, root = libraryModel.library.rootURL
+        let workspace = workspace, libraryModel = libraryModel
         Task {
             do {
-                _ = try await ReaderChatTurns.prepareTurn(
-                    workspace: workspace, policy: policy, libraryRootURL: root
-                )
+                _ = try await ReaderChatTurns.prepareTurn(workspace: workspace, libraryModel: libraryModel)
             } catch {
                 preparationError = error.localizedDescription
             }

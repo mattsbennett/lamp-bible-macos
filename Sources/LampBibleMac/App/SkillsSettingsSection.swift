@@ -12,6 +12,7 @@ import SwiftUI
 /// settings, never to Lamp's copy of the skill.
 struct SkillsSettingsSection: View {
     @EnvironmentObject private var model: LibraryModel
+    @EnvironmentObject private var syncController: LibrarySyncController
     @State private var yourSkills: [DevotionalAgentSkill] = []
     @State private var editorRequest: DevotionalAgentSkillEditorRequest?
     @State private var loadError: String?
@@ -139,6 +140,9 @@ struct SkillsSettingsSection: View {
         // open behind it; it is read again when the window comes forward.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             Task { await loadYourSkills() }
+        }
+        .onChange(of: syncController.isSyncing) { _, syncing in
+            if !syncing { Task { await loadYourSkills() } }
         }
         .sheet(item: $editorRequest) { request in
             DevotionalAgentSkillEditor(request: request) { name, description, instructions in

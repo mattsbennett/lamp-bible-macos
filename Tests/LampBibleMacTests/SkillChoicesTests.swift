@@ -291,6 +291,7 @@ struct SkillChoicesTests {
         let copy = WorkspaceSkillStore.codexSkillsDirectory(in: chat).appendingPathComponent("word-study/references/a.md")
         #expect(try String(contentsOf: copy, encoding: .utf8) == "B reference.")
 
+        try await WorkspaceSkillStore.installReaderSkills(named: [], from: library, intoSkillDirectoriesOf: chat)
         try prepare(chat, library: library, choices: LampSkillChoices())
         for folder in installed(in: chat) { #expect(!folder.contains("word-study")) }
         for text in try told(in: chat) { #expect(!text.contains("word-study")) }
@@ -306,6 +307,26 @@ struct SkillChoicesTests {
             #expect(!folder.contains("word-study"))
             #expect(folder.contains("sola-scriptura"), "Lamp's own were swept with it")
         }
+    }
+
+    /// A provider folder that is a link leads nowhere: the copy refuses, and
+    /// the place it points at keeps every skill it had.
+    @Test func aLinkedProviderFolderIsNotSweptThrough() async throws {
+        let library = try await libraryWithSkill()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let elsewhere = library.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: elsewhere.appendingPathComponent("skills/someone-elses"), withIntermediateDirectories: true
+        )
+        let chat = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: library, chatID: UUID())
+        try FileManager.default.createDirectory(at: chat, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: chat.appendingPathComponent(".agents"), withDestinationURL: elsewhere
+        )
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.installReaderSkills(named: [], from: library, intoSkillDirectoriesOf: chat)
+        }
+        #expect(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("skills/someone-elses").path))
     }
 
     /// Every reader chat is told to offer a writing for what it can't save.

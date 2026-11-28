@@ -64,7 +64,6 @@ struct WorkspaceFileOwnershipTests {
                 "catalogDirectory": "builds a path",
                 "selectionURL": "builds a path",
                 "bundledSkillNames": "reads Lamp's table of its own skills, touching nothing",
-                "removeReaderSkills": "removes from a reader chat's folder, which is not a writing's; its caller, the chat's prepare, is off the owner as `installBundledSkills` is",
                 "isValidSkillName": "checks a name, touching nothing",
                 "isPlainSkill": "reads a skill folder to compare it, writing nothing; the Terminal check calls it on the owner",
                 "codexSkillsDirectory": "builds a path",

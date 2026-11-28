@@ -1266,14 +1266,10 @@ final class AgentRemoteHost: ObservableObject {
                 // reads the policy on each call, and access may have narrowed
                 // since; and the chat's skills may have changed in Settings
                 // with no pane of it open here to notice.
-                guard let libraryModel, let root = libraryRootURL else {
+                guard let libraryModel else {
                     throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: "The library isn't open yet."])
                 }
-                skills = try await ReaderChatTurns.prepareTurn(
-                    workspace: open.workspace,
-                    policy: ReaderChatTurns.currentAccessPolicy(libraryModel: libraryModel),
-                    libraryRootURL: root
-                )
+                skills = try await ReaderChatTurns.prepareTurn(workspace: open.workspace, libraryModel: libraryModel)
             } catch {
                 send(.failed(LampAgentRemoteFailure.needsSetup, error.localizedDescription, requestID: requestID, chatID: open.id), to: peer)
                 return

@@ -142,8 +142,11 @@ enum AgentModuleAccessPreferences {
     /// with AI features off, a helper Claude Desktop starts must find the
     /// library closed rather than serve it. Nothing is written for someone
     /// who never set it up.
-    static func withdrawIfPublished(libraryRootURL: URL) {
-        guard let support = LampAgentDescriptorStore.defaultApplicationSupportURL(),
+    static func withdrawIfPublished(
+        libraryRootURL: URL,
+        applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
+    ) {
+        guard let support = applicationSupportURL,
               FileManager.default.fileExists(
                 atPath: LampAgentDescriptorStore.url(inApplicationSupport: support).path
               ) else { return }

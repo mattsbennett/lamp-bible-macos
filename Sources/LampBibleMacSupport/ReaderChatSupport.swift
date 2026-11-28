@@ -681,12 +681,9 @@ public enum ReaderChatWorkspaceStore {
             from: bundledSkillsCatalog,
             intoSkillDirectoriesOf: workspace
         )
-        // The reader's own are copied in on the workspace files' owner, before
-        // each turn (`WorkspaceSkillStore.installReaderSkills`); one no longer
-        // chosen is taken out here, so a chat never names it again.
-        try WorkspaceSkillStore.removeReaderSkills(
-            notIn: choices.yourSkillsInReaderChats, fromSkillDirectoriesOf: workspace
-        )
+        // The reader's own are copied in, and those no longer chosen taken out,
+        // on the workspace files' owner before each turn
+        // (`WorkspaceSkillStore.installReaderSkills`), so the two never race.
         // Named from the folder as it now stands, so the folder and every file
         // naming its skills agree.
         let instructions = ReaderChatContext.instructionsNaming(skills: installedSkillNames(in: workspace))

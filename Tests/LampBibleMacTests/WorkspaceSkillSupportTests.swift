@@ -39,6 +39,12 @@ struct WorkspaceSkillStoreTests {
         }
         let kept = try await WorkspaceSkillStore.catalogSkills(in: fixture.libraryRoot)
         #expect(kept.map(\.instructions) == ["Keep this."])
+        // The same skill saved again, as a sheet whose save went through
+        // retries it, is not a clash.
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series",
+            instructions: "Keep this.", in: fixture.libraryRoot, isNew: true
+        )
         // Editing it is still saving it.
         try await WorkspaceSkillStore.saveSkill(
             name: "series-planner", description: "Plans a series",

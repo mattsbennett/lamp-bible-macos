@@ -24,7 +24,30 @@ struct WritingListSpliceTests {
         let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
         let defaults = UserDefaults(suiteName: "lamp.splice.\(UUID().uuidString)")!
         if ai { defaults.set(true, forKey: LampPreferenceDefaults.aiFeaturesKey) }
-        return (LibraryModel(library: library, defaults: defaults), root)
+        return (LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil), root)
+    }
+
+    /// A model publishes the helper's descriptor only where it is told to.
+    /// Every model here is told nowhere: given the real place, each test run
+    /// withdrew the reader's own descriptor, pointing it at a throwaway
+    /// library with outside apps turned off.
+    @Test func aModelWithdrawsOnlyTheDescriptorItIsGiven() throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-support-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        try LampAgentDescriptorStore.write(
+            LampAgentDescriptor(libraryRootPath: "/elsewhere", policyPath: "/elsewhere/p.json", allowsExternalApps: true),
+            inApplicationSupport: support
+        )
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-splice-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: "lamp.splice.\(UUID().uuidString)")!
+        _ = LibraryModel(
+            library: LampLibrary(rootURL: root.appendingPathComponent("Library")),
+            defaults: defaults, agentApplicationSupportURL: support
+        )
+        #expect(try LampAgentDescriptorStore.read(inApplicationSupport: support).allowsExternalApps == false)
     }
 
     private func writing(
