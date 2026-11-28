@@ -375,6 +375,18 @@ struct WorkspaceSkillStoreTests {
         #expect(saved.writingsNotUpdated != nil)
         #expect(try await WorkspaceSkillStore.enabledSkillNames(
             in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot) == ["series-planner"])
+        #expect(FileManager.default.fileExists(atPath: fixture.firstWorkspace
+            .appendingPathComponent(".agents/skills/series-planner/SKILL.md").path))
+        // A name too long to hold is refused before anything is written.
+        let long = "references/" + String(repeating: "a", count: 300) + ".md"
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Plans", instructions: "Changed.",
+                references: [long: "L."], creating: [long],
+                expecting: saved.skillFile, isNew: false, in: fixture.libraryRoot
+            )
+        }
+        #expect(try skillText(fixture) == saved.skillFile)
     }
 
     /// A SKILL.md that is there but can't be read is somebody's skill, and a

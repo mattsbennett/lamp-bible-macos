@@ -601,7 +601,11 @@ public enum WorkspaceSkillStore {
               let file = parts.last, file.hasSuffix(".md"), file.count > 3,
               file != "SKILL.md"
         else { return false }
-        return !parts.contains { $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") }
+        // Each part a name the volume can hold, 255 bytes at most: checked
+        // here, since a missing folder answers for a name too long to exist.
+        return !parts.contains {
+            $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") || $0.utf8.count > 255
+        }
     }
 
     /// A skill's Markdown, by path in its folder: SKILL.md, then each
@@ -729,7 +733,12 @@ public enum WorkspaceSkillStore {
         let directory = catalog.appendingPathComponent(name, isDirectory: true)
         let skillURL = directory.appendingPathComponent("SKILL.md")
         // Real folders from the library down, on every save: one that only
-        // touches a reference writes through these too.
+        // touches a reference writes through these too. The library first,
+        // so nothing is made inside a link before it is refused.
+        var rootInfo = stat()
+        if lstat(libraryRootURL.path, &rootInfo) == 0, rootInfo.st_mode & S_IFMT != S_IFDIR {
+            throw unsafeSkillStorageError()
+        }
         try ensureSafeDirectory(catalog, fileManager: fileManager)
         try ensureSafeDirectory(directory, fileManager: fileManager)
         guard isConfined(directory, in: libraryRootURL, fileManager: fileManager) else {
@@ -781,6 +790,13 @@ public enum WorkspaceSkillStore {
             }
             var referenceInfo = stat()
             let exists = lstat(directory.appendingPathComponent(path).path, &referenceInfo) == 0
+            // Absent only when the volume says so: a name too long to hold is
+            // refused now, not after SKILL.md is written.
+            if !exists, errno != ENOENT {
+                throw CocoaError(.fileWriteInvalidFileName, userInfo: [
+                    NSLocalizedDescriptionKey: "\(path) can't be a file name on this Mac.",
+                ])
+            }
             if exists, referenceInfo.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
             if exists, creating.contains(path) {
                 throw CocoaError(.fileWriteFileExists, userInfo: [
@@ -798,7 +814,7 @@ public enum WorkspaceSkillStore {
         // A new skill starts out of reader chats, whatever an earlier skill
         // of the name was given: cleared here, before it exists, so no turn
         // sees it chosen. Written only if the name was in the list.
-        if isNew { LampSkillChoices.setInReaderChats(false, yourSkill: name) }
+        if isNew, !skillFileExists { LampSkillChoices.setInReaderChats(false, yourSkill: name) }
         if current != document {
             try document.write(to: skillURL, atomically: true, encoding: .utf8)
         }
@@ -815,10 +831,14 @@ public enum WorkspaceSkillStore {
                 notUpdated = error.localizedDescription
             }
         }
-        do {
-            try synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
-        } catch {
-            notUpdated = notUpdated ?? error.localizedDescription
+        // Each writing on its own, so one that can't be updated does not
+        // leave the rest on the old copy.
+        for other in (try? writingWorkspaces(in: libraryRootURL, fileManager: fileManager)) ?? [] {
+            do {
+                try synchronizeWorkspace(other, libraryRootURL: libraryRootURL, fileManager: fileManager)
+            } catch {
+                notUpdated = notUpdated ?? error.localizedDescription
+            }
         }
         return SkillSave(skillFile: document, writingsNotUpdated: notUpdated)
     }
