@@ -787,8 +787,14 @@ public enum WorkspaceSkillStore {
         // folded: two pending references it would take for one file, or one
         // file where another pending reference needs a folder, are refused
         // before anything is written.
+        // As APFS compares: decomposed, case folded where the volume ignores
+        // case, and composed again.
+        let foldsCase = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames != true
         func onDisk(_ path: String) -> String {
-            path.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
+            let decomposed = path.decomposedStringWithCanonicalMapping
+            return (foldsCase ? decomposed.folding(options: .caseInsensitive, locale: nil) : decomposed)
+                .precomposedStringWithCanonicalMapping
         }
         var pendingFiles: [String: String] = [:]
         for path in references.keys.sorted() {

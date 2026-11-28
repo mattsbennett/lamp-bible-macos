@@ -295,6 +295,7 @@ struct WorkspaceSkillStoreTests {
         for pair in [
             ["references/Notes.md", "references/notes.md/child.md"],
             ["references/Sources.md", "references/\u{017F}ources.md"],
+            ["references/\u{03B1}\u{0323}\u{0345}.md", "references/\u{03B1}\u{0323}\u{03B9}.md"],
         ] {
             await #expect(throws: (any Error).self) {
                 try await WorkspaceSkillStore.saveSkill(
