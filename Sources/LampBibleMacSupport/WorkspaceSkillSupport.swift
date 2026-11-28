@@ -783,12 +783,27 @@ public enum WorkspaceSkillStore {
         // Every reference checked first, so a refusal writes nothing: its
         // folders are folders or absent, its file a regular file or absent.
         let held = try publishedFiles(in: directory, fileManager: fileManager).filter(isReferencePath)
-        // No pending file where another pending reference needs a folder.
+        // Compared as the Mac's disk compares names, canonical form and case
+        // folded: two pending references it would take for one file, or one
+        // file where another pending reference needs a folder, are refused
+        // before anything is written.
+        func onDisk(_ path: String) -> String {
+            path.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
+        }
+        var pendingFiles: [String: String] = [:]
+        for path in references.keys.sorted() {
+            if let other = pendingFiles[onDisk(path)] {
+                throw CocoaError(.fileWriteFileExists, userInfo: [
+                    NSLocalizedDescriptionKey: "\(path) and \(other) would be the same file on this Mac.",
+                ])
+            }
+            pendingFiles[onDisk(path)] = path
+        }
         let pendingFolders = Set(references.keys.flatMap { path -> [String] in
             let parts = referenceParts(path)
-            return (1..<parts.count).map { parts[..<$0].joined(separator: "/") }
+            return (1..<parts.count).map { onDisk(parts[..<$0].joined(separator: "/")) }
         })
-        if let clash = references.keys.first(where: pendingFolders.contains) {
+        if let clash = references.keys.first(where: { pendingFolders.contains(onDisk($0)) }) {
             throw CocoaError(.fileWriteFileExists, userInfo: [
                 NSLocalizedDescriptionKey: "\(clash) can't be both a reference and a folder of references.",
             ])

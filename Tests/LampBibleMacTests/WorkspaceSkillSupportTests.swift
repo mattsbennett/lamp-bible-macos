@@ -292,6 +292,18 @@ struct WorkspaceSkillStoreTests {
                 expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
             )
         }
+        for pair in [
+            ["references/Notes.md", "references/notes.md/child.md"],
+            ["references/Sources.md", "references/\u{017F}ources.md"],
+        ] {
+            await #expect(throws: (any Error).self) {
+                try await WorkspaceSkillStore.saveSkill(
+                    name: "series-planner", description: "Plans", instructions: "Changed.",
+                    references: [pair[0]: "1.", pair[1]: "2."], creating: Set(pair),
+                    expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
+                )
+            }
+        }
         #expect(try skillText(fixture) == made.skillFile)
         // A skill already over the count can still have its instructions saved.
         let references = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
