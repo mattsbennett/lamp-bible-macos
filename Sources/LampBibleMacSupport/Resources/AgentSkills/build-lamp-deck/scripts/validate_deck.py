@@ -2006,8 +2006,8 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             if frame is not None:
                 if not isinstance(frame, str):
                     warnings.append(
-                        f"{block_path}.frame: this block's frame isn't a name Lamp can read, so the block is "
-                        "drawn in the frame of the block before it, or the first"
+                        f"{block_path}.frame: this block's frame isn't a name Lamp can read, so Lamp reads the "
+                        "block as naming no frame"
                     )
                 elif kind not in FRAMED_KINDS or is_background(block):
                     warnings.append(f"{block_path}.frame: only words are placed in a frame; this {kind} block's frame is not read")

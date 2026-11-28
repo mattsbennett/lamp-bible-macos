@@ -23,4 +23,23 @@ struct SlideStudioCompositionTests {
         #expect(SlideStudioView.drawn(behind, on: composed))
         #expect(!SlideStudioView.drawn(picture, on: composed))
     }
+
+    /// A picture added where the slide already draws one takes its place,
+    /// rather than becoming a second that is never drawn; one with a video
+    /// or clip is left alone.
+    @Test func aPictureAddedWhereOneIsDrawnTakesItsPlace() {
+        let existing = LampPresentationBlock(kind: .image, assetPath: "Assets/old.jpg", altText: "Old", placement: .background)
+        var slide = LampPresentationSlide(layout: .titleAndBody, blocks: [existing, Self.words])
+        slide.composition = .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.5)])
+        var picture = LampPresentationBlock(kind: .image)
+        picture.placement = .background
+        #expect(SlideStudioView.stillTaking(picture, on: slide) == existing.id)
+        // With nothing behind it yet, the picture is simply added.
+        var bare = slide
+        bare.blocks.removeFirst()
+        #expect(SlideStudioView.stillTaking(picture, on: bare) == nil)
+        var playing = slide
+        playing.blocks[0].video = "Assets/loop.mp4"
+        #expect(SlideStudioView.stillTaking(picture, on: playing) == nil)
+    }
 }

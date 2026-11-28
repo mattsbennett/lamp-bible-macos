@@ -2104,6 +2104,12 @@ struct SlideStudioView: View {
             if let slide = deck?.slides[index], Self.placesBehind(picture, on: slide) {
                 picture.placement = .background
             }
+            // Where the slide already draws a still picture in that place, the
+            // new one takes it: a second picture there would never be drawn.
+            if let slide = deck?.slides[index], let taken = Self.stillTaking(picture, on: slide) {
+                chooseImage(for: taken)
+                return
+            }
             deck?.slides[index].blocks.append(picture)
             chooseImage(for: picture.id)
             if let slideIndex = deck?.slides.firstIndex(where: { $0.id == slideID }),
@@ -2158,6 +2164,19 @@ struct SlideStudioView: View {
     static func placesBehind(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
         slide.composedPlan != nil
             || !drawsBeside(picture.id, on: LampPresentationSlide(layout: slide.layout, blocks: [picture]))
+    }
+
+    /// The still picture a new `picture` replaces, where `slide` already
+    /// draws one in the place it would go and it would not be drawn beside
+    /// it. Nil where it is drawn as added, or where the picture there plays a
+    /// video or clip, which a new still would leave out of step with it.
+    static func stillTaking(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> String? {
+        guard !drawn(picture, on: slide) else { return nil }
+        let plan = slide.plan
+        guard let shown = picture.placement == .background ? plan.background : plan.image,
+              shown.kind == .image, shown.video == nil, shown.clip == nil
+        else { return nil }
+        return shown.id
     }
 
     /// Whether `slide` would draw `block` if it were added to it.
