@@ -561,4 +561,28 @@ struct DeckToolTests {
         #expect(found[3].candidates.contains { $0.name == "Sea of Galilee" })
         #expect(found[4].draws == nil && found[4].candidates.isEmpty)
     }
+    /// `render_deck`'s plain drawing takes out a slide's composition and
+    /// its blocks' frames, and nothing else, not even what this build
+    /// doesn't read (record 0054).
+    @Test func aPlainDrawingTakesOutCompositionAndNothingElse() throws {
+        let json = #"""
+        {"title":"D","later":{"kept":true},"slides":[
+         {"id":"s","layout":"title","composition":{"frames":[{"name":"f"}]},"futureKey":1,
+          "blocks":[{"id":"b","kind":"title","text":"Hi","frame":"f","newer":"yes"}]},
+         "not a slide"]}
+        """#
+        let plain = LampDeckTools.withoutComposition(Data(json.utf8))
+        let deck = try #require(try JSONSerialization.jsonObject(with: plain) as? [String: Any])
+        let slides = try #require(deck["slides"] as? [Any])
+        let slide = try #require(slides.first as? [String: Any])
+        let block = try #require((slide["blocks"] as? [[String: Any]])?.first)
+        #expect(slide["composition"] == nil)
+        #expect(block["frame"] == nil)
+        #expect(slide["futureKey"] as? Int == 1)
+        #expect(block["newer"] as? String == "yes")
+        #expect((deck["later"] as? [String: Any])?["kept"] as? Bool == true)
+        #expect(slides.last as? String == "not a slide")
+        // What isn't a deck is passed on as it is, for the renderer to refuse.
+        #expect(LampDeckTools.withoutComposition(Data("[1]".utf8)) == Data("[1]".utf8))
+    }
 }

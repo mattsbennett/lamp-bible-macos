@@ -696,6 +696,37 @@ struct DeckValidatorAgreementTests {
                       clip: .init(source: "https://youtu.be/dQw4w9WgXcQ")),
             ]),
         ]),
+        // Composition (record 0054): frames named twice, off the slide, with
+        // nothing in them or values Lamp doesn't draw; blocks naming a frame
+        // that isn't there, or naming one when they aren't words; what a
+        // composed slide leaves out, and what only its layout would.
+        LampPresentationDeck(title: "Composition", slides: [
+            .init(layout: .title, blocks: [
+                .init(kind: .image, assetPath: "Assets/a.jpg", altText: "A", placement: .background, frame: "top"),
+                .init(kind: .title, text: "Heading", frame: "top"),
+                .init(kind: .body, text: "First line."),
+                .init(kind: .body, text: "Second line.", frame: "nowhere"),
+                .init(kind: .image, assetPath: "Assets/b.jpg", altText: "B"),
+                .init(kind: .body, text: "1000 BC: David\n960 BC: Temple", figure: .timeline, frame: "top"),
+                .init(kind: .caption, text: "Photo credit"),
+            ], composition: .init(frames: [
+                .init(name: "top", x: 0.05, y: 0.05, width: 0.6, height: 0.5),
+                .init(name: "top", x: 0, y: 0, width: 0.2, height: 0.2),
+                .init(x: -0.1, y: 0, width: 0, height: 0.5),
+                .init(name: "edge", x: 0.7, y: 0.1, width: 0.5, height: 0.2),
+                .init(name: "empty", x: 0.5, y: 0.6, width: 0.4, height: 0.3, align: "justified", anchor: "baseline", size: 200),
+            ])),
+            // No frame Lamp can draw: the layout draws the slide.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading"),
+                .init(kind: .body, text: "Words.", frame: "a"),
+            ], composition: .init(frames: [.init(name: "a", x: 0.9, y: 0, width: 0.5, height: 0.5)])),
+            // A frame named with no composition at all.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading"),
+                .init(kind: .body, text: "Words.", frame: "a"),
+            ]),
+        ]),
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -712,6 +743,28 @@ struct DeckValidatorAgreementTests {
             fromPython == fromSwift,
             "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())"
         )
+    }
+
+    /// A composition of a shape Lamp doesn't read, and a frame that isn't an
+    /// object: Lamp opens the deck and draws the slide by its layout, and
+    /// both validators say so in the same places.
+    @Test func bothValidatorsReadAMalformedCompositionAlike() throws {
+        let json = #"""
+        {"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"D","aspectRatio":"widescreen",
+         "theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},
+         "slides":[
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cc8","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":"grid",
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd64","kind":"title","text":"Heading"}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cc9","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":{"frames":["not a frame",{"name":"f","x":0,"y":0,"width":1,"height":1,"align":5}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd65","kind":"title","text":"Heading"}]}]}
+        """#
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        #expect(fromSwift.contains("slides[0].composition"))
     }
 
     /// The deck skill checks map lines against its own copy of the places,

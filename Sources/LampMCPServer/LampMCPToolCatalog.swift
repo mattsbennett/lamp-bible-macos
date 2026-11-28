@@ -331,6 +331,11 @@ public enum LampMCPToolCatalog {
                         + "so finish on a full run."
                 ),
                 "width": integer("Pixel width of each slide. Defaults to 1600."),
+                "plain": boolean(
+                    "Draw every slide by its layout, as an app that knows no composition "
+                        + "shows a composed one. Check a composed slide this way once: its "
+                        + "layout is what a phone not yet updated draws."
+                ),
             ],
             required: ["deck"]
         ),

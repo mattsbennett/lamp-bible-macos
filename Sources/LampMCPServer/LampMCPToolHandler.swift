@@ -403,7 +403,8 @@ public actor LampMCPToolHandler {
             libraryRoot: libraryRootURL,
             slideNumbers: slides?.isEmpty == true ? nil : slides,
             width: Double(arguments["width"]?.intValue ?? 1_600),
-            workspace: workspaceURL
+            workspace: workspaceURL,
+            plain: arguments["plain"]?.boolValue ?? false
         )
         var content: [Tool.Content] = [
             .text(

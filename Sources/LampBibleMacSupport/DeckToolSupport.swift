@@ -245,15 +245,42 @@ public enum LampDeckTools {
     /// names are brought beside it from the workspace first
     /// (`LampWorkspaceFiles.bringIn`). Without, it is drawn alone, and every
     /// file it names reads as missing.
+    /// `deckJSON` with every slide's composition and every block's frame
+    /// taken out, and nothing else changed, so its slides draw by their
+    /// layouts as an app that knows no composition draws them (record 0054).
+    /// Edited as JSON rather than decoded, which would drop what this build
+    /// doesn't read either; JSON that isn't a deck's is left for the
+    /// renderer to refuse.
+    static func withoutComposition(_ deckJSON: Data) -> Data {
+        guard var deck = try? JSONSerialization.jsonObject(with: deckJSON) as? [String: Any],
+              let slides = deck["slides"] as? [Any]
+        else { return deckJSON }
+        deck["slides"] = slides.map { value -> Any in
+            guard var slide = value as? [String: Any] else { return value }
+            slide.removeValue(forKey: "composition")
+            if let blocks = slide["blocks"] as? [Any] {
+                slide["blocks"] = blocks.map { value -> Any in
+                    guard var block = value as? [String: Any] else { return value }
+                    block.removeValue(forKey: "frame")
+                    return block
+                }
+            }
+            return slide
+        }
+        return (try? JSONSerialization.data(withJSONObject: deck)) ?? deckJSON
+    }
+
     public static func render(
         deckJSON: Data,
         manuscript: String?,
         libraryRoot: URL?,
         slideNumbers: [Int]?,
         width: Double,
-        workspace: URL? = nil
+        workspace: URL? = nil,
+        plain: Bool = false
     ) async throws -> RenderResult {
-        try await inScratchDirectory { scratch in
+        let deckJSON = plain ? Self.withoutComposition(deckJSON) : deckJSON
+        return try await inScratchDirectory { scratch in
             // The deck and the files it names in a folder of their own, so a
             // file the deck names cannot meet the pictures drawn beside it.
             let deckFolder = scratch.appendingPathComponent("deck", isDirectory: true)
