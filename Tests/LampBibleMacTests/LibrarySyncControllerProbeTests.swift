@@ -21,15 +21,22 @@ extension LibrarySyncControllerPassTests {
         harness.controller.remoteCheckQuiet = 0
         _ = try await harness.library.setPersonalVerseNote(reference: 43_003_016, content: "So loved")
         #expect(await harness.controller.sync(library: harness.library))
+        let notes = try #require(harness.server.data(at: "Notes/notes.lamp"))
         harness.server.remove("Notes/notes.lamp")
 
-        // Whether either of two checks ran a pass: the first look after a
-        // pass takes the bundle's revision as its mark, and only a look
-        // after that probes the folders.
+        // Whether two checks started a pass: the first look after a pass
+        // takes the bundle's revision as its mark, and only a look after
+        // that probes the folders. Told by the bundle read every pass makes
+        // and a probe never does, so a pass that started and failed counts.
         func check() async -> Bool {
-            let first = await harness.controller.syncRemoteChangesIfAny(library: harness.library)
-            let second = await harness.controller.syncRemoteChangesIfAny(library: harness.library)
-            return first || second
+            let passes = harness.server.requests.filter {
+                $0.method == .streamedGet && $0.path == LampSyncSettingsStore.path
+            }.count
+            _ = await harness.controller.syncRemoteChangesIfAny(library: harness.library)
+            _ = await harness.controller.syncRemoteChangesIfAny(library: harness.library)
+            return harness.server.requests.filter {
+                $0.method == .streamedGet && $0.path == LampSyncSettingsStore.path
+            }.count > passes
         }
         #expect(await check(), "the file gone is work the probe acts on")
         #expect(harness.controller.missingFiles["Notes/notes.lamp"] != nil, "marked, not deleted")
@@ -48,7 +55,8 @@ extension LibrarySyncControllerPassTests {
         #expect(await !check(), "an upload of this Mac's is no work")
 
         // Work changing — the file back on the server — starts a pass again.
-        harness.server.put(Data("returned".utf8), at: "Notes/notes.lamp")
+        harness.server.put(notes, at: "Notes/notes.lamp")
         #expect(await check(), "new work starts a pass")
+        #expect(harness.controller.missingFiles["Notes/notes.lamp"] == nil, "and it settles the mark")
     }
 }

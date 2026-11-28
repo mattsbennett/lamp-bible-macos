@@ -111,8 +111,14 @@ public struct WritingStatistics: Equatable, Sendable {
 
     private static func words(in prose: String) -> Int {
         prose.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .filter { word in word.contains { $0.isLetter || $0.isNumber } }
+            .filter { word in word.contains { $0.isLetter || $0.isNumber } && !isFootnoteMarker(word) }
             .count
+    }
+
+    /// `[^label]` on its own: a footnote's marker, which core's reader keeps
+    /// in a paragraph's text.
+    private static func isFootnoteMarker(_ word: Substring) -> Bool {
+        word.hasPrefix("[^") && word.hasSuffix("]") && word.count > 3
     }
 
     /// The body's words: every block but headings, wherever they stand, and

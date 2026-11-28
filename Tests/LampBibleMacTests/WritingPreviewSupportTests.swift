@@ -85,6 +85,8 @@ struct WritingStatisticsTests {
         #expect(quoted.bodyWordCount == 3)
         let code = WritingStatistics.measuring(markdown: "```\n# not a heading\n[^1]: not a note\n```")
         #expect(code.bodyWordCount == 6, "its words, not a marker")
+        let marker = WritingStatistics.measuring(markdown: "# Title\n\none [^1] two\n\n[^1]: note")
+        #expect(marker.bodyWordCount == 2, "a marker standing alone is no word")
     }
 
     @Test func listBulletsAreNotWords() {

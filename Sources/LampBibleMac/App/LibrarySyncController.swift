@@ -1070,6 +1070,8 @@ final class LibrarySyncController: ObservableObject {
     /// The folder probe's work it last started a pass for: not the whole
     /// listing, which this Mac's own uploads move (`probeStartsAPass`).
     private var workActedOn: [String: String?]?
+    /// When that work started its pass, so unsettled work is tried again.
+    private var workActedOnAt = Date.distantPast
     /// How long between folder probes, and how long after a pass before the
     /// remote check looks at all. Shortened only by tests.
     var folderProbeSpacing: TimeInterval = 120
@@ -1220,8 +1222,12 @@ final class LibrarySyncController: ObservableObject {
             reachedLibrary = false
             return false
         }
-        guard LampSyncFilePlan.probeStartsAPass(work: probe.work, actedOn: workActedOn) else { return false }
+        guard LampSyncFilePlan.probeStartsAPass(
+            work: probe.work, actedOn: workActedOn,
+            actedLongAgo: Date().timeIntervalSince(workActedOnAt) > LampSyncFilePlan.probeRetryInterval
+        ) else { return false }
         workActedOn = probe.work
+        workActedOnAt = Date()
         Self.log.notice("Listed folders changed outside a pass; syncing")
         return true
     }
@@ -1264,7 +1270,11 @@ final class LibrarySyncController: ObservableObject {
         guard !LampSyncConditionalWrite.namesSameRevision(revision, seen ?? "") else {
             // The bundle has not moved, but a module file can still have.
             guard await listedFoldersHaveWork(library: library) else { return false }
-            return await sync(library: library)
+            let ran = await sync(library: library)
+            // A pass that did not run has acted on nothing: the next probe
+            // asks again.
+            if !ran { workActedOn = nil }
+            return ran
         }
         return await sync(library: library)
     }
