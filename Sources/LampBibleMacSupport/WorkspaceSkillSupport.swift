@@ -601,10 +601,11 @@ public enum WorkspaceSkillStore {
               let file = parts.last, file.hasSuffix(".md"), file.count > 3,
               file != "SKILL.md"
         else { return false }
-        // Each part a name the volume can hold, 255 bytes at most: checked
-        // here, since a missing folder answers for a name too long to exist.
+        // Each part a name the volume can hold: APFS counts 255 UTF-16
+        // units, not bytes. Checked here, since a missing folder answers for
+        // a name too long to exist.
         return !parts.contains {
-            $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") || $0.utf8.count > 255
+            $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") || $0.utf16.count > 255
         }
     }
 
@@ -792,9 +793,14 @@ public enum WorkspaceSkillStore {
             let exists = lstat(directory.appendingPathComponent(path).path, &referenceInfo) == 0
             // Absent only when the volume says so: a name too long to hold is
             // refused now, not after SKILL.md is written.
-            if !exists, errno != ENOENT {
+            if !exists, errno == ENAMETOOLONG {
                 throw CocoaError(.fileWriteInvalidFileName, userInfo: [
                     NSLocalizedDescriptionKey: "\(path) can't be a file name on this Mac.",
+                ])
+            }
+            if !exists, errno != ENOENT {
+                throw CocoaError(.fileReadUnknown, userInfo: [
+                    NSLocalizedDescriptionKey: "Lamp couldn't look for \(path): \(String(cString: strerror(errno))).",
                 ])
             }
             if exists, referenceInfo.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
@@ -833,7 +839,14 @@ public enum WorkspaceSkillStore {
         }
         // Each writing on its own, so one that can't be updated does not
         // leave the rest on the old copy.
-        for other in (try? writingWorkspaces(in: libraryRootURL, fileManager: fileManager)) ?? [] {
+        let others: [URL]
+        do {
+            others = try writingWorkspaces(in: libraryRootURL, fileManager: fileManager)
+        } catch {
+            others = []
+            notUpdated = notUpdated ?? error.localizedDescription
+        }
+        for other in others {
             do {
                 try synchronizeWorkspace(other, libraryRootURL: libraryRootURL, fileManager: fileManager)
             } catch {

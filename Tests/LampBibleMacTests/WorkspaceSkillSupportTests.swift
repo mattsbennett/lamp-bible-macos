@@ -177,6 +177,9 @@ struct WorkspaceSkillStoreTests {
             ofSkill: "series-planner", relativePath: "references/r0.md", text: "Edited.", in: library
         )
         #expect(!WorkspaceSkillStore.isReferencePath("references/Notes.MD"))
+        // Counted as the volume counts, in UTF-16 units, not bytes.
+        #expect(WorkspaceSkillStore.isReferencePath("references/" + String(repeating: "文", count: 150) + ".md"))
+        #expect(!WorkspaceSkillStore.isReferencePath("references/" + String(repeating: "a", count: 300) + ".md"))
     }
 
     /// A new skill under the name of one removed elsewhere takes in what
