@@ -87,6 +87,48 @@ struct AgentCLIUpdateServiceTests {
         #expect(other.requests.count == 2, "a failure is not asked again straight away")
     }
 
+    /// A forced check that failed stays failed through the next ordinary
+    /// one, which waits out the failure rather than going back to an old
+    /// "up to date".
+    @Test func aFailureIsNotTurnedBackIntoUpToDate() async throws {
+        let world = World()
+        world.response = (Data(#"{"tag_name":"rust-v0.170.0"}"#.utf8), 200)
+        let service = try service(world)
+        await service.check(.codex)
+        world.failure = URLError(.notConnectedToInternet)
+        await service.check(.codex, force: true)
+        await service.check(.codex)
+        #expect(service.statuses[.codex]?.line == "Version 0.170.0 · couldn’t check for updates")
+        #expect(world.requests.count == 2)
+    }
+
+    /// The read after an update never asks, and never says a check failed
+    /// that was never made.
+    @Test func aReadWithoutAskingClaimsNoFailure() async throws {
+        let world = World()
+        let service = try service(world)
+        await service.check(.codex, asking: false)
+        #expect(world.requests.isEmpty)
+        #expect(service.statuses[.codex] == .unchecked(installed: try #require(AgentCLIVersion("0.170.0")), why: .notAskedYet))
+    }
+
+    /// Two checks at once ask once, and the update command is the cask's own.
+    @Test func overlappingChecksAskOnce() async throws {
+        let world = World()
+        let service = try service(world)
+        async let first: Void = service.check(.codex)
+        async let second: Void = service.check(.codex)
+        _ = await (first, second)
+        #expect(world.requests.count == 1)
+        world.resolved = "/opt/homebrew/Caskroom/claude-code/2.1.326/claude"
+        world.versionOutput = "2.1.326 (Claude Code)"
+        world.response = (Data(#"{"version":"2.1.326"}"#.utf8), 200)
+        await service.check(.claude)
+        #expect(service.updateCommand(for: .claude) == "brew upgrade --cask claude-code")
+        #expect(service.statuses[.claude]?.line == "Version 2.1.326 · up to date on the stable channel",
+                "the stable cask is the stable channel, whatever the settings say")
+    }
+
     /// After an update, the version installed now, against the newest
     /// already learned, with no request.
     @Test func theReadAfterAnUpdateAsksNothing() async throws {

@@ -67,6 +67,28 @@ struct AgentCLIUpdateSupportTests {
         #expect(npm.latest(in: Data(#"{"latest":"2.5.0-rc.1"}"#.utf8)) == nil, "a prerelease is not offered")
     }
 
+    /// Each install updates its own documented way, on the copy found.
+    @Test func eachInstallIsUpdatedItsOwnWay() {
+        #expect(AgentCLIInstallMethod.homebrewCask("claude-code").updateCommand(.claude, executablePath: "/opt/homebrew/bin/claude")
+                == "brew upgrade --cask claude-code")
+        #expect(AgentCLIInstallMethod.homebrewFormula("opencode-v2").updateCommand(.openCode, executablePath: "/x")
+                == "brew upgrade anomalyco/tap/opencode-v2")
+        #expect(AgentCLIInstallMethod.native.updateCommand(.openCode, executablePath: "/Users/a/.opencode/bin/opencode")
+                == "/Users/a/.opencode/bin/opencode upgrade")
+        #expect(AgentCLIInstallMethod.native.updateCommand(.codex, executablePath: "/Users/O'Brien/My Tools/codex")
+                == "'/Users/O'\\''Brien/My Tools/codex' update")
+        #expect(AgentCLIVersionSource.for(.openCode, method: .homebrewFormula("opencode-v2"), installed: AgentCLIVersion("2.0.0"))
+                == .npm("@opencode/cli"), "the official tap, against npm")
+    }
+
+    @Test func prereleaseNumbersCompareAndHashByValue() throws {
+        let a = try version("2.0.0-01.1"), b = try version("2.0.0-1.2")
+        #expect(a < b)
+        #expect(try version("2.0.0-01") == version("2.0.0-1"))
+        #expect(Set([try version("2.0.0-01"), try version("2.0.0-1")]).count == 1)
+        #expect(AgentCLIVersion("2.5.0-") == nil)
+    }
+
     @Test func theChannelIsReadFromClaudesSettings() {
         #expect(AgentCLIChannel.claude(settingsData: nil) == .latest)
         #expect(AgentCLIChannel.claude(settingsData: Data(#"{"model":"opus"}"#.utf8)) == .latest)

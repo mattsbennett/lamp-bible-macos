@@ -20,6 +20,14 @@ final class AgentCLIUpdateService: ObservableObject {
     /// Where each installed provider's executable is, as Lamp launches it:
     /// what its update runs.
     private(set) var launchPaths: [AIProviderCLI: URL] = [:]
+    /// How each was installed, which decides how it is updated.
+    private(set) var methods: [AIProviderCLI: AgentCLIInstallMethod] = [:]
+    /// The latest check of each provider: an earlier one finishing after it
+    /// says nothing.
+    private var checkIDs: [AIProviderCLI: Int] = [:]
+    /// Providers a source is being asked about now, so a second check
+    /// doesn't ask again.
+    private var asking: Set<AIProviderCLI> = []
 
     struct Installation: Sendable {
         let launch: URL
@@ -72,23 +80,45 @@ final class AgentCLIUpdateService: ObservableObject {
         return (latest, answer.checkedAt)
     }
 
+    /// The command that updates a provider, on the copy Lamp launches, or
+    /// nil until Lamp knows where that is.
+    func updateCommand(for provider: AIProviderCLI) -> String? {
+        guard let launch = launchPaths[provider], let method = methods[provider] else { return nil }
+        return method.updateCommand(provider.wireProvider, executablePath: launch.path)
+    }
+
     /// Checks one provider: reads what is installed, then asks its source
-    /// unless a recent answer holds. `force` asks even so; `asking: false`
-    /// never asks, for the read after an update.
-    func check(_ provider: AIProviderCLI, force: Bool = false, asking: Bool = true) async {
-        guard let installed = await installation(provider) else {
+    /// unless a recent answer holds. `force` asks even so — Refresh, which the
+    /// reader pressed; `asking: false` never asks, for the read after an
+    /// update.
+    func check(_ provider: AIProviderCLI, force: Bool = false, asking askSource: Bool = true) async {
+        let checkID = (checkIDs[provider] ?? 0) + 1
+        checkIDs[provider] = checkID
+        func isLatest() -> Bool { checkIDs[provider] == checkID }
+
+        let found = await installation(provider)
+        guard isLatest() else { return }
+        guard let installed = found else {
             statuses[provider] = nil
             launchPaths[provider] = nil
+            methods[provider] = nil
             return
         }
         launchPaths[provider] = installed.launch
+        let wire = provider.wireProvider
+        let method = AgentCLIInstallMethod.of(wire, resolved: installed.resolved.path, launch: installed.launch.path)
+        methods[provider] = method
         guard let version = AgentCLIVersion.installed(fromVersionOutput: installed.versionOutput) else {
             statuses[provider] = .versionUnreadable
             return
         }
-        let wire = provider.wireProvider
-        let method = AgentCLIInstallMethod.of(wire, resolved: installed.resolved.path, launch: installed.launch.path)
-        let channel: AgentCLIChannel? = provider == .claude ? AgentCLIChannel.claude(settingsData: claudeSettings()) : .latest
+        let channel: AgentCLIChannel?
+        switch (provider, method) {
+        // A cask's channel is its name, whatever the settings say.
+        case (.claude, .homebrewCask(let cask)): channel = cask == "claude-code" ? .stable : .latest
+        case (.claude, _): channel = AgentCLIChannel.claude(settingsData: claudeSettings())
+        default: channel = .latest
+        }
         guard let source = AgentCLIVersionSource.for(wire, method: method, installed: version, claudeChannel: channel) else {
             let why: AgentCLIUpdateStatus.Unchecked = switch provider {
             case .antigravity: .noSource
@@ -101,38 +131,54 @@ final class AgentCLIUpdateService: ObservableObject {
         let stable = channel == .stable
         let held = answer(provider, from: source)
         let fresh = held.map { now().timeIntervalSince($0.1) < Self.freshFor } ?? false
-        let waiting = failedAt[provider].map { now().timeIntervalSince($0) < Self.failureWait } ?? false
-        if let held, fresh && !force || !asking || waiting && !force {
-            statuses[provider] = .compare(installed: version, latest: held.0, stableChannel: stable)
+        let coolingDown = failedAt[provider].map { now().timeIntervalSince($0) < Self.failureWait } ?? false
+
+        // What can be said without asking.
+        func standing() -> AgentCLIUpdateStatus {
+            if coolingDown {
+                // A newer version found before is newer still; "up to date"
+                // is not kept after a failure.
+                if let held, held.0 > version { return .available(installed: version, latest: held.0) }
+                return .checkFailed(installed: version, reason: lastFailure[provider] ?? "Lamp will try again shortly.")
+            }
+            if let held { return .compare(installed: version, latest: held.0, stableChannel: stable) }
+            return .unchecked(installed: version, why: .notAskedYet)
+        }
+        guard askSource, force || !(fresh || coolingDown), !self.asking.contains(provider) else {
+            statuses[provider] = fresh && !coolingDown && held != nil
+                ? .compare(installed: version, latest: held!.0, stableChannel: stable)
+                : standing()
             return
         }
-        guard asking, !(waiting && !force) else {
-            statuses[provider] = .checkFailed(installed: version, reason: "Lamp will try again shortly.")
-            return
-        }
+        self.asking.insert(provider)
+        defer { self.asking.remove(provider) }
         do {
             let (data, status) = try await fetch(source.url)
             guard status == 200 else { throw AnswerError.status(status, source.url.host() ?? "") }
             guard let latest = source.latest(in: data) else { throw AnswerError.unreadable(source.url.host() ?? "") }
             failedAt[provider] = nil
+            lastFailure[provider] = nil
             if let encoded = try? JSONEncoder().encode(
                 Answer(source: source.id, latest: latest.description, checkedAt: now())
             ) {
                 defaults.set(encoded, forKey: key(provider))
             }
+            guard isLatest() else { return }
             statuses[provider] = .compare(installed: version, latest: latest, stableChannel: stable)
         } catch {
             failedAt[provider] = now()
-            // A newer version found before is newer still: versions only
-            // rise. "Up to date" is not kept, since it may no longer be.
+            lastFailure[provider] = (error as? AnswerError)?.reason
+                ?? "The request didn’t go through: \(error.localizedDescription)"
+            guard isLatest() else { return }
             if let held, held.0 > version {
                 statuses[provider] = .available(installed: version, latest: held.0)
             } else {
-                statuses[provider] = .checkFailed(installed: version, reason: (error as? AnswerError)?.reason
-                    ?? "The request didn’t go through: \(error.localizedDescription)")
+                statuses[provider] = .checkFailed(installed: version, reason: lastFailure[provider] ?? "")
             }
         }
     }
+
+    private var lastFailure: [AIProviderCLI: String] = [:]
 
     private enum AnswerError: Error {
         case status(Int, String)
@@ -163,6 +209,10 @@ final class AgentCLIUpdateService: ObservableObject {
     nonisolated static let publicFetch: Fetch = { url in
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
+        // No cookie kept or sent, a redirect's included.
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
         configuration.httpAdditionalHeaders = ["User-Agent": "LampBible"]
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
@@ -181,18 +231,11 @@ final class AgentCLIUpdateService: ObservableObject {
     }
 
     /// Claude Code's documented settings file, for its update channel.
+    /// Absent is nil, read as the default channel; there but unreadable is
+    /// empty data, which reads as no channel at all, so no claim is made.
     nonisolated static let claudeSettingsFile: @Sendable () -> Data? = {
-        try? Data(contentsOf: FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/settings.json"))
-    }
-}
-
-extension AIProviderCLI {
-    /// The CLI's own documented update command's arguments.
-    var updateArguments: String {
-        switch self {
-        case .openCode: "upgrade"
-        case .codex, .claude, .antigravity: "update"
-        }
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return (try? Data(contentsOf: url)) ?? Data()
     }
 }

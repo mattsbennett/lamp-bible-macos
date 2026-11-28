@@ -23,8 +23,10 @@ public struct AgentCLIVersion: Comparable, Hashable, Sendable, CustomStringConve
         if let plus = token.firstIndex(of: "+") { token = token[..<plus] }
         if token.hasPrefix("rust-v") { token = token.dropFirst(6) }
         if token.hasPrefix("v") { token = token.dropFirst() }
-        let parts = token.split(separator: "-", maxSplits: 1)
+        let parts = token.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         guard let numbers = parts.first else { return nil }
+        // `2.5.0-` names no prerelease and no release.
+        guard parts.count == 1 || !parts[1].isEmpty else { return nil }
         let core = numbers.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
         guard !core.isEmpty, core.allSatisfy({ $0 != nil }) else { return nil }
         self.core = core.compactMap { $0 }
@@ -63,7 +65,10 @@ public struct AgentCLIVersion: Comparable, Hashable, Sendable, CustomStringConve
         case (false, false):
             for (left, right) in zip(lhs.prerelease, rhs.prerelease) where left != right {
                 switch (Int(left), Int(right)) {
-                case let (l?, r?): return l < r
+                case let (l?, r?):
+                    // `01` and `1` are the same number.
+                    if l == r { continue }
+                    return l < r
                 case (.some, nil): return true
                 case (nil, .some): return false
                 case (nil, nil): return left < right
@@ -81,7 +86,8 @@ public struct AgentCLIVersion: Comparable, Hashable, Sendable, CustomStringConve
         var trimmed = core
         while trimmed.last == 0 { trimmed.removeLast() }
         hasher.combine(trimmed)
-        hasher.combine(prerelease)
+        // Numbers by value, as they compare.
+        hasher.combine(prerelease.map { Int($0).map(String.init) ?? $0 })
     }
 }
 
@@ -185,6 +191,11 @@ public struct AgentCLIVersionSource: Equatable, Sendable {
         case (.openCode, .homebrewFormula("opencode")):
             guard let installed, installed.core.first ?? 0 >= 2 else { return nil }
             return .init(url: URL(string: "https://formulae.brew.sh/api/formula/opencode.json")!, field: .formulaStable)
+        case (.openCode, .homebrewFormula("opencode-v2")):
+            // OpenCode's own tap, `anomalyco/tap/opencode-v2`, which Homebrew's
+            // API doesn't serve: its releases are npm's, which it may trail.
+            guard let installed, installed.core.first ?? 0 >= 2 else { return nil }
+            return .npm("@opencode/cli")
         default:
             return nil
         }
@@ -208,6 +219,36 @@ public struct AgentCLIVersionSource: Equatable, Sendable {
     }
 }
 
+extension AgentCLIInstallMethod {
+    /// The documented way to update a CLI installed this way, on the
+    /// executable at `path`: the package manager's own command for a cask or
+    /// a formula — a Homebrew Claude answers `claude update` with "up to
+    /// date" — and the CLI's own otherwise.
+    public func updateCommand(
+        _ provider: AgentChatWireProvider, executablePath path: String
+    ) -> String {
+        switch self {
+        case .homebrewCask(let cask): return "brew upgrade --cask \(cask)"
+        case .homebrewFormula("opencode-v2"): return "brew upgrade anomalyco/tap/opencode-v2"
+        case .homebrewFormula(let formula): return "brew upgrade \(formula)"
+        case .native, .npm, .unknown:
+            let arguments = provider == .openCode ? "upgrade" : "update"
+            return "\(Self.typed(path)) \(arguments)"
+        }
+    }
+
+    /// A path as typed into whatever shell the terminal runs. Plain, where
+    /// it holds nothing a shell reads — which also suits fish, whose single
+    /// quotes read backslashes otherwise than a POSIX shell's — and quoted
+    /// for a POSIX shell where it must be.
+    static func typed(_ path: String) -> String {
+        let plain = path.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || "/._-+@".unicodeScalars.contains($0)
+        }
+        return plain ? path : "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
 /// What the Settings row says of a CLI's version.
 public enum AgentCLIUpdateStatus: Equatable, Sendable {
     public enum Unchecked: Equatable, Sendable {
@@ -217,6 +258,8 @@ public enum AgentCLIUpdateStatus: Equatable, Sendable {
         case unknownInstall
         /// OpenCode 1, a different package from OpenCode 2.
         case openCodeOne
+        /// Its source is known but hasn't been asked yet.
+        case notAskedYet
     }
 
     case available(installed: AgentCLIVersion, latest: AgentCLIVersion)
@@ -267,6 +310,8 @@ public enum AgentCLIUpdateStatus: Equatable, Sendable {
             "Lamp doesn’t recognise how this copy was installed, so it can’t tell whether a newer one is out."
         case .unchecked(_, .openCodeOne):
             "OpenCode 1 is a different package from OpenCode 2, so Lamp doesn’t compare them."
+        case .unchecked(_, .notAskedYet):
+            "Lamp hasn’t looked for a newer version yet. Refresh looks now."
         default: nil
         }
     }

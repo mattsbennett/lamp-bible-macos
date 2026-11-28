@@ -418,7 +418,8 @@ struct AIProviderAccountsSettingsView: View {
             if let title = update.buttonTitle {
                 Button(title) { runUpdate(provider) }
                     .buttonStyle(.link)
-                    .help("Runs “\(provider.executable) \(provider.updateArguments)” in a terminal.")
+                    .disabled(updates.updateCommand(for: provider) == nil)
+                    .help(updates.updateCommand(for: provider).map { "Runs “\($0)” in a terminal." } ?? "")
             }
         }
         .font(.caption)
@@ -426,15 +427,24 @@ struct AIProviderAccountsSettingsView: View {
         .help(update.explanation ?? "")
     }
 
-    /// The CLI's own documented update, run on the copy Lamp launches.
+    /// The documented update for how the CLI was installed, run on the copy
+    /// Lamp launches — never a bare name another shell's PATH might find
+    /// elsewhere.
     private func runUpdate(_ provider: AIProviderCLI) {
-        let executable = updates.launchPaths[provider].map { AgentTerminalLaunchPlanner.shellQuote($0.path) }
-            ?? provider.executable
+        guard let command = updates.updateCommand(for: provider) else { return }
         terminalRequest = AIProviderTerminalRequest(
             provider: provider,
             title: "Update \(provider.name)",
-            command: "\(executable) \(provider.updateArguments)"
+            command: command
         )
+    }
+
+    /// Whether the menu may run the update: once Lamp knows the copy, and
+    /// never where it would move Claude down to an older stable release.
+    private func mayRunUpdate(_ provider: AIProviderCLI) -> Bool {
+        guard updates.updateCommand(for: provider) != nil else { return false }
+        if case .upToDate(_, stableChannel: true)? = updates.statuses[provider] { return false }
+        return true
     }
 
     @ViewBuilder
@@ -472,6 +482,7 @@ struct AIProviderAccountsSettingsView: View {
                 Button("Check for Update…", systemImage: "arrow.down.circle") {
                     runUpdate(provider)
                 }
+                .disabled(!mayRunUpdate(provider))
                 Link(destination: provider.documentationURL) {
                     Label("Open Documentation", systemImage: "questionmark.circle")
                 }
