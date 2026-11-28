@@ -313,15 +313,28 @@ struct WorkspaceSkillStoreTests {
         #expect(try skillText(fixture) == made.skillFile)
         // Nor when the probe made an entry past the system's path limit before
         // the clash: taken apart a name at a time, it still goes.
-        let wide = String(repeating: "\u{6587}", count: 100)
-        let deep = "references/a\(wide)/\(wide)/\(wide).md"
-        await #expect(throws: (any Error).self) {
-            try await WorkspaceSkillStore.saveSkill(
+        // Sized so the reference itself fits the limit, 1,000 bytes from
+        // the root, and only its copy in the scratch folder passes it.
+        let skillPath = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
+            .appendingPathComponent("series-planner").path
+        let wide = String(repeating: "\u{6587}", count: 80)
+        let head = "references/a\(wide)/\(wide)/"
+        let room = 1_000 - skillPath.utf8.count - 1 - head.utf8.count - ".md".utf8.count
+        let tail = String(repeating: "\u{6587}", count: min(80, room / 3))
+            + String(repeating: "b", count: room - 3 * min(80, room / 3))
+        let deep = head + tail + ".md"
+        #expect(skillPath.utf8.count + 1 + deep.utf8.count < 1_024)
+        #expect(skillPath.utf8.count + 54 + deep.utf8.count > 1_024)
+        do {
+            _ = try await WorkspaceSkillStore.saveSkill(
                 name: "series-planner", description: "Plans", instructions: "Changed.",
                 references: [deep: "D.", "references/x.md": "X.", "references/x.md/c.md": "C."],
                 creating: [deep, "references/x.md", "references/x.md/c.md"],
                 expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
             )
+            Issue.record("a save whose references clash went through")
+        } catch {
+            #expect(error.localizedDescription.contains("references/x.md/c.md"))
         }
         // The probe leaves nothing behind, refused or not.
         let skillFolder = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot).appendingPathComponent("series-planner")
