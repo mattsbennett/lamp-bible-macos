@@ -274,6 +274,7 @@ struct SkillEditorWindow: View {
                 name: skillName, description: writtenDescription, instructions: writtenInstructions,
                 references: changedReferences, creating: creating,
                 expecting: wasNew ? nil : loadedSkillFile, isNew: wasNew,
+                rewritesSkillFile: writtenDescription != savedDescription || writtenInstructions != savedInstructions,
                 enableIn: wasNew ? request.writingWorkspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) } : nil,
                 in: root
             )
@@ -281,9 +282,6 @@ struct SkillEditorWindow: View {
             errorMessage = error.localizedDescription
             return
         }
-        // A new skill starts out of reader chats, whatever an earlier skill
-        // of the name was given; written only if the name was there.
-        if wasNew { LampSkillChoices.setInReaderChats(false, yourSkill: skillName) }
         errorMessage = result.writingsNotUpdated.map {
             "Saved. Some writings will take the change when next opened: \($0)"
         }
@@ -296,8 +294,9 @@ struct SkillEditorWindow: View {
         loadedSkillFile = result.skillFile
         isNew = false
         // A new skill's window becomes the skill's own, so New Skill… opens
-        // a fresh one and Edit… finds this one rather than a second.
-        if wasNew {
+        // a fresh one and Edit… finds this one rather than a second. Not
+        // while it has something to say: it stays, saved, to say it.
+        if wasNew, result.writingsNotUpdated == nil {
             openWindow(id: Self.sceneID, value: SkillEditorRequest(name: skillName))
             dismiss()
         }

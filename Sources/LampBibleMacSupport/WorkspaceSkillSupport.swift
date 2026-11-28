@@ -719,6 +719,7 @@ public enum WorkspaceSkillStore {
         creating: Set<String>,
         expecting: String?,
         isNew: Bool,
+        rewritesSkillFile: Bool = true,
         enableIn workspace: URL? = nil,
         in libraryRootURL: URL,
         fileManager: FileManager = .default
@@ -727,11 +728,22 @@ public enum WorkspaceSkillStore {
         let catalog = catalogDirectory(in: libraryRootURL)
         let directory = catalog.appendingPathComponent(name, isDirectory: true)
         let skillURL = directory.appendingPathComponent("SKILL.md")
-        let document = skillDocument(name: name, description: description, instructions: instructions)
+        // Real folders from the library down, on every save: one that only
+        // touches a reference writes through these too.
+        try ensureSafeDirectory(catalog, fileManager: fileManager)
+        try ensureSafeDirectory(directory, fileManager: fileManager)
+        guard isConfined(directory, in: libraryRootURL, fileManager: fileManager) else {
+            throw unsafeSkillStorageError()
+        }
         var info = stat()
-        let current: String? = lstat(skillURL.path, &info) == 0
-            ? try String(contentsOf: skillURL, encoding: .utf8)
-            : nil
+        let skillFileExists = lstat(skillURL.path, &info) == 0
+        if skillFileExists, info.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
+        let current: String? = skillFileExists ? try String(contentsOf: skillURL, encoding: .utf8) : nil
+        // A save that changes only references leaves SKILL.md byte for byte:
+        // rebuilt, it would lose anything the editor does not show.
+        let document = (isNew || rewritesSkillFile || current == nil)
+            ? skillDocument(name: name, description: description, instructions: instructions)
+            : current!
         if isNew {
             // A retry of this same skill is not a clash; anything else is.
             if let current, current != document {
@@ -746,10 +758,10 @@ public enum WorkspaceSkillStore {
                     : "This skill was changed on another Mac. Close this window and open it again to see the change.",
             ])
         }
-        // Every reference checked first, so a refusal writes nothing.
-        let held = isSafeDirectory(directory, fileManager: fileManager)
-            ? try publishedFiles(in: directory, fileManager: fileManager).filter(isReferencePath)
-            : []
+        // Every reference checked first, so a refusal writes nothing: its
+        // folders are folders or absent, its file a regular file or absent.
+        let held = try publishedFiles(in: directory, fileManager: fileManager).filter(isReferencePath)
+        var adding = 0
         for (path, text) in references {
             guard isReferencePath(path) else { throw unsafeSkillStorageError() }
             guard Data(text.utf8).count <= 256 * 1024 else {
@@ -757,39 +769,56 @@ public enum WorkspaceSkillStore {
                     NSLocalizedDescriptionKey: "\(path) is over 256 KB, the most a reference can hold.",
                 ])
             }
+            var folder = directory
+            for part in path.split(separator: "/").dropLast() {
+                folder = folder.appendingPathComponent(String(part), isDirectory: true)
+                var folderInfo = stat()
+                if lstat(folder.path, &folderInfo) == 0, folderInfo.st_mode & S_IFMT != S_IFDIR {
+                    throw CocoaError(.fileWriteFileExists, userInfo: [
+                        NSLocalizedDescriptionKey: "\(folder.lastPathComponent) in this skill is a file, not a folder.",
+                    ])
+                }
+            }
             var referenceInfo = stat()
-            if creating.contains(path),
-               lstat(directory.appendingPathComponent(path).path, &referenceInfo) == 0 {
+            let exists = lstat(directory.appendingPathComponent(path).path, &referenceInfo) == 0
+            if exists, referenceInfo.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
+            if exists, creating.contains(path) {
                 throw CocoaError(.fileWriteFileExists, userInfo: [
                     NSLocalizedDescriptionKey: "This skill already has a file at \(path).",
                 ])
             }
+            // Whatever the editor thought, a file not on disk is one more.
+            if !exists { adding += 1 }
         }
-        let adding = creating.intersection(references.keys).count
         if adding > 0, held.count + adding > 64 {
             throw CocoaError(.fileWriteOutOfSpace, userInfo: [
                 NSLocalizedDescriptionKey: "A skill can hold at most 64 references.",
             ])
         }
+        // A new skill starts out of reader chats, whatever an earlier skill
+        // of the name was given: cleared here, before it exists, so no turn
+        // sees it chosen. Written only if the name was in the list.
+        if isNew { LampSkillChoices.setInReaderChats(false, yourSkill: name) }
         if current != document {
-            try ensureSafeDirectory(catalog, fileManager: fileManager)
-            try ensureSafeDirectory(directory, fileManager: fileManager)
-            guard isConfined(directory, in: libraryRootURL, fileManager: fileManager) else {
-                throw unsafeSkillStorageError()
-            }
             try document.write(to: skillURL, atomically: true, encoding: .utf8)
         }
         for (path, text) in references.sorted(by: { $0.key < $1.key }) {
             try writeReference(text, at: path, in: directory, fileManager: fileManager)
         }
+        // The writing it was made from first, on its own: another writing
+        // that can't be updated must not keep it from being ticked here.
         var notUpdated: String?
+        if let workspace {
+            do {
+                try enableSkill(named: name, in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
+            } catch {
+                notUpdated = error.localizedDescription
+            }
+        }
         do {
             try synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
-            if let workspace {
-                try enableSkill(named: name, in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
-            }
         } catch {
-            notUpdated = error.localizedDescription
+            notUpdated = notUpdated ?? error.localizedDescription
         }
         return SkillSave(skillFile: document, writingsNotUpdated: notUpdated)
     }

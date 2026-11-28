@@ -304,6 +304,79 @@ struct WorkspaceSkillStoreTests {
         #expect(try skillText(fixture) == saved.skillFile)
     }
 
+    /// Every save checks the folders, a reference-only one too: a skill
+    /// folder swapped for a link is refused, and nothing is written there.
+    @Test func aWholeSaveNeverWritesThroughALink() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let made = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Plan.",
+            references: [:], creating: [], expecting: nil, isNew: true, in: fixture.libraryRoot
+        )
+        let folder = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot).appendingPathComponent("series-planner")
+        let elsewhere = fixture.root.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try made.skillFile.write(to: elsewhere.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: elsewhere)
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Plans", instructions: "Plan.",
+                references: ["references/a.md": "A."], creating: ["references/a.md"],
+                expecting: made.skillFile, isNew: false, rewritesSkillFile: false, in: fixture.libraryRoot
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("references").path))
+    }
+
+    /// A save that changes only references leaves SKILL.md as it is, with
+    /// whatever the editor does not show; a file where a folder should be
+    /// refuses the save before anything is written.
+    @Test func aReferenceOnlySaveKeepsSkillMDByteForByte() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let folder = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot).appendingPathComponent("series-planner")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let imported = "---\nname: series-planner\ndescription: \"Plans\"\nallowed-tools: Read\n---\n\nPlan.\n"
+        try imported.write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        _ = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Plan.",
+            references: ["references/a.md": "A."], creating: ["references/a.md"],
+            expecting: imported, isNew: false, rewritesSkillFile: false, in: fixture.libraryRoot
+        )
+        #expect(try skillText(fixture) == imported)
+
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("references"))
+        try "not a folder".write(to: folder.appendingPathComponent("references"), atomically: true, encoding: .utf8)
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Plans", instructions: "Changed.",
+                references: ["references/b.md": "B."], creating: ["references/b.md"],
+                expecting: imported, isNew: false, in: fixture.libraryRoot
+            )
+        }
+        #expect(try skillText(fixture) == imported)
+    }
+
+    /// A new skill is ticked in the writing it was made from even where
+    /// another writing can't be updated.
+    @Test func aNewSkillIsTickedWhereItWasMadePastABrokenWriting() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let broken = WorkspaceSkillStore.selectionURL(in: fixture.secondWorkspace)
+        try FileManager.default.createDirectory(at: broken.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: broken)
+        let saved = try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans", instructions: "Plan.",
+            references: [:], creating: [], expecting: nil, isNew: true,
+            enableIn: fixture.firstWorkspace, in: fixture.libraryRoot
+        )
+        #expect(saved.writingsNotUpdated != nil)
+        #expect(try await WorkspaceSkillStore.enabledSkillNames(
+            in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot) == ["series-planner"])
+    }
+
     /// A SKILL.md that is there but can't be read is somebody's skill, and a
     /// new one is never made over it.
     @Test func aNewSkillIsNotMadeOverAnUnreadableOne() async throws {
