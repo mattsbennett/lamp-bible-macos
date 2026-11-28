@@ -281,9 +281,48 @@ each block the `frame` it is drawn in.
   caption is the credit of the picture behind a composed slide, at its foot. Reveals, emphasis, quotation marks and the manuscript
   check work as on any slide; a slide revealed `stepwise` arrives frame by
   frame in the order the frames are listed.
-- **The words' colour is Lamp's,** as on any slide with a picture behind it:
-  Lamp reads the picture under each frame's words and covers it as far as
-  reading needs. Place frames where the picture is quiet.
+- **Lamp makes every frame readable.** Each frame's words take their own
+  colour, chosen for the picture under that frame's words alone, and the
+  picture is covered behind them as far as reading needs, not in a band
+  across the slide. Place frames where the picture is quiet. You may ask for a
+  frame's look with `ink`, `backing` and `rule`, and Lamp checks each against
+  what is under the words: it never covers less than reading needs, and an
+  ink or a colour that wouldn't read is overruled. `render_deck` reports each
+  frame's ink and cover (`frames`) and says when it overruled what you asked.
+
+  ```json
+  { "name": "verse", "x": 0.06, "y": 0.58, "width": 0.42, "height": 0.34, "size": 36,
+    "ink": "#F8F1E3",
+    "backing": { "form": "plate", "fit": "text", "padding": 28, "radius": 12, "color": "background", "opacity": 0.85 },
+    "rule": { "edge": "leading", "weight": 6 } }
+  ```
+
+  - **`ink`** is the words' colour: `foreground`, `background` or `accent`
+    from the theme, one of its `highlights` by name, or `#RRGGBB`. Left out,
+    Lamp chooses. It is used only where it reaches 4.5:1 against the cover
+    under it while some of the picture still shows (always, on a plate); else
+    Lamp uses the theme's colour that reads. With no picture behind the slide
+    it must reach 4.5:1 on the slide's ground, or the plate's colour. A
+    citation, a subtitle and emphasis keep the accent or a highlight only
+    where it still reads there too.
+  - **`backing`** is what lies behind the words. `form` is `auto` (the
+    default: the picture blurred and covered only where reading needs it),
+    `shade` (always blurred and covered, at least a little) or `plate` (a
+    panel in `color`). `fit` is `text` (the default: the backing hugs the
+    words, and is sized for every part of a `stepwise` slide from the first
+    step) or `frame` (a plate fills the frame). `padding` runs from 0 to 64
+    design units (24 if left out) and `radius` from 0 to 48 (0). `color`
+    names a colour as `ink` does; left out, it is the theme's ground the words
+    read on, and it too is used only where the words read on it. `opacity`,
+    from 0 to 1, is the least cover Lamp lays, never the most: a plate is
+    solid unless you give less. With no picture behind the slide, only a plate
+    with a `color` is drawn.
+  - **`rule`** is a bar in the frame's accent beside its words: `edge` is
+    `leading` (the default; the right, right to left), `top` or `bottom`, and
+    `weight` runs from 1 to 16 design units (6). It arrives with the frame's
+    first part.
+  - There is no backing of none and no outline or shadow: Lamp can't measure
+    those against the picture, and readability is not optional.
 - **Choose the layout as if there were no composition.** A version of Lamp
   that does not know composition draws the slide by its layout, and so does a
   slide whose frames Lamp can't draw. Pick the layout, and the order of the

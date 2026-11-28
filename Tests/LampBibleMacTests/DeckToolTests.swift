@@ -659,4 +659,42 @@ struct DeckToolTests {
         let plain = try await notes(plain: true)
         #expect(plain.contains { $0.contains("does not draw") }, "\(plain)")
     }
+
+    /// Each of a composed slide's frames is reported with its ink and
+    /// cover, and an ink Lamp overruled is said to be, frame by frame
+    /// (record 0064).
+    @Test func aFramesInkIsReportedAndAnOverruledOneIsSaid() async throws {
+        let deck: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D",
+            "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc8", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [
+                    ["name": "faint", "x": 0.05, "y": 0.05, "width": 0.4, "height": 0.3, "ink": "#2A3040"],
+                    ["name": "warm", "x": 0.5, "y": 0.5, "width": 0.4, "height": 0.3, "ink": "#F8F1E3",
+                     "rule": ["edge": "top"]],
+                ]],
+                "blocks": [
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "title", "text": "Grace", "frame": "faint"],
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd65", "kind": "body", "text": "Peace.", "frame": "warm"],
+                ],
+            ]],
+        ]
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONSerialization.data(withJSONObject: deck), manuscript: nil, libraryRoot: nil,
+            slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let slide = try #require((report["slides"] as? [[String: Any]])?.first)
+        let frames = try #require(slide["frames"] as? [[String: Any]])
+        let faint = try #require(frames.first { $0["name"] as? String == "faint" })
+        let warm = try #require(frames.first { $0["name"] as? String == "warm" })
+        #expect(faint["overruled"] as? Bool == true && faint["text"] as? String == "#F9FAFB")
+        #expect(warm["overruled"] as? Bool == false && warm["text"] as? String == "#F8F1E3")
+        let notes = try #require(slide["notes"] as? [String])
+        #expect(notes.contains("Frame 'faint' asked for ink #2A3040, which doesn't read here, so Lamp used #F9FAFB."), "\(notes)")
+        #expect(!notes.contains { $0.contains("Frame 'warm'") })
+        #expect(report["slidesWithProblems"] as? [Int] == [1])
+    }
 }

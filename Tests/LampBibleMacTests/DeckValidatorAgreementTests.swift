@@ -749,6 +749,25 @@ struct DeckValidatorAgreementTests {
                 .init(kind: .body, text: "Words.", frame: "a"),
             ]),
         ]),
+        // Readability per frame (record 0064): an ink, a backing and a rule
+        // with words and numbers Lamp doesn't draw, an ink that reads on
+        // neither ground, and one that is well formed throughout.
+        LampPresentationDeck(title: "Readability", slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "A", frame: "a"),
+                .init(kind: .title, text: "B", frame: "b"),
+                .init(kind: .title, text: "C", frame: "c"),
+            ], composition: .init(frames: [
+                .init(name: "a", x: 0, y: 0, width: 0.3, height: 0.3, ink: "silver",
+                      backing: .init(form: "glass", fit: "page", padding: 80, radius: 60, color: "#12345", opacity: 1.5),
+                      rule: .init(edge: "trailing", weight: 20)),
+                .init(name: "b", x: 0.35, y: 0, width: 0.3, height: 0.3, ink: "#7A7A7A",
+                      backing: .init(padding: -1, radius: 49, opacity: -0.1), rule: .init(weight: 0.5)),
+                .init(name: "c", x: 0.7, y: 0, width: 0.3, height: 0.3, ink: "foreground",
+                      backing: .init(form: "plate", fit: "text", padding: 64, radius: 0, color: "accent", opacity: 1),
+                      rule: .init(edge: "bottom", weight: 16)),
+            ])),
+        ]),
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -802,6 +821,46 @@ struct DeckValidatorAgreementTests {
             "slides[3].composition.frames[2].x",
         ]))
         // Both open it: nothing here is an error to either.
+        #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
+        #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
+    }
+
+    /// A frame's ink, backing and rule of shapes Lamp doesn't read, a
+    /// highlight named with its accent composed apart, and words for
+    /// numbers: Lamp opens the deck, and both validators warn in the same
+    /// places (record 0064).
+    @Test func bothValidatorsReadMalformedReadabilityAlike() throws {
+        let json = #"""
+        {"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"D","aspectRatio":"widescreen",
+         "theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB",
+                  "highlights":{"caf\u00e9":"#FBBF24"}},
+         "slides":[
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cc8","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":{"frames":[
+             {"name":"a","x":0,"y":0,"width":0.5,"height":0.5,"ink":7,"backing":"plate","rule":[6]},
+             {"name":"b","x":0.5,"y":0,"width":0.5,"height":0.5,"ink":"cafe\u0301",
+              "backing":{"form":3,"fit":null,"padding":"wide","radius":true,"color":{},"opacity":"half"},
+              "rule":{"edge":false,"weight":"heavy"}},
+             {"name":"c","x":0,"y":0.5,"width":0.5,"height":0.5,"ink":"#ABCDEF\n","backing":{"color":"Accent"},"rule":{}}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd64","kind":"title","text":"A","frame":"a"},
+                     {"id":"3921b8a7-335a-4424-945b-bcb9d949bd65","kind":"title","text":"B","frame":"b"},
+                     {"id":"3921b8a7-335a-4424-945b-bcb9d949bd66","kind":"title","text":"C","frame":"c"}]}]}
+        """#
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        let a = "slides[0].composition.frames[0]"
+        let b = "slides[0].composition.frames[1]"
+        let c = "slides[0].composition.frames[2]"
+        #expect(fromSwift.isSuperset(of: [
+            "\(a).ink", "\(a).backing", "\(a).rule",
+            "\(b).backing.form", "\(b).backing.padding", "\(b).backing.radius", "\(b).backing.color",
+            "\(b).backing.opacity", "\(b).rule.edge", "\(b).rule.weight",
+            "\(c).ink", "\(c).backing.color",
+        ]))
+        // A highlight is named however its accent is composed.
+        #expect(!fromSwift.contains("\(b).ink"))
         #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }

@@ -878,7 +878,139 @@ def composed_plan(slide: dict, blocks: list):
     }
 
 
-def composition_issues(slide: dict, composed, path: str) -> tuple[list[str], list[str]]:
+# Readability (record 0064): a frame's ink, backing and rule.
+FRAME_COLOR_NAMES = ("foreground", "background", "accent")
+BACKING_FORMS = ("auto", "shade", "plate")
+BACKING_FITS = ("text", "frame")
+RULE_EDGES = ("leading", "top", "bottom")
+BACKING_PADDINGS = (0, 64)
+BACKING_RADII = (0, 48)
+BACKING_OPACITIES = (0, 1)
+RULE_WEIGHTS = (1, 16)
+FRAME_COLOURS = "name foreground, background, accent or one of the theme's highlights, or give #RRGGBB"
+
+
+def frame_color(theme: object, named: object):
+    """The #RRGGBB a frame's ink or a backing's color names, or None.
+    Mirrors core's `LampPresentationTheme.frameColor`; a highlight's name
+    compares as Swift compares strings, canonically."""
+    if not isinstance(named, str):
+        return None
+    theme = theme if isinstance(theme, dict) else {}
+    keys = {"foreground": "foregroundColor", "background": "backgroundColor", "accent": "accentColor"}
+    if named in keys:
+        return theme.get(keys[named])
+    highlights = theme.get("highlights")
+    if isinstance(highlights, dict):
+        wanted = unicodedata.normalize("NFC", named)
+        for name, value in highlights.items():
+            if isinstance(name, str) and unicodedata.normalize("NFC", name) == wanted:
+                return value
+    return named if HEX_COLOR.fullmatch(named) else None
+
+
+def plain_number(value) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def readability_issues(frame: dict, theme: object, frame_path: str) -> list[str]:
+    """Mirrors core's `readabilityIssues`: every fault a warning, since Lamp
+    draws a default for each."""
+    warnings: list[str] = []
+
+    def warn(at: str, message: str) -> None:
+        warnings.append(f"{frame_path}.{at}: {message}")
+
+    def colour(at: str, holder: dict, key: str, what: str, otherwise: str) -> None:
+        value = holder.get(key)
+        if value is None:
+            return
+        if not isinstance(value, str):
+            warn(at, f"this frame's {what} isn't a colour Lamp can read; {FRAME_COLOURS}. {otherwise}")
+        elif frame_color(theme, value) is None:
+            warn(at, f"{value!r} is not a colour Lamp knows; {FRAME_COLOURS}. {otherwise}")
+
+    def word(at: str, holder: dict, key: str, known: tuple, what: str, otherwise: str) -> None:
+        value = holder.get(key)
+        choices = ", ".join(known[:-1]) + " or " + known[-1]
+        if value is None:
+            return
+        if not isinstance(value, str):
+            warn(at, f"this frame's {what} isn't a word Lamp can read; use {choices}. {otherwise}")
+        elif value not in known:
+            warn(at, f"{value!r} is not a {what} Lamp draws; use {choices}. {otherwise}")
+
+    def number(at: str, holder: dict, key: str, bounds: tuple, what: str, drawn: str) -> None:
+        value = holder.get(key)
+        span = f"{bounds[0]} to {bounds[1]}"
+        if value is None:
+            return
+        read = frame_number(holder, key)
+        if read is None:
+            warn(at, f"this frame's {what} isn't a number Lamp can read; it runs from {span}. {drawn}")
+        elif not bounds[0] <= read <= bounds[1]:
+            warn(at, f"a frame's {what} runs from {span}. {drawn}")
+
+    def drawn(holder: dict, key: str, bounds: tuple, default) -> str:
+        value = frame_number(holder, key)
+        return plain_number(default if value is None else min(max(value, bounds[0]), bounds[1]))
+
+    colour("ink", frame, "ink", "ink", "Lamp chooses this frame's ink")
+    named = frame_color(theme, frame.get("ink"))
+    if isinstance(named, str) and isinstance(theme, dict):
+        ratios = [
+            contrast_ratio(named, theme.get(key, ""))
+            for key in ("foregroundColor", "backgroundColor")
+        ]
+        ratios = [ratio for ratio in ratios if ratio is not None]
+        if ratios and all(ratio < 4.5 for ratio in ratios):
+            warn(
+                "ink",
+                "this frame's ink reaches 4.5:1 on neither of the theme's grounds, so Lamp will use "
+                "its own wherever the ink doesn't read; give an ink that does, or a backing color it reads on",
+            )
+
+    backing = frame.get("backing")
+    if backing is not None and not isinstance(backing, dict):
+        warn(
+            "backing",
+            "this frame's backing isn't an object Lamp can read; give form, fit, padding, radius, color "
+            "and opacity in one. Lamp covers the picture as reading needs",
+        )
+    if isinstance(backing, dict):
+        word("backing.form", backing, "form", BACKING_FORMS, "backing form", "This frame's backing is auto")
+        word("backing.fit", backing, "fit", BACKING_FITS, "backing fit", "This frame's backing fits its text")
+        number(
+            "backing.padding", backing, "padding", BACKING_PADDINGS, "backing padding",
+            f"This frame's is drawn at {drawn(backing, 'padding', BACKING_PADDINGS, 24)} design units",
+        )
+        number(
+            "backing.radius", backing, "radius", BACKING_RADII, "backing radius",
+            f"This frame's is drawn at {drawn(backing, 'radius', BACKING_RADII, 0)} design units",
+        )
+        colour("backing.color", backing, "color", "backing color", "Lamp chooses the backing's colour")
+        number(
+            "backing.opacity", backing, "opacity", BACKING_OPACITIES, "backing opacity",
+            "It is the least cover Lamp lays, never the most",
+        )
+
+    rule = frame.get("rule")
+    if rule is not None and not isinstance(rule, dict):
+        warn(
+            "rule",
+            "this frame's rule isn't an object Lamp can read; give its edge and weight in one. "
+            "This frame has no rule",
+        )
+    if isinstance(rule, dict):
+        word("rule.edge", rule, "edge", RULE_EDGES, "rule edge", "This frame's rule stands at its leading edge")
+        number(
+            "rule.weight", rule, "weight", RULE_WEIGHTS, "rule weight",
+            f"This frame's is drawn at {drawn(rule, 'weight', RULE_WEIGHTS, 6)} design units",
+        )
+    return warnings
+
+
+def composition_issues(slide: dict, composed, path: str, theme: object = None) -> tuple[list[str], list[str]]:
     """Mirrors core's `compositionIssues`. Every fault is a warning, since
     Lamp opens the deck and draws what it can: a frame it can't draw is left
     out, and a slide with none is drawn by its layout."""
@@ -948,6 +1080,7 @@ def composition_issues(slide: dict, composed, path: str) -> tuple[list[str], lis
                     f"{frame_path}.anchor: '{anchor}' is not an anchor Lamp draws; use top, middle or "
                     "bottom. This frame's words start at the top"
                 )
+        warnings.extend(readability_issues(frame, theme, frame_path))
     if composed is None:
         warnings.append(
             f"{base}: this composition has no frame Lamp can draw, so the slide is drawn by its layout"
@@ -1894,7 +2027,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
         # A slide arranged by its author, in frames its blocks name.
         composed = composed_plan(slide, blocks)
         if slide.get("composition") is not None:
-            composition_errors, composition_warnings = composition_issues(slide, composed, path)
+            composition_errors, composition_warnings = composition_issues(slide, composed, path, theme)
             errors.extend(composition_errors)
             warnings.extend(composition_warnings)
         if composed is not None:

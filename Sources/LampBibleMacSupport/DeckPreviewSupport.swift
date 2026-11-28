@@ -46,7 +46,42 @@ enum LampDeckPreview {
         /// How the words were set over the picture behind the slide, when it
         /// has one that could be read.
         var background: BackgroundReport?
+        /// How each of a composed slide's frames set its words to be read,
+        /// frame by frame (record 0064). Absent on a slide its layout draws.
+        var frames: [FrameReport]?
         var notes: [String]
+    }
+
+    struct FrameReport: Codable {
+        var name: String
+        var text: String
+        var accent: String
+        /// What the picture is covered with, or the plate's colour; absent
+        /// where nothing is laid behind the words.
+        var scrim: String?
+        /// How strongly the cover is drawn, from 0, none, to 1, solid.
+        var cover: Double
+        /// `auto`, `shade` or `plate`.
+        var backing: String
+        /// What the words reach over what lies behind them.
+        var contrast: Double
+        /// The ink the frame named, as written; absent where it named none.
+        var askedInk: String?
+        /// Whether Lamp overruled the ink or backing colour the frame named.
+        var overruled: Bool
+    }
+
+    /// What `render_deck` says of a frame whose named ink, or backing
+    /// colour, Lamp didn't use because its words wouldn't read in it.
+    static func overruledNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
+        frames.filter(\.wasOverruled).map { frame in
+            if let ink = frame.askedInk {
+                return "Frame '\(frame.name)' asked for ink \(ink), which doesn't read here, so Lamp used "
+                    + "\(frame.text)."
+            }
+            return "Frame '\(frame.name)' asked for a backing in \(frame.askedColor ?? "a colour") its words "
+                + "don't read on here, so Lamp used \(frame.scrim ?? "its own") with \(frame.text) words."
+        }
     }
 
     struct BackgroundReport: Codable {
@@ -161,12 +196,14 @@ enum LampDeckPreview {
             if let wanted, !wanted.contains(number) { continue }
             var treatment: LampPresentationBackdrop.Treatment?
             var frameFits: [LampPresentationFrameFit] = []
+            var frameTreatments: [LampPresentationFrameTreatment] = []
             let canvas = LampPresentationSlideCanvas(
                 slide: slide,
                 style: .init(deck: deck),
                 assetURL: resolve,
                 reportsBackdrop: { treatment = $0 },
-                reportsFrames: { frameFits = $0 }
+                reportsFrames: { frameFits = $0 },
+                reportsFrameTreatments: { frameTreatments = $0 }
             )
             .frame(width: width, height: height)
             let renderer = ImageRenderer(content: canvas)
@@ -223,6 +260,8 @@ enum LampDeckPreview {
                     )
                 }
             }
+            // A colour a frame named that Lamp couldn't use (record 0064).
+            notes.append(contentsOf: Self.overruledNotes(frameTreatments))
             // A composed slide's frames may stand at the slide's edge, so ink
             // there proves nothing; whether its words were cut is its
             // frames' to say (record 0058).
@@ -309,6 +348,19 @@ enum LampDeckPreview {
                         scrim: $0.scrim,
                         scrimOpacity: $0.scrimOpacity,
                         contrast: ($0.contrast * 10).rounded() / 10
+                    )
+                },
+                frames: slide.composedPlan == nil || frameTreatments.isEmpty ? nil : frameTreatments.map {
+                    FrameReport(
+                        name: $0.name,
+                        text: $0.text,
+                        accent: $0.accent,
+                        scrim: $0.scrim,
+                        cover: ($0.cover * 100).rounded() / 100,
+                        backing: $0.form.rawValue,
+                        contrast: ($0.contrast.isFinite ? ($0.contrast * 10).rounded() / 10 : 21),
+                        askedInk: $0.askedInk,
+                        overruled: $0.wasOverruled
                     )
                 },
                 notes: notes
