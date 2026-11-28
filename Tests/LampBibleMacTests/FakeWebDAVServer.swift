@@ -105,6 +105,10 @@ final class FakeWebDAVServer: @unchecked Sendable {
         lock.withLock { files[normalized(path)]?.data }
     }
 
+    func revision(at path: String) -> String? {
+        lock.withLock { files[normalized(path)]?.etag }
+    }
+
     var paths: [String] { lock.withLock { files.keys.sorted() } }
 
     // MARK: The store

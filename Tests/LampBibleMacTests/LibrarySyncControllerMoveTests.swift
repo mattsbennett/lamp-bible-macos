@@ -119,10 +119,34 @@ extension LibrarySyncControllerPassTests {
         }
 
         #expect(await !harness.controller.move(library: harness.library))
+        let kept = try #require(harness.server.paths.first { $0.hasPrefix("lamp-bible-before-move-") })
+        let bytes = harness.server.data(at: kept), revision = harness.server.revision(at: kept)
         #expect(await harness.controller.move(library: harness.library),
                 "\(harness.controller.errorMessage ?? "")")
 
-        #expect(harness.server.paths.filter { $0.hasPrefix("lamp-bible-before-move-") }.count == 1)
+        #expect(harness.server.paths.filter { $0.hasPrefix("lamp-bible-before-move-") } == [kept])
+        #expect(harness.server.data(at: kept) == bytes && harness.server.revision(at: kept) == revision,
+                "the first copy, not written again")
+    }
+
+    /// Something else at the kept path — a copy cut short by an earlier
+    /// attempt, say — is refused where absent, and is not taken for the
+    /// archive: the Move stops before replacing it.
+    @Test func aMoveStopsIfWhatIsKeptIsNotTheArchive() async throws {
+        let archive = try Self.macArchive().compressedData()
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        harness.server.put(archive, at: LampSyncSettingsStore.path)
+        let kept = LibrarySyncController.keptArchivePath(digest: LampSyncContentRevision.digest(for: archive))
+        harness.server.put(archive.prefix(archive.count / 2), at: kept)
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.server.data(at: LampSyncSettingsStore.path) == archive, "still the archive")
+        #expect(harness.controller.errorMessage?.contains("couldn't confirm a copy") == true,
+                "\(harness.controller.errorMessage ?? "")")
+        #expect(harness.controller.moveOffer == .migrate, "still on offer")
     }
 
     /// Another device wrote the archive after the offer was judged: it is

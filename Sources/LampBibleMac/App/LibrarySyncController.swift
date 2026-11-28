@@ -1651,13 +1651,22 @@ extension LibrarySyncController {
     /// go. Kept, not brought across: Lamp imports no archive any more, so it
     /// is there to be recovered from, by hand or by a later importer.
     ///
-    /// Written only where absent; refused, it is already kept. Any other
-    /// failure stops the move before anything is replaced.
+    /// Written only where absent. A refusal is not proof it is kept: a copy
+    /// cut short by an earlier attempt is refused too, and some servers
+    /// refuse every conditional write. So what is there is read back, and
+    /// the move goes on only when it is these bytes. Anything else stops the
+    /// move before anything is replaced.
     private func keepOldLibrary(at body: URL, in store: any LampSyncRemoteStore) async throws {
-        let path = Self.keptArchivePath(digest: try LampSyncContentRevision.digest(forFileAt: body))
+        let digest = try LampSyncContentRevision.digest(forFileAt: body)
+        let path = Self.keptArchivePath(digest: digest)
         do {
             _ = try await store.write(fileAt: body, to: path, condition: .ifAbsent)
         } catch let error where LampSyncConditionalWrite.isRefusal(error) {
+            let kept = try await LampSyncScratchFile.with { scratch -> String? in
+                guard let copy = try await store.read(path: path, into: scratch) else { return nil }
+                return try LampSyncContentRevision.digest(forFileAt: copy.url)
+            }
+            guard kept == digest else { throw LibrarySyncError.oldLibraryNotKept }
             Self.log.info("The old library was already kept on the server")
         }
     }
@@ -2661,6 +2670,7 @@ private enum LibrarySyncError: LocalizedError {
     case missingRemoteRevision(String)
     case archiveUnreadable
     case libraryMovedOn
+    case oldLibraryNotKept
     case notMovedYet
     case weakBundleETag(String)
 
@@ -2702,6 +2712,8 @@ private enum LibrarySyncError: LocalizedError {
             "This library is still in the older layout, so it was not synced. Move it to the new one from Sync settings, after updating Lamp Bible on your other devices."
         case .libraryMovedOn:
             "The library on the server changed after the last sync, so the move was not started. Nothing was changed. Sync Now again, then move."
+        case .oldLibraryNotKept:
+            "Lamp couldn't confirm a copy of the old library was kept on the server, so the move was not started. Nothing was changed. Try the move again."
         }
     }
 }
