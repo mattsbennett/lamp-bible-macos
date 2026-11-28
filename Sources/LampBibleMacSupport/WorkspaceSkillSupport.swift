@@ -558,6 +558,127 @@ public enum WorkspaceSkillStore {
         }
     }
 
+    /// When a skill file counts as saved here, for the sync plan: only one
+    /// whose bytes differ from what this Mac last agreed with the server on
+    /// (`digest` against `agreed`), and then "now", raised past the path's
+    /// deletion if there is one, so an edit a removal never saw outlives it
+    /// whatever either clock says. The agreed copy has none, and goes with a
+    /// removal. Its modification time cannot stand in: a download dates the
+    /// file when it arrives, and would outrank a removal made before it
+    /// (`decisions/0049`). The same test the deletion applies to the live
+    /// file (`LampWritingDocumentMerge.keepsOnDeletion`).
+    public static func skillFileSavedAt(
+        _ path: String, digest: String, agreed: LampSyncFileRecords, source: String,
+        deletedAt: Int64?, now: Int64
+    ) -> Int64? {
+        guard agreed.changedSinceUpload(path, in: source, digest: digest) else { return nil }
+        return deletedAt.map { max(now, $0 + 1) } ?? now
+    }
+
+    // MARK: A skill's references
+
+    /// Where a skill keeps its reference files, and the only place the editor
+    /// writes one.
+    public static let referencesFolder = "references"
+
+    /// Whether `relativePath` is a reference the editor may write: Markdown
+    /// under `references/`, every part a plain name.
+    public static func isReferencePath(_ relativePath: String) -> Bool {
+        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, parts.count <= 4, parts[0] == referencesFolder,
+              let file = parts.last, file.lowercased().hasSuffix(".md"), file.count > 3,
+              file != "SKILL.md"
+        else { return false }
+        return !parts.contains { $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") }
+    }
+
+    /// A skill's Markdown, by path in its folder: SKILL.md, then each
+    /// reference. What is not Markdown, or is reached through a link, is
+    /// left out; the editor shows what an agent reads as prose.
+    @WritingWorkspaceFiles
+    public static func markdownFiles(
+        ofSkill name: String, in libraryRootURL: URL, fileManager: FileManager = .default
+    ) throws -> [(path: String, text: String)] {
+        guard isValidSkillName(name), !builtInSkillNames.contains(name) else { return [] }
+        let catalog = catalogDirectory(in: libraryRootURL)
+        let directory = catalog.appendingPathComponent(name, isDirectory: true)
+        guard isSafeDirectory(catalog, fileManager: fileManager),
+              isSafeDirectory(directory, fileManager: fileManager) else { return [] }
+        return try markdownFiles(in: directory, fileManager: fileManager)
+    }
+
+    static func markdownFiles(in directory: URL, fileManager: FileManager) throws -> [(path: String, text: String)] {
+        try publishedFiles(in: directory, fileManager: fileManager)
+            .filter { $0 == "SKILL.md" || isReferencePath($0) }
+            .compactMap { path in
+                (try? String(contentsOf: directory.appendingPathComponent(path), encoding: .utf8)).map { (path, $0) }
+            }
+            .sorted { ($0.path == "SKILL.md" ? 0 : 1, $0.path) < ($1.path == "SKILL.md" ? 0 : 1, $1.path) }
+    }
+
+    /// Writes one of a skill's references, then the writings that use the
+    /// skill get the new copy. Reader chats copy it before their next turn.
+    @WritingWorkspaceFiles
+    public static func saveReference(
+        ofSkill name: String,
+        relativePath: String,
+        text: String,
+        in libraryRootURL: URL,
+        fileManager: FileManager = .default
+    ) throws {
+        guard isValidSkillName(name), !builtInSkillNames.contains(name), isReferencePath(relativePath) else {
+            throw unsafeSkillStorageError()
+        }
+        let directory = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
+        guard try definition(in: directory) != nil else { throw unsafeSkillStorageError() }
+        let file = directory.appendingPathComponent(relativePath)
+        try ensureSafeDirectory(file.deletingLastPathComponent(), fileManager: fileManager)
+        guard isConfined(file.deletingLastPathComponent(), in: directory, fileManager: fileManager) else {
+            throw unsafeSkillStorageError()
+        }
+        var info = stat()
+        if lstat(file.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
+        try Data(text.utf8).write(to: file, options: .atomic)
+        try synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
+    }
+
+    /// Removes one reference, on every Mac: queued by its published path
+    /// first, as the whole skill's removal is, so the server's copy does not
+    /// bring it back.
+    @WritingWorkspaceFiles
+    public static func removeReference(
+        ofSkill name: String,
+        relativePath: String,
+        in libraryRootURL: URL,
+        now: Date = Date(),
+        fileManager: FileManager = .default
+    ) throws {
+        guard isValidSkillName(name), !builtInSkillNames.contains(name), isReferencePath(relativePath) else {
+            throw unsafeSkillStorageError()
+        }
+        let directory = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
+        let file = directory.appendingPathComponent(relativePath)
+        guard isSafeDirectory(directory, fileManager: fileManager),
+              isConfined(file.deletingLastPathComponent(), in: directory, fileManager: fileManager) else { return }
+        var info = stat()
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
+        if let path = try? LampWritingWorkspaceLayout.skillPath(name: name, relativePath: relativePath),
+           LampSyncFolderLayout.kind(of: path) != nil {
+            let time = Int64(now.timeIntervalSince1970 * 1_000)
+            try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL, fileManager: fileManager) { removed in
+                removed.record(path, at: time)
+            }
+        }
+        try fileManager.removeItem(at: file)
+        var folder = file.deletingLastPathComponent()
+        while folder.standardizedFileURL != directory.standardizedFileURL,
+              (try? fileManager.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+            try fileManager.removeItem(at: folder)
+            folder = folder.deletingLastPathComponent()
+        }
+        try synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
+    }
+
     /// Removes one of the reader's own skills, on every Mac.
     ///
     /// Each file the skill publishes is queued as a deletion first, before
@@ -636,9 +757,11 @@ public enum WorkspaceSkillStore {
                 || file.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL,
               isSafeDirectory(directory, fileManager: fileManager) else { return }
         let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        if values?.isRegularFile == true, values?.isSymbolicLink != true,
-           LampWritingDocumentMerge.keepsOnDeletion(held: try? Data(contentsOf: file), agreedDigest: agreedDigest) {
-            return
+        if values?.isRegularFile == true, values?.isSymbolicLink != true {
+            // Read or kept: a file that can't be read is one whose edits
+            // can't be ruled out, and throwing leaves the deletion queued.
+            let held = try Data(contentsOf: file)
+            if LampWritingDocumentMerge.keepsOnDeletion(held: held, agreedDigest: agreedDigest) { return }
         }
         if values?.isRegularFile == true || values?.isSymbolicLink == true {
             try fileManager.removeItem(at: file)
@@ -652,8 +775,14 @@ public enum WorkspaceSkillStore {
             folder = folder.deletingLastPathComponent()
         }
         if try definition(in: directory) == nil {
-            for workspace in (try? writingWorkspaces(in: libraryRootURL, fileManager: fileManager)) ?? []
-            where holdsCopy(of: name, in: workspace, fileManager: fileManager) {
+            // As the reader's own removal does: out of every writing's
+            // selection too, so a skill made later under the name is not
+            // ticked in writings nobody ticked it in.
+            for workspace in (try? writingWorkspaces(in: libraryRootURL, fileManager: fileManager)) ?? [] {
+                var enabled = (try? enabledSkillNames(in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)) ?? []
+                let listed = enabled.remove(name) != nil
+                guard listed || holdsCopy(of: name, in: workspace, fileManager: fileManager) else { continue }
+                if listed { try? writeSelection(enabled, in: workspace, fileManager: fileManager) }
                 try? synchronizeWorkspace(workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
             }
         }
@@ -869,7 +998,9 @@ public enum WorkspaceSkillStore {
         // A name Lamp would give a skill, and a size Lamp would write: what
         // is compared is made from the name, and read whole.
         guard isValidSkillName(directory.lastPathComponent),
-              let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path), entries == ["SKILL.md"],
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+              Set(entries) == ["SKILL.md"] || (Set(entries) == ["SKILL.md", "references"]
+                  && plainReferences(in: directory.appendingPathComponent("references", isDirectory: true))),
               lstat(directory.appendingPathComponent("SKILL.md").path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               info.st_size <= 256 * 1024,
               let written = try? Data(contentsOf: directory.appendingPathComponent("SKILL.md")),
@@ -883,6 +1014,42 @@ public enum WorkspaceSkillStore {
         let description = (try? JSONDecoder().decode(String.self, from: Data(raw.utf8))) ?? raw
         let instructions = lines[(close + 1)...].joined(separator: "\n")
         return written == Data(skillDocument(name: directory.lastPathComponent, description: description, instructions: instructions).utf8)
+    }
+
+    /// Whether a skill's `references` folder holds Markdown and nothing
+    /// else, as the editor writes it: regular `.md` files and folders of
+    /// them, none hidden, none a link, no second SKILL.md, each small enough
+    /// to read whole and not too many to walk. What an agent reads there is
+    /// prose; a script, a link or a skill inside a skill is not, and stays a
+    /// finding.
+    static func plainReferences(in folder: URL, depth: Int = 0, count: inout Int) -> Bool {
+        var info = stat()
+        guard depth < 4, lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
+        else { return false }
+        for name in entries {
+            guard !name.hasPrefix("."), name != "SKILL.md" else { return false }
+            let child = folder.appendingPathComponent(name)
+            var childInfo = stat()
+            guard lstat(child.path, &childInfo) == 0 else { return false }
+            switch childInfo.st_mode & S_IFMT {
+            case S_IFREG:
+                count += 1
+                guard name.lowercased().hasSuffix(".md"), childInfo.st_size <= 256 * 1024, count <= 64 else {
+                    return false
+                }
+            case S_IFDIR:
+                guard plainReferences(in: child, depth: depth + 1, count: &count) else { return false }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    static func plainReferences(in folder: URL) -> Bool {
+        var count = 0
+        return plainReferences(in: folder, count: &count)
     }
 
     private static func definition(in directory: URL) throws -> WorkspaceSkillDefinition? {

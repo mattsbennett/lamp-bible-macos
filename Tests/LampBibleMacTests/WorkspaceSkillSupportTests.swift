@@ -59,6 +59,74 @@ struct WorkspaceSkillStoreTests {
         #expect(FileManager.default.fileExists(atPath: elsewhere.path))
     }
 
+    /// A skill file counts as saved here only when it differs from what was
+    /// last agreed: a downloaded copy, however recently it arrived, goes
+    /// with a removal; an edit outlives one, whatever the clocks say.
+    @Test func aSkillFilesSaveTimeComesFromItsAgreedDigest() {
+        let path = "Workspaces/Skills/word-study/SKILL.md"
+        var records = LampSyncFileRecords()
+        records.recordInstall(path, in: "src", revision: "r1", digest: "downloaded")
+        #expect(WorkspaceSkillStore.skillFileSavedAt(
+            path, digest: "downloaded", agreed: records, source: "src", deletedAt: 5_000, now: 9_000
+        ) == nil)
+        // An offline edit, with the removing Mac's clock ahead of this one.
+        #expect(WorkspaceSkillStore.skillFileSavedAt(
+            path, digest: "edited", agreed: records, source: "src", deletedAt: 20_000, now: 9_000
+        ) == 20_001)
+        #expect(WorkspaceSkillStore.skillFileSavedAt(
+            path, digest: "edited", agreed: records, source: "src", deletedAt: nil, now: 9_000
+        ) == 9_000)
+        // No record of agreeing at all: the file is this Mac's to publish.
+        #expect(WorkspaceSkillStore.skillFileSavedAt(
+            path, digest: "x", agreed: LampSyncFileRecords(), source: "src", deletedAt: 1, now: 9_000
+        ) == 9_000)
+    }
+
+    /// A file that can't be read is kept, and the deletion stays queued.
+    @Test func anUnreadableSkillFileIsNotDeleted() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series", instructions: "Plan.", in: fixture.libraryRoot
+        )
+        let file = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot).appendingPathComponent("series-planner/SKILL.md")
+        let agreed = try LampSyncContentRevision.digest(forFileAt: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.removeDeletedSkillFile(
+                name: "series-planner", relativePath: "SKILL.md", in: fixture.libraryRoot, agreedDigest: agreed
+            )
+        }
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// A removal from another Mac takes the name out of this Mac's writings;
+    /// a kept edit takes nothing.
+    @Test func aRemovalElsewhereStripsThisMacsSelections() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series", instructions: "Plan.", in: fixture.libraryRoot
+        )
+        try await WorkspaceSkillStore.enableSkill(
+            named: "series-planner", in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot
+        )
+        let file = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot).appendingPathComponent("series-planner/SKILL.md")
+        try await WorkspaceSkillStore.removeDeletedSkillFile(
+            name: "series-planner", relativePath: "SKILL.md", in: fixture.libraryRoot, agreedDigest: "not this"
+        )
+        #expect(try await WorkspaceSkillStore.enabledSkillNames(
+            in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot) == ["series-planner"])
+        try await WorkspaceSkillStore.removeDeletedSkillFile(
+            name: "series-planner", relativePath: "SKILL.md", in: fixture.libraryRoot,
+            agreedDigest: try LampSyncContentRevision.digest(forFileAt: file)
+        )
+        #expect(try await WorkspaceSkillStore.enabledSkillNames(
+            in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot).isEmpty)
+    }
+
     /// Lamp's own skills are turned off, never removed.
     @Test func aBuiltInSkillCannotBeRemoved() async throws {
         let fixture = try Fixture()

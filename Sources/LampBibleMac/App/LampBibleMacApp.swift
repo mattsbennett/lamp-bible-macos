@@ -234,6 +234,18 @@ struct LampBibleMacApp: App {
         .restorationBehavior(.disabled)
         .defaultSize(width: 420, height: 460)
 
+        // A skill's own window: a skill belongs to the library, not to the
+        // writing it was opened from, and its instructions want the room a
+        // sheet never had. One per skill, keyed by the request.
+        WindowGroup("Skill", id: SkillEditorWindow.sceneID, for: SkillEditorRequest.self) { $request in
+            if let request {
+                SkillEditorWindow(request: request)
+                    .environmentObject(libraryModel)
+            }
+        }
+        .restorationBehavior(.disabled)
+        .defaultSize(width: 820, height: 600)
+
         Window("Import or Create Content", id: "add-to-library") {
             AddToLibraryView()
                 .environmentObject(libraryModel)

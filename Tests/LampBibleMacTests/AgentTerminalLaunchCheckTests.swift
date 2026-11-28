@@ -222,6 +222,33 @@ struct AgentTerminalLaunchCheckTests {
         #expect(!findings(root, server, bundle).contains { $0.path.contains("notes") })
     }
 
+    /// A skill's Markdown references are part of a plain skill; a script, a
+    /// link or a skill inside a skill is not, and is asked about.
+    @Test func aPlainSkillMayHaveMarkdownReferences() throws {
+        let (root, server, bundle) = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let skill = "---\nname: notes\ndescription: \"N\"\n---\n\nTake notes.\n"
+        try write(skill, ".claude/skills/notes/SKILL.md", in: root)
+        try write("A reference.", ".claude/skills/notes/references/a.md", in: root)
+        try write("Deeper.", ".claude/skills/notes/references/more/b.md", in: root)
+        #expect(!findings(root, server, bundle).contains { $0.path.contains("notes") })
+
+        for (extra, contents) in [
+            ("references/run.sh", "echo hi"),
+            ("references/inner/SKILL.md", skill),
+            ("references/.hidden.md", "x"),
+        ] {
+            try write(contents, ".claude/skills/notes/\(extra)", in: root)
+            #expect(findings(root, server, bundle).contains { $0.path.contains("notes") }, "\(extra)")
+            try FileManager.default.removeItem(at: root.appendingPathComponent(".claude/skills/notes/\(extra)"))
+        }
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent(".claude/skills/notes/references/linked.md"),
+            withDestinationURL: URL(fileURLWithPath: "/etc/hosts")
+        )
+        #expect(findings(root, server, bundle).contains { $0.path.contains("notes") })
+    }
+
     /// A skill folder named as Lamp never names one is not taken for Lamp's.
     @Test func aSkillWithANameLampWouldNotGiveIsNotLamps() throws {
         let (root, server, bundle) = try workspace()

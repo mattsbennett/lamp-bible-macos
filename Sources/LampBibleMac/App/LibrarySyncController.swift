@@ -1671,6 +1671,9 @@ extension LibrarySyncController {
         // it runs. Inverted for the pass: a tombstone names a module path and
         // deleting the set behind it needs the set's own ID.
         let highlightModuleIDs = records.highlightModuleIDs(in: source)
+        // And what each file was last agreed as, for the same reason: a
+        // skill file's save time is judged against it.
+        let agreedAtStart = records
         // Built from the sets that *exist*, not from the whole mapping.
         //
         // `forget(path:)` clears a file's record and leaves the set mapping
@@ -1745,6 +1748,7 @@ extension LibrarySyncController {
                     library: library, store: store, source: source,
                     exports: exports, staging: staging,
                     highlightModuleIDs: highlightModuleIDs, manifest: manifest,
+                    agreed: agreedAtStart,
                     passLibrary: passLibrary, learned: learned
                 )
                 gaps = gathered.gaps
@@ -1874,6 +1878,7 @@ extension LibrarySyncController {
         staging: URL,
         highlightModuleIDs: [String: String],
         manifest: LampSyncLibraryManifest,
+        agreed: LampSyncFileRecords,
         passLibrary: LampSyncMacPassLibrary,
         learned: LampSyncMacPassLibrary.Learned
     ) async throws -> GatheredLibrary {
@@ -2186,7 +2191,10 @@ extension LibrarySyncController {
         let manifestTimes = Dictionary(
             manifest.members.map { ($0.path, $0.presentSince ?? 0) }, uniquingKeysWith: max
         )
-        for (path, removedAt) in removals where !heldDocuments.contains(path) {
+        // Not what was restored above either: forgetting it in the queue on
+        // disk is for later passes, and this one read the queue first.
+        let restoredNow = Set(restored)
+        for (path, removedAt) in removals where !heldDocuments.contains(path) && !restoredNow.contains(path) {
             result.gathered.deletedLocally[path] = removedAt
         }
         // What becomes of each document's review record, decided by
@@ -2320,19 +2328,30 @@ extension LibrarySyncController {
             }
         )
         result.gathered.savedAt.merge(sourceTimes) { _, source in source }
-        // A skill's files by when each was saved here, so a skill saved after
-        // another Mac removed it outlives the removal rather than being taken
-        // for the copy that Mac deleted.
+        // A skill file changed here since it was last agreed with the server
+        // is saved "now", raised past any deletion of it, so an edit another
+        // Mac's removal never saw outlives the removal. One that is the agreed
+        // copy has no save time and goes with a removal: its modification
+        // time cannot say, since a download dates a file when it arrives and
+        // would outrank a removal made before it (`decisions/0049`). The same
+        // test the deletion applies to the live file
+        // (`LampWritingDocumentMerge.keepsOnDeletion`), so the plan and the
+        // act agree.
         if syncsWorkspaceFilesThisPass {
             let catalog = WorkspaceSkillStore.catalogDirectory(in: library.rootURL)
+            let now = Int64(Date().timeIntervalSince1970 * 1_000)
             for file in described.files {
                 guard let skill = LampWritingWorkspaceLayout.skillFile(ofPath: file.path),
-                      let saved = LampFileModification.date(
-                          of: catalog.appendingPathComponent(skill.name, isDirectory: true)
+                      let digest = try? LampSyncContentRevision.digest(
+                          forFileAt: catalog.appendingPathComponent(skill.name, isDirectory: true)
                               .appendingPathComponent(skill.relativePath)
+                      ),
+                      let saved = WorkspaceSkillStore.skillFileSavedAt(
+                          file.path, digest: digest, agreed: agreed, source: source,
+                          deletedAt: manifest.entry(at: file.path)?.deletedAt, now: now
                       )
                 else { continue }
-                result.gathered.savedAt[file.path] = Int64(saved.timeIntervalSince1970 * 1_000)
+                result.gathered.savedAt[file.path] = saved
             }
         }
 

@@ -93,6 +93,28 @@ public enum LampBundledSkills {
         return try read(file: file, inside: catalogURL.appendingPathComponent(name))
     }
 
+    /// One of Lamp's skills, as the editor shows it: SKILL.md, then each
+    /// Markdown reference, read from the catalog this build ships.
+    public static func markdownFiles(
+        ofSkill name: String, catalogURL: URL? = LampBundledSkills.catalogURL
+    ) -> [(path: String, text: String)] {
+        guard names.contains(name), let catalogURL else { return [] }
+        let directory = catalogURL.appendingPathComponent(name, isDirectory: true)
+        let prefix = directory.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        guard let walk = FileManager.default.enumerator(
+            at: directory.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        var files: [(path: String, text: String)] = []
+        for case let url as URL in walk where url.pathExtension.lowercased() == "md" {
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(prefix), let text = try? read(file: String(path.dropFirst(prefix.count)), inside: directory)
+            else { continue }
+            files.append((String(path.dropFirst(prefix.count)), text))
+        }
+        return files.sorted { ($0.path == "SKILL.md" ? 0 : 1, $0.path) < ($1.path == "SKILL.md" ? 0 : 1, $1.path) }
+    }
+
     /// Also used for installed workspace skills, keeping the confinement rule
     /// identical for bundled references and user-defined skills.
     public static func read(file: String, inside directory: URL) throws -> String {

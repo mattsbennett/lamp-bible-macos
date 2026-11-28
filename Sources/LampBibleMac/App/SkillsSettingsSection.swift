@@ -14,7 +14,7 @@ struct SkillsSettingsSection: View {
     @EnvironmentObject private var model: LibraryModel
     @EnvironmentObject private var syncController: LibrarySyncController
     @State private var yourSkills: [DevotionalAgentSkill] = []
-    @State private var editorRequest: DevotionalAgentSkillEditorRequest?
+    @Environment(\.openWindow) private var openWindow
     @State private var loadError: String?
     @State private var skillToRemove: DevotionalAgentSkill?
 
@@ -31,9 +31,24 @@ struct SkillsSettingsSection: View {
     private var builtIn: some View {
         Section {
             ForEach(skills, id: \.name) { skill in
-                Picker(selection: use(of: skill)) {
-                    ForEach(uses(for: skill), id: \.self) { use in
-                        Text(title(of: use, for: skill)).tag(use)
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Picker("Use in", selection: use(of: skill)) {
+                            ForEach(uses(for: skill), id: \.self) { use in
+                                Text(title(of: use, for: skill)).tag(use)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                        Button("View") {
+                            openWindow(
+                                id: SkillEditorWindow.sceneID,
+                                value: SkillEditorRequest(name: skill.name, isBuiltIn: true)
+                            )
+                        }
+                        .buttonStyle(.lampSecondary)
+                        .controlSize(.small)
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
@@ -43,7 +58,6 @@ struct SkillsSettingsSection: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .pickerStyle(.menu)
             }
         } header: {
             Text("Skills")
@@ -80,7 +94,7 @@ struct SkillsSettingsSection: View {
                         .pickerStyle(.menu)
                         .fixedSize()
                         Button("Edit…") {
-                            Task { await edit(skill) }
+                            edit(skill)
                         }
                         .buttonStyle(.lampSecondary)
                         .controlSize(.small)
@@ -118,7 +132,7 @@ struct SkillsSettingsSection: View {
             HStack {
                 Spacer()
                 Button("New Skill…", systemImage: "plus") {
-                    editorRequest = DevotionalAgentSkillEditorRequest(skill: nil)
+                    openWindow(id: SkillEditorWindow.sceneID, value: SkillEditorRequest())
                 }
                 .buttonStyle(.lampSecondary)
                 .controlSize(.small)
@@ -163,14 +177,6 @@ struct SkillsSettingsSection: View {
         } message: { _ in
             Text("It leaves every writing and reader chat that uses it, on all your Macs.")
         }
-        .sheet(item: $editorRequest) { request in
-            DevotionalAgentSkillEditor(request: request) { name, description, instructions in
-                await save(
-                    name: name, description: description, instructions: instructions,
-                    isNew: request.skill == nil
-                )
-            }
-        }
     }
 
     private func inReaderChats(_ skill: DevotionalAgentSkill) -> Binding<Bool> {
@@ -181,13 +187,10 @@ struct SkillsSettingsSection: View {
         }
     }
 
-    /// Opened on the skill as the catalog holds it now, not as this list
-    /// last read it: saving a copy read before a sync would write over the
-    /// newer one.
-    private func edit(_ skill: DevotionalAgentSkill) async {
-        await loadYourSkills()
-        guard let current = yourSkills.first(where: { $0.name == skill.name }) else { return }
-        editorRequest = DevotionalAgentSkillEditorRequest(skill: current)
+    /// The skill's window, which reads the skill as the catalog holds it
+    /// when it opens.
+    private func edit(_ skill: DevotionalAgentSkill) {
+        openWindow(id: SkillEditorWindow.sceneID, value: SkillEditorRequest(name: skill.name))
     }
 
     /// Removed everywhere, and out of reader chats' list too, so a skill
@@ -216,23 +219,6 @@ struct SkillsSettingsSection: View {
         } catch {
             loadError = error.localizedDescription
         }
-    }
-
-    /// Saving rewrites every writing that uses the skill, on the workspace
-    /// files' owner, so the sheet waits for the answer.
-    private func save(
-        name: String, description: String, instructions: String, isNew: Bool
-    ) async -> String? {
-        do {
-            try await WorkspaceSkillStore.saveSkill(
-                name: name, description: description, instructions: instructions,
-                in: model.library.rootURL, isNew: isNew
-            )
-        } catch {
-            return error.localizedDescription
-        }
-        await loadYourSkills()
-        return nil
     }
 
     /// A skill a reader chat is never given has only two: used or not.

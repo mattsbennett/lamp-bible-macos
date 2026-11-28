@@ -64,6 +64,8 @@ struct WorkspaceFileOwnershipTests {
                 "catalogDirectory": "builds a path",
                 "selectionURL": "builds a path",
                 "bundledSkillNames": "reads Lamp's table of its own skills, touching nothing",
+                "isReferencePath": "checks a path it is handed, touching nothing",
+                "skillFileSavedAt": "compares a digest it is handed with records it is handed, touching nothing",
                 "isValidSkillName": "checks a name, touching nothing",
                 "isPlainSkill": "reads a skill folder to compare it, writing nothing; the Terminal check calls it on the owner",
                 "codexSkillsDirectory": "builds a path",

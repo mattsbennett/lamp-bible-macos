@@ -1394,7 +1394,7 @@ struct DevotionalAgentWorkspaceView: View {
     /// The offloaded source a Remove is waiting to be confirmed for. Its
     /// bytes are not on this Mac, so the click would destroy the only copy.
     @State private var isDropTargeted = false
-    @State private var skillEditorRequest: DevotionalAgentSkillEditorRequest?
+    @Environment(\.openWindow) private var openSkillWindow
     /// Lamp's skills this writing has turned off for itself.
     @State private var builtInsOff: Set<String> = []
     @State private var activeProvider: AIProviderCLI?
@@ -1684,14 +1684,6 @@ struct DevotionalAgentWorkspaceView: View {
                 Task { await restoreRevision(markdown) }
             }
         }
-        .sheet(item: $skillEditorRequest) { request in
-            DevotionalAgentSkillEditor(request: request) { name, description, instructions in
-                await saveSkill(
-                    name: name, description: description, instructions: instructions,
-                    isNew: request.skill == nil
-                )
-            }
-        }
     }
 
     /// One row where the pane is wide enough, two where it is not. The model
@@ -1948,7 +1940,10 @@ struct DevotionalAgentWorkspaceView: View {
                 Spacer()
                 Menu {
                     Button("New Skill…", systemImage: "plus") {
-                        skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: nil)
+                        // Ticked in this writing once it is saved.
+                        openSkillWindow(id: SkillEditorWindow.sceneID, value: SkillEditorRequest(
+                            writingWorkspacePath: workspaceURL?.path
+                        ))
                     }
                     // Lamp's own skills are turned off everywhere, and the
                     // reader's own removed, in Settings: they belong to the
@@ -1981,7 +1976,9 @@ struct DevotionalAgentWorkspaceView: View {
                     Spacer()
                     if let copy = installed[skill.name] {
                         Button("View", systemImage: "doc.text.magnifyingglass") {
-                            skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: copy)
+                            openSkillWindow(id: SkillEditorWindow.sceneID, value: SkillEditorRequest(
+                                name: copy.name, isBuiltIn: true
+                            ))
                         }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
@@ -2011,7 +2008,7 @@ struct DevotionalAgentWorkspaceView: View {
                     .disabled(workspaceURL == nil)
                     Spacer()
                     Button("Edit", systemImage: "pencil") {
-                        skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: installed[skill.name] ?? skill)
+                        openSkillWindow(id: SkillEditorWindow.sceneID, value: SkillEditorRequest(name: skill.name))
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
@@ -2797,6 +2794,9 @@ struct DevotionalAgentWorkspaceView: View {
         if let off = try? await DevotionalAgentWorkspaceStore.builtInSkillsOff(in: workspace),
            off != builtInsOff {
             builtInsOff = off
+            // Changed by a sync as well as by a tick here: a skill turned back
+            // on elsewhere is installed again, and the instructions follow.
+            try? await DevotionalAgentWorkspaceStore.refreshBundledSkills(in: workspace)
         }
         reloadRevisionsIfChanged(in: workspace)
     }
@@ -3157,26 +3157,6 @@ struct DevotionalAgentWorkspaceView: View {
             schedulePoll()
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-
-    private func saveSkill(
-        name: String, description: String, instructions: String, isNew: Bool
-    ) async -> String? {
-        guard let workspaceURL else { return "The workspace is not ready." }
-        do {
-            try await DevotionalAgentWorkspaceStore.writeSkill(
-                name: name,
-                description: description,
-                instructions: instructions,
-                to: workspaceURL,
-                libraryRootURL: libraryRootURL,
-                isNew: isNew
-            )
-            schedulePoll()
-            return nil
-        } catch {
-            return error.localizedDescription
         }
     }
 
