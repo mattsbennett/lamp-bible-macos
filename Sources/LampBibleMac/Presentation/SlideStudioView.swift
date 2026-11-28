@@ -2116,8 +2116,19 @@ struct SlideStudioView: View {
                 chooseImage(for: taken)
                 if let slideIndex = deck?.slides.firstIndex(where: { $0.id == slideID }),
                    let after = deck?.slides[slideIndex].blocks.firstIndex(where: { $0.id == taken }),
-                   deck?.slides[slideIndex].blocks[after].assetPath == before.assetPath {
-                    deck?.slides[slideIndex].blocks[after].altText = before.altText
+                   let slide = deck?.slides[slideIndex] {
+                    if slide.blocks[after].assetPath == before.assetPath {
+                        deck?.slides[slideIndex].blocks[after].altText = before.altText
+                    } else if let credit = Self.credit(of: taken, on: slide) {
+                        // The words crediting the old picture stay until the
+                        // author changes them, so they are shown them.
+                        let alert = NSAlert()
+                        alert.messageText = "Check the picture's credit"
+                        alert.informativeText = "This slide credits its picture “\(credit)”. "
+                            + "If that names the picture you replaced, change it in the slide's caption."
+                        alert.addButton(withTitle: "OK")
+                        alert.runModal()
+                    }
                 }
                 return
             }
@@ -2190,6 +2201,21 @@ struct SlideStudioView: View {
         return shown.id
     }
 
+    /// The words crediting the picture `blockID` on `slide`, where a
+    /// caption credits it: the composed slide's credit, or the layout's
+    /// caption under its picture.
+    static func credit(of blockID: String, on slide: LampPresentationSlide) -> String? {
+        let caption: LampPresentationBlock?
+        if let composed = slide.composedPlan {
+            caption = composed.background?.id == blockID ? composed.credit : nil
+        } else {
+            let plan = slide.plan
+            caption = plan.background?.id == blockID || plan.image?.id == blockID ? plan.caption : nil
+        }
+        let text = caption?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
+    }
+
     /// Whether `slide` would draw `block` if it were added to it.
     static func drawn(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
         var probe = slide
@@ -2235,9 +2261,9 @@ struct SlideStudioView: View {
                 existing.assetPath = placed.assetPath
                 existing.video = placed.video
                 existing.clip = placed.clip
-                if existing.altText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-                    existing.altText = placed.altText
-                }
+                // New media, so its own description: the old one describes
+                // what is no longer there.
+                existing.altText = placed.altText
                 deck?.slides[slideIndex].blocks[index] = existing
                 return
             }

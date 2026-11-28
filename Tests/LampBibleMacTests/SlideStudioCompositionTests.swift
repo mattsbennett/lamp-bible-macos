@@ -45,6 +45,24 @@ struct SlideStudioCompositionTests {
     }
 }
 
+extension SlideStudioCompositionTests {
+    /// The caption a replaced picture leaves behind is found, so Studio can
+    /// show it to the author: the composed slide's credit of the picture
+    /// behind it, and a layout's caption under its picture.
+    @Test func aReplacedPicturesCreditIsFound() {
+        let behind = LampPresentationBlock(kind: .image, assetPath: "Assets/old.jpg", altText: "Old", placement: .background)
+        let credit = LampPresentationBlock(kind: .caption, text: "Photo: someone")
+        var composed = LampPresentationSlide(layout: .titleAndBody, blocks: [behind, LampPresentationBlock(kind: .body, text: "Words"), credit])
+        composed.composition = .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.5)])
+        #expect(SlideStudioView.credit(of: behind.id, on: composed) == "Photo: someone")
+        var uncredited = composed
+        uncredited.blocks.removeLast()
+        #expect(SlideStudioView.credit(of: behind.id, on: uncredited) == nil)
+        let plain = LampPresentationSlide(layout: .title, blocks: [behind, LampPresentationBlock(kind: .title, text: "Grace"), credit])
+        #expect(SlideStudioView.credit(of: behind.id, on: plain) == "Photo: someone")
+    }
+}
+
 /// `render_deck` judges a frame's type by the size its words to be read are
 /// drawn at: a title larger than the frame's prose, a citation not counted.
 @MainActor

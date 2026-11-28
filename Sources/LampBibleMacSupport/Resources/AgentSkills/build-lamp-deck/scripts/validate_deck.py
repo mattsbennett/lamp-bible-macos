@@ -2115,41 +2115,56 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             warnings.extend(f"{block_path}.{issue}" for issue in chart_warnings)
 
         # Images the deck names but nobody delivered. They render as
-        # placeholders rather than failing, so this is a warning.
+        # placeholders rather than failing, so this is a warning. A composed
+        # slide draws only the picture behind it; another picture's file
+        # still matters to a Lamp that draws the layout, where it draws it.
+        # Mirrors core's asset-aware validate.
         if isinstance(blocks, list) and deck_directory is not None:
+            plain_variant = slide.get("variant")
+            plain_variant = (
+                plain_variant
+                if isinstance(plain_variant, str)
+                and VARIANTS.get(plain_variant) is not None
+                and slide.get("layout") in VARIANTS[plain_variant]
+                else None
+            )
+            layout_leaves = {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, plain_variant)}
+
+            def missing(index: int, field: str, file: str, what: str, otherwise: str) -> str:
+                if composed is not None and index in composed["ignored"]:
+                    if index not in layout_leaves:
+                        return (
+                            f"{path}.blocks[{index}].{field}: no file at {file!r}; the composed slide doesn't "
+                            f"draw this picture, but a Lamp that draws its layout {what}"
+                        )
+                    return (
+                        f"{path}.blocks[{index}].{field}: no file at {file!r}; neither the composed slide "
+                        "nor its layout draws this picture"
+                    )
+                return f"{path}.blocks[{index}].{field}: no file at {file!r}; {otherwise}"
+
             for index, block in enumerate(blocks):
                 if not isinstance(block, dict) or block.get("kind") != "image":
                     continue
                 asset = block.get("assetPath")
-                if not isinstance(asset, str) or not safe_asset_path(asset):
-                    continue
-                if not (deck_directory / asset).is_file():
-                    # A composed slide draws only the picture behind it; the
-                    # file still matters to a Lamp that draws the layout.
-                    if composed is not None and index in composed["ignored"]:
-                        warnings.append(
-                            f"{path}.blocks[{index}].assetPath: no file at {asset!r}; the composed slide "
-                            "doesn't draw this picture, but a Lamp that draws its layout shows a placeholder for it"
-                        )
-                    else:
-                        warnings.append(
-                            f"{path}.blocks[{index}].assetPath: no file at {asset!r}; "
-                            "the slide renders a placeholder until the image is delivered "
-                            "beside the deck"
-                        )
+                if isinstance(asset, str) and safe_asset_path(asset) and not (deck_directory / asset).is_file():
+                    warnings.append(missing(
+                        index, "assetPath", asset, "shows a placeholder for it",
+                        "the slide renders a placeholder until the image is delivered beside the deck",
+                    ))
                 clip = block.get("clip")
                 origin = clip_origin(clip.get("source")) if isinstance(clip, dict) else None
                 if origin and origin[0] == "file" and not (deck_directory / origin[1]).is_file():
-                    warnings.append(
-                        f"{path}.blocks[{index}].clip: no file at {origin[1]!r}; "
-                        "the picture is shown still until the clip is delivered beside the deck"
-                    )
+                    warnings.append(missing(
+                        index, "clip", origin[1], "shows it still",
+                        "the picture is shown still until the clip is delivered beside the deck",
+                    ))
                 video = block.get("video")
                 if isinstance(video, str) and safe_asset_path(video) and not (deck_directory / video).is_file():
-                    warnings.append(
-                        f"{path}.blocks[{index}].video: no file at {video!r}; "
-                        "the picture is shown still until the video is delivered beside the deck"
-                    )
+                    warnings.append(missing(
+                        index, "video", video, "shows it still",
+                        "the picture is shown still until the video is delivered beside the deck",
+                    ))
 
         # Videos a deck carries that are too big, or that not every device
         # plays: warnings pointing to prepare_video, so decks already made
