@@ -270,12 +270,21 @@ extension LibrarySyncControllerPassTests {
         // failed upload of a file is said and the pass goes on; a bundle
         // that cannot be written fails it.
         try await harness.attach("letters.pdf", "Newman, 1891")
+        let failed = Counter()
         harness.server.onRequest { request in
             guard request.path == "lamp-bible.lampsync" else { return }
-            if !afterTheGather || request.method == .put { throw URLError(.networkConnectionLost) }
+            if !afterTheGather || request.method == .put {
+                _ = failed.next()
+                throw URLError(.networkConnectionLost)
+            }
         }
 
         #expect(await !harness.controller.sync(library: harness.library))
+        #expect(failed.next() == 2, "the failure injected was the one that stopped it")
+        if afterTheGather {
+            #expect(harness.server.requests.contains { $0.method == .list && $0.path == "Notes" },
+                    "it failed after the gather")
+        }
 
         #expect(harness.controller.offloadObservation() == nil)
         #expect(harness.server.readBacks.isEmpty)

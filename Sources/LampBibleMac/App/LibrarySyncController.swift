@@ -90,15 +90,6 @@ final class LibrarySyncController: ObservableObject {
     /// since.
     private var importedArchiveRevision: String??
 
-    /// Where the offer was made: the source, and the account its pass reached
-    /// it as. A Move or Join pressed after sync was pointed elsewhere would
-    /// otherwise act on a server nobody offered it.
-    private var moveOfferDestination: String?
-
-    private static func destination(source: String, account: String) -> String {
-        source + "\n" + account
-    }
-
     private let defaults: UserDefaults
     private let fileManager: FileManager
     private let automaticSync = LampSyncOnce()
@@ -1546,15 +1537,9 @@ extension LibrarySyncController {
             }
             defer { folderScope?.stopAccessingSecurityScopedResource() }
 
-            // Offered for another server, or another account on it: say so,
-            // and let the next pass look at what is there now.
-            guard moveOfferDestination == Self.destination(source: source, account: account) else {
-                moveOffer = nil
-                moveOfferDestination = nil
-                importedArchiveRevision = nil
-                errorMessage = "Sync points somewhere else now than when the move was offered, so nothing was changed. Sync again to see what's there."
-                return false
-            }
+            // As every pass is: sync locked to the server sources went to is
+            // not moved anywhere else, nor as anyone else.
+            try admitPass(at: source, as: account)
 
             switch offer {
             case .migrate:
@@ -1586,7 +1571,6 @@ extension LibrarySyncController {
             }
 
             moveOffer = nil
-            moveOfferDestination = nil
             importedArchiveRevision = nil
             statusMessage = "Moved. Checking every file once…"
             try await runBundlePass(
@@ -1656,7 +1640,6 @@ extension LibrarySyncController {
     ) async throws {
         if case .perFile = try await LampSyncLibraryLayout.of(store) {
             moveOffer = nil
-            moveOfferDestination = nil
             importedArchiveRevision = nil
             try await runBundlePass(
                 library: library,
@@ -1668,29 +1651,21 @@ extension LibrarySyncController {
             return
         }
 
-        // Still the old shape. Classify it once rather than on every pass:
-        // deciding whose library it is means reading the archive, which is
-        // the whole of it.
-        if moveOffer == nil {
+        // Still the old shape. Whose library it is is decided once per
+        // archive, not on every pass, and one HEAD says whether it is still
+        // the one decided on. Decided again when it is not — another server,
+        // or another device's archive where the judged one was — and always
+        // where nothing is there, a folder's tree, whose judging is a
+        // listing. Otherwise an offer refused there stayed on offer for ever.
+        let revision = (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
+        if moveOffer == nil || revision == nil || importedArchiveRevision != .some(revision) {
             statusMessage = "Reading the library…"
-            let keeper: LampSyncSettingsStore.EarlierLibrary?
-            if case .folder = provider {
-                // A folder by core's folder rules, which Join's claim uses
-                // too: its tree is not an archive, and judged as one, a
-                // phone's folder holding its notes reads as the Mac's.
-                keeper = try await LampSyncSettingsStore.earlierLibrary(in: store)
-            } else {
-                keeper = LampSyncSettingsStore.earlierLibrary(
-                    ofArchive: try await archiveToMove(from: store, importedRevision: nil)
-                )
-            }
-            moveOffer = keeper == .phone ? .join : .migrate
-            moveOfferDestination = Self.destination(
-                source: source, account: provider == .webDAV ? accountOfThisPass : ""
-            )
-            importedArchiveRevision = .some(
-                (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
-            )
+            // Core's judgement, from the archive's start or the folder's
+            // listing, as Join's claim judges it. A folder judged as if its
+            // tree were an archive read a phone's notes as the Mac's.
+            moveOffer = try await LampSyncSettingsStore.earlierLibrary(in: store) == .phone
+                ? .join : .migrate
+            importedArchiveRevision = .some(revision)
         }
         throw LibrarySyncError.notMovedYet
     }

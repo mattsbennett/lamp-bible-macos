@@ -89,6 +89,44 @@ extension LibrarySyncControllerPassTests {
                 "\(harness.controller.errorMessage ?? "")")
         #expect(harness.server.writes.isEmpty)
         #expect(harness.controller.moveOffer == .migrate)
+
+        // What the refusal says to do works: sync, then move.
+        #expect(await !harness.controller.sync(library: harness.library))
+        #expect(await harness.controller.move(library: harness.library),
+                "\(harness.controller.errorMessage ?? "")")
+    }
+
+    /// Another device's library in the place of the one judged is judged
+    /// again at the next pass, not left on the old offer.
+    @Test func aDifferentLibraryIsOfferedAfresh() async throws {
+        let harness = try harnessOnAnArchive(try Self.phoneArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        #expect(harness.controller.moveOffer == .join)
+        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
+
+        _ = await harness.controller.sync(library: harness.library)
+
+        #expect(harness.controller.moveOffer == .migrate)
+    }
+
+    /// Sync locked to an account its sources went to is not moved as
+    /// another: refused before anything is asked of the server.
+    @Test func aMoveIsRefusedUnderALockForAnotherAccount() async throws {
+        let harness = try harnessOnAnArchive(try Self.macArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        harness.defaults.set(
+            try JSONEncoder().encode(OffloadLock(source: SyncHarness.source, account: "user:other")),
+            forKey: "sync.offloadLock"
+        )
+        let requests = harness.server.requests.count
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.server.requests.count == requests)
+        #expect(harness.controller.errorMessage?.contains("different account") == true,
+                "\(harness.controller.errorMessage ?? "")")
     }
 
     /// An entry the Move has no place for is named before anything is
@@ -221,28 +259,6 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.controller.moveOffer == .migrate)
     }
 
-    /// Offered for one server and pressed once sync points at another: the
-    /// offer was not for that one, so nothing is asked of it.
-    @Test(arguments: ["endpoint", "username"])
-    func anOfferIsOnlyForTheServerItWasMadeFor(_ change: String) async throws {
-        let harness = try harnessOnAnArchive(try Self.phoneArchive())
-        defer { harness.tearDown() }
-        _ = await harness.controller.sync(library: harness.library)
-        #expect(harness.controller.moveOffer == .join)
-        if change == "endpoint" {
-            harness.defaults.set("https://lamp.invalid/other/", forKey: "sync.webdav.endpoint")
-        } else {
-            harness.defaults.set("other", forKey: "sync.webdav.username")
-        }
-        let requests = harness.server.requests.count
-
-        #expect(await !harness.controller.move(library: harness.library))
-
-        #expect(harness.server.requests.count == requests, "nothing asked of it")
-        #expect(harness.controller.moveOffer == nil, "offered again by the next pass, if at all")
-        #expect(harness.controller.errorMessage?.contains("somewhere else") == true)
-    }
-
     /// A sync folder the phone kept, holding its notes as the phone writes
     /// them: judged by core's folder rules, it is offered Join, and joining
     /// claims it. Judged as if its tree were an archive, the notes read as
@@ -250,13 +266,21 @@ extension LibrarySyncControllerPassTests {
     @Test func aPhonesSyncFolderIsOfferedJoin() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
+        // A real notes module, as the phone's own sync would leave it: the
+        // one another library's pass publishes.
+        let phone = try SyncHarness()
+        defer { phone.tearDown() }
+        _ = try await phone.library.setPersonalVerseNote(reference: 43_003_016, content: "So loved")
+        #expect(await phone.controller.sync(library: phone.library))
+        let notes = try #require(phone.server.data(at: "Notes/notes.lamp"))
+
         let folder = harness.root.appendingPathComponent("iCloud Lamp", isDirectory: true)
-        for (path, bytes) in ["UserData/user-settings.db": "settings", "Notes/notes.lamp": "notes"] {
+        for (path, bytes) in ["UserData/user-settings.db": Data("settings".utf8), "Notes/notes.lamp": notes] {
             let file = folder.appendingPathComponent(path)
             try FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true
             )
-            try Data(bytes.utf8).write(to: file)
+            try bytes.write(to: file)
         }
         harness.defaults.set(
             try folder.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil),
@@ -267,9 +291,12 @@ extension LibrarySyncControllerPassTests {
         #expect(await !harness.controller.sync(library: harness.library))
         #expect(harness.controller.moveOffer == .join, "\(harness.controller.errorMessage ?? "")")
 
-        _ = await harness.controller.move(library: harness.library)
+        #expect(await harness.controller.move(library: harness.library),
+                "\(harness.controller.errorMessage ?? "")")
         let store = LampSyncDirectoryStore(root: folder)
         #expect(try await LampSyncSettingsStore.read(from: store) != nil, "the bundle claims it")
+        #expect(try await harness.library.verseNotes(reference: 43_003_016).map(\.content) == ["So loved"],
+                "and the pass after it brought the phone's note in")
     }
 
     /// Waits for `condition` and for no pass to be running, or two seconds.
