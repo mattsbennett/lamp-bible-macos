@@ -3,6 +3,25 @@ import Testing
 @testable import LampBibleMacSupport
 
 struct WorkspaceSkillStoreTests {
+    /// A new skill is saved even where a writing's selection can't be read:
+    /// it is in no writing yet, and a failure reported after it was written
+    /// could never be retried under its name.
+    @Test func aNewSkillIsSavedPastAWritingThatCannotBeRead() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let selection = WorkspaceSkillStore.selectionURL(in: fixture.firstWorkspace)
+        try FileManager.default.createDirectory(
+            at: selection.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("not json".utf8).write(to: selection)
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series",
+            instructions: "Plan.", in: fixture.libraryRoot, isNew: true
+        )
+        #expect(try await WorkspaceSkillStore.catalogSkills(in: fixture.libraryRoot).map(\.name) == ["series-planner"])
+    }
+
     /// A skill made from scratch under a name already used is refused, not
     /// written over the one there, which every writing using it would lose.
     @Test func aNewSkillCannotTakeAnExistingName() async throws {

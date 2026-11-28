@@ -338,7 +338,7 @@ struct ReaderChatSidebarView: View {
                                 NSLocalizedDescriptionKey: "Choose a chapter in the reader first.",
                             ])
                         }
-                        let skills = try ReaderChatTurns.prepareTurn(
+                        let skills = try await ReaderChatTurns.prepareTurn(
                             workspace: workspace, policy: accessPolicy,
                             libraryRootURL: libraryModel.library.rootURL
                         )
@@ -651,6 +651,18 @@ struct ReaderChatSidebarView: View {
             preparationError = nil
         } catch {
             preparationError = error.localizedDescription
+        }
+        // The reader's own skills chosen for reader chats, which are copied
+        // on the workspace files' owner, so not before the pane can mount.
+        let workspace = workspace, policy = accessPolicy, root = libraryModel.library.rootURL
+        Task {
+            do {
+                _ = try await ReaderChatTurns.prepareTurn(
+                    workspace: workspace, policy: policy, libraryRootURL: root
+                )
+            } catch {
+                preparationError = error.localizedDescription
+            }
         }
     }
 }

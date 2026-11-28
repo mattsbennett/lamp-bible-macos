@@ -465,25 +465,16 @@ final class LibraryModel: ObservableObject {
     /// be published there too, or an app already connected goes on being
     /// served a skill turned off on another Mac.
     ///
-    /// The first time, against what the descriptor holds rather than against
-    /// the value read at launch: a choice that reached the settings just
-    /// before Lamp last quit may never have been published.
+    /// Compared with the descriptor itself rather than with the value last
+    /// read, so a choice that reached the settings just before Lamp last quit
+    /// is published at launch; and only that field is written, since at
+    /// launch the modules a whole publish would allow are not loaded yet.
     private func settleSkillChoices(aiFeaturesEnabled: Bool) {
         let now = LampSkillChoices.current(defaults: defaults)
-        if !checkedPublishedSkillChoices {
-            checkedPublishedSkillChoices = true
-            skillChoices = now
-            guard aiFeaturesEnabled, let support = LampAgentDescriptorStore.defaultApplicationSupportURL(),
-                  let published = try? LampAgentDescriptorStore.read(inApplicationSupport: support),
-                  Set(published.skillsTurnedOff) != now.offEverywhere else { return }
-            republishAgentAccess()
-            return
-        }
-        guard now != skillChoices else { return }
-        skillChoices = now
-        if aiFeaturesEnabled { republishAgentAccess() }
+        if now != skillChoices { skillChoices = now }
+        guard aiFeaturesEnabled, let support = LampAgentDescriptorStore.defaultApplicationSupportURL() else { return }
+        try? LampAgentDescriptorStore.updateSkillsTurnedOff(now.offEverywhere, inApplicationSupport: support)
     }
-    private var checkedPublishedSkillChoices = false
 
     /// Offers outside apps what the AI settings allow, as Settings would on
     /// showing its pane: for AI features turned on from somewhere else.

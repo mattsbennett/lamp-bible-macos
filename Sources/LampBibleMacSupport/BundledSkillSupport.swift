@@ -172,14 +172,28 @@ public struct LampBundledSkill: Equatable, Sendable {
 /// build never knew a key changes nothing. Turning a skill back on writes
 /// `false` rather than removing the key: a key a Mac's settings lack is no
 /// news to the others, so a removal would never reach them.
+///
+/// The reader's own skills are off in reader chats until chosen there, and
+/// the ones chosen are one list of names (`readerNamesKey`), because their
+/// names are the reader's and cannot be listed in core.
 public struct LampSkillChoices: Equatable, Sendable {
     public var offEverywhere: Set<String>
     public var offInReaderChats: Set<String>
+    /// The reader's own skills a reader chat is given. A writing is given one
+    /// only when it is ticked there, whatever this says.
+    public var yourSkillsInReaderChats: Set<String>
 
-    public init(offEverywhere: Set<String> = [], offInReaderChats: Set<String> = []) {
+    public init(
+        offEverywhere: Set<String> = [],
+        offInReaderChats: Set<String> = [],
+        yourSkillsInReaderChats: Set<String> = []
+    ) {
         self.offEverywhere = offEverywhere
         self.offInReaderChats = offInReaderChats
+        self.yourSkillsInReaderChats = yourSkillsInReaderChats
     }
+
+    public static let readerNamesKey = "agent.skills.readerNames"
 
     public static func offKey(_ name: String) -> String { "agent.skills.off.\(name)" }
     public static func readerOffKey(_ name: String) -> String { "agent.skills.readerOff.\(name)" }
@@ -190,7 +204,7 @@ public struct LampSkillChoices: Equatable, Sendable {
     public static var keys: [String] {
         LampBundledSkills.table.filter(\.canBeTurnedOff).flatMap { skill in
             [offKey(skill.name)] + (skill.belongs(on: .readerChat) ? [readerOffKey(skill.name)] : [])
-        }
+        } + [readerNamesKey]
     }
 
     public static func current(defaults: UserDefaults = .standard) -> LampSkillChoices {
@@ -199,7 +213,8 @@ public struct LampSkillChoices: Equatable, Sendable {
             offEverywhere: Set(skills.lazy.filter { defaults.bool(forKey: offKey($0.name)) }.map(\.name)),
             offInReaderChats: Set(skills.lazy.filter {
                 $0.belongs(on: .readerChat) && defaults.bool(forKey: readerOffKey($0.name))
-            }.map(\.name))
+            }.map(\.name)),
+            yourSkillsInReaderChats: Set(defaults.stringArray(forKey: readerNamesKey) ?? [])
         )
     }
 
@@ -223,6 +238,18 @@ public struct LampSkillChoices: Equatable, Sendable {
         if offEverywhere.contains(name) { return .off }
         if offInReaderChats.contains(name) { return .writingsOnly }
         return .writingsAndReaderChats
+    }
+
+    /// Puts one of the reader's own skills in reader chats or takes it out.
+    /// An empty list is written as one, not removed, for the same reason as
+    /// `false` is.
+    public static func setInReaderChats(
+        _ inReaderChats: Bool, yourSkill name: String, defaults: UserDefaults = .standard
+    ) {
+        guard !LampBundledSkills.names.contains(name) else { return }
+        var names = Set(defaults.stringArray(forKey: readerNamesKey) ?? [])
+        if inReaderChats { names.insert(name) } else { names.remove(name) }
+        defaults.set(names.sorted(), forKey: readerNamesKey)
     }
 
     /// Writes one skill's choice, each of its keys explicitly.

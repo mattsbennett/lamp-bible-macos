@@ -105,7 +105,7 @@ public struct ReaderChatContext: Equatable, Sendable {
         let sentence = skills.isEmpty
             ? "No skills are installed for this chat."
             : """
-            The skills installed for this chat are \(skills.joined(separator: " and ")). \
+            The skills installed for this chat are \(listed(skills)). \
             Read one with the `read_skill` tool — `read_skill` with that name for its \
             SKILL.md, and with a `file` as well for a reference file it names — before \
             answering a question it covers, rather than working from first principles. \
@@ -114,13 +114,23 @@ public struct ReaderChatContext: Equatable, Sendable {
         return base + "\n" + sentence
     }
 
+    /// "a", "a and b", "a, b and c".
+    private static func listed(_ names: [String]) -> String {
+        guard names.count > 2, let last = names.last else { return names.joined(separator: " and ") }
+        return names.dropLast().joined(separator: ", ") + " and " + last
+    }
+
     private static let base = """
     You are the Bible study chat in Lamp Bible's reader. Discuss scripture conversationally.
     This is a read-only conversation: do not create or edit files, modules, notes, devotionals,
     settings, or other content, and do not launch other agents or use external services.
     The one exception is a writing the user asks for: when they want to take the conversation into
     a writing of their own, `start_writing` starts one in their library and copies this
-    conversation into it once. Call it only when they ask, once, and tell them what it replied.
+    conversation into it once. Call it only when they ask or agree, once, and tell them what it replied.
+    When they ask for something to keep — a file, a document, a finished piece — or a skill's step
+    would write one, say it can't be saved in this chat and offer to start a writing for it, whose own
+    chat can carry the work on. If `start_writing` is refused because its setting is off, give the
+    result here in the conversation, and say that Settings ▸ AI & Agents ▸ Reader Chats can allow it.
     Use only the read-only `lamp` module tools for research. Start by listing available modules.
     Read passages before quoting them; use the current translation unless the user requests another.
     Read scripture before interpretive sources. Consult commentaries and books when the question
@@ -665,20 +675,26 @@ public enum ReaderChatWorkspaceStore {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         // Only the skills a read-only chat can carry out in full. The deck skill
         // ends in a file this workspace cannot write, and an agent that follows
-        // it to that point has spent the reader's time for nothing. Worked out
-        // once, so the folder and every file naming its skills agree.
-        let skills = choices.bundledSkillNames(for: .readerChat)
-        let instructions = ReaderChatContext.instructionsNaming(skills: skills.sorted())
+        // it to that point has spent the reader's time for nothing.
+        try WorkspaceSkillStore.installBundledSkills(
+            named: choices.bundledSkillNames(for: .readerChat),
+            from: bundledSkillsCatalog,
+            intoSkillDirectoriesOf: workspace
+        )
+        // The reader's own are copied in on the workspace files' owner, before
+        // each turn (`WorkspaceSkillStore.installReaderSkills`); one no longer
+        // chosen is taken out here, so a chat never names it again.
+        try WorkspaceSkillStore.removeReaderSkills(
+            notIn: choices.yourSkillsInReaderChats, fromSkillDirectoriesOf: workspace
+        )
+        // Named from the folder as it now stands, so the folder and every file
+        // naming its skills agree.
+        let instructions = ReaderChatContext.instructionsNaming(skills: installedSkillNames(in: workspace))
         for filename in ["AGENTS.md", "CLAUDE.md"] {
             try (instructions + "\n").write(
                 to: workspace.appendingPathComponent(filename), atomically: true, encoding: .utf8
             )
         }
-        try WorkspaceSkillStore.installBundledSkills(
-            named: skills,
-            from: bundledSkillsCatalog,
-            intoSkillDirectoriesOf: workspace
-        )
         try configuration.writeProviderConfigurations(to: workspace, readerInstructions: instructions)
     }
 }

@@ -205,6 +205,22 @@ public enum LampAgentDescriptorStore {
     /// Separate from `read` because refusing an app the user has not allowed
     /// is not the same as failing to find the library, and the two want
     /// different things said to whoever is reading the helper's stderr.
+    /// Changes only what is off of Lamp's skills in a descriptor already
+    /// written, leaving the policy and every switch as they were published.
+    /// A choice can change before the library has loaded its modules, and a
+    /// whole publish then would narrow the module allowlist to nothing.
+    /// Nothing is written where no descriptor is.
+    public static func updateSkillsTurnedOff(
+        _ names: Set<String>,
+        inApplicationSupport root: URL,
+        fileManager: FileManager = .default
+    ) throws {
+        guard var descriptor = try? read(inApplicationSupport: root, fileManager: fileManager),
+              Set(descriptor.skillsTurnedOff) != names else { return }
+        descriptor.skillsTurnedOff = names.sorted()
+        try write(descriptor, inApplicationSupport: root, fileManager: fileManager)
+    }
+
     public static func readForExternalUse(
         inApplicationSupport root: URL,
         fileManager: FileManager = .default

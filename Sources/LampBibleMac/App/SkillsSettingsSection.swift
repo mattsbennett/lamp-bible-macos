@@ -1,3 +1,4 @@
+import AppKit
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -68,11 +69,20 @@ struct SkillsSettingsSection: View {
             }
             ForEach(yourSkills) { skill in
                 LabeledContent {
-                    Button("Edit…") {
-                        editorRequest = DevotionalAgentSkillEditorRequest(skill: skill)
+                    HStack(spacing: 8) {
+                        Picker("Use in", selection: inReaderChats(skill)) {
+                            Text("Writings only").tag(false)
+                            Text("Writings and reader chats").tag(true)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                        Button("Edit…") {
+                            Task { await edit(skill) }
+                        }
+                        .buttonStyle(.lampSecondary)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.lampSecondary)
-                    .controlSize(.small)
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(skill.name)
@@ -81,6 +91,19 @@ struct SkillsSettingsSection: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
+                        }
+                        // A reader chat can write nothing, and a skill whose
+                        // last step saves a file would fail there.
+                        if model.skillChoices.yourSkillsInReaderChats.contains(skill.name) {
+                            Text(
+                                """
+                                Reader chats can't write files. When this skill \
+                                would save something, the chat offers to start a \
+                                writing instead.
+                                """
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -104,13 +127,19 @@ struct SkillsSettingsSection: View {
             Text(
                 """
                 Kept in your library and synced to your other Macs. A writing \
-                uses one once you add it under that writing's Skills.
+                uses one once you add it under that writing's Skills; a reader \
+                chat, once you choose it for reader chats here.
                 """
             )
             .font(.caption)
             .foregroundStyle(.secondary)
         }
         .task { await loadYourSkills() }
+        // A writing or a sync can change the catalog while Settings stands
+        // open behind it; it is read again when the window comes forward.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await loadYourSkills() }
+        }
         .sheet(item: $editorRequest) { request in
             DevotionalAgentSkillEditor(request: request) { name, description, instructions in
                 await save(
@@ -119,6 +148,23 @@ struct SkillsSettingsSection: View {
                 )
             }
         }
+    }
+
+    private func inReaderChats(_ skill: DevotionalAgentSkill) -> Binding<Bool> {
+        Binding {
+            model.skillChoices.yourSkillsInReaderChats.contains(skill.name)
+        } set: { isIn in
+            LampSkillChoices.setInReaderChats(isIn, yourSkill: skill.name)
+        }
+    }
+
+    /// Opened on the skill as the catalog holds it now, not as this list
+    /// last read it: saving a copy read before a sync would write over the
+    /// newer one.
+    private func edit(_ skill: DevotionalAgentSkill) async {
+        await loadYourSkills()
+        guard let current = yourSkills.first(where: { $0.name == skill.name }) else { return }
+        editorRequest = DevotionalAgentSkillEditorRequest(skill: current)
     }
 
     private func loadYourSkills() async {

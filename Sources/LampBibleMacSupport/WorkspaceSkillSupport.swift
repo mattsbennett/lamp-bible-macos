@@ -295,9 +295,9 @@ public enum WorkspaceSkillStore {
         fileManager: FileManager = .default
     ) throws -> WorkspaceSkillDefinition {
         guard isValidSkillName(name) else { throw invalidSkillNameError() }
-        if isNew, fileManager.fileExists(
-            atPath: catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true).path
-        ) {
+        if isNew, try definition(
+            in: catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
+        ) != nil {
             throw CocoaError(.fileWriteFileExists, userInfo: [
                 NSLocalizedDescriptionKey: "You already have a skill called \(name). Edit that one, or choose another name.",
             ])
@@ -321,10 +321,16 @@ public enum WorkspaceSkillStore {
             atomically: true,
             encoding: .utf8
         )
-        try synchronizeAllEnabledWorkspaces(
-            in: libraryRootURL,
-            fileManager: fileManager
-        )
+        // A new skill is in no writing yet, so there is nothing to bring up
+        // to date; and a writing whose selection can't be read would turn a
+        // skill already saved into a reported failure that can't be retried
+        // under its name.
+        if !isNew {
+            try synchronizeAllEnabledWorkspaces(
+                in: libraryRootURL,
+                fileManager: fileManager
+            )
+        }
         return try definition(in: directory) ?? WorkspaceSkillDefinition(
             name: name,
             description: description,
@@ -444,6 +450,84 @@ public enum WorkspaceSkillStore {
                     with: source,
                     fileManager: fileManager
                 )
+            }
+        }
+    }
+
+    /// The reader's own skills a reader chat is given, copied from the
+    /// catalog into both of its provider folders, and any other of theirs
+    /// taken out. Returns what was written.
+    ///
+    /// Markdown only — SKILL.md and its references — because `read_skill`
+    /// serves nothing else and the chat has no file tools. On the owner, so a
+    /// skill is never copied halfway through being saved or taken in. A name
+    /// the catalog no longer holds is taken out like one not chosen.
+    @discardableResult
+    @WritingWorkspaceFiles
+    public static func installReaderSkills(
+        named names: Set<String>,
+        from libraryRootURL: URL,
+        intoSkillDirectoriesOf chat: URL,
+        fileManager: FileManager = .default
+    ) throws -> [String] {
+        let catalog = catalogDirectory(in: libraryRootURL)
+        let available = isSafeDirectory(catalog, fileManager: fileManager)
+            ? try Set(childSkillDirectories(in: catalog, fileManager: fileManager)
+                .filter { try definition(in: $0) != nil }
+                .map(\.lastPathComponent))
+            : []
+        let wanted = names.intersection(available).subtracting(builtInSkillNames)
+        var wrote: Set<String> = []
+        for root in [codexSkillsDirectory(in: chat), claudeSkillsDirectory(in: chat)] {
+            try ensureSafeDirectory(root, fileManager: fileManager)
+            for installed in try safeChildDirectories(in: root, fileManager: fileManager) {
+                let name = installed.lastPathComponent
+                guard !builtInSkillNames.contains(name), !wanted.contains(name) else { continue }
+                try fileManager.removeItem(at: installed)
+            }
+            for name in wanted.sorted() {
+                let destination = root.appendingPathComponent(name, isDirectory: true)
+                let temporary = root.appendingPathComponent(".lamp-skill-\(UUID().uuidString)", isDirectory: true)
+                try fileManager.createDirectory(at: temporary, withIntermediateDirectories: false)
+                do {
+                    try copyDirectoryContents(
+                        from: catalog.appendingPathComponent(name, isDirectory: true),
+                        to: temporary, markdownOnly: true, fileManager: fileManager
+                    )
+                    if isSafeDirectory(destination, fileManager: fileManager),
+                       try treeDigest(of: temporary, fileManager: fileManager)
+                        == treeDigest(of: destination, fileManager: fileManager) {
+                        try fileManager.removeItem(at: temporary)
+                        continue
+                    }
+                    if fileManager.fileExists(atPath: destination.path) {
+                        try fileManager.removeItem(at: destination)
+                    }
+                    try fileManager.moveItem(at: temporary, to: destination)
+                    wrote.insert(name)
+                } catch {
+                    try? fileManager.removeItem(at: temporary)
+                    throw error
+                }
+            }
+        }
+        return wrote.sorted()
+    }
+
+    /// Takes the reader's own skills not in `names` out of a reader chat's
+    /// folders, Lamp's own left alone. Needs no catalog, so it runs wherever
+    /// the chat is prepared.
+    public static func removeReaderSkills(
+        notIn names: Set<String>,
+        fromSkillDirectoriesOf chat: URL,
+        fileManager: FileManager = .default
+    ) throws {
+        for root in [codexSkillsDirectory(in: chat), claudeSkillsDirectory(in: chat)]
+        where isSafeDirectory(root, fileManager: fileManager) {
+            for installed in try safeChildDirectories(in: root, fileManager: fileManager) {
+                let name = installed.lastPathComponent
+                guard !builtInSkillNames.contains(name), !names.contains(name) else { continue }
+                try fileManager.removeItem(at: installed)
             }
         }
     }
@@ -772,6 +856,7 @@ public enum WorkspaceSkillStore {
     private static func copyDirectoryContents(
         from source: URL,
         to destination: URL,
+        markdownOnly: Bool = false,
         fileManager: FileManager
     ) throws {
         let children = try fileManager.contentsOfDirectory(
@@ -785,6 +870,12 @@ public enum WorkspaceSkillStore {
             let values = try child.resourceValues(forKeys: [
                 .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
             ])
+            // A reader chat is given what `read_skill` can serve and nothing
+            // else: Markdown, never a link, a hidden file or a script.
+            if markdownOnly {
+                guard values.isSymbolicLink != true, !child.lastPathComponent.hasPrefix(".") else { continue }
+                if values.isRegularFile == true, child.pathExtension.lowercased() != "md" { continue }
+            }
             guard values.isSymbolicLink != true else { throw unsafeSkillStorageError() }
             let childDestination = destination.appendingPathComponent(child.lastPathComponent)
             if values.isDirectory == true {
@@ -795,6 +886,7 @@ public enum WorkspaceSkillStore {
                 try copyDirectoryContents(
                     from: child,
                     to: childDestination,
+                    markdownOnly: markdownOnly,
                     fileManager: fileManager
                 )
             } else if values.isRegularFile == true {

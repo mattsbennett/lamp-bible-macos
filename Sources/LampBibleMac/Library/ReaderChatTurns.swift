@@ -112,7 +112,14 @@ enum ReaderChatTurns {
         workspace: URL,
         policy: LampAgentAccessPolicy,
         libraryRootURL: URL
-    ) throws -> [String] {
+    ) async throws -> [String] {
+        // The reader's own first, from the catalog on its owner, so the
+        // preparation after names them.
+        try await WorkspaceSkillStore.installReaderSkills(
+            named: LampSkillChoices.current().yourSkillsInReaderChats,
+            from: libraryRootURL,
+            intoSkillDirectoriesOf: workspace
+        )
         _ = try prepare(workspace: workspace, policy: policy, libraryRootURL: libraryRootURL)
         return ReaderChatWorkspaceStore.installedSkillNames(in: workspace)
     }

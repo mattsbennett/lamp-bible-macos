@@ -1269,7 +1269,7 @@ final class AgentRemoteHost: ObservableObject {
                 guard let libraryModel, let root = libraryRootURL else {
                     throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: "The library isn't open yet."])
                 }
-                skills = try ReaderChatTurns.prepareTurn(
+                skills = try await ReaderChatTurns.prepareTurn(
                     workspace: open.workspace,
                     policy: ReaderChatTurns.currentAccessPolicy(libraryModel: libraryModel),
                     libraryRootURL: root
@@ -1559,14 +1559,23 @@ final class AgentRemoteHost: ObservableObject {
     /// sent: the notes and highlights are this Mac's own, read under its own
     /// policy. A question with no passage goes as it is.
     private func contextualPrompt(_ text: String, reading: LampAgentRemoteReading?, skills: [String]) async -> String {
+        // With no passage, still the instructions as the chat's folder now
+        // stands: a resumed chat holds the ones it started with, which may
+        // name a skill Settings has since taken out.
+        let bare = """
+            \(ReaderChatContext.instructionsNaming(skills: skills))
+
+            User's question:
+            \(text)
+            """
         guard let libraryModel, let reference = reading?.verse ?? reading?.chapter,
               let translation = libraryModel.translations.first(where: { $0.id == reading?.translationID })
                 ?? libraryModel.translations.first
-        else { return text }
+        else { return bare }
         let book = reference / 1_000_000, chapterNumber = reference / 1_000 % 1_000
         guard let chapter = try? await libraryModel.library.chapter(
             moduleID: translation.id, bookNumber: book, chapterNumber: chapterNumber
-        ) else { return text }
+        ) else { return bare }
         let capture = ReaderChatTurns.capture(
             book: chapter.book,
             chapter: chapterNumber,

@@ -18,7 +18,8 @@ struct SkillChoicesTests {
     @Test func everyChoiceKeyIsSyncedAndNoOtherIs() {
         let synced = Set(LampPortableSettingsCodec.syncedKeys.filter { $0.hasPrefix("agent.skills.") })
         #expect(synced == Set(LampSkillChoices.keys))
-        #expect(LampSkillChoices.keys.count == 5)
+        #expect(LampSkillChoices.keys.count == 6)
+        #expect(LampSkillChoices.keys.contains(LampSkillChoices.readerNamesKey))
         #expect(!LampSkillChoices.keys.contains(LampSkillChoices.readerOffKey("build-lamp-deck")))
         #expect(!LampSkillChoices.keys.contains { $0.contains("import-lamp-writing") })
     }
@@ -184,6 +185,155 @@ struct SkillChoicesTests {
             #expect(folder.contains("original-languages"))
             #expect(folder.contains("build-lamp-deck"))
         }
+    }
+
+    // MARK: The reader's own skills in reader chats
+
+    /// The list is written whole and sorted, an empty one kept as one, and a
+    /// bundled name is never put in it.
+    @Test func theReaderChatListIsWrittenWhole() {
+        let defaults = defaults()
+        LampSkillChoices.setInReaderChats(true, yourSkill: "sermon-outline", defaults: defaults)
+        LampSkillChoices.setInReaderChats(true, yourSkill: "word-study", defaults: defaults)
+        LampSkillChoices.setInReaderChats(true, yourSkill: "sola-scriptura", defaults: defaults)
+        #expect(defaults.stringArray(forKey: LampSkillChoices.readerNamesKey) == ["sermon-outline", "word-study"])
+        LampSkillChoices.setInReaderChats(false, yourSkill: "sermon-outline", defaults: defaults)
+        LampSkillChoices.setInReaderChats(false, yourSkill: "word-study", defaults: defaults)
+        #expect(defaults.stringArray(forKey: LampSkillChoices.readerNamesKey) == [])
+        #expect(LampSkillChoices.current(defaults: defaults).yourSkillsInReaderChats.isEmpty)
+    }
+
+    /// One of the reader's own skills in the catalog, with a reference, a
+    /// script and a link beside its SKILL.md.
+    private func libraryWithSkill(_ name: String = "word-study") async throws -> URL {
+        let library = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-reader-own-\(UUID().uuidString)", isDirectory: true)
+        try await WorkspaceSkillStore.saveSkill(
+            name: name, description: "Studies a word", instructions: "Read references/a.md.",
+            in: library
+        )
+        let skill = WorkspaceSkillStore.catalogDirectory(in: library).appendingPathComponent(name)
+        try FileManager.default.createDirectory(
+            at: skill.appendingPathComponent("references"), withIntermediateDirectories: true
+        )
+        try "A reference.".write(to: skill.appendingPathComponent("references/a.md"), atomically: true, encoding: .utf8)
+        try "echo hi".write(to: skill.appendingPathComponent("run.sh"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: skill.appendingPathComponent("elsewhere.md"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts")
+        )
+        return library
+    }
+
+    private func readerChat(in library: URL, choices: LampSkillChoices) async throws -> URL {
+        let workspace = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: library, chatID: UUID())
+        try await WorkspaceSkillStore.installReaderSkills(
+            named: choices.yourSkillsInReaderChats, from: library, intoSkillDirectoriesOf: workspace
+        )
+        try prepare(workspace, library: library, choices: choices)
+        return workspace
+    }
+
+    private func prepare(_ workspace: URL, library: URL, choices: LampSkillChoices) throws {
+        let configuration = ReaderChatWorkspaceStore.configuration(
+            helperExecutableURL: URL(fileURLWithPath: "/tmp/lamp-mcp"),
+            libraryRootURL: library,
+            bundledModulesArchiveURL: nil,
+            policyURL: workspace.appendingPathComponent(".lamp/module-policy.json"),
+            workspace: workspace
+        )
+        try ReaderChatWorkspaceStore.prepare(
+            workspace: workspace, configuration: configuration,
+            bundledSkillsCatalog: shipped, choices: choices
+        )
+    }
+
+    @Test func yourSkillIsInNoReaderChatUntilChosen() async throws {
+        let library = try await libraryWithSkill()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let chat = try await readerChat(in: library, choices: LampSkillChoices())
+        for folder in installed(in: chat) { #expect(!folder.contains("word-study")) }
+        for text in try told(in: chat) { #expect(!text.contains("word-study")) }
+    }
+
+    /// Chosen, both folders hold its Markdown and nothing else, and every
+    /// file a provider reads names it.
+    @Test func yourSkillChosenIsCopiedAsMarkdownAndNamed() async throws {
+        let library = try await libraryWithSkill()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let chat = try await readerChat(in: library, choices: LampSkillChoices(yourSkillsInReaderChats: ["word-study"]))
+        for root in [WorkspaceSkillStore.codexSkillsDirectory(in: chat), WorkspaceSkillStore.claudeSkillsDirectory(in: chat)] {
+            let skill = root.appendingPathComponent("word-study")
+            #expect(FileManager.default.fileExists(atPath: skill.appendingPathComponent("SKILL.md").path))
+            #expect(FileManager.default.fileExists(atPath: skill.appendingPathComponent("references/a.md").path))
+            #expect(!FileManager.default.fileExists(atPath: skill.appendingPathComponent("run.sh").path))
+            #expect((try? FileManager.default.destinationOfSymbolicLink(
+                atPath: skill.appendingPathComponent("elsewhere.md").path)) == nil)
+            #expect(!FileManager.default.fileExists(atPath: skill.appendingPathComponent("elsewhere.md").path))
+        }
+        for text in try told(in: chat) { #expect(text.contains("word-study")) }
+        #expect(ReaderChatWorkspaceStore.installedSkillNames(in: chat)
+            == ["original-languages", "sola-scriptura", "word-study"])
+        #expect(try told(in: chat)[0].contains("original-languages, sola-scriptura and word-study"))
+    }
+
+    /// Unchosen, or gone from the catalog, it leaves the chat and is not
+    /// named again; edited, the copy follows, even at the same length.
+    @Test func yourSkillFollowsTheCatalogAndTheChoice() async throws {
+        let library = try await libraryWithSkill()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let chosen = LampSkillChoices(yourSkillsInReaderChats: ["word-study"])
+        let chat = try await readerChat(in: library, choices: chosen)
+        let reference = WorkspaceSkillStore.catalogDirectory(in: library).appendingPathComponent("word-study/references/a.md")
+        try "B reference.".write(to: reference, atomically: true, encoding: .utf8)
+        try await WorkspaceSkillStore.installReaderSkills(
+            named: chosen.yourSkillsInReaderChats, from: library, intoSkillDirectoriesOf: chat
+        )
+        let copy = WorkspaceSkillStore.codexSkillsDirectory(in: chat).appendingPathComponent("word-study/references/a.md")
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "B reference.")
+
+        try prepare(chat, library: library, choices: LampSkillChoices())
+        for folder in installed(in: chat) { #expect(!folder.contains("word-study")) }
+        for text in try told(in: chat) { #expect(!text.contains("word-study")) }
+
+        try await WorkspaceSkillStore.installReaderSkills(
+            named: chosen.yourSkillsInReaderChats, from: library, intoSkillDirectoriesOf: chat
+        )
+        try FileManager.default.removeItem(at: WorkspaceSkillStore.catalogDirectory(in: library).appendingPathComponent("word-study"))
+        try await WorkspaceSkillStore.installReaderSkills(
+            named: chosen.yourSkillsInReaderChats, from: library, intoSkillDirectoriesOf: chat
+        )
+        for folder in installed(in: chat) {
+            #expect(!folder.contains("word-study"))
+            #expect(folder.contains("sola-scriptura"), "Lamp's own were swept with it")
+        }
+    }
+
+    /// Every reader chat is told to offer a writing for what it can't save.
+    @Test func aReaderChatOffersAWritingForWhatItCannotSave() {
+        let text = ReaderChatContext.instructionsNaming(skills: [])
+        #expect(text.contains("offer to start a writing"))
+        #expect(text.contains("only when they ask or agree"))
+        #expect(text.contains("Settings ▸ AI & Agents ▸ Reader Chats"))
+    }
+
+    /// Only the field is changed: the policy and the switches stand as they
+    /// were published, since a whole publish before the modules load would
+    /// narrow the allowlist to nothing. No descriptor, nothing written.
+    @Test func turningSkillsOffChangesOnlyThatField() throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-descriptor-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        try LampAgentDescriptorStore.updateSkillsTurnedOff(["sola-scriptura"], inApplicationSupport: support)
+        #expect(throws: (any Error).self) { try LampAgentDescriptorStore.read(inApplicationSupport: support) }
+        let published = LampAgentDescriptor(
+            libraryRootPath: "/library", policyPath: "/library/policy.json",
+            allowsExternalApps: true, allowsWritingStarts: true
+        )
+        try LampAgentDescriptorStore.write(published, inApplicationSupport: support)
+        try LampAgentDescriptorStore.updateSkillsTurnedOff(["sola-scriptura"], inApplicationSupport: support)
+        var expected = published
+        expected.skillsTurnedOff = ["sola-scriptura"]
+        #expect(try LampAgentDescriptorStore.read(inApplicationSupport: support) == expected)
     }
 
     /// A descriptor from before the field says nothing is off.

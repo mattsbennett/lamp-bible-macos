@@ -92,6 +92,34 @@ struct SkillsTurnedOffTests {
         #expect(await handler.offeredPromptNames == ["original-languages"])
     }
 
+    /// One of the reader's own, chosen for reader chats, is read through the
+    /// chat's helper as Lamp's are: its SKILL.md and its reference.
+    @Test func aReaderChatReadsYourSkillChosenForIt() async throws {
+        let library = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-own-read-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: library) }
+        try await WorkspaceSkillStore.saveSkill(
+            name: "word-study", description: "Studies a word", instructions: "Read references/a.md.", in: library
+        )
+        let references = WorkspaceSkillStore.catalogDirectory(in: library)
+            .appendingPathComponent("word-study/references", isDirectory: true)
+        try FileManager.default.createDirectory(at: references, withIntermediateDirectories: true)
+        try "A reference.".write(to: references.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
+        let chat = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: library, chatID: UUID())
+        try await WorkspaceSkillStore.installReaderSkills(
+            named: ["word-study"], from: library, intoSkillDirectoriesOf: chat
+        )
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: library), applicationSupportURL: nil, skillsURL: chat
+        )
+        let skill = try await handler.call(name: "read_skill", arguments: ["name": .string("word-study")])
+        #expect(skill.isError != true)
+        let reference = try await handler.call(
+            name: "read_skill", arguments: ["name": .string("word-study"), "file": .string("references/a.md")]
+        )
+        #expect(reference.structuredContent?.objectValue?["text"]?.stringValue == "A reference.")
+    }
+
     /// With no descriptor, nothing is off: a helper Lamp started with nowhere
     /// to read settings from serves what it always did.
     @Test func withNoDescriptorNothingIsOff() async {
