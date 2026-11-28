@@ -233,28 +233,19 @@ public enum LampDeckTools {
         public var unreadable: [Int]
     }
 
-    /// Draws the deck and hands back the pictures themselves.
-    ///
-    /// A report cannot show a layout, which is the whole reason this step
-    /// exists: every layout fault found in Lamp's own decks was invisible to
-    /// the validator and obvious in a picture. An app that can display an
-    /// image gets to see them without a folder to write them into.
-    @MainActor
-    ///
-    /// With `workspace`, the deck is drawn as if it stood there: the files it
-    /// names are brought beside it from the workspace first
-    /// (`LampWorkspaceFiles.bringIn`). Without, it is drawn alone, and every
-    /// file it names reads as missing.
     /// `deckJSON` with every slide's composition and every block's frame
     /// taken out, and nothing else changed, so its slides draw by their
     /// layouts as an app that knows no composition draws them (record 0054).
     /// Edited as JSON rather than decoded, which would drop what this build
-    /// doesn't read either; JSON that isn't a deck's is left for the
-    /// renderer to refuse.
-    static func withoutComposition(_ deckJSON: Data) -> Data {
-        guard var deck = try? JSONSerialization.jsonObject(with: deckJSON) as? [String: Any],
-              let slides = deck["slides"] as? [Any]
-        else { return deckJSON }
+    /// doesn't read either. JSON that isn't a deck's is left for the
+    /// renderer to refuse; JSON this can't edit but the renderer might still
+    /// read is refused here, since drawing it composed would answer a plain
+    /// drawing with the wrong picture.
+    nonisolated static func withoutComposition(_ deckJSON: Data) throws -> Data {
+        guard let parsed = try? JSONSerialization.jsonObject(with: deckJSON) else {
+            throw PlainDrawingError.unreadable
+        }
+        guard var deck = parsed as? [String: Any], let slides = deck["slides"] as? [Any] else { return deckJSON }
         deck["slides"] = slides.map { value -> Any in
             guard var slide = value as? [String: Any] else { return value }
             slide.removeValue(forKey: "composition")
@@ -267,9 +258,32 @@ public enum LampDeckTools {
             }
             return slide
         }
-        return (try? JSONSerialization.data(withJSONObject: deck)) ?? deckJSON
+        guard let edited = try? JSONSerialization.data(withJSONObject: deck) else { throw PlainDrawingError.unreadable }
+        return edited
     }
 
+    /// Why a deck could not be drawn by its layouts alone.
+    public enum PlainDrawingError: LocalizedError, Equatable {
+        case unreadable
+
+        public var errorDescription: String? {
+            "The deck couldn't be read to draw it by its layouts, so it wasn't drawn. Check that its JSON "
+                + "holds only ordinary numbers and strings."
+        }
+    }
+
+    /// Draws the deck and hands back the pictures themselves.
+    ///
+    /// A report cannot show a layout, which is the whole reason this step
+    /// exists: every layout fault found in Lamp's own decks was invisible to
+    /// the validator and obvious in a picture. An app that can display an
+    /// image gets to see them without a folder to write them into.
+    @MainActor
+    ///
+    /// With `workspace`, the deck is drawn as if it stood there: the files it
+    /// names are brought beside it from the workspace first
+    /// (`LampWorkspaceFiles.bringIn`). Without, it is drawn alone, and every
+    /// file it names reads as missing.
     public static func render(
         deckJSON: Data,
         manuscript: String?,
@@ -279,7 +293,7 @@ public enum LampDeckTools {
         workspace: URL? = nil,
         plain: Bool = false
     ) async throws -> RenderResult {
-        let deckJSON = plain ? Self.withoutComposition(deckJSON) : deckJSON
+        let deckJSON = plain ? try Self.withoutComposition(deckJSON) : deckJSON
         return try await inScratchDirectory { scratch in
             // The deck and the files it names in a folder of their own, so a
             // file the deck names cannot meet the pictures drawn beside it.

@@ -757,14 +757,44 @@ struct DeckValidatorAgreementTests {
            "composition":"grid",
            "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd64","kind":"title","text":"Heading"}]},
           {"id":"3b184129-31c5-48c8-962e-fe79e2862cc9","layout":"title-and-body","isHidden":false,"speakerNotes":"",
-           "composition":{"frames":["not a frame",{"name":"f","x":0,"y":0,"width":1,"height":1,"align":5}]},
-           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd65","kind":"title","text":"Heading"}]}]}
+           "composition":{"frames":["not a frame",{"name":"f","x":0,"y":0,"width":1,"height":1,"align":5,"anchor":[],"size":"big"}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd65","kind":"title","text":"Heading","frame":7}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cca","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":{"frames":[{"name":"caf\u00e9","x":0,"y":0,"width":0.5,"height":0.5},
+                                    {"name":" cafe\u0301 ","x":0.5,"y":0.5,"width":0.5,"height":0.5}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd66","kind":"title","text":"Heading","frame":"cafe\u0301"}]}]}
         """#
         let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
         let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
         let fromSwift = swiftWarningPaths(for: deck)
         #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
-        #expect(fromSwift.contains("slides[0].composition"))
+        #expect(fromSwift.isSuperset(of: [
+            "slides[0].composition", "slides[1].blocks[0].frame", "slides[1].composition.frames[1].align",
+            "slides[1].composition.frames[1].anchor", "slides[1].composition.frames[1].size",
+            "slides[2].composition.frames[1].name",
+        ]))
+        // Both open it: nothing here is an error to either.
+        #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
+        #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
+    }
+
+    /// The script's exit status for the deck `json`.
+    private func pythonExitStatus(forJSON json: Data) throws -> Int32 {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let deckURL = directory.appendingPathComponent("presentation.lampdeck")
+        try json.write(to: deckURL)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", scriptURL.path, deckURL.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
     }
 
     /// The deck skill checks map lines against its own copy of the places,

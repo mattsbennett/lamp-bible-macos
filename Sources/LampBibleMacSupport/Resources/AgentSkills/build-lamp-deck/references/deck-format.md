@@ -261,8 +261,10 @@ each block the `frame` it is drawn in.
   sit when they are shorter than it.
 - **`size`** is the frame's prose size, from 14 to 160 design units on the
   900-high slide; 48 if left out. Lamp steps it down until the frame's words
-  fit, so a frame never spills, but a frame much too small for its words reads
-  small. A title is set 1.6 times as large; a citation follows its passage, a
+  fit. Words that don't fit even at the smallest size are cut off at the
+  frame's edge, and `render_deck` names the frame: make it larger or its words
+  fewer. A frame much too small for its words reads small. A title is set 1.6
+  times as large; a citation follows its passage, a
   subtitle and a citation are in the accent, and a caption is smaller.
 - **Which frame a block is in.** A block names its frame with `frame`. A block
   that names none, or names one the slide doesn't draw, goes in the frame of

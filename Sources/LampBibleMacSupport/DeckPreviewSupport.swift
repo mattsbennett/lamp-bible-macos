@@ -142,11 +142,13 @@ enum LampDeckPreview {
             let number = offset + 1
             if let wanted, !wanted.contains(number) { continue }
             var treatment: LampPresentationBackdrop.Treatment?
+            var overflowing: [String] = []
             let canvas = LampPresentationSlideCanvas(
                 slide: slide,
                 style: .init(deck: deck),
                 assetURL: resolve,
-                reportsBackdrop: { treatment = $0 }
+                reportsBackdrop: { treatment = $0 },
+                reportsOverflow: { overflowing = $0 }
             )
             .frame(width: width, height: height)
             let renderer = ImageRenderer(content: canvas)
@@ -215,9 +217,22 @@ enum LampDeckPreview {
                         + "move some of this to another slide."
                 )
             }
-            for ignored in slide.plan.ignored {
-                notes.append("A \(slide.layout.rawValue) slide does not draw this slide's "
-                    + "\(ignored.kind.rawValue) content.")
+            // What the drawing left out: a composed slide's own, else its
+            // layout's (record 0054).
+            if let composed = slide.composedPlan {
+                for ignored in composed.ignored {
+                    notes.append("A composed slide draws words in its frames and one picture behind "
+                        + "them, so this slide's \(ignored.kind.rawValue) content is not drawn.")
+                }
+                for name in Array(Set(overflowing)).sorted() {
+                    notes.append("The words in frame '\(name)' don't fit it even at the smallest size, "
+                        + "and run past it. Make the frame larger or its words fewer.")
+                }
+            } else {
+                for ignored in slide.plan.ignored {
+                    notes.append("A \(slide.layout.rawValue) slide does not draw this slide's "
+                        + "\(ignored.kind.rawValue) content.")
+                }
             }
             // A file the slide names that is not there: drawn as a
             // placeholder, or shown still, so a problem of this slide's, not

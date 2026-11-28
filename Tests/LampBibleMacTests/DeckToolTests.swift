@@ -571,7 +571,7 @@ struct DeckToolTests {
           "blocks":[{"id":"b","kind":"title","text":"Hi","frame":"f","newer":"yes"}]},
          "not a slide"]}
         """#
-        let plain = LampDeckTools.withoutComposition(Data(json.utf8))
+        let plain = try LampDeckTools.withoutComposition(Data(json.utf8))
         let deck = try #require(try JSONSerialization.jsonObject(with: plain) as? [String: Any])
         let slides = try #require(deck["slides"] as? [Any])
         let slide = try #require(slides.first as? [String: Any])
@@ -583,6 +583,47 @@ struct DeckToolTests {
         #expect((deck["later"] as? [String: Any])?["kept"] as? Bool == true)
         #expect(slides.last as? String == "not a slide")
         // What isn't a deck is passed on as it is, for the renderer to refuse.
-        #expect(LampDeckTools.withoutComposition(Data("[1]".utf8)) == Data("[1]".utf8))
+        #expect(try LampDeckTools.withoutComposition(Data("[1]".utf8)) == Data("[1]".utf8))
+        // JSON it can't edit is refused, rather than drawn composed.
+        #expect(throws: LampDeckTools.PlainDrawingError.unreadable) {
+            try LampDeckTools.withoutComposition(Data(#"{"slides":[],"huge":1e400}"#.utf8))
+        }
+    }
+    /// A composed slide's drawing is reported for what it draws: words in
+    /// frames on an image layout are not "not drawn", a frame its words
+    /// overrun is named, and drawn plain the layout's own account returns.
+    @Test func aComposedSlidesDrawingIsReportedForWhatItDraws() async throws {
+        let endless = String(repeating: "By grace you have been saved through faith. ", count: 60)
+        let deck: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D",
+            "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc8", "layout": "image", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [
+                    ["name": "small", "x": 0.05, "y": 0.05, "width": 0.3, "height": 0.2],
+                    ["name": "roomy", "x": 0.5, "y": 0.5, "width": 0.45, "height": 0.45],
+                ]],
+                "blocks": [
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "body", "text": endless, "frame": "small"],
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd65", "kind": "body", "text": "Fits.", "frame": "roomy"],
+                ],
+            ]],
+        ]
+        let json = try JSONSerialization.data(withJSONObject: deck)
+        func notes(plain: Bool) async throws -> [String] {
+            let drawn = try await LampDeckTools.render(
+                deckJSON: json, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, plain: plain
+            )
+            let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+            let slides = try #require(report["slides"] as? [[String: Any]])
+            return try #require(slides.first?["notes"] as? [String])
+        }
+        let composed = try await notes(plain: false)
+        #expect(composed.contains { $0.contains("frame 'small'") }, "\(composed)")
+        #expect(!composed.contains { $0.contains("frame 'roomy'") })
+        #expect(!composed.contains { $0.contains("does not draw") }, "\(composed)")
+        let plain = try await notes(plain: true)
+        #expect(plain.contains { $0.contains("does not draw") }, "\(plain)")
     }
 }

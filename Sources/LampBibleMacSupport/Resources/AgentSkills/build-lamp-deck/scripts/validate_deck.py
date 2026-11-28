@@ -539,6 +539,11 @@ def nothing_to_light(slide: dict) -> bool:
     if slide.get("variant") == "comparison" and slide.get("layout") == "two-column":
         return False
     blocks = slide.get("blocks") if isinstance(slide.get("blocks"), list) else []
+    # A composed slide draws a figure as its lines, so any of its words can
+    # light.
+    composed = composed_plan(slide, blocks)
+    if composed is not None:
+        return not any(blocks[index].get("emphasis") for index in composed["drawn"])
     def drawn_map(block: dict) -> bool:
         # A map prints its places' names plain.
         return (
@@ -738,12 +743,22 @@ FRAME_TOLERANCE = 0.0001
 
 def frame_number(frame: object, key: str):
     value = frame.get(key) if isinstance(frame, dict) else None
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return None
+    return value
+
+
+def frame_name_key(name: object):
+    """A frame's name as Swift compares it: trimmed, and one string however
+    its accents are composed, since Swift's strings compare canonically."""
+    if not isinstance(name, str):
+        return None
+    trimmed = unicodedata.normalize("NFC", name).strip()
+    return trimmed or None
 
 
 def frame_name(frame: object):
-    name = frame.get("name") if isinstance(frame, dict) else None
-    return name.strip() if isinstance(name, str) and name.strip() else None
+    return frame_name_key(frame.get("name")) if isinstance(frame, dict) else None
 
 
 def frame_geometry_valid(frame: object) -> bool:
@@ -812,7 +827,7 @@ def composed_plan(slide: dict, blocks: list):
         if not nonempty(block.get("text")):
             continue
         raw = block.get("frame")
-        named = raw.strip() if isinstance(raw, str) else None
+        named = (frame_name_key(raw) or "") if isinstance(raw, str) else None
         if named is not None and named in placed:
             placed[named].append(index)
             previous = named
@@ -835,7 +850,9 @@ def composed_plan(slide: dict, blocks: list):
 
 
 def composition_issues(slide: dict, composed, path: str) -> tuple[list[str], list[str]]:
-    """Mirrors core's `compositionIssues`."""
+    """Mirrors core's `compositionIssues`. Every fault is a warning, since
+    Lamp opens the deck and draws what it can: a frame it can't draw is left
+    out, and a slide with none is drawn by its layout."""
     errors: list[str] = []
     warnings: list[str] = []
     base = f"{path}.composition"
@@ -846,28 +863,32 @@ def composition_issues(slide: dict, composed, path: str) -> tuple[list[str], lis
             frame = {}
         name = frame_name(frame)
         if name is None:
-            errors.append(f"{frame_path}.name: a frame needs a name, for its blocks to give as their frame")
+            warnings.append(f"{frame_path}.name: a frame needs a name, for its blocks to give as their frame")
         elif name in named:
-            errors.append(f"{frame_path}.name: frame name '{name}' is duplicated; the first is drawn")
+            warnings.append(f"{frame_path}.name: frame name '{name}' is duplicated; the first is drawn")
         else:
             named.add(name)
         for key, is_position in (("x", True), ("y", True), ("width", False), ("height", False)):
             value = frame_number(frame, key)
             fits = value is not None and (0 <= value <= 1 if is_position else 0 < value <= 1)
             if not fits:
-                errors.append(
+                warnings.append(
                     f"{frame_path}.{key}: a frame's x, y, width and height are fractions of the slide "
                     "from 0 to 1, its width and height more than 0"
                 )
         if frame_geometry_valid(frame) and not frame_lies_on_slide(frame):
-            errors.append(
+            warnings.append(
                 f"{frame_path}: this frame runs off the slide: its x plus its width, and its y plus "
                 "its height, are at most 1"
             )
+        # A value Lamp can't read is drawn as if absent, as core decodes it.
         size = frame.get("size")
         if size is not None:
             if frame_number(frame, "size") is None:
-                errors.append(f"{frame_path}.size: expected a number of design units")
+                warnings.append(
+                    f"{frame_path}.size: this frame's size isn't a number Lamp can read; it runs from 14 "
+                    "to 160 design units. This frame starts at 48"
+                )
             elif not FRAME_SIZES[0] <= size <= FRAME_SIZES[1]:
                 drawn = int(min(max(size, FRAME_SIZES[0]), FRAME_SIZES[1]))
                 warnings.append(
@@ -877,7 +898,10 @@ def composition_issues(slide: dict, composed, path: str) -> tuple[list[str], lis
         align = frame.get("align")
         if align is not None:
             if not isinstance(align, str):
-                errors.append(f"{frame_path}.align: expected 'leading', 'center' or 'trailing'")
+                warnings.append(
+                    f"{frame_path}.align: this frame's align isn't a word Lamp can read; use leading, "
+                    "center or trailing. This frame is aligned leading"
+                )
             elif align not in FRAME_ALIGNS:
                 warnings.append(
                     f"{frame_path}.align: '{align}' is not an alignment Lamp draws; use leading, center "
@@ -886,7 +910,10 @@ def composition_issues(slide: dict, composed, path: str) -> tuple[list[str], lis
         anchor = frame.get("anchor")
         if anchor is not None:
             if not isinstance(anchor, str):
-                errors.append(f"{frame_path}.anchor: expected 'top', 'middle' or 'bottom'")
+                warnings.append(
+                    f"{frame_path}.anchor: this frame's anchor isn't a word Lamp can read; use top, "
+                    "middle or bottom. This frame's words start at the top"
+                )
             elif anchor not in FRAME_ANCHORS:
                 warnings.append(
                     f"{frame_path}.anchor: '{anchor}' is not an anchor Lamp draws; use top, middle or "
@@ -1966,7 +1993,10 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             frame = block.get("frame")
             if frame is not None:
                 if not isinstance(frame, str):
-                    errors.append(f"{block_path}.frame: expected the name of one of the slide's frames")
+                    warnings.append(
+                        f"{block_path}.frame: this block's frame isn't a name Lamp can read, so the block is "
+                        "drawn in the frame of the block before it, or the first"
+                    )
                 elif kind not in FRAMED_KINDS or is_background(block):
                     warnings.append(f"{block_path}.frame: only words are placed in a frame; this {kind} block's frame is not read")
                 elif composed is None:
