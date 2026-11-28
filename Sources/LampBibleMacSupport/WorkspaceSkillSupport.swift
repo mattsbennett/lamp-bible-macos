@@ -794,26 +794,53 @@ public enum WorkspaceSkillStore {
             guard references.keys.allSatisfy(isReferencePath) else { throw unsafeSkillStorageError() }
             let scratch = directory.appendingPathComponent(".lamp-preflight-\(UUID().uuidString)", isDirectory: true)
             try fileManager.createDirectory(at: scratch, withIntermediateDirectories: false)
-            defer { try? fileManager.removeItem(at: scratch) }
             let root = open(scratch.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-            guard root >= 0 else { throw unsafeSkillStorageError() }
-            defer { close(root) }
+            guard root >= 0 else {
+                try? fileManager.removeItem(at: scratch)
+                throw unsafeSkillStorageError()
+            }
+            // What the probe made, by its parts, for the cleanup below.
+            var made: [(parts: [String], isFolder: Bool)] = []
+            // Taken apart one name at a time, deepest first, as it was made:
+            // a whole-path removal meets the path limit the probe avoids.
+            defer {
+                for entry in made.reversed() {
+                    var folder = dup(root)
+                    for part in entry.parts.dropLast() {
+                        let next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                        close(folder)
+                        folder = next
+                        if folder < 0 { break }
+                    }
+                    if folder >= 0 {
+                        unlinkat(folder, entry.parts[entry.parts.count - 1], entry.isFolder ? AT_REMOVEDIR : 0)
+                        close(folder)
+                    }
+                }
+                close(root)
+                rmdir(scratch.path)
+            }
             // One name at a time, from the folder before it, so the scratch
             // folder's longer path never meets the system's path limit.
             for path in references.keys.sorted() {
                 var folder = dup(root)
                 defer { close(folder) }
                 let parts = referenceParts(path)
-                for part in parts.dropLast() {
-                    if mkdirat(folder, part, 0o755) != 0, errno != EEXIST { throw clash(path) }
+                for (index, part) in parts.dropLast().enumerated() {
+                    if mkdirat(folder, part, 0o755) == 0 {
+                        made.append((Array(parts[...index]), true))
+                    } else if errno != EEXIST {
+                        throw clash(path)
+                    }
                     let next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
                     guard next >= 0 else { throw clash(path) }
                     close(folder)
                     folder = next
                 }
-                let made = openat(folder, parts[parts.count - 1], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
-                guard made >= 0 else { throw clash(path) }
-                close(made)
+                let file = openat(folder, parts[parts.count - 1], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+                guard file >= 0 else { throw clash(path) }
+                close(file)
+                made.append((parts, false))
             }
         }
         func clash(_ path: String) -> CocoaError {

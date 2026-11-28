@@ -311,6 +311,10 @@ struct WorkspaceSkillStoreTests {
             }
         }
         #expect(try skillText(fixture) == made.skillFile)
+        // The probe leaves nothing behind, refused or not.
+        let skillFolder = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot).appendingPathComponent("series-planner")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: skillFolder.path)
+            .allSatisfy { !$0.hasPrefix(".lamp-preflight") })
         // A skill already over the count can still have its instructions saved.
         let references = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
             .appendingPathComponent("series-planner/references", isDirectory: true)
