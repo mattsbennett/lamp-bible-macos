@@ -721,6 +721,20 @@ struct DeckValidatorAgreementTests {
                 .init(kind: .title, text: "Heading"),
                 .init(kind: .body, text: "Words.", frame: "a"),
             ], composition: .init(frames: [.init(name: "a", x: 0.9, y: 0, width: 0.5, height: 0.5)])),
+            // What a composed slide plays: only the picture behind it, so a
+            // side picture's clip isn't warned of as shown still. And words
+            // that are only a zero-width space are no words, to either.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/c.jpg", altText: "C", placement: .background,
+                      clip: .init(source: "https://youtu.be/dQw4w9WgXcQ")),
+                .init(kind: .image, assetPath: "Assets/d.jpg", altText: "D", clip: .init(source: "https://vimeo.com/76979871")),
+                .init(kind: .title, text: "Heading", frame: "first"),
+                .init(kind: .body, text: "\u{200B}", frame: "second"),
+                .init(kind: .body, text: "Words."),
+            ], composition: .init(frames: [
+                .init(name: "first", x: 0.05, y: 0.05, width: 0.4, height: 0.4),
+                .init(name: "second", x: 0.5, y: 0.5, width: 0.4, height: 0.4),
+            ])),
             // A frame named with no composition at all.
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .title, text: "Heading"),

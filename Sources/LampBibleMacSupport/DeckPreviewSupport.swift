@@ -13,6 +13,11 @@ import SwiftUI
 /// same look before anyone stands up to present it.
 @MainActor
 enum LampDeckPreview {
+    /// A frame's prose below this, in design units, is set as small as a
+    /// layout's text is when `render_deck` calls it shrunk: under about 20 of
+    /// the slide's 900 rows a line.
+    static let smallestComfortableFrameSize = 22.0
+
     struct SlideReport: Codable {
         var index: Int
         var id: String
@@ -142,13 +147,13 @@ enum LampDeckPreview {
             let number = offset + 1
             if let wanted, !wanted.contains(number) { continue }
             var treatment: LampPresentationBackdrop.Treatment?
-            var overflowing: [String] = []
+            var frameFits: [LampPresentationFrameFit] = []
             let canvas = LampPresentationSlideCanvas(
                 slide: slide,
                 style: .init(deck: deck),
                 assetURL: resolve,
                 reportsBackdrop: { treatment = $0 },
-                reportsOverflow: { overflowing = $0 }
+                reportsFrames: { frameFits = $0 }
             )
             .frame(width: width, height: height)
             let renderer = ImageRenderer(content: canvas)
@@ -209,6 +214,7 @@ enum LampDeckPreview {
             // there proves nothing; whether its words were cut is its
             // frames' to say (record 0054).
             let composed = slide.composedPlan
+            let overflowing = frameFits.filter(\.overflows).map(\.name)
             let clipped = composed == nil ? measurement.clipped : !overflowing.isEmpty
             if composed == nil, measurement.clipped {
                 notes.append("Content reaches the edge of the slide and is being cut off.")
@@ -216,7 +222,16 @@ enum LampDeckPreview {
             // Below roughly 20px at 900 high, text is under ~28pt on a
             // 1,600-point slide: legible on a laptop, not from a back row.
             let floor = 20.0 * (height / 900)
-            if measurement.textHeight > 0 && Double(measurement.textHeight) < floor {
+            // A composed slide's frames each fit their own words, so each is
+            // judged by the size it set them at; a slide-wide median would let
+            // one roomy frame hide a cramped one.
+            for fit in frameFits where !fit.overflows && fit.size < Self.smallestComfortableFrameSize {
+                notes.append(
+                    "The words in frame '\(fit.name)' were set at about \(Int(fit.size.rounded())) of the "
+                        + "slide's 900 units to fit it; make the frame larger or its words fewer."
+                )
+            }
+            if composed == nil, measurement.textHeight > 0 && Double(measurement.textHeight) < floor {
                 notes.append(
                     "Text was shrunk to about \(measurement.textHeight)px a line to fit; "
                         + "move some of this to another slide."
@@ -229,7 +244,7 @@ enum LampDeckPreview {
                     notes.append("A composed slide draws words in its frames and one picture behind "
                         + "them, so this slide's \(ignored.kind.rawValue) content is not drawn.")
                 }
-                for name in Array(Set(overflowing)).sorted() {
+                for name in overflowing {
                     notes.append("The words in frame '\(name)' don't fit it even at the smallest size, "
                         + "and run past it. Make the frame larger or its words fewer.")
                 }

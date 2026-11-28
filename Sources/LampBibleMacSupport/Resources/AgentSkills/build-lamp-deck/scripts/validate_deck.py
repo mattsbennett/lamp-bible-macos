@@ -850,6 +850,7 @@ def composed_plan(slide: dict, blocks: list):
         "frames": [(index, name, placed[name]) for index, name in frames],
         "ignored": ignored,
         "strays": strays,
+        "background": background,
         "drawn": {index for _, _, members in [(i, n, placed[n]) for i, n in frames] for index in members}
         | ({credit} if credit is not None else set()),
     }
@@ -1657,7 +1658,8 @@ def chart_filter_issues(
 
 
 def nonempty(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    # What Lamp trims, zero-width space included.
+    return isinstance(value, str) and bool(value.strip(SWIFT_WHITESPACE))
 
 
 def positive_integer(value: object) -> bool:
@@ -1882,9 +1884,13 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 )
         # One video plays on a slide: the picture behind it's, else the first
         # that has one, of those Lamp can play. Mirrors core.
+        # A composed slide draws, and so plays, only the picture behind it.
+        def drawn_media(index: int) -> bool:
+            return composed is None or index == composed["background"]
+
         videos = [
             index for index, block in enumerate(blocks)
-            if isinstance(block, dict) and block.get("kind") == "image"
+            if drawn_media(index) and isinstance(block, dict) and block.get("kind") == "image"
             and isinstance(block.get("video"), str) and safe_asset_path(block["video"])
             and video_playable(block["video"])
         ]
@@ -1897,7 +1903,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 )
         clips = [
             index for index, block in enumerate(blocks)
-            if isinstance(block, dict) and block.get("kind") == "image"
+            if drawn_media(index) and isinstance(block, dict) and block.get("kind") == "image"
             and isinstance(block.get("clip"), dict) and clip_origin(block["clip"].get("source")) is not None
         ]
         played_clip = next((index for index in clips if is_background(blocks[index])), clips[0] if clips else None)

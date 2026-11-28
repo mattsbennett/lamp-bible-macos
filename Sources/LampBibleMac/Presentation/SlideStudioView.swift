@@ -2101,8 +2101,7 @@ struct SlideStudioView: View {
             // a deck that will not save. Behind the slide where its layout
             // frames none beside the words.
             var picture = LampPresentationBlock(kind: .image)
-            if let slide = deck?.slides[index],
-               !Self.drawsBeside(picture.id, on: LampPresentationSlide(layout: slide.layout, blocks: [picture])) {
+            if let slide = deck?.slides[index], Self.placesBehind(picture, on: slide) {
                 picture.placement = .background
             }
             deck?.slides[index].blocks.append(picture)
@@ -2153,10 +2152,19 @@ struct SlideStudioView: View {
         return !probe.plan.ignored.contains { $0.id == blockID }
     }
 
+    /// Whether a new picture goes behind `slide` rather than beside its
+    /// words: where its layout frames none beside them, and on a composed
+    /// slide, which draws a picture only behind its frames (record 0054).
+    static func placesBehind(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
+        slide.composedPlan != nil
+            || !drawsBeside(picture.id, on: LampPresentationSlide(layout: slide.layout, blocks: [picture]))
+    }
+
     /// Whether `slide` would draw `block` if it were added to it.
     static func drawn(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
         var probe = slide
         probe.blocks.append(block)
+        if let composed = probe.composedPlan { return !composed.ignored.contains { $0.id == block.id } }
         return !probe.plan.ignored.contains { $0.id == block.id }
     }
 
@@ -2181,7 +2189,7 @@ struct SlideStudioView: View {
             // there, and behind the slide where it would not: a title slide
             // frames no picture, and one added to it would never be seen.
             var placed = block
-            if !Self.drawsBeside(placed.id, on: LampPresentationSlide(layout: slide.layout, blocks: [placed])) {
+            if Self.placesBehind(placed, on: slide) {
                 placed.placement = .background
             }
             // Where the slide already draws a picture in that place, beside

@@ -617,6 +617,19 @@ struct DeckToolTests {
                     ["id": "3921b8a7-335a-4424-945b-bcb9d949bd66", "kind": "title", "text": "ÅÉÎ ÓÜ"],
                     ["id": "3921b8a7-335a-4424-945b-bcb9d949bd67", "kind": "image", "text": "", "assetPath": "Assets/side.jpg", "altText": "Side"],
                 ],
+            ], [
+                // A roomy frame beside a cramped one: the cramped one's small
+                // type is said, whatever its neighbour's size.
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cca", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [
+                    ["name": "roomy", "x": 0.05, "y": 0.05, "width": 0.6, "height": 0.6],
+                    ["name": "cramped", "x": 0.7, "y": 0.05, "width": 0.25, "height": 0.3],
+                ]],
+                "blocks": [
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd68", "kind": "title", "text": "Grace", "frame": "roomy"],
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd69", "kind": "body",
+                     "text": String(repeating: "By grace you have been saved through faith. ", count: 14), "frame": "cramped"],
+                ],
             ]],
         ]
         let json = try JSONSerialization.data(withJSONObject: deck)
@@ -630,7 +643,11 @@ struct DeckToolTests {
         func notes(plain: Bool) async throws -> [String] {
             try #require(try await slides(plain: plain).first?["notes"] as? [String])
         }
-        let edge = try #require(try await slides(plain: false).last)
+        let drawnSlides = try await slides(plain: false)
+        let cramped = try #require(drawnSlides.last?["notes"] as? [String])
+        #expect(cramped.contains { $0.contains("frame 'cramped' were set at about") }, "\(cramped)")
+        #expect(!cramped.contains { $0.contains("frame 'roomy'") })
+        let edge = drawnSlides[1]
         #expect(edge["clipped"] as? Bool == false)
         let edgeNotes = try #require(edge["notes"] as? [String])
         #expect(!edgeNotes.contains { $0.contains("cut off") || $0.contains("placeholder") }, "\(edgeNotes)")

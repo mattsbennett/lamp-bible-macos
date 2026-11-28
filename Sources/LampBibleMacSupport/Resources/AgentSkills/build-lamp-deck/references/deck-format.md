@@ -263,7 +263,8 @@ each block the `frame` it is drawn in.
   900-high slide; 48 if left out. Lamp steps it down until the frame's words
   fit. Words that don't fit even at the smallest size are cut off at the
   frame's edge, and `render_deck` names the frame: make it larger or its words
-  fewer. A frame much too small for its words reads small. A title is set 1.6
+  fewer. A frame much too small for its words reads small, and `render_deck`
+  names that frame too. A title is set 1.6
   times as large; a citation follows its passage, a
   subtitle and a citation are in the accent, and a caption is smaller.
 - **Which frame a block is in.** A block names its frame with `frame`. A block
