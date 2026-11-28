@@ -112,19 +112,45 @@ struct AgentCLIUpdateServiceTests {
         #expect(service.statuses[.codex] == .unchecked(installed: try #require(AgentCLIVersion("0.170.0")), why: .notAskedYet))
     }
 
-    /// Two checks at once ask once, and the update command is the cask's own.
+    /// Two checks at once: the second waits for the first, finds its
+    /// answer and asks nothing; both end with the answer shown.
     @Test func overlappingChecksAskOnce() async throws {
         let world = World()
-        let service = try service(world)
-        async let first: Void = service.check(.codex)
-        async let second: Void = service.check(.codex)
-        _ = await (first, second)
+        let gate = Gate()
+        let defaults = try #require(UserDefaults(suiteName: "lamp.cliupdate.\(UUID().uuidString)"))
+        let service = AgentCLIUpdateService(
+            defaults: defaults,
+            fetch: { url in
+                world.requests.append(url)
+                await gate.wait()
+                return world.response
+            },
+            installation: { _ in
+                .init(launch: URL(fileURLWithPath: "/Users/someone/.local/bin/codex"),
+                      resolved: URL(fileURLWithPath: world.resolved), versionOutput: "codex-cli 0.170.0")
+            },
+            claudeSettings: { nil }, now: { world.now }
+        )
+        let first = Task { await service.check(.codex) }
+        while world.requests.isEmpty { await Task.yield() }
+        let second = Task { await service.check(.codex) }
+        for _ in 0..<20 { await Task.yield() }
+        await gate.open()
+        await first.value
+        await second.value
         #expect(world.requests.count == 1)
+        #expect(service.statuses[.codex]?.line == "Version 0.170.0 · 0.172.0 available")
+    }
+
+    /// The cask's own update, from its own Homebrew.
+    @Test func aCaskIsUpdatedByItsOwnHomebrew() async throws {
+        let world = World()
+        let service = try service(world)
         world.resolved = "/opt/homebrew/Caskroom/claude-code/2.1.326/claude"
         world.versionOutput = "2.1.326 (Claude Code)"
         world.response = (Data(#"{"version":"2.1.326"}"#.utf8), 200)
         await service.check(.claude)
-        #expect(service.updateCommand(for: .claude) == "brew upgrade --cask claude-code")
+        #expect(service.updateCommand(for: .claude) == "/opt/homebrew/bin/brew upgrade --cask claude-code")
         #expect(service.statuses[.claude]?.line == "Version 2.1.326 · up to date on the stable channel",
                 "the stable cask is the stable channel, whatever the settings say")
     }
@@ -159,6 +185,51 @@ struct AgentCLIUpdateServiceTests {
 
     /// Claude on its stable channel: the stable tag, and an older stable
     /// version is not offered as an update.
+    actor Gate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        func open() {
+            isOpen = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    /// A native Claude on its stable channel is offered no update — it
+    /// updates itself, and `claude update` could move it down — even after
+    /// a check fails.
+    @Test func aStableClaudeIsNeverOfferedAnUpdate() async throws {
+        let world = World()
+        world.versionOutput = "2.1.332 (Claude Code)"
+        world.resolved = "/Users/someone/.local/share/claude/versions/2.1.332"
+        world.claudeSettings = Data(#"{"autoUpdatesChannel":"stable"}"#.utf8)
+        world.response = (Data(#"{"stable":"2.1.326","latest":"2.1.332"}"#.utf8), 200)
+        let service = try service(world)
+        await service.check(.claude)
+        world.failure = URLError(.notConnectedToInternet)
+        await service.check(.claude, force: true)
+        #expect(service.statuses[.claude]?.buttonTitle != nil, "the row says the check failed")
+        #expect(service.updateCommand(for: .claude) == nil, "and still offers nothing to run")
+    }
+
+    /// After the wait, a failure newer than the answer held asks again.
+    @Test func aFailureNewerThanTheAnswerAsksAgainAfterTheWait() async throws {
+        let world = World()
+        let service = try service(world)
+        await service.check(.codex)
+        world.failure = URLError(.notConnectedToInternet)
+        await service.check(.codex, force: true)
+        world.failure = nil
+        world.now += AgentCLIUpdateService.failureWait + 1
+        await service.check(.codex)
+        #expect(world.requests.count == 3)
+        #expect(service.statuses[.codex]?.line == "Version 0.170.0 · 0.172.0 available")
+    }
+
     @Test func claudesStableChannelNeverOffersADowngrade() async throws {
         let world = World()
         world.versionOutput = "2.1.332 (Claude Code)"

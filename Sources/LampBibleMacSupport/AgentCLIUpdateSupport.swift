@@ -223,14 +223,24 @@ extension AgentCLIInstallMethod {
     /// The documented way to update a CLI installed this way, on the
     /// executable at `path`: the package manager's own command for a cask or
     /// a formula — a Homebrew Claude answers `claude update` with "up to
-    /// date" — and the CLI's own otherwise.
+    /// date" — and the CLI's own otherwise. Homebrew's `brew` is the one in
+    /// the prefix the CLI was found under (`resolvedPath`), not whichever a
+    /// shell's PATH finds: a Mac can hold two.
     public func updateCommand(
-        _ provider: AgentChatWireProvider, executablePath path: String
-    ) -> String {
+        _ provider: AgentChatWireProvider, executablePath path: String, resolvedPath: String
+    ) -> String? {
+        func brew() -> String? {
+            for marker in ["/Caskroom/", "/Cellar/"] {
+                if let range = resolvedPath.range(of: marker) {
+                    return Self.typed(String(resolvedPath[..<range.lowerBound]) + "/bin/brew")
+                }
+            }
+            return nil
+        }
         switch self {
-        case .homebrewCask(let cask): return "brew upgrade --cask \(cask)"
-        case .homebrewFormula("opencode-v2"): return "brew upgrade anomalyco/tap/opencode-v2"
-        case .homebrewFormula(let formula): return "brew upgrade \(formula)"
+        case .homebrewCask(let cask): return brew().map { "\($0) upgrade --cask \(cask)" }
+        case .homebrewFormula("opencode-v2"): return brew().map { "\($0) upgrade anomalyco/tap/opencode-v2" }
+        case .homebrewFormula(let formula): return brew().map { "\($0) upgrade \(formula)" }
         case .native, .npm, .unknown:
             let arguments = provider == .openCode ? "upgrade" : "update"
             return "\(Self.typed(path)) \(arguments)"

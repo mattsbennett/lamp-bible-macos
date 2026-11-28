@@ -69,14 +69,19 @@ struct AgentCLIUpdateSupportTests {
 
     /// Each install updates its own documented way, on the copy found.
     @Test func eachInstallIsUpdatedItsOwnWay() {
-        #expect(AgentCLIInstallMethod.homebrewCask("claude-code").updateCommand(.claude, executablePath: "/opt/homebrew/bin/claude")
-                == "brew upgrade --cask claude-code")
-        #expect(AgentCLIInstallMethod.homebrewFormula("opencode-v2").updateCommand(.openCode, executablePath: "/x")
-                == "brew upgrade anomalyco/tap/opencode-v2")
-        #expect(AgentCLIInstallMethod.native.updateCommand(.openCode, executablePath: "/Users/a/.opencode/bin/opencode")
-                == "/Users/a/.opencode/bin/opencode upgrade")
-        #expect(AgentCLIInstallMethod.native.updateCommand(.codex, executablePath: "/Users/O'Brien/My Tools/codex")
-                == "'/Users/O'\\''Brien/My Tools/codex' update")
+        // brew from the prefix the CLI was found under, not the shell's PATH.
+        #expect(AgentCLIInstallMethod.homebrewCask("claude-code").updateCommand(
+            .claude, executablePath: "/opt/homebrew/bin/claude", resolvedPath: "/opt/homebrew/Caskroom/claude-code/2.1.326/claude"
+        ) == "/opt/homebrew/bin/brew upgrade --cask claude-code")
+        #expect(AgentCLIInstallMethod.homebrewFormula("opencode-v2").updateCommand(
+            .openCode, executablePath: "/usr/local/bin/opencode", resolvedPath: "/usr/local/Cellar/opencode-v2/2.4.2/bin/opencode"
+        ) == "/usr/local/bin/brew upgrade anomalyco/tap/opencode-v2")
+        #expect(AgentCLIInstallMethod.native.updateCommand(
+            .openCode, executablePath: "/Users/a/.opencode/bin/opencode", resolvedPath: "/Users/a/.opencode/bin/opencode"
+        ) == "/Users/a/.opencode/bin/opencode upgrade")
+        #expect(AgentCLIInstallMethod.native.updateCommand(
+            .codex, executablePath: "/Users/O'Brien/My Tools/codex", resolvedPath: "/x"
+        ) == "'/Users/O'\\''Brien/My Tools/codex' update")
         #expect(AgentCLIVersionSource.for(.openCode, method: .homebrewFormula("opencode-v2"), installed: AgentCLIVersion("2.0.0"))
                 == .npm("@opencode/cli"), "the official tap, against npm")
     }
