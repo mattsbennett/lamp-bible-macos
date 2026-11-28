@@ -227,15 +227,26 @@ extension AgentCLIInstallMethod {
     /// the prefix the CLI was found under (`resolvedPath`), not whichever a
     /// shell's PATH finds: a Mac can hold two.
     public func updateCommand(
-        _ provider: AgentChatWireProvider, executablePath path: String, resolvedPath: String
+        _ provider: AgentChatWireProvider, executablePath path: String, resolvedPath: String,
+        brewIsAt: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
     ) -> String? {
         func brew() -> String? {
+            // The prefix the CLI is linked from, `<prefix>/bin/<cli>`, where
+            // its `brew` is too; else the one its real path is under. A
+            // Cellar linked to another volume keeps its prefix's brew.
+            let launch = URL(fileURLWithPath: path).deletingLastPathComponent()
+            var prefix: String?
             for marker in ["/Caskroom/", "/Cellar/"] {
-                if let range = resolvedPath.range(of: marker) {
-                    return Self.typed(String(resolvedPath[..<range.lowerBound]) + "/bin/brew")
-                }
+                if let range = resolvedPath.range(of: marker) { prefix = String(resolvedPath[..<range.lowerBound]) }
             }
-            return nil
+            if launch.lastPathComponent == "bin", brewIsAt(launch.path + "/brew") {
+                prefix = launch.deletingLastPathComponent().path
+            }
+            guard let prefix else { return nil }
+            let brew = Self.typed(prefix + "/bin/brew")
+            // An Intel Homebrew on Apple silicon runs under Rosetta, or it
+            // refuses.
+            return prefix == "/usr/local" && Self.isAppleSilicon ? "arch -x86_64 \(brew)" : brew
         }
         switch self {
         case .homebrewCask(let cask): return brew().map { "\($0) upgrade --cask \(cask)" }
@@ -245,6 +256,14 @@ extension AgentCLIInstallMethod {
             let arguments = provider == .openCode ? "upgrade" : "update"
             return "\(Self.typed(path)) \(arguments)"
         }
+    }
+
+    static var isAppleSilicon: Bool {
+        #if arch(arm64)
+        true
+        #else
+        false
+        #endif
     }
 
     /// A path as typed into whatever shell the terminal runs. Plain, where

@@ -8,7 +8,11 @@ import Testing
 @MainActor
 struct AgentCLIUpdateServiceTests {
     final class World: @unchecked Sendable {
-        var requests: [URL] = []
+        private let lock = NSLock()
+        private var made: [URL] = []
+        /// Asked from the fetch, off the main actor, and read on it.
+        var requests: [URL] { lock.withLock { made } }
+        func record(_ url: URL) { lock.withLock { made.append(url) } }
         var response: (Data, Int) = (Data(#"{"tag_name":"rust-v0.172.0"}"#.utf8), 200)
         var failure: Error?
         var versionOutput: String? = "codex-cli 0.170.0"
@@ -22,7 +26,7 @@ struct AgentCLIUpdateServiceTests {
         return AgentCLIUpdateService(
             defaults: defaults,
             fetch: { url in
-                world.requests.append(url)
+                world.record(url)
                 if let failure = world.failure { throw failure }
                 return world.response
             },
@@ -121,7 +125,7 @@ struct AgentCLIUpdateServiceTests {
         let service = AgentCLIUpdateService(
             defaults: defaults,
             fetch: { url in
-                world.requests.append(url)
+                world.record(url)
                 await gate.wait()
                 return world.response
             },

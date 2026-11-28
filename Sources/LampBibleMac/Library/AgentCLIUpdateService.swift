@@ -122,10 +122,6 @@ final class AgentCLIUpdateService: ObservableObject {
         let wire = provider.wireProvider
         let method = AgentCLIInstallMethod.of(wire, resolved: installed.resolved.path, launch: installed.launch.path)
         methods[provider] = method
-        guard let version = AgentCLIVersion.installed(fromVersionOutput: installed.versionOutput) else {
-            statuses[provider] = .versionUnreadable
-            return
-        }
         let channel: AgentCLIChannel?
         switch (provider, method) {
         // A cask's channel is its name, whatever the settings say.
@@ -133,10 +129,17 @@ final class AgentCLIUpdateService: ObservableObject {
         case (.claude, _): channel = AgentCLIChannel.claude(settingsData: claudeSettings())
         default: channel = .latest
         }
-        if provider == .claude, channel == .stable, method == .native || method == .npm(package: "@anthropic-ai/claude-code") {
+        // Decided before anything else is, so no status — an unreadable
+        // version's included — offers a stable Claude an update.
+        if provider == .claude, channel != .latest,
+           method == .native || method == .npm(package: "@anthropic-ai/claude-code") {
             updatesItself.insert(provider)
         } else {
             updatesItself.remove(provider)
+        }
+        guard let version = AgentCLIVersion.installed(fromVersionOutput: installed.versionOutput) else {
+            statuses[provider] = .versionUnreadable
+            return
         }
         guard let source = AgentCLIVersionSource.for(wire, method: method, installed: version, claudeChannel: channel) else {
             let why: AgentCLIUpdateStatus.Unchecked = switch provider {

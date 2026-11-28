@@ -75,7 +75,16 @@ struct AgentCLIUpdateSupportTests {
         ) == "/opt/homebrew/bin/brew upgrade --cask claude-code")
         #expect(AgentCLIInstallMethod.homebrewFormula("opencode-v2").updateCommand(
             .openCode, executablePath: "/usr/local/bin/opencode", resolvedPath: "/usr/local/Cellar/opencode-v2/2.4.2/bin/opencode"
-        ) == "/usr/local/bin/brew upgrade anomalyco/tap/opencode-v2")
+        ) == (AgentCLIInstallMethod.isAppleSilicon ? "arch -x86_64 " : "") + "/usr/local/bin/brew upgrade anomalyco/tap/opencode-v2",
+           "Intel Homebrew runs under Rosetta on Apple silicon")
+        #expect(AgentCLIInstallMethod.homebrewFormula("opencode").updateCommand(
+            .openCode, executablePath: "/opt/homebrew/bin/opencode", resolvedPath: "/Volumes/Tools/Cellar/opencode/2.4.1/bin/opencode",
+            brewIsAt: { $0 == "/opt/homebrew/bin/brew" }
+        ) == "/opt/homebrew/bin/brew upgrade opencode", "a Cellar on another volume keeps its prefix's brew")
+        #expect(AgentCLIInstallMethod.homebrewCask("codex").updateCommand(
+            .codex, executablePath: "/Users/a/.local/bin/codex", resolvedPath: "/opt/homebrew/Caskroom/codex/0.151.0/codex",
+            brewIsAt: { _ in false }
+        ) == "/opt/homebrew/bin/brew upgrade --cask codex", "a link from a folder with no brew in it is not a prefix")
         #expect(AgentCLIInstallMethod.native.updateCommand(
             .openCode, executablePath: "/Users/a/.opencode/bin/opencode", resolvedPath: "/Users/a/.opencode/bin/opencode"
         ) == "/Users/a/.opencode/bin/opencode upgrade")
