@@ -143,3 +143,59 @@ struct WritingPageColumnTests {
         #expect(small == Double(TipTapEditorCoordinator.writingPageWidth), "the width the reading header takes")
     }
 }
+
+/// Where a pointer lands on a removal bar — the mark the agent leaves where
+/// it deleted — in the bundled page itself.
+@MainActor
+@Suite(.serialized)
+struct ReviewPointHitTests {
+    /// A pointer on the bar lands in the text beside it, as a drag across
+    /// it must: landing in the bar, an uneditable box, WebKit put the
+    /// selection at the line's start, or held it short of the bar.
+    @Test func aPointerOnARemovalBarLandsInTheTextBesideIt() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "page-test")
+        coordinator.attach(page)
+        defer { coordinator.detach() }
+        page.webView.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+        let deadline = Date().addingTimeInterval(10)
+        while !page.isReady, Date() < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(page.isReady)
+        let text = "Alpha beta gamma delta.\n\nEpsilon zeta eta theta."
+        coordinator.setContent(text)
+        try await Task.sleep(for: .milliseconds(200))
+        // A point: a mark with nothing in it, after "gamma ".
+        let marked = "Alpha beta gamma \(LampWritingReview.markStart)\(LampWritingReview.markEnd)delta.\n\nEpsilon zeta eta theta."
+        coordinator.setReviewMarks(marked)
+        try await Task.sleep(for: .milliseconds(300))
+
+        let probe = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            page.webView.evaluateJavaScript("""
+                (() => {
+                  const bar = document.querySelector('.review-point');
+                  if (!bar) return 'no bar';
+                  const box = bar.getBoundingClientRect();
+                  const y = box.top + box.height / 2;
+                  const describe = (x) => {
+                    const range = document.caretRangeFromPoint(x, y);
+                    if (!range) return 'none';
+                    const node = range.startContainer;
+                    const inBar = node.nodeType === 1 ? !!node.closest('.review-point') : !!node.parentElement.closest('.review-point');
+                    const text = node.nodeType === 3 ? node.textContent : (node.textContent || '').slice(0, 30);
+                    return (inBar ? 'IN-BAR ' : '') + node.nodeName + ':' + range.startOffset + ':' + JSON.stringify(text);
+                  };
+                  return [box.left, box.width, describe(box.left + box.width / 2), describe(box.left - 1), describe(box.right + 1)].join(' | ');
+                })()
+                """) { result, _ in continuation.resume(returning: result as? String) }
+        }
+        // The bar's middle, and either side of it, all land in the text.
+        let landings = try #require(probe).components(separatedBy: " | ").dropFirst(2)
+        #expect(landings.count == 3, "\(probe ?? "")")
+        // In the text, or between it and the bar in the paragraph: places a
+        // caret can be. Never inside the bar.
+        #expect(!landings.contains { $0.hasPrefix("IN-BAR") || !($0.hasPrefix("#text") || $0.hasPrefix("P:")) },
+                "\(probe ?? "")")
+    }
+}

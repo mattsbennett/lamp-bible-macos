@@ -1280,7 +1280,11 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // read (the bundle's review-marks.js): a wash and a dotted rule,
         // a check in the margin to clear a paragraph, none while presenting.
         'html .review-mark { background: rgba(232, 176, 44, 0.22); border-bottom: 1px dotted rgba(178, 120, 0, 0.7); }',
-        'html .review-point { display: inline-block; width: 0; height: 1.1em; vertical-align: text-bottom; border-left: 2px solid rgba(178, 120, 0, 0.7); margin: 0 1px; }',
+        // Not a target: a pointer on the bar, an uneditable box in the line,
+        // landed inside it, and WebKit then put the selection at the line's
+        // start, or held it short of the bar. Passed through, it lands in
+        // the text beside it.
+        'html .review-point { display: inline-block; width: 0; height: 1.1em; vertical-align: text-bottom; border-left: 2px solid rgba(178, 120, 0, 0.7); margin: 0 1px; pointer-events: none; }',
         // In a block of text, inline at its first line's start, and taking
         // no room in the line: no width, its margins giving back what its
         // box takes (the ✓ alone, -30 + 22 + 8; with the ↺ beside it,
