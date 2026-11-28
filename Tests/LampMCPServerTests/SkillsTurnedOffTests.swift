@@ -120,6 +120,29 @@ struct SkillsTurnedOffTests {
         #expect(reference.structuredContent?.objectValue?["text"]?.stringValue == "A reference.")
     }
 
+    /// A writing's own session reads its study skills from its folders, not
+    /// Lamp's catalog: one the writing turned off is gone. The import's
+    /// format, which no writing holds, still comes from the catalog.
+    @Test func aWritingTurnedOffItsOwnSkill() async throws {
+        let workspace = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-writing-off-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let shipped = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AgentSkills", isDirectory: true)
+        try WorkspaceSkillStore.installBundledSkills(
+            named: LampBundledSkills.names(for: .writing, offOnSurface: ["sola-scriptura"]),
+            from: shipped, intoSkillDirectoriesOf: workspace
+        )
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: workspace), applicationSupportURL: nil, workspaceURL: workspace
+        )
+        let listing = try await handler.call(name: "read_skill", arguments: nil)
+        #expect(!names(listing).contains("sola-scriptura"))
+        #expect(names(listing).contains("original-languages"))
+        #expect(names(listing).contains("import-lamp-writing"))
+    }
+
     /// With no descriptor, nothing is off: a helper Lamp started with nowhere
     /// to read settings from serves what it always did.
     @Test func withNoDescriptorNothingIsOff() async {

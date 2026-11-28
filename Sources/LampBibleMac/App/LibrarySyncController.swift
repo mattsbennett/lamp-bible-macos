@@ -2337,17 +2337,14 @@ extension LibrarySyncController {
         // test the deletion applies to the live file
         // (`LampWritingDocumentMerge.keepsOnDeletion`), so the plan and the
         // act agree.
+        // Judged by the digest of the copy this pass sends, not the live
+        // file: an edit made after staging is the next pass's to publish.
         if syncsWorkspaceFilesThisPass {
-            let catalog = WorkspaceSkillStore.catalogDirectory(in: library.rootURL)
             let now = Int64(Date().timeIntervalSince1970 * 1_000)
             for file in described.files {
-                guard let skill = LampWritingWorkspaceLayout.skillFile(ofPath: file.path),
-                      let digest = try? LampSyncContentRevision.digest(
-                          forFileAt: catalog.appendingPathComponent(skill.name, isDirectory: true)
-                              .appendingPathComponent(skill.relativePath)
-                      ),
+                guard LampWritingWorkspaceLayout.skillFile(ofPath: file.path) != nil,
                       let saved = WorkspaceSkillStore.skillFileSavedAt(
-                          file.path, digest: digest, agreed: agreed, source: source,
+                          file.path, digest: file.digest, agreed: agreed, source: source,
                           deletedAt: manifest.entry(at: file.path)?.deletedAt, now: now
                       )
                 else { continue }

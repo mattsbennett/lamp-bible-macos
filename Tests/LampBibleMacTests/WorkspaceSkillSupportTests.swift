@@ -127,6 +127,28 @@ struct WorkspaceSkillStoreTests {
             in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot).isEmpty)
     }
 
+    /// A reference removed on another Mac leaves the writings' copies too,
+    /// and their selections as they were.
+    @Test func aReferenceRemovedElsewhereLeavesTheCopies() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let library = fixture.libraryRoot
+        try await WorkspaceSkillStore.saveSkill(name: "series-planner", description: "Plans", instructions: "Plan.", in: library)
+        try await WorkspaceSkillStore.saveReference(ofSkill: "series-planner", relativePath: "references/a.md", text: "A.", in: library)
+        try await WorkspaceSkillStore.enableSkill(named: "series-planner", in: fixture.firstWorkspace, libraryRootURL: library)
+        let copy = fixture.firstWorkspace.appendingPathComponent(".agents/skills/series-planner/references/a.md")
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+        let reference = WorkspaceSkillStore.catalogDirectory(in: library).appendingPathComponent("series-planner/references/a.md")
+        try await WorkspaceSkillStore.removeDeletedSkillFile(
+            name: "series-planner", relativePath: "references/a.md", in: library,
+            agreedDigest: try LampSyncContentRevision.digest(forFileAt: reference)
+        )
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+        #expect(try await WorkspaceSkillStore.enabledSkillNames(
+            in: fixture.firstWorkspace, libraryRootURL: library) == ["series-planner"])
+    }
+
     /// Lamp's own skills are turned off, never removed.
     @Test func aBuiltInSkillCannotBeRemoved() async throws {
         let fixture = try Fixture()

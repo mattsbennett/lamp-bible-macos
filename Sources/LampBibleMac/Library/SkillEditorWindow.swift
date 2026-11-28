@@ -28,6 +28,8 @@ struct SkillEditorWindow: View {
     let request: SkillEditorRequest
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
+    @State private var isSaving = false
 
     @State private var name = ""
     @State private var description = ""
@@ -194,7 +196,7 @@ struct SkillEditorWindow: View {
                 Button("Save") { Task { await save() } }
                     .keyboardShortcut("s", modifiers: .command)
                     .buttonStyle(.lampProminent)
-                    .disabled(!canSave)
+                    .disabled(!canSave || isSaving)
             }
         }
     }
@@ -243,35 +245,54 @@ struct SkillEditorWindow: View {
         return (description, body)
     }
 
+    /// What is written is taken before the first wait, and only that is
+    /// marked saved: typing on through a slow save leaves those edits unsaved,
+    /// and Save still on for them.
     private func save() async {
         let root = model.library.rootURL
-        let trimmed = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wasNew = isNew
+        let skillName = name
+        let writtenDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let writtenInstructions = instructions
+        let writtenReferences = references
+        let changedReferences = writtenReferences.filter { savedReferences[$0.key] != $0.value }
+        isSaving = true
+        defer { isSaving = false }
         do {
-            if isNew || description != savedDescription || instructions != savedInstructions {
-                if isNew, let path = request.writingWorkspacePath {
+            if wasNew || writtenDescription != savedDescription || writtenInstructions != savedInstructions {
+                if wasNew, let path = request.writingWorkspacePath {
                     try await DevotionalAgentWorkspaceStore.writeSkill(
-                        name: name, description: trimmed, instructions: instructions,
+                        name: skillName, description: writtenDescription, instructions: writtenInstructions,
                         to: URL(fileURLWithPath: path, isDirectory: true), libraryRootURL: root, isNew: true
                     )
                 } else {
                     try await WorkspaceSkillStore.saveSkill(
-                        name: name, description: trimmed, instructions: instructions, in: root, isNew: isNew
+                        name: skillName, description: writtenDescription, instructions: writtenInstructions,
+                        in: root, isNew: wasNew
                     )
                 }
             }
-            for (path, text) in references where savedReferences[path] != text {
-                try await WorkspaceSkillStore.saveReference(ofSkill: name, relativePath: path, text: text, in: root)
+            for (path, text) in changedReferences.sorted(by: { $0.key < $1.key }) {
+                try await WorkspaceSkillStore.saveReference(ofSkill: skillName, relativePath: path, text: text, in: root)
             }
         } catch {
             errorMessage = error.localizedDescription
             return
         }
         errorMessage = nil
-        description = trimmed
-        savedDescription = trimmed
-        savedInstructions = instructions
-        savedReferences = references
+        if description.trimmingCharacters(in: .whitespacesAndNewlines) == writtenDescription {
+            description = writtenDescription
+        }
+        savedDescription = writtenDescription
+        savedInstructions = writtenInstructions
+        savedReferences.merge(changedReferences) { _, written in written }
         isNew = false
+        // A new skill's window becomes the skill's own, so New Skill… opens
+        // a fresh one and Edit… finds this one rather than a second.
+        if wasNew {
+            openWindow(id: Self.sceneID, value: SkillEditorRequest(name: skillName))
+            dismiss()
+        }
     }
 
     private func addReference() {
@@ -283,8 +304,11 @@ struct SkillEditorWindow: View {
             errorMessage = "A reference's name can't start with a dot or hold a slash, colon or backslash."
             return
         }
-        guard references[path] == nil else {
-            selectedFile = path
+        // By the volume's rule, not the dictionary's: on a Mac's disk
+        // `Notes.md` and `notes.md` are one file, and the new one would be
+        // written over the old.
+        if let existing = references.keys.first(where: { $0.lowercased() == path.lowercased() }) {
+            selectedFile = existing
             return
         }
         references[path] = "# \(base)\n\n"

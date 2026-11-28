@@ -968,9 +968,16 @@ public actor LampMCPToolHandler {
         // catalog: a workspace prepared before it was turned off still holds
         // a copy until it is next prepared.
         let off = skillsTurnedOff.intersection(LampBundledSkills.names)
+        // In a writing's own session the catalog answers only for what a
+        // writing never holds (the import's format): a study skill the
+        // writing turned off for itself is gone from its folders, and must
+        // not come back from here.
+        let catalogServes = workspaceURL == nil
+            ? LampBundledSkills.externalSkillNames
+            : LampBundledSkills.externalSkillNames.subtracting(LampBundledSkills.names(for: .writing))
         func readable(_ skill: String, from root: SkillRoot) -> Bool {
             !off.contains(skill)
-                && (!root.externalOnly || LampBundledSkills.externalSkillNames.contains(skill))
+                && (!root.externalOnly || catalogServes.contains(skill))
         }
         let names = roots.reduce(into: Set<String>()) { names, root in
             let entries = ((try? fileManager.contentsOfDirectory(atPath: root.url.path)) ?? [])

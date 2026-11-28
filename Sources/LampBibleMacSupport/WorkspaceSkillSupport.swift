@@ -629,12 +629,21 @@ public enum WorkspaceSkillStore {
         guard isValidSkillName(name), !builtInSkillNames.contains(name), isReferencePath(relativePath) else {
             throw unsafeSkillStorageError()
         }
-        let directory = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
-        guard try definition(in: directory) != nil else { throw unsafeSkillStorageError() }
+        let catalog = catalogDirectory(in: libraryRootURL)
+        let directory = catalog.appendingPathComponent(name, isDirectory: true)
+        guard isConfined(directory, in: libraryRootURL, fileManager: fileManager),
+              try definition(in: directory) != nil else { throw unsafeSkillStorageError() }
         let file = directory.appendingPathComponent(relativePath)
-        try ensureSafeDirectory(file.deletingLastPathComponent(), fileManager: fileManager)
-        guard isConfined(file.deletingLastPathComponent(), in: directory, fileManager: fileManager) else {
-            throw unsafeSkillStorageError()
+        // Each folder made one at a time, checked before the next, so a
+        // link on the way is never written through.
+        var folder = directory
+        for part in relativePath.split(separator: "/").dropLast() {
+            folder = folder.appendingPathComponent(String(part), isDirectory: true)
+            var info = stat()
+            if lstat(folder.path, &info) != 0 {
+                try fileManager.createDirectory(at: folder, withIntermediateDirectories: false)
+            }
+            guard isSafeDirectory(folder, fileManager: fileManager) else { throw unsafeSkillStorageError() }
         }
         var info = stat()
         if lstat(file.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
@@ -658,7 +667,7 @@ public enum WorkspaceSkillStore {
         }
         let directory = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
         let file = directory.appendingPathComponent(relativePath)
-        guard isSafeDirectory(directory, fileManager: fileManager),
+        guard isConfined(directory, in: libraryRootURL, fileManager: fileManager),
               isConfined(file.deletingLastPathComponent(), in: directory, fileManager: fileManager) else { return }
         var info = stat()
         guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
@@ -774,7 +783,16 @@ public enum WorkspaceSkillStore {
             if folder.standardizedFileURL == directory.standardizedFileURL { break }
             folder = folder.deletingLastPathComponent()
         }
-        if try definition(in: directory) == nil {
+        guard try definition(in: directory) == nil else {
+            // Only a reference went: the writings that hold the skill are
+            // given the copy without it.
+            for workspace in (try? writingWorkspaces(in: libraryRootURL, fileManager: fileManager)) ?? []
+            where holdsCopy(of: name, in: workspace, fileManager: fileManager) {
+                try? synchronizeWorkspace(workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
+            }
+            return
+        }
+        do {
             // As the reader's own removal does: out of every writing's
             // selection too, so a skill made later under the name is not
             // ticked in writings nobody ticked it in.
