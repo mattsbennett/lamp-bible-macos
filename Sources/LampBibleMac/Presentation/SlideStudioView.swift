@@ -880,6 +880,26 @@ struct SlideStudioView: View {
                                     theme: deckBinding.wrappedValue.theme
                                 )
                             }
+                            if let composed = slideBinding.wrappedValue.composedPlan {
+                                Divider().padding(.vertical, 18)
+                                // Frames are the deck agent's until Studio
+                                // draws them (core record 0054); what Studio
+                                // can do is say so, and take them away.
+                                StudioInspectorSection("Arrangement") {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text("Arranged in \(composed.frames.count == 1 ? "a frame" : "\(composed.frames.count) frames"). "
+                                            + "Its words are edited here; pictures go behind them, and Lamp sets their colour.")
+                                            .font(.callout)
+                                            .foregroundStyle(Color.lampSecondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Button("Remove Arrangement") {
+                                            slideBinding.wrappedValue = slideBinding.wrappedValue.removingArrangement()
+                                        }
+                                        .buttonStyle(.lampSecondary)
+                                        .help("Lay the slide out by its layout again; nothing on it is deleted")
+                                    }
+                                }
+                            }
                             Divider().padding(.vertical, 18)
                             StudioInspectorSection("Content") {
                                 VStack(spacing: 18) {
@@ -895,11 +915,21 @@ struct SlideStudioView: View {
                                             chooseClip: { chooseMovie(for: block.id, as: .clip) },
                                             addClipLink: { addClipLink(for: block.id) },
                                             isPreparingVideo: preparingVideos["\(selectedSlide?.id ?? "")/\(block.id)"] != nil,
-                                            besideWords: Self.drawsBeside(block.id, on: slideBinding.wrappedValue),
-                                            isShown: !slideBinding.wrappedValue.plan.ignored.contains { $0.id == block.id },
+                                            besideWords: slideBinding.wrappedValue.drawsPictureBeside,
+                                            isShown: slideBinding.wrappedValue.draws(block),
+                                            isArranged: slideBinding.wrappedValue.composedPlan != nil,
                                             layoutName: slideBinding.wrappedValue.layout.displayName,
                                             remove: { removeBlock(block.id) }
                                         )
+                                        if block.kind == .chart, slideBinding.wrappedValue.composedPlan != nil,
+                                           !slideBinding.wrappedValue.draws(block) {
+                                            Text("An arranged slide shows no chart, so this one is not shown. "
+                                                + "Remove the arrangement to show it.")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
                                         if block.id != slideBinding.blocks.wrappedValue.last?.id {
                                             Divider()
                                         }
@@ -908,6 +938,8 @@ struct SlideStudioView: View {
                                     Menu("Add Content", systemImage: "plus") {
                                         ForEach(LampPresentationBlockKind.authorableHere) { kind in
                                             Button(kind.displayName) { addBlock(kind) }
+                                                // An arranged slide draws no chart.
+                                                .disabled(kind == .chart && slideBinding.wrappedValue.composedPlan != nil)
                                         }
                                         // A video is a picture that moves, so
                                         // each of these adds a picture block
@@ -2163,22 +2195,12 @@ struct SlideStudioView: View {
         if let purpose { chooseMovie(for: nil, as: purpose) } else { addClipLink(for: nil) }
     }
 
-    /// Whether a slide of this layout draws a picture beside its words at
-    /// all, whatever else is on it: a title or closing slide frames none,
-    /// only one behind it.
-    static func drawsBeside(_ blockID: String, on slide: LampPresentationSlide) -> Bool {
-        guard var picture = slide.blocks.first(where: { $0.id == blockID }) else { return true }
-        picture.placement = nil
-        let probe = LampPresentationSlide(layout: slide.layout, blocks: [picture])
-        return !probe.plan.ignored.contains { $0.id == blockID }
-    }
-
     /// Whether a new picture goes behind `slide` rather than beside its
-    /// words: where its layout frames none beside them, and on a composed
-    /// slide, which draws a picture only behind its frames (record 0054).
+    /// words: where it draws none beside them, as an arranged slide never
+    /// does. Asked of core, which says what a slide draws in one place
+    /// (record 0054).
     static func placesBehind(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
-        slide.composedPlan != nil
-            || !drawsBeside(picture.id, on: LampPresentationSlide(layout: slide.layout, blocks: [picture]))
+        !slide.drawsPictureBeside
     }
 
     /// The still picture a new `picture` replaces, where `slide` already
@@ -2186,9 +2208,8 @@ struct SlideStudioView: View {
     /// it. Nil where it is drawn as added, or where the picture there plays a
     /// video or clip, which a new still would leave out of step with it.
     static func stillTaking(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> String? {
-        guard !drawn(picture, on: slide) else { return nil }
-        let plan = slide.plan
-        guard let shown = picture.placement == .background ? plan.background : plan.image,
+        guard !slide.wouldDraw(picture) else { return nil }
+        guard let shown = picture.placement == .background ? slide.pictureBehind : slide.pictureBeside,
               shown.kind == .image, shown.video == nil, shown.clip == nil
         else { return nil }
         return shown.id
@@ -2210,23 +2231,13 @@ struct SlideStudioView: View {
     /// caption credits it: the composed slide's credit, or the layout's
     /// caption under its picture.
     static func credit(of blockID: String, on slide: LampPresentationSlide) -> String? {
-        let caption: LampPresentationBlock?
-        if let composed = slide.composedPlan {
-            caption = composed.background?.id == blockID ? composed.credit : nil
-        } else {
-            let plan = slide.plan
-            caption = plan.background?.id == blockID || plan.image?.id == blockID ? plan.caption : nil
-        }
-        let text = caption?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = slide.credit(of: blockID)?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return text.isEmpty ? nil : text
     }
 
     /// Whether `slide` would draw `block` if it were added to it.
     static func drawn(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
-        var probe = slide
-        probe.blocks.append(block)
-        if let composed = probe.composedPlan { return !composed.ignored.contains { $0.id == block.id } }
-        return !probe.plan.ignored.contains { $0.id == block.id }
+        slide.wouldDraw(block)
     }
 
     /// What `preparingVideos` calls a video on its way to a new block.
@@ -2257,9 +2268,8 @@ struct SlideStudioView: View {
             // the words or behind them, the video becomes that picture's,
             // keeping how it is cropped, tinted and moved: a second picture
             // there is never drawn.
-            let plan = slide.plan
             if !Self.drawn(placed, on: slide),
-               let shown = placed.placement == .background ? plan.background : plan.image,
+               let shown = placed.placement == .background ? slide.pictureBehind : slide.pictureBeside,
                shown.kind == .image,
                let index = slide.blocks.firstIndex(where: { $0.id == shown.id }) {
                 var existing = slide.blocks[index]
@@ -2479,6 +2489,9 @@ private struct LampSlideBlockEditor: View {
     var besideWords = true
     /// Whether the slide draws this block at all.
     var isShown = true
+    /// Whether the slide is arranged in frames, which draw a picture only
+    /// behind them and no chart.
+    var isArranged = false
     var layoutName = ""
     let remove: () -> Void
     /// Whether the picture's file could not be read.
@@ -2643,7 +2656,10 @@ private struct LampSlideBlockEditor: View {
                         )
                         if !isShown {
                             Text(!besideWords && block.placement != .background
-                                ? "A \(layoutName) slide shows a picture only behind it, so this one is not shown yet."
+                                ? (isArranged
+                                    ? "An arranged slide shows a picture only behind its words, so this one is not shown. "
+                                        + "Choose Behind the slide, or remove the arrangement."
+                                    : "A \(layoutName) slide shows a picture only behind it, so this one is not shown yet.")
                                 : "This slide already shows another picture there, so this one is not shown.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

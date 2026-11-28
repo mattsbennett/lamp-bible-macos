@@ -273,9 +273,12 @@ each block the `frame` it is drawn in.
   after the passage it credits. A `caption` that names no frame, under a picture
   behind the slide, stays that picture's credit in the lower right corner.
 - **What a composed slide draws:** words in its frames and one picture behind
-  them. A chart or a picture beside the words is not drawn, and a figure (a
-  timeline, a structure or a map) is drawn as its lines of text, so give those
-  a slide of their own. Reveals, emphasis, quotation marks and the manuscript
+  them, and nothing else. A chart or a picture beside the words is not drawn,
+  so don't put one on a composed slide: Lamp warns of it, and a phone that
+  draws the layout isn't sent it either. A figure (a timeline, a structure or
+  a map) is drawn as its lines of text, so give those a slide of their own.
+- **A caption credits the picture its layout gives it to.** An unframed
+  caption is the credit of the picture behind a composed slide, at its foot. Reveals, emphasis, quotation marks and the manuscript
   check work as on any slide; a slide revealed `stepwise` arrives frame by
   frame in the order the frames are listed.
 - **The words' colour is Lamp's,** as on any slide with a picture behind it:
@@ -283,8 +286,10 @@ each block the `frame` it is drawn in.
   reading needs. Place frames where the picture is quiet.
 - **Choose the layout as if there were no composition.** A version of Lamp
   that does not know composition draws the slide by its layout, and so does a
-  slide whose frames Lamp can't draw. Pick the layout that reads well plain,
-  and check it with `render_deck`'s `plain` option.
+  slide whose frames Lamp can't draw. Pick the layout, and the order of the
+  blocks, that reads well plain, and check it with `render_deck`'s `plain`
+  option. Add nothing for that drawing alone: a composed slide carries only
+  what its frames and its picture draw.
 - **Design the picture, place the words.** Panels, gradients, textures, shapes
   and the rest of a slide's design are drawn into its background picture or
   video, made with `render_animation` or any tool you have; the words stay
