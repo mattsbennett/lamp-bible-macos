@@ -2119,15 +2119,8 @@ struct SlideStudioView: View {
                    let slide = deck?.slides[slideIndex] {
                     if slide.blocks[after].assetPath == before.assetPath {
                         deck?.slides[slideIndex].blocks[after].altText = before.altText
-                    } else if let credit = Self.credit(of: taken, on: slide) {
-                        // The words crediting the old picture stay until the
-                        // author changes them, so they are shown them.
-                        let alert = NSAlert()
-                        alert.messageText = "Check the picture's credit"
-                        alert.informativeText = "This slide credits its picture “\(credit)”. "
-                            + "If that names the picture you replaced, change it in the slide's caption."
-                        alert.addButton(withTitle: "OK")
-                        alert.runModal()
+                    } else {
+                        Self.askToCheckCredit(of: taken, on: slide)
                     }
                 }
                 return
@@ -2201,6 +2194,18 @@ struct SlideStudioView: View {
         return shown.id
     }
 
+    /// Shows the author the words crediting the picture `blockID` replaced
+    /// on `slide`, which stay until they change them.
+    static func askToCheckCredit(of blockID: String, on slide: LampPresentationSlide) {
+        guard let credit = credit(of: blockID, on: slide) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Check the picture's credit"
+        alert.informativeText = "This slide credits its picture “\(credit)”. "
+            + "If that names the picture you replaced, change it in the slide's caption."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
     /// The words crediting the picture `blockID` on `slide`, where a
     /// caption credits it: the composed slide's credit, or the layout's
     /// caption under its picture.
@@ -2265,6 +2270,7 @@ struct SlideStudioView: View {
                 // what is no longer there.
                 existing.altText = placed.altText
                 deck?.slides[slideIndex].blocks[index] = existing
+                Self.askToCheckCredit(of: existing.id, on: slide)
                 return
             }
             deck?.slides[slideIndex].blocks.append(placed)

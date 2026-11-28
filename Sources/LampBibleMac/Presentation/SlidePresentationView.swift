@@ -237,7 +237,9 @@ struct SlidePresentationView: View {
                 // composed slide's step, where the two reveal apart.
                 currentRevealStep: LampPresentationRemoteState.revealSteps(for: currentSlide, at: position.step).current,
                 composedRevealStep: LampPresentationRemoteState.revealSteps(for: currentSlide, at: position.step).composed,
-                isClipPaused: isClipPaused
+                isClipPaused: LampPresentationRemoteState.clipPaused(
+                    for: currentSlide, at: position.step, paused: isClipPaused
+                )
             )
         )
     }
