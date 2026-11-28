@@ -25,6 +25,22 @@ struct SlideStudioCompositionTests {
         #expect(!SlideStudioView.drawn(picture, on: composed))
     }
 
+    /// A picture added beside the words where one is already beside them,
+    /// and none behind, goes behind, so both are drawn.
+    @Test func aPictureAddedBesideAnotherGoesBehindWhereThatIsFree() {
+        let side = LampPresentationBlock(kind: .image, assetPath: "Assets/s.jpg", altText: "S")
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [side, Self.words])
+        let picture = LampPresentationBlock(kind: .image)
+        #expect(SlideStudioView.placement(for: picture, on: slide) == .background)
+        // With nothing beside the words yet, it goes there.
+        #expect(SlideStudioView.placement(for: picture, on: LampPresentationSlide(layout: .titleAndBody, blocks: [Self.words])) == nil)
+        // With both taken, beside, where it takes the still's place.
+        var full = slide
+        full.blocks.append(.init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background))
+        #expect(SlideStudioView.placement(for: picture, on: full) == nil)
+        #expect(SlideStudioView.stillTaking(picture, on: full) == side.id)
+    }
+
     /// A picture added where the slide already draws one takes its place,
     /// rather than becoming a second that is never drawn; one with a video
     /// or clip is left alone.

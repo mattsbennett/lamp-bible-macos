@@ -880,15 +880,18 @@ struct SlideStudioView: View {
                                     theme: deckBinding.wrappedValue.theme
                                 )
                             }
-                            if let composed = slideBinding.wrappedValue.composedPlan {
+                            if slideBinding.wrappedValue.composition != nil {
+                                let composed = slideBinding.wrappedValue.composedPlan
                                 Divider().padding(.vertical, 18)
                                 // Frames are the deck agent's until Studio
                                 // draws them (core record 0057); what Studio
                                 // can do is say so, and take them away.
                                 StudioInspectorSection("Arrangement") {
                                     VStack(alignment: .leading, spacing: 10) {
-                                        Text("Arranged in \(composed.frames.count == 1 ? "a frame" : "\(composed.frames.count) frames"). "
-                                            + "Its words are edited here; pictures go behind them, and Lamp sets their colour.")
+                                        Text(composed.map { composed in
+                                            "Arranged in \(composed.frames.count == 1 ? "a frame" : "\(composed.frames.count) frames"). "
+                                                + "Its words are edited here; pictures go behind them, and Lamp sets their colour."
+                                        } ?? "This slide's arrangement has no frame Lamp can draw, so it is drawn by its layout.")
                                             .font(.callout)
                                             .foregroundStyle(Color.lampSecondaryText)
                                             .fixedSize(horizontal: false, vertical: true)
@@ -923,8 +926,11 @@ struct SlideStudioView: View {
                                         )
                                         if block.kind == .chart, slideBinding.wrappedValue.composedPlan != nil,
                                            !slideBinding.wrappedValue.draws(block) {
-                                            Text("An arranged slide shows no chart, so this one is not shown. "
-                                                + "Remove the arrangement to show it.")
+                                            Text(slideBinding.wrappedValue.removingArrangement().draws(block)
+                                                ? "An arranged slide shows no chart, so this one is not shown. "
+                                                    + "Remove the arrangement to show it."
+                                                : "An arranged slide shows no chart, and this slide's layout has no room for it "
+                                                    + "either; give it a slide of its own.")
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .fixedSize(horizontal: false, vertical: true)
@@ -2133,8 +2139,8 @@ struct SlideStudioView: View {
             // a deck that will not save. Behind the slide where its layout
             // frames none beside the words.
             var picture = LampPresentationBlock(kind: .image)
-            if let slide = deck?.slides[index], Self.placesBehind(picture, on: slide) {
-                picture.placement = .background
+            if let slide = deck?.slides[index] {
+                picture.placement = Self.placement(for: picture, on: slide)
             }
             // Where the slide already draws a still picture in that place, the
             // new one takes it: a second picture there would never be drawn.
@@ -2203,6 +2209,19 @@ struct SlideStudioView: View {
         !slide.drawsPictureBeside
     }
 
+    /// Where a new picture goes on `slide`: behind it where it draws none
+    /// beside the words, and where the place beside them is taken but none
+    /// is behind, so the new one is drawn and the one there kept; else
+    /// beside.
+    static func placement(
+        for picture: LampPresentationBlock, on slide: LampPresentationSlide
+    ) -> LampPresentationImagePlacement? {
+        if placesBehind(picture, on: slide) { return .background }
+        var beside = picture
+        beside.placement = nil
+        return !slide.wouldDraw(beside) && slide.pictureBehind == nil ? .background : nil
+    }
+
     /// The still picture a new `picture` replaces, where `slide` already
     /// draws one in the place it would go and it would not be drawn beside
     /// it. Nil where it is drawn as added, or where the picture there plays a
@@ -2261,9 +2280,7 @@ struct SlideStudioView: View {
             // there, and behind the slide where it would not: a title slide
             // frames no picture, and one added to it would never be seen.
             var placed = block
-            if Self.placesBehind(placed, on: slide) {
-                placed.placement = .background
-            }
+            placed.placement = Self.placement(for: placed, on: slide)
             // Where the slide already draws a picture in that place, beside
             // the words or behind them, the video becomes that picture's,
             // keeping how it is cropped, tinted and moved: a second picture
