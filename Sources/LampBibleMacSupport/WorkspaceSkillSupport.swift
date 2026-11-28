@@ -379,9 +379,16 @@ public enum WorkspaceSkillStore {
         fileManager: FileManager = .default
     ) throws -> WorkspaceSkillDefinition {
         guard isValidSkillName(name) else { throw invalidSkillNameError() }
-        if isNew, let existing = try definition(
-            in: catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
-        ) {
+        let folder = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
+        if isNew, try definition(in: folder) == nil,
+           !((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty {
+            // Files of a skill removed elsewhere, still arriving: a new skill
+            // here would take them as its own.
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "Files of a removed skill called \(name) are still being cleared. Choose another name, or try again after the next sync.",
+            ])
+        }
+        if isNew, let existing = try definition(in: folder) {
             // The same skill saved again is not a clash: a sheet whose save
             // went through but whose next step failed is retried with what it
             // holds. Left as it is, so nothing the file holds besides is lost.
@@ -586,7 +593,7 @@ public enum WorkspaceSkillStore {
     public static func isReferencePath(_ relativePath: String) -> Bool {
         let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 2, parts.count <= 4, parts[0] == referencesFolder,
-              let file = parts.last, file.lowercased().hasSuffix(".md"), file.count > 3,
+              let file = parts.last, file.hasSuffix(".md"), file.count > 3,
               file != "SKILL.md"
         else { return false }
         return !parts.contains { $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") }
@@ -646,8 +653,26 @@ public enum WorkspaceSkillStore {
             guard isSafeDirectory(folder, fileManager: fileManager) else { throw unsafeSkillStorageError() }
         }
         var info = stat()
-        if lstat(file.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
-        try Data(text.utf8).write(to: file, options: .atomic)
+        let exists = lstat(file.path, &info) == 0
+        if exists, info.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
+        // Within what a plain skill holds (`plainReferences`), or every
+        // writing using it would have its Terminal and OpenCode chats asked
+        // about the copy.
+        let bytes = Data(text.utf8)
+        guard bytes.count <= 256 * 1024 else {
+            throw CocoaError(.fileWriteOutOfSpace, userInfo: [
+                NSLocalizedDescriptionKey: "A reference can be at most 256 KB.",
+            ])
+        }
+        if !exists {
+            let held = try publishedFiles(in: directory, fileManager: fileManager).filter(isReferencePath).count
+            guard held < 64 else {
+                throw CocoaError(.fileWriteOutOfSpace, userInfo: [
+                    NSLocalizedDescriptionKey: "A skill can hold at most 64 references.",
+                ])
+            }
+        }
+        try bytes.write(to: file, options: .atomic)
         try synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
     }
 

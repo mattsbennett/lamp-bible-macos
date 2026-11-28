@@ -149,6 +149,51 @@ struct WorkspaceSkillStoreTests {
             in: fixture.firstWorkspace, libraryRootURL: library) == ["series-planner"])
     }
 
+    /// A reference is saved only within what a plain skill holds, so a save
+    /// never makes a skill the Terminal asks about.
+    @Test func aReferenceIsHeldToAPlainSkillsLimits() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let library = fixture.libraryRoot
+        try await WorkspaceSkillStore.saveSkill(name: "series-planner", description: "Plans", instructions: "Plan.", in: library)
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveReference(
+                ofSkill: "series-planner", relativePath: "references/big.md",
+                text: String(repeating: "a", count: 256 * 1024 + 1), in: library
+            )
+        }
+        for index in 0..<64 {
+            try await WorkspaceSkillStore.saveReference(
+                ofSkill: "series-planner", relativePath: "references/r\(index).md", text: "R.", in: library
+            )
+        }
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveReference(
+                ofSkill: "series-planner", relativePath: "references/one-more.md", text: "R.", in: library
+            )
+        }
+        // Editing one already there is not one more.
+        try await WorkspaceSkillStore.saveReference(
+            ofSkill: "series-planner", relativePath: "references/r0.md", text: "Edited.", in: library
+        )
+        #expect(!WorkspaceSkillStore.isReferencePath("references/Notes.MD"))
+    }
+
+    /// A new skill is not made over files a removed skill left behind.
+    @Test func aNewSkillIsNotMadeOverARemovedOnesFiles() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let left = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
+            .appendingPathComponent("series-planner/references", isDirectory: true)
+        try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
+        try "Old.".write(to: left.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "New", instructions: "New.", in: fixture.libraryRoot, isNew: true
+            )
+        }
+    }
+
     /// Lamp's own skills are turned off, never removed.
     @Test func aBuiltInSkillCannotBeRemoved() async throws {
         let fixture = try Fixture()

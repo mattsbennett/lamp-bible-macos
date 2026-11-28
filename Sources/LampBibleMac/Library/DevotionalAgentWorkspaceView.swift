@@ -1940,11 +1940,13 @@ struct DevotionalAgentWorkspaceView: View {
                 Spacer()
                 Menu {
                     Button("New Skill…", systemImage: "plus") {
-                        // Ticked in this writing once it is saved.
+                        // Ticked in this writing once it is saved, so not
+                        // before there is a workspace to tick it in.
                         openSkillWindow(id: SkillEditorWindow.sceneID, value: SkillEditorRequest(
                             writingWorkspacePath: workspaceURL?.path
                         ))
                     }
+                    .disabled(workspaceURL == nil)
                     // Lamp's own skills are turned off everywhere, and the
                     // reader's own removed, in Settings: they belong to the
                     // library, not to this writing.

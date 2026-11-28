@@ -97,6 +97,7 @@ struct SkillEditorWindow: View {
             if isNew {
                 TextField("Name", text: $name, prompt: Text("sermon-outline"))
                     .textFieldStyle(.roundedBorder)
+                    .disabled(isSaving)
                     .font(.title3)
                 Text("Lowercase letters and numbers, joined by hyphens. It can't be changed once saved.")
                     .font(.caption)
@@ -133,6 +134,7 @@ struct SkillEditorWindow: View {
                             .help("Remove this reference from the skill")
                     }
                 }
+                .disabled(isSaving)
                 .buttonStyle(.borderless)
                 .controlSize(.small)
             }
@@ -150,10 +152,11 @@ struct SkillEditorWindow: View {
                 )
                 .lineLimit(2...4)
                 .textFieldStyle(.roundedBorder)
-                .disabled(isReadOnly)
+                .disabled(isReadOnly || isSaving)
                 Text("Instructions").font(.caption).foregroundStyle(.secondary)
+                // Held still while a save runs, so what is saved is what shows.
                 MarkdownTextEditor(
-                    text: $instructions, selection: $selection, fontSize: 13, isEditable: !isReadOnly
+                    text: $instructions, selection: $selection, fontSize: 13, isEditable: !isReadOnly && !isSaving
                 )
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator))
             }
@@ -165,7 +168,7 @@ struct SkillEditorWindow: View {
                         get: { references[selectedFile] ?? "" },
                         set: { references[selectedFile] = $0 }
                     ),
-                    selection: $selection, fontSize: 13, isEditable: !isReadOnly
+                    selection: $selection, fontSize: 13, isEditable: !isReadOnly && !isSaving
                 )
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator))
             }
@@ -298,7 +301,9 @@ struct SkillEditorWindow: View {
     private func addReference() {
         let base = newReferenceName.trimmingCharacters(in: .whitespacesAndNewlines)
         newReferenceName = ""
-        let file = base.lowercased().hasSuffix(".md") ? base : base + ".md"
+        // `.md` in lower case, as `read_skill` reads a reference by.
+        let stem = base.lowercased().hasSuffix(".md") ? String(base.dropLast(3)) : base
+        let file = stem + ".md"
         let path = "\(WorkspaceSkillStore.referencesFolder)/\(file)"
         guard WorkspaceSkillStore.isReferencePath(path) else {
             errorMessage = "A reference's name can't start with a dot or hold a slash, colon or backslash."
