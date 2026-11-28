@@ -144,6 +144,7 @@ extension LibrarySyncControllerPassTests {
         #expect(await !harness.controller.move(library: harness.library))
 
         #expect(harness.server.data(at: LampSyncSettingsStore.path) == archive, "still the archive")
+        #expect(harness.controller.errorMessage?.contains(kept) == true, "names the file in the way")
         #expect(harness.controller.errorMessage?.contains("couldn't confirm a copy") == true,
                 "\(harness.controller.errorMessage ?? "")")
         #expect(harness.controller.moveOffer == .migrate, "still on offer")
