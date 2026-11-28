@@ -341,6 +341,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// The page could not place the marks it was sent — its text was a
     /// moment ahead of the host's — so the host sends them again.
     var onReviewMarksRejected: ((AnyHashable?) -> Void)?
+    /// An undo or a redo in the page changed what its marks describe —
+    /// it may have taken them all off — so it wants them again. Not a
+    /// refusal: answered every time, with no warning.
+    var onReviewMarksStale: ((AnyHashable?) -> Void)?
     /// The page took the marks and drew them.
     var onReviewMarksDrawn: ((AnyHashable?) -> Void)?
     /// The page holds this text and could not draw every mark: one mark's
@@ -710,7 +714,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         // opened again.
         case "reviewMarksStale":
             pageClearedSinceMarks = true
-            onReviewMarksRejected?(reviewMarksAskedIn)
+            onReviewMarksStale?(reviewMarksAskedIn)
 
 
         case "reviewRestore":
@@ -1004,6 +1008,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         let script = "window.editorAPI.restoreWording"
             + " ? { known: true, held: window.editorAPI.restoreWording(\(wanted), \(base)) }"
             + " : { known: false }"
+        let generation = loadGeneration
         evaluate(script) { [weak self] answer in
             guard let self, let answer = answer as? [String: Any],
                   answer["known"] as? Bool == true else { return completion(.unsupported) }
@@ -1013,9 +1018,13 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             // update that found it newer than this would hand it to the page
             // again as a whole-document replace — a step of the page's undo
             // history that changes nothing, whose undo takes every mark off.
+            // Only while no newer text has gone to the page since: that text
+            // is what it holds now, and this answer is about the one before.
             let markdown = self.portableMarkdown(from: held)
-            self.hasEdits = true
-            self.lastKnownMarkdown = markdown
+            if generation == self.loadGeneration {
+                self.hasEdits = true
+                self.lastKnownMarkdown = markdown
+            }
             completion(.done(markdown))
         }
     }

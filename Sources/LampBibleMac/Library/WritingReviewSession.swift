@@ -548,6 +548,18 @@ final class WritingReviewSession: ObservableObject {
         scheduleDraw()
     }
 
+    /// An undo or a redo in the page changed what its marks describe, and
+    /// may have taken them all off: they are drawn again, every time. Not
+    /// a refusal, so neither warned of nor held back by `resentFor`, which
+    /// keeps a page that refuses one text from being sent it for ever. The
+    /// same text can come back by one undo and go again by its redo, and
+    /// each wants its marks.
+    func marksStale(askedIn: WritingReviewKey? = nil) {
+        if let askedIn, askedIn != key { return }
+        needsResend = true
+        scheduleDraw()
+    }
+
     /// The page drew them, so there is nothing to warn about.
     ///
     /// Said by the page, not worked out from having ranges to send:

@@ -882,6 +882,39 @@ struct WritingReviewSessionTests {
         #expect(session.agentNote == nil)
     }
 
+    /// An undo and its redo can each take the marks off the page with the
+    /// text the same: each is answered with the marks. A refusal of one
+    /// text is answered once, and only it warns.
+    @Test func eachStaleReportIsAnsweredWhereARefusalIsAnsweredOnce() async throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let text = "One deux three."
+        try LampWritingReviewStore(rootURL: root).save(
+            LampWritingReview(writingID: "w").markingAssistantChange(from: "One two three.", to: text)
+        )
+        let session = WritingReviewSession()
+        var sent = 0
+        session.onMarksChanged = { _, _ in sent += 1 }
+        let following = Task { await session.follow(writingID: "w", text: text, libraryRootURL: root, isShown: true) }
+        defer { following.cancel() }
+        try await waitUntil { session.count == 1 && sent > 0 }
+        let settle = WritingReviewSession.settleDelay + .milliseconds(200)
+
+        let before = sent
+        session.marksStale()
+        try await waitUntil { sent == before + 1 }
+        session.marksStale()
+        try await waitUntil { sent == before + 2 }
+        #expect(!session.isUnshown, "an undo is not a refusal")
+
+        session.marksRejected()
+        try await waitUntil { sent == before + 3 }
+        session.marksRejected()
+        try await Task.sleep(for: settle)
+        #expect(sent == before + 3, "the same text refused again is not sent again")
+        #expect(session.isUnshown)
+    }
+
     @Test func aPlaceInLineIsFilledInOrderAndGivingUpMovesTheLineOn() async {
         let log = Log()
         let first = WritingReviewWork.shared.reserve()

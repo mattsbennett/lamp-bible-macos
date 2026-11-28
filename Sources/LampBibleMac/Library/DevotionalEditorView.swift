@@ -2484,6 +2484,10 @@ struct DevotionalEditorView: View {
             guard let askedIn = asked as? WritingReviewKey else { return }
             reviewSession?.marksRejected(askedIn: askedIn)
         }
+        coordinator.onReviewMarksStale = { [weak reviewSession] asked in
+            guard let askedIn = asked as? WritingReviewKey else { return }
+            reviewSession?.marksStale(askedIn: askedIn)
+        }
         // The page's redo branch, which decides whether a passage the
         // writer undid may be kept for a Redo. Attached where the
         // coordinator is made, and told `false` by the page's own
