@@ -96,7 +96,7 @@ public struct ReaderChatContext: Equatable, Sendable {
     /// left unaware of one that is. That is the failure this whole change is
     /// about, in a smaller form.
     public static var instructions: String {
-        instructionsNaming(skills: WorkspaceSkillStore.bundledSkillNames(for: .readerChat).sorted())
+        instructionsNaming(skills: LampSkillChoices.current().bundledSkillNames(for: .readerChat).sorted())
     }
 
     /// `ReaderChatWorkspaceStore.prepare` passes what it installs, so the
@@ -152,9 +152,12 @@ public struct ReaderChatContext: Equatable, Sendable {
     static let maximumNotesCharacters = 6_000
     static let maximumHighlightWords = 300
 
-    public func prompt(for question: String) -> String {
+    /// `skills` is what the chat's folder holds now
+    /// (`ReaderChatWorkspaceStore.installedSkillNames(in:)`), so a turn is
+    /// never told to read a skill Settings has taken out.
+    public func prompt(for question: String, skills: [String]) -> String {
         """
-        \(Self.instructions)
+        \(Self.instructionsNaming(skills: skills))
 
         Current reader location for this message:
         \(locationLines.joined(separator: "\n"))
@@ -638,6 +641,19 @@ public enum ReaderChatWorkspaceStore {
             // `workspaceURL(libraryRootURL:chatID:)` makes it.
             readerChatID: UUID(uuidString: workspace.lastPathComponent)
         )
+    }
+
+    /// The skills a chat's folder holds, by name, as its turns name them.
+    public static func installedSkillNames(in workspace: URL) -> [String] {
+        let root = WorkspaceSkillStore.codexSkillsDirectory(in: workspace)
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return entries.filter { name in
+            var isDirectory: ObjCBool = false
+            return WorkspaceSkillStore.isValidSkillName(name)
+                && FileManager.default.fileExists(
+                    atPath: root.appendingPathComponent(name).path, isDirectory: &isDirectory
+                ) && isDirectory.boolValue
+        }.sorted()
     }
 
     public static func prepare(

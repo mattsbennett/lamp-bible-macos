@@ -15,8 +15,8 @@ struct ReaderChatSupportTests {
     @Test func eachMessageCarriesItsOwnChapterAndTranslation() {
         let first = ReaderChatContext(reference: "John 1", translationID: "kjv", translationName: "King James Version")
         let second = ReaderChatContext(reference: "Romans 8", translationID: "web", translationName: "World English Bible")
-        let capturedPrompt = first.prompt(for: "Explain this chapter")
-        let nextPrompt = second.prompt(for: "Compare this with Psalm 23")
+        let capturedPrompt = first.prompt(for: "Explain this chapter", skills: [])
+        let nextPrompt = second.prompt(for: "Compare this with Psalm 23", skills: [])
 
         #expect(capturedPrompt.contains("Chapter: John 1"))
         #expect(capturedPrompt.contains("Translation module ID: kjv"))
@@ -658,7 +658,7 @@ struct ReaderChatSupportTests {
         #expect(ReaderChatContext.instructions.contains(LampScriptureAnswerDiscipline.text))
         // And the discipline reaches the agent through the workspace file too.
         let context = ReaderChatContext(reference: "John 1", translationID: "KJVs", translationName: "KJV")
-        #expect(context.prompt(for: "Explain this").contains(LampScriptureAnswerDiscipline.text))
+        #expect(context.prompt(for: "Explain this", skills: []).contains(LampScriptureAnswerDiscipline.text))
     }
 
     @Test func aMessageCarriesTheSelectionAndTheMarkedVerse() {
@@ -667,7 +667,7 @@ struct ReaderChatSupportTests {
             selectedVerse: "John 3:16",
             selection: .init(text: "For God so loved the world", reference: "John 3:16", translationName: "Berean Standard Bible")
         )
-        let prompt = context.prompt(for: "What does this mean?")
+        let prompt = context.prompt(for: "What does this mean?", skills: [])
         #expect(prompt.contains("Marked verse: John 3:16"))
         #expect(prompt.contains("Selected text (John 3:16, Berean Standard Bible):\n\"\"\"\nFor God so loved the world\n\"\"\""))
         #expect(prompt.hasSuffix("What does this mean?"))
@@ -681,7 +681,7 @@ struct ReaderChatSupportTests {
             reference: "Psalms 119", translationID: "BSB", translationName: "BSB",
             selection: .init(text: words, reference: "Psalms 119:1–176", translationName: "BSB")
         )
-        let prompt = context.prompt(for: "Summarise")
+        let prompt = context.prompt(for: "Summarise", skills: [])
         #expect(prompt.contains("… (the selection runs on; read the passage for the rest)"))
         #expect(prompt.count < words.count)
     }
@@ -697,7 +697,7 @@ struct ReaderChatSupportTests {
                 ]
             )
         )
-        let prompt = shared.prompt(for: "What did I note?")
+        let prompt = shared.prompt(for: "What did I note?", skills: [])
         #expect(prompt.contains("The reader's own notes in this chapter:\n- John 3:16–17: Love: God's love is for the world.\n  Not one nation."))
         #expect(prompt.contains("- John 3:16 (yellow): “so loved the world”"))
         #expect(prompt.contains("- John 3:3 (blue, underlined): the whole verse"))
@@ -706,12 +706,12 @@ struct ReaderChatSupportTests {
             reference: "John 3", translationID: "BSB", translationName: "BSB",
             personalStudy: .shared(notes: [], highlights: [])
         )
-        #expect(none.prompt(for: "x").contains("no notes or highlights of their own in this chapter"))
+        #expect(none.prompt(for: "x", skills: []).contains("no notes or highlights of their own in this chapter"))
 
         let off = ReaderChatContext(
             reference: "John 3", translationID: "BSB", translationName: "BSB", personalStudy: .notShared
         )
-        #expect(off.prompt(for: "x").contains("not shared with this chat: personal study content is off"))
+        #expect(off.prompt(for: "x", skills: []).contains("not shared with this chat: personal study content is off"))
     }
 
     @Test func notesStopAtTheirBudgetAndPointToTheRest() {

@@ -122,6 +122,19 @@ struct SkillChoicesTests {
         }
     }
 
+    /// A turn names what the chat's folder holds, which is what Settings
+    /// left it: never a skill taken out.
+    @Test func aReaderTurnNamesOnlyTheSkillsItsFolderHolds() throws {
+        let chat = try readerChat(choices: LampSkillChoices(offInReaderChats: ["sola-scriptura"]))
+        defer { try? FileManager.default.removeItem(at: chat.library) }
+        let held = ReaderChatWorkspaceStore.installedSkillNames(in: chat.workspace)
+        #expect(held == ["original-languages"])
+        let prompt = ReaderChatContext(reference: "John 1", translationID: "KJVs", translationName: "KJV")
+            .prompt(for: "Explain this", skills: held)
+        #expect(prompt.contains("original-languages"))
+        #expect(!prompt.contains("sola-scriptura"))
+    }
+
     /// Turned off and on again, a chat's copy is the one the build ships, not
     /// one kept from before.
     @Test func aSkillTurnedBackOnIsTheShippedCopy() throws {

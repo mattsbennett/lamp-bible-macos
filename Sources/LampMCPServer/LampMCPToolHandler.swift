@@ -75,6 +75,24 @@ public actor LampMCPToolHandler {
             .skillsTurnedOff ?? [])
     }
 
+    /// The prompts this session offers: none turned off, and in a session
+    /// with skills of its own — a writing or a reader chat — only those it
+    /// holds. A reader chat's study skill set to writings only is taken out
+    /// of its folder, and its prompt would otherwise still hand the agent the
+    /// whole skill.
+    var offeredPromptNames: Set<String> {
+        var names = Set(LampMCPPromptCatalog.prompts.map(\.name)).subtracting(skillsTurnedOff)
+        if let root = skillsURL ?? workspaceURL {
+            let held = [".claude/skills", ".agents/skills"].flatMap {
+                (try? FileManager.default.contentsOfDirectory(
+                    atPath: root.appendingPathComponent($0, isDirectory: true).path
+                )) ?? []
+            }
+            names.formIntersection(held)
+        }
+        return names
+    }
+
     /// Whether an agent may start a writing, read at each call for the same
     /// reason as the other switches.
     private var allowsWritingStarts: Bool {

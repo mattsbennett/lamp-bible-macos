@@ -61,9 +61,35 @@ struct SkillsTurnedOffTests {
         #expect(names(listing) == ["sola-scriptura"])
     }
 
-    @Test func aPromptTurnedOffIsNotListed() {
-        let left = Set(LampMCPPromptCatalog.prompts(excluding: ["build-lamp-deck"]).map(\.name))
-        #expect(left == Set(LampMCPPromptCatalog.prompts.map(\.name)).subtracting(["build-lamp-deck"]))
+    @Test func aPromptTurnedOffIsNotOfferedToAnOutsideApp() async throws {
+        let support = try support(turningOff: ["build-lamp-deck"])
+        defer { try? FileManager.default.removeItem(at: support) }
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: support), applicationSupportURL: support
+        )
+        #expect(await handler.offeredPromptNames
+            == Set(LampMCPPromptCatalog.prompts.map(\.name)).subtracting(["build-lamp-deck"]))
+    }
+
+    /// A reader chat is offered the prompts of the skills its folder holds:
+    /// not the deck's, and not a study skill set to writings only, though
+    /// nothing is off everywhere.
+    @Test func aReaderChatIsOfferedOnlyThePromptsOfItsOwnSkills() async throws {
+        let support = try support(turningOff: [])
+        defer { try? FileManager.default.removeItem(at: support) }
+        let workspace = support.appendingPathComponent("chat", isDirectory: true)
+        let shipped = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AgentSkills", isDirectory: true)
+        try WorkspaceSkillStore.installBundledSkills(
+            named: LampSkillChoices(offInReaderChats: ["sola-scriptura"]).bundledSkillNames(for: .readerChat),
+            from: shipped, intoSkillDirectoriesOf: workspace
+        )
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: support), applicationSupportURL: support,
+            skillsURL: workspace
+        )
+        #expect(await handler.offeredPromptNames == ["original-languages"])
     }
 
     /// With no descriptor, nothing is off: a helper Lamp started with nowhere

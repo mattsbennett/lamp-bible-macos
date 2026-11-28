@@ -1260,16 +1260,25 @@ final class AgentRemoteHost: ObservableObject {
         let prompt: String
         switch open.chat {
         case .reader:
+            let skills: [String]
             do {
                 // Every turn, whether or not it names a passage: the helper
-                // reads this file on each call, and access may have narrowed
-                // since.
-                try writePolicy(for: open.chat, in: open.workspace)
+                // reads the policy on each call, and access may have narrowed
+                // since; and the chat's skills may have changed in Settings
+                // with no pane of it open here to notice.
+                guard let libraryModel, let root = libraryRootURL else {
+                    throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: "The library isn't open yet."])
+                }
+                skills = try ReaderChatTurns.prepareTurn(
+                    workspace: open.workspace,
+                    policy: ReaderChatTurns.currentAccessPolicy(libraryModel: libraryModel),
+                    libraryRootURL: root
+                )
             } catch {
                 send(.failed(LampAgentRemoteFailure.needsSetup, error.localizedDescription, requestID: requestID, chatID: open.id), to: peer)
                 return
             }
-            prompt = await contextualPrompt(text, reading: reading)
+            prompt = await contextualPrompt(text, reading: reading, skills: skills)
         case .writing(let id):
             guard let written = await writingPrompt(
                 text, selection: selection, writingID: id, revision: writingRevision, digest: writingDigest,
@@ -1549,7 +1558,7 @@ final class AgentRemoteHost: ObservableObject {
     /// The question with the passage it was asked over, by ids the phone
     /// sent: the notes and highlights are this Mac's own, read under its own
     /// policy. A question with no passage goes as it is.
-    private func contextualPrompt(_ text: String, reading: LampAgentRemoteReading?) async -> String {
+    private func contextualPrompt(_ text: String, reading: LampAgentRemoteReading?, skills: [String]) async -> String {
         guard let libraryModel, let reference = reading?.verse ?? reading?.chapter,
               let translation = libraryModel.translations.first(where: { $0.id == reading?.translationID })
                 ?? libraryModel.translations.first
@@ -1569,7 +1578,7 @@ final class AgentRemoteHost: ObservableObject {
             libraryModel: libraryModel
         )
         let notes = await ReaderChatTurns.notes(on: capture.noteReferences, libraryModel: libraryModel)
-        return capture.context(notes: notes).prompt(for: text)
+        return capture.context(notes: notes).prompt(for: text, skills: skills)
     }
 
     // MARK: Sending and closing

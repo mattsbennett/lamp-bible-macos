@@ -340,7 +340,7 @@ final class LibraryModel: ObservableObject {
         // moment without it; then whenever the preferences change, however
         // they changed — Settings, a sync from another device, an older
         // Lamp dropping the key — with or without a window open.
-        settleAIFeatures()
+        settleSkillChoices(aiFeaturesEnabled: settleAIFeatures())
         aiFeaturesObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
         ) { [weak self] _ in
@@ -464,12 +464,26 @@ final class LibraryModel: ObservableObject {
     /// The helper reads what is off from the descriptor, so a change has to
     /// be published there too, or an app already connected goes on being
     /// served a skill turned off on another Mac.
+    ///
+    /// The first time, against what the descriptor holds rather than against
+    /// the value read at launch: a choice that reached the settings just
+    /// before Lamp last quit may never have been published.
     private func settleSkillChoices(aiFeaturesEnabled: Bool) {
         let now = LampSkillChoices.current(defaults: defaults)
+        if !checkedPublishedSkillChoices {
+            checkedPublishedSkillChoices = true
+            skillChoices = now
+            guard aiFeaturesEnabled, let support = LampAgentDescriptorStore.defaultApplicationSupportURL(),
+                  let published = try? LampAgentDescriptorStore.read(inApplicationSupport: support),
+                  Set(published.skillsTurnedOff) != now.offEverywhere else { return }
+            republishAgentAccess()
+            return
+        }
         guard now != skillChoices else { return }
         skillChoices = now
         if aiFeaturesEnabled { republishAgentAccess() }
     }
+    private var checkedPublishedSkillChoices = false
 
     /// Offers outside apps what the AI settings allow, as Settings would on
     /// showing its pane: for AI features turned on from somewhere else.

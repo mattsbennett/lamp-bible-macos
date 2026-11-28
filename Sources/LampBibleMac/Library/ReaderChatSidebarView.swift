@@ -338,9 +338,12 @@ struct ReaderChatSidebarView: View {
                                 NSLocalizedDescriptionKey: "Choose a chapter in the reader first.",
                             ])
                         }
-                        try writeAccessPolicy()
+                        let skills = try ReaderChatTurns.prepareTurn(
+                            workspace: workspace, policy: accessPolicy,
+                            libraryRootURL: libraryModel.library.rootURL
+                        )
                         let notes = await ReaderChatTurns.notes(on: capture.noteReferences, libraryModel: libraryModel)
-                        return capture.context(notes: notes).prompt(for: question)
+                        return capture.context(notes: notes).prompt(for: question, skills: skills)
                     },
                     onRunningChanged: { running in
                         if isReplying != running { isReplying = running }

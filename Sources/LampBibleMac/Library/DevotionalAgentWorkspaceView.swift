@@ -498,15 +498,6 @@ private struct DevotionalAgentContextFile: Identifiable, Equatable {
     var removalWaitsForDownload: Bool { row.removalWaitsForDownload }
 }
 
-private struct DevotionalAgentSkill: Identifiable, Equatable {
-    let name: String
-    let description: String
-    let instructions: String
-    let isBuiltIn: Bool
-
-    var id: String { name }
-}
-
 /// Internal rather than file-private: the draft reconciler reads and
 /// writes the workspace through this, and it lives in its own file so a
 /// test can drive it.
@@ -707,7 +698,7 @@ enum DevotionalAgentWorkspaceStore {
     }
 
     @WritingWorkspaceFiles
-    fileprivate static func librarySkills(libraryRootURL: URL) throws -> [DevotionalAgentSkill] {
+    static func librarySkills(libraryRootURL: URL) throws -> [DevotionalAgentSkill] {
         try WorkspaceSkillStore.catalogSkills(in: libraryRootURL).map { skill in
             DevotionalAgentSkill(
                 name: skill.name,
@@ -724,7 +715,8 @@ enum DevotionalAgentWorkspaceStore {
         description: String,
         instructions: String,
         to workspace: URL,
-        libraryRootURL: URL
+        libraryRootURL: URL,
+        isNew: Bool = false
     ) throws {
         guard !builtInSkillNames.contains(name) else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [
@@ -735,7 +727,8 @@ enum DevotionalAgentWorkspaceStore {
             name: name,
             description: description,
             instructions: instructions,
-            in: libraryRootURL
+            in: libraryRootURL,
+            isNew: isNew
         )
         try WorkspaceSkillStore.enableSkill(
             named: name,
@@ -1371,6 +1364,7 @@ struct DevotionalAgentWorkspaceView: View {
     /// source stayed "Coming back" until the reader was opened again.
     @EnvironmentObject private var syncController: LibrarySyncController
     @EnvironmentObject private var libraryModel: LibraryModel
+    @Environment(\.openSettings) private var openSettings
 
     /// The offloaded source a Remove is waiting to be confirmed for. Its
     /// bytes are not on this Mac, so the click would destroy the only copy.
@@ -1648,22 +1642,13 @@ struct DevotionalAgentWorkspaceView: View {
         // with nowhere to write it yet.
         // A skill turned off or on in Settings, here or on another Mac,
         // reaches this writing's folder and instructions while it is open.
-        .onChange(of: libraryModel.skillChoices) { _, _ in
-            guard let workspaceURL else { return }
-            Task {
-                do {
-                    try await DevotionalAgentWorkspaceStore.refreshBundledSkills(in: workspaceURL)
-                    await refreshWorkspaceMetadata(in: workspaceURL)
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            }
-        }
+        .onChange(of: libraryModel.skillChoices) { _, _ in refreshBundledSkills() }
         .onChange(of: workspaceURL) { _, _ in
             writeEditorFocus(sentFocus, reviewNote: reviewNote)
-            // And the instructions again: marks turned on or off after the
-            // preparation wrote them, with no workspace yet to refresh.
-            refreshInstructions()
+            // And the skills and instructions again: marks or a skill turned
+            // on or off after the preparation wrote them, with no workspace
+            // yet to refresh.
+            refreshBundledSkills()
         }
         .sheet(isPresented: $showingRevisionHistory) {
             DevotionalAgentRevisionHistoryView(
@@ -1675,7 +1660,10 @@ struct DevotionalAgentWorkspaceView: View {
         }
         .sheet(item: $skillEditorRequest) { request in
             DevotionalAgentSkillEditor(request: request) { name, description, instructions in
-                await saveSkill(name: name, description: description, instructions: instructions)
+                await saveSkill(
+                    name: name, description: description, instructions: instructions,
+                    isNew: request.skill == nil
+                )
             }
         }
         .confirmationDialog(
@@ -1958,6 +1946,14 @@ struct DevotionalAgentWorkspaceView: View {
                     Divider()
                     Button("Create New Skill…", systemImage: "plus") {
                         skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: nil)
+                    }
+                    // Lamp's own skills are turned off, and the reader's own
+                    // edited, in Settings: they belong to the library, not to
+                    // this writing.
+                    Button("Manage Skills…", systemImage: "gearshape") {
+                        SettingsDestination.shared.section = .aiAndAgents
+                        SettingsDestination.shared.anchor = .skills
+                        openSettings()
                     }
                 } label: {
                     Label("Add Skill", systemImage: "plus")
@@ -2602,6 +2598,19 @@ struct DevotionalAgentWorkspaceView: View {
         }
     }
 
+    /// Lamp's skills and the instructions brought to Settings as it is now.
+    private func refreshBundledSkills() {
+        guard let workspaceURL else { return }
+        Task {
+            do {
+                try await DevotionalAgentWorkspaceStore.refreshBundledSkills(in: workspaceURL)
+                await refreshWorkspaceMetadata(in: workspaceURL)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func refreshInstructions() {
         guard let workspaceURL else { return }
         Task {
@@ -3112,7 +3121,9 @@ struct DevotionalAgentWorkspaceView: View {
         }
     }
 
-    private func saveSkill(name: String, description: String, instructions: String) async -> String? {
+    private func saveSkill(
+        name: String, description: String, instructions: String, isNew: Bool
+    ) async -> String? {
         guard let workspaceURL else { return "The workspace is not ready." }
         do {
             try await DevotionalAgentWorkspaceStore.writeSkill(
@@ -3120,7 +3131,8 @@ struct DevotionalAgentWorkspaceView: View {
                 description: description,
                 instructions: instructions,
                 to: workspaceURL,
-                libraryRootURL: libraryRootURL
+                libraryRootURL: libraryRootURL,
+                isNew: isNew
             )
             schedulePoll()
             return nil
@@ -3537,148 +3549,6 @@ struct DevotionalAgentRevisionHistoryView: View {
             .joined(separator: " ")
         if flattened.isEmpty { return "Empty draft" }
         return flattened.count > 220 ? String(flattened.prefix(220)) + "…" : flattened
-    }
-}
-
-private struct DevotionalAgentSkillEditorRequest: Identifiable {
-    let id = UUID()
-    let skill: DevotionalAgentSkill?
-}
-
-private struct DevotionalAgentSkillEditor: View {
-    let request: DevotionalAgentSkillEditorRequest
-    let save: (String, String, String) async -> String?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var name: String
-    @State private var description: String
-    @State private var instructions: String
-    @State private var errorMessage: String?
-
-    init(
-        request: DevotionalAgentSkillEditorRequest,
-        save: @escaping (String, String, String) async -> String?
-    ) {
-        self.request = request
-        self.save = save
-        _name = State(initialValue: request.skill?.name ?? "")
-        _description = State(initialValue: request.skill?.description ?? "")
-        _instructions = State(initialValue: request.skill?.instructions ?? "")
-    }
-
-    private var isReadOnly: Bool { request.skill?.isBuiltIn == true }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(
-                isReadOnly
-                    ? "Built-in Workspace Skill"
-                    : request.skill == nil ? "New Library Skill" : "Edit Library Skill"
-            )
-                .font(.title2.bold())
-            if isReadOnly {
-                Text("This skill ships with Lamp Bible. You can inspect and copy its definition, but it cannot be changed from a writing workspace.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 12) {
-                    definitionField("Name", value: name)
-                    definitionField("Description", value: description)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Instructions")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        ScrollView {
-                            Text(instructions)
-                                .font(.body.monospaced())
-                                .multilineTextAlignment(.leading)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                        }
-                        .frame(
-                            maxWidth: .infinity,
-                            minHeight: 160,
-                            maxHeight: .infinity,
-                            alignment: .leading
-                        )
-                        .background(.quaternary.opacity(0.35))
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else {
-                Text("Custom skills are stored in your synced Lamp library and can be added to any writing workspace.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Form {
-                    TextField("Name", text: $name, prompt: Text("sermon-outline"))
-                        .disabled(request.skill != nil)
-                    TextField("Description", text: $description, axis: .vertical)
-                    LabeledContent("Instructions") {
-                        TextEditor(text: $instructions)
-                            .font(.body.monospaced())
-                            .frame(minHeight: 220)
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator))
-                    }
-                }
-                .formStyle(.grouped)
-            }
-            if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .foregroundStyle(.red)
-            }
-            HStack {
-                Spacer()
-                if isReadOnly {
-                    Button("Done") { dismiss() }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.lampProminent)
-                } else {
-                    Button("Cancel", role: .cancel) { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                        .buttonStyle(.lampSecondary)
-                    Button("Save Skill") {
-                        // Writing the skill takes its turn on
-                        // `WritingWorkspaceFiles`, so the sheet waits for the
-                        // answer rather than the window waiting for the write.
-                        Task {
-                            if let error = await save(
-                                name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                description.trimmingCharacters(in: .whitespacesAndNewlines),
-                                instructions
-                            ) {
-                                errorMessage = error
-                            } else {
-                                dismiss()
-                            }
-                        }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.lampProminent)
-                    .disabled(
-                        !DevotionalAgentWorkspaceStore.isValidSkillName(name)
-                        || description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
-                }
-            }
-        }
-        .padding(20)
-        .frame(width: 650, height: isReadOnly ? 560 : 480)
-    }
-
-    private func definitionField(_ label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .multilineTextAlignment(.leading)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }
 

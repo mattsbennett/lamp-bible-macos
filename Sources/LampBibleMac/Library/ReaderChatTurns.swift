@@ -103,6 +103,20 @@ enum ReaderChatTurns {
         return configuration
     }
 
+    /// Run before each turn, from a window or a paired device: the policy,
+    /// and the chat's skills brought to what Settings has now along with
+    /// every file that names them. A chat followed only from a phone has no
+    /// pane to do this when Settings changes. Returns what the chat holds,
+    /// for the turn's prompt to name.
+    static func prepareTurn(
+        workspace: URL,
+        policy: LampAgentAccessPolicy,
+        libraryRootURL: URL
+    ) throws -> [String] {
+        _ = try prepare(workspace: workspace, policy: policy, libraryRootURL: libraryRootURL)
+        return ReaderChatWorkspaceStore.installedSkillNames(in: workspace)
+    }
+
     // MARK: - A turn
 
     /// What a message is sent with that can be read from the reader at once.

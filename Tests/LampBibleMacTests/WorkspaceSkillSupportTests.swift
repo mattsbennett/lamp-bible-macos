@@ -3,6 +3,32 @@ import Testing
 @testable import LampBibleMacSupport
 
 struct WorkspaceSkillStoreTests {
+    /// A skill made from scratch under a name already used is refused, not
+    /// written over the one there, which every writing using it would lose.
+    @Test func aNewSkillCannotTakeAnExistingName() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series",
+            instructions: "Keep this.", in: fixture.libraryRoot, isNew: true
+        )
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Another",
+                instructions: "Not this.", in: fixture.libraryRoot, isNew: true
+            )
+        }
+        let kept = try await WorkspaceSkillStore.catalogSkills(in: fixture.libraryRoot)
+        #expect(kept.map(\.instructions) == ["Keep this."])
+        // Editing it is still saving it.
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series",
+            instructions: "Edited.", in: fixture.libraryRoot
+        )
+        #expect(try await WorkspaceSkillStore.catalogSkills(in: fixture.libraryRoot)
+            .map(\.instructions) == ["Edited."])
+    }
+
     @Test func reusesAndUpdatesOneLibrarySkillAcrossWorkspaces() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

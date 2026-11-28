@@ -281,6 +281,9 @@ public enum WorkspaceSkillStore {
         }
     }
 
+    /// `isNew` refuses a name the catalog already holds: a skill made from
+    /// scratch under one would silently write over that skill, in every
+    /// writing that uses it.
     @discardableResult
     @WritingWorkspaceFiles
     public static func saveSkill(
@@ -288,9 +291,17 @@ public enum WorkspaceSkillStore {
         description: String,
         instructions: String,
         in libraryRootURL: URL,
+        isNew: Bool = false,
         fileManager: FileManager = .default
     ) throws -> WorkspaceSkillDefinition {
         guard isValidSkillName(name) else { throw invalidSkillNameError() }
+        if isNew, fileManager.fileExists(
+            atPath: catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true).path
+        ) {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "You already have a skill called \(name). Edit that one, or choose another name.",
+            ])
+        }
         guard !builtInSkillNames.contains(name) else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [
                 NSLocalizedDescriptionKey: "Built-in skills can be viewed but not changed.",

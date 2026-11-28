@@ -97,12 +97,6 @@ public enum LampMCPPromptCatalog {
         ),
     ]
 
-    /// The prompts left once the skills turned off in Settings are taken
-    /// out.
-    public static func prompts(excluding off: Set<String>) -> [Prompt] {
-        prompts.filter { !off.contains($0.name) }
-    }
-
     public static func prompt(named name: String) -> Prompt? {
         prompts.first { $0.name == name }
     }
