@@ -162,7 +162,9 @@ public enum LampAnimationRenderer {
         let framesPerSecond = min(max(options.framesPerSecond, 12), 60)
         // The option shortens only the wait for the page to draw a frame;
         // setting up, showing and saying what it drew keep the usual time.
-        let drawTimeout = options.frameTimeout
+        // A wait Duration can't hold, or none at all, is the usual one.
+        let drawTimeout = options.frameTimeout.isFinite && options.frameTimeout > 0 && options.frameTimeout <= 3_600
+            ? options.frameTimeout : frameTimeout
 
         let key = videoURL.standardizedFileURL.path
         guard rendering.insert(key).inserted else { throw RenderError.busy(page.lastPathComponent) }
