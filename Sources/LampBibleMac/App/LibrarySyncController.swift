@@ -1534,24 +1534,34 @@ extension LibrarySyncController {
             }
             defer { folderScope?.stopAccessingSecurityScopedResource() }
 
-            statusMessage = "Reading the library one more time…"
-            let archive = try await archiveToMove(from: store, importedRevision: imported)
+            switch offer {
+            case .migrate:
+                statusMessage = "Reading the library one more time…"
+                let archive = try await archiveToMove(from: store, importedRevision: imported)
 
-            // Named before anything is written, so the reason is legible
-            // rather than a refusal halfway through.
-            let unplaceable = LampSyncLibraryMigration.unplaceableEntries(in: archive)
-            guard unplaceable.isEmpty else {
-                errorMessage = "Sync cannot place these, so the library was left as it is: "
-                    + unplaceable.prefix(5).joined(separator: ", ")
-                return false
+                // Named before anything is written, so the reason is legible
+                // rather than a refusal halfway through.
+                let unplaceable = LampSyncLibraryMigration.unplaceableEntries(in: archive)
+                guard unplaceable.isEmpty else {
+                    errorMessage = "Sync cannot place these, so the library was left as it is: "
+                        + unplaceable.prefix(5).joined(separator: ", ")
+                    return false
+                }
+
+                statusMessage = "Moving the library…"
+                _ = try await LampSyncLibraryMigration.migrate(
+                    in: store, imported: archive, revision: imported
+                )
+            case .join:
+                // Only another device kept this library, and its files are
+                // already one per module: the Mac's migration refuses it, as
+                // it must. Joining claims the bundle path, carrying the
+                // phone's settings into the first bundle, written only over
+                // the archive as read; the pass below adopts the files. A
+                // library the Mac kept is refused here too, writing nothing.
+                statusMessage = "Joining the library…"
+                _ = try await LampSyncSettingsStore.migratePhoneLibrary(in: store)
             }
-
-            statusMessage = offer == .migrate
-                ? "Moving the library…"
-                : "Joining the library…"
-            let moved = try await LampSyncLibraryMigration.migrate(
-                in: store, imported: archive, revision: imported
-            )
 
             moveOffer = nil
             importedArchiveRevision = nil

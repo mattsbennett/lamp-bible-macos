@@ -161,6 +161,46 @@ extension LibrarySyncControllerPassTests {
         #expect(await !settle(harness) { harness.server.passes > passes })
     }
 
+    /// What a phone leaves on WebDAV before it moves: a settings-only
+    /// archive at the bundle path.
+    static func phoneArchive() throws -> LampSyncArchive {
+        try LampSyncSettingsArchive.replacingData(Data("phone settings".utf8), in: nil)
+    }
+
+    /// A library only the phone kept is offered Join, and joining claims it:
+    /// the first bundle carries the phone's settings, and the pass after it
+    /// runs on that bundle.
+    @Test func joiningClaimsThePhonesLibraryThenSyncs() async throws {
+        let harness = try harnessOnAnArchive(try Self.phoneArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        #expect(harness.controller.moveOffer == .join)
+
+        #expect(await harness.controller.move(library: harness.library))
+
+        #expect(harness.controller.moveOffer == nil)
+        #expect(harness.controller.errorMessage == nil, "\(harness.controller.errorMessage ?? "")")
+        let store = harness.server.store(at: URL(string: SyncHarness.endpoint)!, credentials: nil)
+        let snapshot = try #require(try await LampSyncSettingsStore.read(from: store))
+        #expect(snapshot.bundle.userSettings == Data("phone settings".utf8), "the phone's settings kept")
+        #expect(harness.defaults.object(forKey: "sync.lastCompleted") != nil)
+        #expect(await harness.controller.sync(library: harness.library), "and syncs as joined")
+    }
+
+    /// A Mac's archive written there since the offer is not the phone's to
+    /// claim: Join refuses and writes nothing.
+    @Test func joiningRefusesALibraryAMacKeptSince() async throws {
+        let harness = try harnessOnAnArchive(try Self.phoneArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.controller.errorMessage != nil)
+        #expect(harness.server.writes.isEmpty)
+    }
+
     /// Waits for `condition` and for no pass to be running, or two seconds.
     private func settle(_ harness: SyncHarness, until condition: @MainActor () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(2)
