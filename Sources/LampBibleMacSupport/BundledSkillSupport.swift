@@ -270,7 +270,12 @@ public struct LampSkillChoices: Equatable, Sendable {
     ) {
         guard !LampBundledSkills.names.contains(name) else { return }
         var names = Set(defaults.stringArray(forKey: readerNamesKey) ?? [])
+        // Written only when it changes: an empty list written for a skill
+        // that was never in it reads as this Mac's own edit, and would be
+        // published over another Mac's choice.
+        let before = names
         if inReaderChats { names.insert(name) } else { names.remove(name) }
+        guard names != before else { return }
         defaults.set(names.sorted(), forKey: readerNamesKey)
     }
 

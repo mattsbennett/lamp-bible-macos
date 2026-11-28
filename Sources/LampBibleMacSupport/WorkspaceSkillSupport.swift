@@ -379,15 +379,11 @@ public enum WorkspaceSkillStore {
         fileManager: FileManager = .default
     ) throws -> WorkspaceSkillDefinition {
         guard isValidSkillName(name) else { throw invalidSkillNameError() }
+        // A folder with files but no SKILL.md is what a removal left of an
+        // edit it did not see (`decisions/0049`): a new skill under the name
+        // takes those files in, which is how the edit is recovered, and the
+        // editor shows them. Refusing the name would keep it for ever.
         let folder = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
-        if isNew, try definition(in: folder) == nil,
-           !((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty {
-            // Files of a skill removed elsewhere, still arriving: a new skill
-            // here would take them as its own.
-            throw CocoaError(.fileWriteFileExists, userInfo: [
-                NSLocalizedDescriptionKey: "Files of a removed skill called \(name) are still being cleared. Choose another name, or try again after the next sync.",
-            ])
-        }
         if isNew, let existing = try definition(in: folder) {
             // The same skill saved again is not a clash: a sheet whose save
             // went through but whose next step failed is retried with what it
@@ -625,12 +621,17 @@ public enum WorkspaceSkillStore {
 
     /// Writes one of a skill's references, then the writings that use the
     /// skill get the new copy. Reader chats copy it before their next turn.
+    ///
+    /// `creating` refuses a file already on disk under the name, in any
+    /// case the volume folds together, so a new reference never writes over
+    /// one the editor did not list.
     @WritingWorkspaceFiles
     public static func saveReference(
         ofSkill name: String,
         relativePath: String,
         text: String,
         in libraryRootURL: URL,
+        creating: Bool = false,
         fileManager: FileManager = .default
     ) throws {
         guard isValidSkillName(name), !builtInSkillNames.contains(name), isReferencePath(relativePath) else {
@@ -655,6 +656,11 @@ public enum WorkspaceSkillStore {
         var info = stat()
         let exists = lstat(file.path, &info) == 0
         if exists, info.st_mode & S_IFMT != S_IFREG { throw unsafeSkillStorageError() }
+        if creating, exists {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "This skill already has a file called \(file.lastPathComponent).",
+            ])
+        }
         // Within what a plain skill holds (`plainReferences`), or every
         // writing using it would have its Terminal and OpenCode chats asked
         // about the copy.
@@ -878,6 +884,13 @@ public enum WorkspaceSkillStore {
         })
         var wrote: Set<String> = []
         for root in [codexSkillsDirectory(in: chat), claudeSkillsDirectory(in: chat)] {
+            // The provider folder checked before anything is made inside it.
+            let provider = root.deletingLastPathComponent()
+            var providerInfo = stat()
+            if lstat(provider.path, &providerInfo) == 0,
+               !isConfined(provider, in: chat, fileManager: fileManager) {
+                throw unsafeSkillStorageError()
+            }
             try ensureSafeDirectory(root, fileManager: fileManager)
             // Every folder from the chat down, not only the last: a provider
             // folder that is a link would lead the sweep below into another

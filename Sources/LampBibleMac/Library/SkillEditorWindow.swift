@@ -39,6 +39,9 @@ struct SkillEditorWindow: View {
     @State private var references: [String: String] = [:]
     @State private var savedDescription = ""
     @State private var savedInstructions = ""
+    /// SKILL.md as this window read it, to tell a save from a write over a
+    /// copy changed elsewhere since.
+    @State private var loadedSkillFile: String?
     @State private var selectedFile = "SKILL.md"
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var isNew = true
@@ -177,15 +180,17 @@ struct SkillEditorWindow: View {
 
     private var footer: some View {
         HStack {
+            if !isReadOnly, !isNew, files.count == 1 {
+                Button("Add a Reference File…", systemImage: "doc.badge.plus") { isNamingReference = true }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .disabled(isSaving)
+            }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .foregroundStyle(.red)
                     .lineLimit(2)
-            } else if !isReadOnly, !isNew, files.count == 1 {
-                Button("Add a Reference File…", systemImage: "doc.badge.plus") { isNamingReference = true }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
             }
             Spacer()
             if isReadOnly {
@@ -224,6 +229,7 @@ struct SkillEditorWindow: View {
         } else {
             files = []
         }
+        loadedSkillFile = files.first { $0.path == "SKILL.md" }?.text
         let parsed = files.first { $0.path == "SKILL.md" }.map { Self.parse($0.text) }
         description = parsed?.description ?? ""
         instructions = parsed?.instructions ?? ""
@@ -259,8 +265,29 @@ struct SkillEditorWindow: View {
         let writtenInstructions = instructions
         let writtenReferences = references
         let changedReferences = writtenReferences.filter { savedReferences[$0.key] != $0.value }
+        // The whole save checked before anything is written, so a refusal
+        // leaves nothing half saved.
+        if let big = changedReferences.first(where: { Data($0.value.utf8).count > 256 * 1024 }) {
+            errorMessage = "\(big.key) is over 256 KB, the most a reference can hold."
+            return
+        }
+        if writtenReferences.count > 64 {
+            errorMessage = "A skill can hold at most 64 references."
+            return
+        }
         isSaving = true
         defer { isSaving = false }
+        // Not over a copy changed on another Mac since this window read it.
+        if !wasNew {
+            let current = try? await WorkspaceSkillStore.markdownFiles(ofSkill: skillName, in: root)
+                .first { $0.path == "SKILL.md" }?.text
+            guard current == loadedSkillFile else {
+                errorMessage = current == nil
+                    ? "This skill was removed on another Mac. Copy what you need, then close this window."
+                    : "This skill was changed on another Mac. Close this window and open it again to see the change."
+                return
+            }
+        }
         do {
             if wasNew || writtenDescription != savedDescription || writtenInstructions != savedInstructions {
                 if wasNew, let path = request.writingWorkspacePath {
@@ -276,7 +303,11 @@ struct SkillEditorWindow: View {
                 }
             }
             for (path, text) in changedReferences.sorted(by: { $0.key < $1.key }) {
-                try await WorkspaceSkillStore.saveReference(ofSkill: skillName, relativePath: path, text: text, in: root)
+                try await WorkspaceSkillStore.saveReference(
+                    ofSkill: skillName, relativePath: path, text: text, in: root,
+                    creating: savedReferences[path] == nil
+                )
+                savedReferences[path] = text
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -288,7 +319,8 @@ struct SkillEditorWindow: View {
         }
         savedDescription = writtenDescription
         savedInstructions = writtenInstructions
-        savedReferences.merge(changedReferences) { _, written in written }
+        loadedSkillFile = try? await WorkspaceSkillStore.markdownFiles(ofSkill: skillName, in: root)
+            .first { $0.path == "SKILL.md" }?.text
         isNew = false
         // A new skill's window becomes the skill's own, so New Skill… opens
         // a fresh one and Edit… finds this one rather than a second.
@@ -322,6 +354,9 @@ struct SkillEditorWindow: View {
     }
 
     private func removeReference(_ path: String) async {
+        // Held as a save is, so a Save pressed meanwhile can't write it back.
+        isSaving = true
+        defer { isSaving = false }
         // Not yet saved is only forgotten; saved goes everywhere.
         if savedReferences[path] != nil {
             do {

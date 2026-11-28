@@ -179,19 +179,41 @@ struct WorkspaceSkillStoreTests {
         #expect(!WorkspaceSkillStore.isReferencePath("references/Notes.MD"))
     }
 
-    /// A new skill is not made over files a removed skill left behind.
-    @Test func aNewSkillIsNotMadeOverARemovedOnesFiles() async throws {
+    /// A new skill under the name of one removed elsewhere takes in what
+    /// the removal left of an edit it did not see: that is how the edit is
+    /// recovered, and the name is never held for ever.
+    @Test func aNewSkillTakesInWhatARemovalLeft() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let left = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
             .appendingPathComponent("series-planner/references", isDirectory: true)
         try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
-        try "Old.".write(to: left.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
+        try "Kept.".write(to: left.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "New", instructions: "New.", in: fixture.libraryRoot, isNew: true
+        )
+        let files = try await WorkspaceSkillStore.markdownFiles(ofSkill: "series-planner", in: fixture.libraryRoot)
+        #expect(files.map(\.path) == ["SKILL.md", "references/a.md"])
+        // A new reference never writes over one already on disk.
         await #expect(throws: (any Error).self) {
-            try await WorkspaceSkillStore.saveSkill(
-                name: "series-planner", description: "New", instructions: "New.", in: fixture.libraryRoot, isNew: true
+            try await WorkspaceSkillStore.saveReference(
+                ofSkill: "series-planner", relativePath: "references/a.md", text: "Over.", in: fixture.libraryRoot,
+                creating: true
             )
         }
+    }
+
+    /// Taking a skill out of reader chats that was never in them writes
+    /// nothing, so no empty list goes out over another Mac's choice.
+    @Test func anUnchangedReaderChatListIsNotWritten() {
+        let name = "lamp-reader-list-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        LampSkillChoices.setInReaderChats(false, yourSkill: "series-planner", defaults: defaults)
+        #expect(defaults.object(forKey: LampSkillChoices.readerNamesKey) == nil)
+        LampSkillChoices.setInReaderChats(true, yourSkill: "series-planner", defaults: defaults)
+        LampSkillChoices.setInReaderChats(false, yourSkill: "series-planner", defaults: defaults)
+        #expect(defaults.stringArray(forKey: LampSkillChoices.readerNamesKey) == [])
     }
 
     /// Lamp's own skills are turned off, never removed.
