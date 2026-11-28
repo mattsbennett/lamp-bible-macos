@@ -1,4 +1,5 @@
 import Foundation
+import LampCore
 
 /// Word count and reading time for the status bar, the way Obsidian keeps them
 /// permanently visible at the edge of the window. Devotional and sermon writing is
@@ -85,10 +86,12 @@ public struct WritingStatistics: Equatable, Sendable {
     /// footnote's marker, `[^1]`, is no word either.
     public static func measuring(markdown: String) -> WritingStatistics {
         let prose = plainProse(from: markdown)
+        let all = words(in: prose)
         return WritingStatistics(
-            wordCount: words(in: prose),
+            wordCount: all,
             characterCount: prose.count,
-            bodyWordCount: words(in: plainProse(from: body(of: markdown)))
+            // Never more than the whole: the two are read two ways.
+            bodyWordCount: min(all, bodyWords(of: markdown))
         )
     }
 
@@ -100,9 +103,10 @@ public struct WritingStatistics: Equatable, Sendable {
         )
     }
 
-    /// The words of plain text, such as a selection, by the same rule.
+    /// The words of plain text, such as a selection: split on white space,
+    /// with no Markdown read into it.
     public static func words(inPlainText text: String) -> Int {
-        words(in: plainProse(from: text))
+        words(in: text)
     }
 
     private static func words(in prose: String) -> Int {
@@ -111,33 +115,26 @@ public struct WritingStatistics: Equatable, Sendable {
             .count
     }
 
-    /// The Markdown without its headings, and without its footnote
-    /// definitions — `[^label]: text`, and the indented lines that continue
-    /// one — which sit under the prose.
-    private static func body(of markdown: String) -> String {
-        var kept: [Substring] = []
-        var inDefinition = false
-        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = line.drop { $0 == " " }
-            let indent = line.count - trimmed.count
-            if inDefinition {
-                if trimmed.isEmpty || indent >= 4 || line.first == "\t" { continue }
-                inDefinition = false
+    /// The body's words: every block but headings, wherever they stand, and
+    /// footnotes. Read by core's Markdown reader, the one the page matches,
+    /// so an underlined heading or one in a quote is a heading, and a `#` or
+    /// a `[^1]:` in a code block is code.
+    private static func bodyWords(of markdown: String) -> Int {
+        func count(_ blocks: [LampProseBlock]) -> Int {
+            blocks.reduce(0) { total, block in
+                switch block {
+                case .heading, .footnote, .rule, .audio, .picture: total
+                case .paragraph(let text): total + words(in: text.plain)
+                case .quote(let inner): total + count(inner)
+                case .list(_, _, let items): total + items.reduce(0) { $0 + count($1.blocks) }
+                case .code(_, let code): total + words(in: code)
+                case .table(let headers, let rows):
+                    total + (headers + rows.flatMap { $0 }).reduce(0) { $0 + words(in: $1.plain) }
+                case .html(let html): total + words(in: html)
+                }
             }
-            if indent < 4, trimmed.hasPrefix("[^"),
-               let close = trimmed.firstIndex(of: "]"),
-               trimmed[trimmed.index(after: close)...].hasPrefix(":") {
-                inDefinition = true
-                continue
-            }
-            if indent < 4, trimmed.hasPrefix("#") {
-                let hashes = trimmed.prefix { $0 == "#" }
-                let rest = trimmed.dropFirst(hashes.count)
-                if hashes.count <= 6, rest.isEmpty || rest.first == " " || rest.first == "\t" { continue }
-            }
-            kept.append(line)
         }
-        return kept.joined(separator: "\n")
+        return count(LampProse.blocks(markdown))
     }
 
     /// 200 words per minute, the middle of the range for adult silent reading and

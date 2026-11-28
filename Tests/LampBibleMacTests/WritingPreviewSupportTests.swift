@@ -65,10 +65,26 @@ struct WritingStatisticsTests {
         #expect(statistics.counted(everything: false).readingMinutes(wordsPerMinute: 200) == 1)
     }
 
-    /// Plain text, as a selection is read, is counted by the same rule.
-    @Test func plainTextIsCountedByTheSameRule() {
+    /// A selection is plain text: split on white space, a line break a
+    /// break, with nothing in it read as Markdown.
+    @Test func plainTextIsCountedAsItStands() {
         #expect(WritingStatistics.words(inPlainText: "So loved the world, that he gave") == 7)
+        #expect(WritingStatistics.words(inPlainText: "first\nsecond") == 2)
+        #expect(WritingStatistics.words(inPlainText: "**not** markdown") == 2)
         #expect(WritingStatistics.words(inPlainText: "  \n ") == 0)
+    }
+
+    /// Read as the page reads Markdown: Windows line endings, an underlined
+    /// heading, a heading in a quote, and a code block's `#` and `[^1]:`.
+    @Test func theBodyIsReadAsThePageReadsIt() {
+        let crlf = WritingStatistics.measuring(markdown: "# Title\r\n\r\nThree body words.\r\n")
+        #expect(crlf.bodyWordCount == 3)
+        let setext = WritingStatistics.measuring(markdown: "Two words\n=========\n\nOne.")
+        #expect(setext.bodyWordCount == 1)
+        let quoted = WritingStatistics.measuring(markdown: "> # Quoted heading\n> Quoted prose here.")
+        #expect(quoted.bodyWordCount == 3)
+        let code = WritingStatistics.measuring(markdown: "```\n# not a heading\n[^1]: not a note\n```")
+        #expect(code.bodyWordCount == 6, "its words, not a marker")
     }
 
     @Test func listBulletsAreNotWords() {

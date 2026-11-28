@@ -880,6 +880,10 @@ struct DevotionalEditorView: View {
     /// The words selected in the page, or nil with nothing selected: read
     /// once the selection holds still, never as it is dragged.
     @State private var selectedWordCount: Int?
+    /// Which read of the selection is the latest. A count of a large
+    /// selection can finish after a newer one, a deletion or a change of
+    /// document, and only the latest read may say what is selected.
+    @State private var selectionReadID = 0
     /// Whether the count, and the reading time with it, take in the
     /// headings and the footnotes under the prose (owner, 2026-11-28).
     @AppStorage(WordCountMenu.countsEverythingKey) private var countsEverything = true
@@ -1081,19 +1085,27 @@ struct DevotionalEditorView: View {
     /// assistant, while it is open, and for the count of selected words.
     private func readVisualSelectionSoon() {
         visualSelectionRead?.cancel()
+        selectionReadID += 1
+        let readID = selectionReadID
         visualSelectionRead = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let tipTapCoordinator else { return }
-            tipTapCoordinator.getSelectedText { text in
-                let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if showingAgentWorkspace, visualSelectedText != text { visualSelectedText = text }
+            if showingAgentWorkspace {
+                tipTapCoordinator.getSelectedText { text in
+                    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if visualSelectedText != text { visualSelectedText = text }
+                }
+            }
+            // The page's selection as WebKit reads it, a line break a
+            // break: words across one are two.
+            tipTapCoordinator.getSelectionString { text in
                 Task {
                     // Counted off the main thread: a selection can be the
                     // whole writing.
-                    let count = text.isEmpty ? 0 : await Task.detached(priority: .utility) {
+                    let count = await Task.detached(priority: .utility) {
                         WritingStatistics.words(inPlainText: text)
                     }.value
-                    guard !Task.isCancelled else { return }
+                    guard readID == selectionReadID, isEditingVisually else { return }
                     let selected = count > 0 ? count : nil
                     if selectedWordCount != selected { selectedWordCount = selected }
                 }
@@ -3512,6 +3524,10 @@ struct DevotionalEditorView: View {
         guard activeDocumentSupportsVisual, newMode != editorMode else { return }
         collectVisualEditorText()
         editorMode = newMode
+        // Another surface: what the page had selected is not selected, and
+        // a count still on its way is from before.
+        selectedWordCount = nil
+        readVisualSelectionSoon()
     }
 
     /// Brings the visual editor's latest text into the document it is editing,

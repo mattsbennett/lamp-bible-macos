@@ -924,6 +924,18 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
 
+    /// What is selected, as WebKit reads it: a line break a break, and
+    /// nothing the page keeps out of a selection.
+    func getSelectionString(completion: @escaping (String) -> Void) {
+        guard isReady else {
+            completion("")
+            return
+        }
+        evaluate("String(window.getSelection() || '')") { result in
+            completion(result as? String ?? "")
+        }
+    }
+
     func insertImage(mediaID: String, caption: String, localURL: URL) {
         guard isReady else { return }
         evaluate("window.editorAPI.insertImage(\(Self.javascriptString(mediaID)), \(Self.javascriptString(caption)), \(Self.javascriptString(localURL.absoluteString)))")
