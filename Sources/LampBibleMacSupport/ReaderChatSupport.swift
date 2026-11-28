@@ -654,16 +654,22 @@ public enum ReaderChatWorkspaceStore {
     }
 
     /// The skills a chat's folder holds, by name, as its turns name them.
+    /// A folder only, never a link: one would name, and have the helper
+    /// serve, whatever it points at.
     public static func installedSkillNames(in workspace: URL) -> [String] {
         let root = WorkspaceSkillStore.codexSkillsDirectory(in: workspace)
-        let entries = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
-        return entries.filter { name in
-            var isDirectory: ObjCBool = false
-            return WorkspaceSkillStore.isValidSkillName(name)
-                && FileManager.default.fileExists(
-                    atPath: root.appendingPathComponent(name).path, isDirectory: &isDirectory
-                ) && isDirectory.boolValue
-        }.sorted()
+        for folder in [root.deletingLastPathComponent(), root] {
+            let values = try? folder.resourceValues(forKeys: [.isSymbolicLinkKey])
+            guard values?.isSymbolicLink != true else { return [] }
+        }
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
+        )) ?? []
+        return entries.filter { url in
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            return WorkspaceSkillStore.isValidSkillName(url.lastPathComponent)
+                && values?.isDirectory == true && values?.isSymbolicLink != true
+        }.map(\.lastPathComponent).sorted()
     }
 
     public static func prepare(

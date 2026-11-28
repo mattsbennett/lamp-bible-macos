@@ -443,7 +443,11 @@ struct ReaderChatSidebarView: View {
         .onChange(of: provider) { _, _ in loadChoices() }
         // A skill turned off or on in Settings, here or on another Mac,
         // reaches the chat's folder and instructions before its next turn.
-        .onChange(of: libraryModel.skillChoices) { _, _ in prepareWorkspace() }
+        // Not during a reply: the turn keeps the skills it started with, and
+        // the next one is prepared with the change anyway.
+        .onChange(of: libraryModel.skillChoices) { _, _ in
+            if !isReplying { prepareWorkspace() }
+        }
         // Moved to another provider, model or effort from a phone: shown,
         // and run, as the phone left it.
         .onReceive(NotificationCenter.default.publisher(for: AgentChatChoicesStore.changedElsewhere)) { note in

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LampModuleKit
 
 public struct WorkspaceSkillDefinition: Equatable, Identifiable, Sendable {
     public let name: String
@@ -74,6 +75,17 @@ public enum WorkspaceSkillStore {
         fileManager: FileManager = .default
     ) throws -> [String] {
         guard let catalog else { return [] }
+        // Every provider folder reached from the workspace through real
+        // folders, none of them a link — `.agents` too, not only `skills`:
+        // an agent in a writing's Terminal can make one, and the removal and
+        // copy below would then act on whatever it points at.
+        for root in [codexSkillsDirectory(in: workspace), claudeSkillsDirectory(in: workspace)]
+        where fileManager.fileExists(atPath: root.deletingLastPathComponent().path)
+            || (try? root.deletingLastPathComponent().resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
+            guard isConfined(root.deletingLastPathComponent(), in: workspace, fileManager: fileManager) else {
+                throw unsafeSkillStorageError()
+            }
+        }
         // `names` is the whole set this surface is to have, so a bundled skill
         // left out of it is taken away rather than left behind. Without this a
         // skill dropped from a surface — `import-lamp-writing`, when it stopped
@@ -295,13 +307,17 @@ public enum WorkspaceSkillStore {
         fileManager: FileManager = .default
     ) throws -> WorkspaceSkillDefinition {
         guard isValidSkillName(name) else { throw invalidSkillNameError() }
-        // The same skill saved again is not a clash: a sheet whose save went
-        // through but whose next step failed is retried with what it holds.
         if isNew, let existing = try definition(
             in: catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
-        ), existing.description != description
-            || existing.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-                != instructions.trimmingCharacters(in: .whitespacesAndNewlines) {
+        ) {
+            // The same skill saved again is not a clash: a sheet whose save
+            // went through but whose next step failed is retried with what it
+            // holds. Left as it is, so nothing the file holds besides is lost.
+            guard existing.description != description
+                    || existing.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+                        != instructions.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                return existing
+            }
             throw CocoaError(.fileWriteFileExists, userInfo: [
                 NSLocalizedDescriptionKey: "You already have a skill called \(name). Edit that one, or choose another name.",
             ])
@@ -458,6 +474,108 @@ public enum WorkspaceSkillStore {
         }
     }
 
+    /// Removes one of the reader's own skills, on every Mac.
+    ///
+    /// Each file the skill publishes is queued as a deletion first, before
+    /// anything is removed: a skill only deleted here would be fetched back
+    /// from the server's copy by the next pass. Queued by its published path,
+    /// one file at a time, as the receiving Mac checks each
+    /// (`LampSyncLocalDeletion.skillFile`). Then the folder goes, the name
+    /// leaves every writing's selection, and the writings lose their copies.
+    /// Lamp's own skills are refused. A skill merely missing — deleted in the
+    /// Finder — is never queued, so it comes back rather than going
+    /// everywhere (`decisions/0049`).
+    @WritingWorkspaceFiles
+    public static func deleteSkill(
+        named name: String,
+        in libraryRootURL: URL,
+        now: Date = Date(),
+        fileManager: FileManager = .default
+    ) throws {
+        guard isValidSkillName(name), !builtInSkillNames.contains(name) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [
+                NSLocalizedDescriptionKey: "Lamp's own skills can be turned off in Settings, but not removed.",
+            ])
+        }
+        let directory = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
+        guard isSafeDirectory(catalogDirectory(in: libraryRootURL), fileManager: fileManager),
+              isSafeDirectory(directory, fileManager: fileManager) else { return }
+        let members = try publishedFiles(in: directory, fileManager: fileManager).map {
+            try LampWritingWorkspaceLayout.skillPath(name: name, relativePath: $0)
+        }
+        if !members.isEmpty {
+            let time = Int64(now.timeIntervalSince1970 * 1_000)
+            try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL, fileManager: fileManager) { removed in
+                for member in members { removed.record(member, at: time) }
+            }
+        }
+        try fileManager.removeItem(at: directory)
+        for workspace in try writingWorkspaces(in: libraryRootURL, fileManager: fileManager) {
+            var enabled = (try? enabledSkillNames(in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)) ?? []
+            if enabled.remove(name) != nil {
+                try writeSelection(enabled, in: workspace, fileManager: fileManager)
+            }
+            try? synchronizeWorkspace(workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
+        }
+    }
+
+    /// Carries out the deletion of one of a skill's files recorded on
+    /// another Mac. Once the skill has no SKILL.md it is no longer a skill:
+    /// the rest of its folder goes when its own deletions arrive, and the
+    /// writings lose their copies now.
+    @WritingWorkspaceFiles
+    public static func removeDeletedSkillFile(
+        name: String,
+        relativePath: String,
+        in libraryRootURL: URL,
+        fileManager: FileManager = .default
+    ) throws {
+        guard isValidSkillName(name), !builtInSkillNames.contains(name) else { return }
+        let catalog = catalogDirectory(in: libraryRootURL)
+        let directory = catalog.appendingPathComponent(name, isDirectory: true)
+        let file = directory.appendingPathComponent(relativePath)
+        guard isSafeDirectory(catalog, fileManager: fileManager),
+              isConfined(file.deletingLastPathComponent(), in: directory, fileManager: fileManager)
+                || file.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL,
+              isSafeDirectory(directory, fileManager: fileManager) else { return }
+        let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        if values?.isRegularFile == true || values?.isSymbolicLink == true {
+            try fileManager.removeItem(at: file)
+        }
+        // Folders the deletion left empty, up to the skill's own.
+        var folder = file.deletingLastPathComponent()
+        while folder.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path),
+              (try? fileManager.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+            try fileManager.removeItem(at: folder)
+            if folder.standardizedFileURL == directory.standardizedFileURL { break }
+            folder = folder.deletingLastPathComponent()
+        }
+        if try definition(in: directory) == nil {
+            try? synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
+        }
+    }
+
+    /// What the export publishes of a skill's folder: its regular files, not
+    /// hidden ones, and nothing through a link. Paths relative to the folder.
+    private static func publishedFiles(in directory: URL, fileManager: FileManager) throws -> [String] {
+        guard let enumerator = fileManager.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let prefix = directory.standardizedFileURL.path + "/"
+        var files: [String] = []
+        for case let url as URL in enumerator {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            if values.isSymbolicLink == true { enumerator.skipDescendants(); continue }
+            guard values.isRegularFile == true else { continue }
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(prefix) else { continue }
+            files.append(String(path.dropFirst(prefix.count)))
+        }
+        return files.sorted()
+    }
+
     /// The reader's own skills a reader chat is given, copied from the
     /// catalog into both of its provider folders, and any other of theirs
     /// taken out. Returns what was written.
@@ -474,13 +592,14 @@ public enum WorkspaceSkillStore {
         intoSkillDirectoriesOf chat: URL,
         fileManager: FileManager = .default
     ) throws -> [String] {
+        // Only the chosen are read, and a catalog that can't be read leaves
+        // nothing chosen: the chat's own folders are still swept.
         let catalog = catalogDirectory(in: libraryRootURL)
-        let available = isSafeDirectory(catalog, fileManager: fileManager)
-            ? try Set(childSkillDirectories(in: catalog, fileManager: fileManager)
-                .filter { try definition(in: $0) != nil }
-                .map(\.lastPathComponent))
-            : []
-        let wanted = names.intersection(available).subtracting(builtInSkillNames)
+        let wanted = Set(names.subtracting(builtInSkillNames).filter { name in
+            isValidSkillName(name) && isSafeDirectory(catalog, fileManager: fileManager)
+                && isSafeDirectory(catalog.appendingPathComponent(name, isDirectory: true), fileManager: fileManager)
+                && (try? definition(in: catalog.appendingPathComponent(name, isDirectory: true))) != nil
+        })
         var wrote: Set<String> = []
         for root in [codexSkillsDirectory(in: chat), claudeSkillsDirectory(in: chat)] {
             try ensureSafeDirectory(root, fileManager: fileManager)
@@ -934,6 +1053,14 @@ public enum WorkspaceSkillStore {
             try fileManager.createDirectory(at: workspace, withIntermediateDirectories: true)
         }
         return workspace
+    }
+
+    /// The writings' workspaces that have a skill selection.
+    private static func writingWorkspaces(in libraryRootURL: URL, fileManager: FileManager) throws -> [URL] {
+        let root = devotionalWorkspacesDirectory(in: libraryRootURL)
+        guard isSafeDirectory(root, fileManager: fileManager) else { return [] }
+        return try safeChildDirectories(in: root, fileManager: fileManager)
+            .filter { fileManager.fileExists(atPath: selectionURL(in: $0).path) }
     }
 
     private static func devotionalWorkspacesDirectory(in libraryRootURL: URL) -> URL {

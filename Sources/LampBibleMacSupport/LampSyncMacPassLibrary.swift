@@ -622,6 +622,13 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 libraryRootURL: library.rootURL,
                 fileManager: fileManager
             )
+        case .skillFile(let name, let relativePath):
+            // On the workspace files' owner, as the reader's own removal is;
+            // a skill no longer whole leaves the writings that used it.
+            try await WorkspaceSkillStore.removeDeletedSkillFile(
+                name: name, relativePath: relativePath,
+                in: library.rootURL, fileManager: fileManager
+            )
         case .module(let moduleID):
             // A highlight module is an installed module on the phone and a
             // *set* here, so the one allowed deletion that needs translating

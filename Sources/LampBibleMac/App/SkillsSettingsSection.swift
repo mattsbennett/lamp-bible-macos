@@ -16,6 +16,7 @@ struct SkillsSettingsSection: View {
     @State private var yourSkills: [DevotionalAgentSkill] = []
     @State private var editorRequest: DevotionalAgentSkillEditorRequest?
     @State private var loadError: String?
+    @State private var skillToRemove: DevotionalAgentSkill?
 
     /// The ones the reader may choose for, in the table's order.
     private var skills: [LampBundledSkill] {
@@ -83,6 +84,11 @@ struct SkillsSettingsSection: View {
                         }
                         .buttonStyle(.lampSecondary)
                         .controlSize(.small)
+                        Button("Remove…", role: .destructive) {
+                            skillToRemove = skill
+                        }
+                        .buttonStyle(.lampSecondary)
+                        .controlSize(.small)
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
@@ -144,6 +150,19 @@ struct SkillsSettingsSection: View {
         .onChange(of: syncController.isSyncing) { _, syncing in
             if !syncing { Task { await loadYourSkills() } }
         }
+        .confirmationDialog(
+            "Remove “\(skillToRemove?.name ?? "")”?",
+            isPresented: Binding(get: { skillToRemove != nil }, set: { if !$0 { skillToRemove = nil } }),
+            titleVisibility: .visible,
+            presenting: skillToRemove
+        ) { skill in
+            Button("Remove", role: .destructive) {
+                Task { await remove(skill) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It leaves every writing and reader chat that uses it, on all your Macs.")
+        }
         .sheet(item: $editorRequest) { request in
             DevotionalAgentSkillEditor(request: request) { name, description, instructions in
                 await save(
@@ -169,6 +188,19 @@ struct SkillsSettingsSection: View {
         await loadYourSkills()
         guard let current = yourSkills.first(where: { $0.name == skill.name }) else { return }
         editorRequest = DevotionalAgentSkillEditorRequest(skill: current)
+    }
+
+    /// Removed everywhere, and out of reader chats' list too, so a skill
+    /// made later under the same name is not given to them unasked.
+    private func remove(_ skill: DevotionalAgentSkill) async {
+        do {
+            try await WorkspaceSkillStore.deleteSkill(named: skill.name, in: model.library.rootURL)
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+        }
+        LampSkillChoices.setInReaderChats(false, yourSkill: skill.name)
+        await loadYourSkills()
     }
 
     private func loadYourSkills() async {

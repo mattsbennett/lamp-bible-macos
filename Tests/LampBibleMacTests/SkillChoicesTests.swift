@@ -329,6 +329,28 @@ struct SkillChoicesTests {
         #expect(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("skills/someone-elses").path))
     }
 
+    /// Lamp's own copy goes nowhere through a link either: a provider folder
+    /// that is one is refused before anything is removed or copied.
+    @Test func lampsOwnSkillsAreNotInstalledThroughALink() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-linked-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elsewhere = root.appendingPathComponent("elsewhere/skills/sola-scriptura", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let workspace = root.appendingPathComponent("chat", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: workspace.appendingPathComponent(".agents"), withDestinationURL: root.appendingPathComponent("elsewhere")
+        )
+        #expect(throws: (any Error).self) {
+            try WorkspaceSkillStore.installBundledSkills(
+                named: [], from: shipped, intoSkillDirectoriesOf: workspace
+            )
+        }
+        #expect(FileManager.default.fileExists(atPath: elsewhere.path))
+        #expect(ReaderChatWorkspaceStore.installedSkillNames(in: workspace).isEmpty)
+    }
+
     /// Every reader chat is told to offer a writing for what it can't save.
     @Test func aReaderChatOffersAWritingForWhatItCannotSave() {
         let text = ReaderChatContext.instructionsNaming(skills: [])
