@@ -35,15 +35,21 @@ public enum LampAnimationRenderer {
         /// deck's files in when the deck changes, and a deck naming the same
         /// files as before would keep the old video.
         public var fingerprintsNames: Bool
+        /// How long the page has to say its length, set up its scene, or
+        /// draw a frame, before it is given up on. `frameTimeout` unless a
+        /// test needs one it needn't wait out.
+        public var frameTimeout: Double
 
         public init(
             width: Int = 1_920,
             height: Int = 1_080,
             framesPerSecond: Int = 30,
             duration: Double? = nil,
-            fingerprintsNames: Bool = false
+            fingerprintsNames: Bool = false,
+            frameTimeout: Double = LampAnimationRenderer.frameTimeout
         ) {
             self.fingerprintsNames = fingerprintsNames
+            self.frameTimeout = frameTimeout
             self.width = width
             self.height = height
             self.framesPerSecond = framesPerSecond
@@ -108,7 +114,7 @@ public enum LampAnimationRenderer {
     }
 
     nonisolated public static let longestDuration = 20.0
-    nonisolated static let frameTimeout = 10.0
+    nonisolated public static let frameTimeout = 10.0
     nonisolated static let readyTimeout = 15.0
     /// The largest file a page may read from its folder: a model or texture,
     /// not anything that would fill the helper's memory.
@@ -155,6 +161,7 @@ public enum LampAnimationRenderer {
               options.width % 2 == 0, options.height % 2 == 0
         else { throw RenderError.badSize(options.width, options.height) }
         let framesPerSecond = min(max(options.framesPerSecond, 12), 60)
+        let frameTimeout = options.frameTimeout
 
         let key = videoURL.standardizedFileURL.path
         guard rendering.insert(key).inserted else { throw RenderError.busy(page.lastPathComponent) }
