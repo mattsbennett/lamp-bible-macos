@@ -1067,7 +1067,13 @@ final class LibrarySyncController: ObservableObject {
     /// The listing a probe last started a pass for. A file this Mac does not
     /// take — or a record a pass leaves as it was — would otherwise read as
     /// work on every probe, and start a pass every two minutes for ever.
-    private var listingActedOn: [String: String]?
+    /// The folder probe's work it last started a pass for: not the whole
+    /// listing, which this Mac's own uploads move (`probeStartsAPass`).
+    private var workActedOn: [String: String?]?
+    /// How long between folder probes, and how long after a pass before the
+    /// remote check looks at all. Shortened only by tests.
+    var folderProbeSpacing: TimeInterval = 120
+    var remoteCheckQuiet: TimeInterval = 15
     /// Every pass's start, finish and failure, kept by the system log rather
     /// than printed: a pass that never finishes left no trace otherwise.
     private static let log = Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "sync")
@@ -1180,12 +1186,11 @@ final class LibrarySyncController: ObservableObject {
     /// Depth:1 listing a folder and no file read, every two minutes.
     /// What a folder probe found: the listing, and whether it is worth a pass.
     private struct FolderProbe: Sendable {
-        let listing: [String: String]
-        let hasWork: Bool
+        let work: [String: String?]
     }
 
     private func listedFoldersHaveWork(library: LampLibrary) async -> Bool {
-        guard Date().timeIntervalSince(listingProbedAt) >= 120 else { return false }
+        guard Date().timeIntervalSince(listingProbedAt) >= folderProbeSpacing else { return false }
         listingProbedAt = Date()
         let root = library.rootURL
         let reportedMissing = missingFiles
@@ -1201,11 +1206,12 @@ final class LibrarySyncController: ObservableObject {
             // revision this Mac recorded — which no comparison of revisions
             // sees — and one whose folder could not be listed has never been
             // answered at all. Either way the mark would stand for ever.
-            let worthAnotherPass = reportedMissing.contains { path, why in
-                why == .folderNotListed || listing[path] != nil
-            }
-            let moved = !LampSyncFilePlan.remoteChanges(listing: listing, recorded: recorded).isEmpty
-            return FolderProbe(listing: listing, hasWork: moved || worthAnotherPass)
+            let lookAgain = Set(reportedMissing.compactMap { path, why in
+                why == .folderNotListed || listing[path] != nil ? path : nil
+            })
+            return FolderProbe(work: LampSyncFilePlan.probeWork(
+                listing: listing, recorded: recorded, lookAgain: lookAgain
+            ))
         }
         guard let probe else {
             // A probe that throws has not reached the library. Marks from an
@@ -1214,8 +1220,8 @@ final class LibrarySyncController: ObservableObject {
             reachedLibrary = false
             return false
         }
-        guard probe.hasWork, probe.listing != listingActedOn else { return false }
-        listingActedOn = probe.listing
+        guard LampSyncFilePlan.probeStartsAPass(work: probe.work, actedOn: workActedOn) else { return false }
+        workActedOn = probe.work
         Self.log.notice("Listed folders changed outside a pass; syncing")
         return true
     }
@@ -1237,7 +1243,7 @@ final class LibrarySyncController: ObservableObject {
         guard !isSyncing,
               defaults.bool(forKey: "sync.automatic"),
               provider != .off,
-              Date().timeIntervalSince(lastPassFinishedAt) > 15
+              Date().timeIntervalSince(lastPassFinishedAt) > remoteCheckQuiet
         else { return false }
         let revision = try? await withRemoteStore { store in
             try await store.revision(path: LampSyncFolderLayout.bundlePath)
