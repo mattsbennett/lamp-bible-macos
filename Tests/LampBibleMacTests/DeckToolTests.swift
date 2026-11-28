@@ -608,17 +608,33 @@ struct DeckToolTests {
                     ["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "body", "text": endless, "frame": "small"],
                     ["id": "3921b8a7-335a-4424-945b-bcb9d949bd65", "kind": "body", "text": "Fits.", "frame": "roomy"],
                 ],
+            ], [
+                // A frame at the slide's very top, and a side picture the
+                // composition leaves out: neither is cut off nor a placeholder.
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc9", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [["name": "edge", "x": 0, "y": 0, "width": 0.6, "height": 0.2, "size": 60]]],
+                "blocks": [
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd66", "kind": "title", "text": "ÅÉÎ ÓÜ"],
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd67", "kind": "image", "text": "", "assetPath": "Assets/side.jpg", "altText": "Side"],
+                ],
             ]],
         ]
         let json = try JSONSerialization.data(withJSONObject: deck)
-        func notes(plain: Bool) async throws -> [String] {
+        func slides(plain: Bool) async throws -> [[String: Any]] {
             let drawn = try await LampDeckTools.render(
                 deckJSON: json, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, plain: plain
             )
             let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
-            let slides = try #require(report["slides"] as? [[String: Any]])
-            return try #require(slides.first?["notes"] as? [String])
+            return try #require(report["slides"] as? [[String: Any]])
         }
+        func notes(plain: Bool) async throws -> [String] {
+            try #require(try await slides(plain: plain).first?["notes"] as? [String])
+        }
+        let edge = try #require(try await slides(plain: false).last)
+        #expect(edge["clipped"] as? Bool == false)
+        let edgeNotes = try #require(edge["notes"] as? [String])
+        #expect(!edgeNotes.contains { $0.contains("cut off") || $0.contains("placeholder") }, "\(edgeNotes)")
+        #expect(edgeNotes.contains { $0.contains("image content is not drawn") }, "\(edgeNotes)")
         let composed = try await notes(plain: false)
         #expect(composed.contains { $0.contains("frame 'small'") }, "\(composed)")
         #expect(!composed.contains { $0.contains("frame 'roomy'") })

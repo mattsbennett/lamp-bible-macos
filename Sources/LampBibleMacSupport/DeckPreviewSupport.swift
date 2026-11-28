@@ -205,7 +205,12 @@ enum LampDeckPreview {
                     )
                 }
             }
-            if measurement.clipped {
+            // A composed slide's frames may stand at the slide's edge, so ink
+            // there proves nothing; whether its words were cut is its
+            // frames' to say (record 0054).
+            let composed = slide.composedPlan
+            let clipped = composed == nil ? measurement.clipped : !overflowing.isEmpty
+            if composed == nil, measurement.clipped {
                 notes.append("Content reaches the edge of the slide and is being cut off.")
             }
             // Below roughly 20px at 900 high, text is under ~28pt on a
@@ -219,7 +224,7 @@ enum LampDeckPreview {
             }
             // What the drawing left out: a composed slide's own, else its
             // layout's (record 0054).
-            if let composed = slide.composedPlan {
+            if let composed {
                 for ignored in composed.ignored {
                     notes.append("A composed slide draws words in its frames and one picture behind "
                         + "them, so this slide's \(ignored.kind.rawValue) content is not drawn.")
@@ -238,7 +243,10 @@ enum LampDeckPreview {
             // placeholder, or shown still, so a problem of this slide's, not
             // only a line in the deck's warnings.
             let present = { (path: String) in resolve(.init(kind: .image, assetPath: path)) != nil }
-            for block in slide.blocks where block.kind == .image {
+            // A composed slide draws only the picture behind it; one it leaves
+            // out is said to be left out, not drawn as a placeholder.
+            let pictures = composed.map { $0.background.map { [$0] } ?? [] } ?? slide.blocks
+            for block in pictures where block.kind == .image {
                 if let assetPath = block.assetPath, LampPresentationDeckValidator.isSafeAssetPath(assetPath),
                    !present(assetPath) {
                     notes.append("No file at '\(assetPath)', so a placeholder was drawn in its place.")
@@ -257,7 +265,7 @@ enum LampDeckPreview {
                 title: slide.displayTitle,
                 file: destination.path,
                 textHeight: measurement.textHeight,
-                clipped: measurement.clipped,
+                clipped: clipped,
                 background: treatment.map {
                     BackgroundReport(
                         text: $0.text,

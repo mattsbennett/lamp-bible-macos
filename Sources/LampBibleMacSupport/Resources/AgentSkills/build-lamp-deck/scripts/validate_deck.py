@@ -743,9 +743,15 @@ FRAME_TOLERANCE = 0.0001
 
 def frame_number(frame: object, key: str):
     value = frame.get(key) if isinstance(frame, dict) else None
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
         return None
-    return value
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        # An integer too large for a double, which Lamp reads as a number it
+        # can't use either.
+        return None
+    return value if finite else None
 
 
 def frame_name_key(name: object):
@@ -753,7 +759,7 @@ def frame_name_key(name: object):
     its accents are composed, since Swift's strings compare canonically."""
     if not isinstance(name, str):
         return None
-    trimmed = unicodedata.normalize("NFC", name).strip()
+    trimmed = unicodedata.normalize("NFC", name).strip(SWIFT_WHITESPACE)
     return trimmed or None
 
 

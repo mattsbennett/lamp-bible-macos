@@ -762,7 +762,12 @@ struct DeckValidatorAgreementTests {
           {"id":"3b184129-31c5-48c8-962e-fe79e2862cca","layout":"title-and-body","isHidden":false,"speakerNotes":"",
            "composition":{"frames":[{"name":"caf\u00e9","x":0,"y":0,"width":0.5,"height":0.5},
                                     {"name":" cafe\u0301 ","x":0.5,"y":0.5,"width":0.5,"height":0.5}]},
-           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd66","kind":"title","text":"Heading","frame":"cafe\u0301"}]}]}
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd66","kind":"title","text":"Heading","frame":"cafe\u0301"}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862ccb","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":{"frames":[{"name":"title","x":0,"y":0,"width":0.5,"height":0.5},
+                                    {"name":"title\u200b","x":0.5,"y":0.5,"width":0.5,"height":0.5},
+                                    {"name":"huge","x":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,"y":0,"width":0.1,"height":0.1}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd67","kind":"title","text":"Heading","frame":"title"}]}]}
         """#
         let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
         let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
@@ -771,7 +776,8 @@ struct DeckValidatorAgreementTests {
         #expect(fromSwift.isSuperset(of: [
             "slides[0].composition", "slides[1].blocks[0].frame", "slides[1].composition.frames[1].align",
             "slides[1].composition.frames[1].anchor", "slides[1].composition.frames[1].size",
-            "slides[2].composition.frames[1].name",
+            "slides[2].composition.frames[1].name", "slides[3].composition.frames[1].name",
+            "slides[3].composition.frames[2].x",
         ]))
         // Both open it: nothing here is an error to either.
         #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
