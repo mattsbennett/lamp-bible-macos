@@ -320,8 +320,10 @@ struct WorkspaceSkillStoreTests {
         let wide = String(repeating: "\u{6587}", count: 80)
         let head = "references/a\(wide)/\(wide)/"
         let room = 1_000 - skillPath.utf8.count - 1 - head.utf8.count - ".md".utf8.count
-        let tail = String(repeating: "\u{6587}", count: min(80, room / 3))
-            + String(repeating: "b", count: room - 3 * min(80, room / 3))
+        // Three bytes and one UTF-16 unit a character, so the name keeps
+        // within the volume's 255 units however much room there is.
+        let tail = String(repeating: "\u{6587}", count: room / 3) + String(repeating: "b", count: room % 3)
+        #expect((tail + ".md").utf16.count <= 255)
         let deep = head + tail + ".md"
         #expect(skillPath.utf8.count + 1 + deep.utf8.count < 1_024)
         #expect(skillPath.utf8.count + 54 + deep.utf8.count > 1_024)
