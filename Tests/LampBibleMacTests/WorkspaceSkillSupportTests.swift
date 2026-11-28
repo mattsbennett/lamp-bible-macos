@@ -181,6 +181,9 @@ struct WorkspaceSkillStoreTests {
         #expect(WorkspaceSkillStore.isReferencePath("references/" + String(repeating: "文", count: 150) + ".md"))
         #expect(!WorkspaceSkillStore.isReferencePath("references/" + String(repeating: "a", count: 300) + ".md"))
         #expect(!WorkspaceSkillStore.isReferencePath("references/a\u{0}b.md"))
+        #expect(!WorkspaceSkillStore.isReferencePath("references/f/.\u{0301}hidden.md"))
+        let backslashed = "references/a" + "\\" + "\u{0301}b.md"
+        #expect(!WorkspaceSkillStore.isReferencePath(backslashed))
         // A part that begins with a combining mark is still a part of its own.
         #expect(WorkspaceSkillStore.referenceParts("references/\u{0301}x/a.md").count == 3)
     }
@@ -276,6 +279,16 @@ struct WorkspaceSkillStoreTests {
             try await WorkspaceSkillStore.saveSkill(
                 name: "series-planner", description: "Plans", instructions: "Changed.",
                 references: ["references/a.md": "Over."], creating: ["references/a.md"],
+                expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
+            )
+        }
+        #expect(try skillText(fixture) == made.skillFile)
+        // Nor one pending reference where another needs a folder.
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Plans", instructions: "Changed.",
+                references: ["references/n.md": "N.", "references/n.md/c.md": "C."],
+                creating: ["references/n.md", "references/n.md/c.md"],
                 expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
             )
         }

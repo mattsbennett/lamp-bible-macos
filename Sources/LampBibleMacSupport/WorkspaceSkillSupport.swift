@@ -605,8 +605,10 @@ public enum WorkspaceSkillStore {
         // units, not bytes. Checked here, since a missing folder answers for
         // a name too long to exist.
         return !parts.contains {
-            $0.isEmpty || $0.hasPrefix(".") || $0.contains("\\") || $0.contains(":") || $0.utf16.count > 255
-                || $0.unicodeScalars.contains("\u{0}")
+            // Scalar by scalar: `.` or `\\` followed by a combining mark is one
+            // `Character`, which a character test would miss.
+            $0.isEmpty || $0.unicodeScalars.first == "." || $0.utf16.count > 255
+                || $0.unicodeScalars.contains { $0 == "\\" || $0 == ":" || $0 == "\u{0}" }
         }
     }
 
@@ -781,6 +783,16 @@ public enum WorkspaceSkillStore {
         // Every reference checked first, so a refusal writes nothing: its
         // folders are folders or absent, its file a regular file or absent.
         let held = try publishedFiles(in: directory, fileManager: fileManager).filter(isReferencePath)
+        // No pending file where another pending reference needs a folder.
+        let pendingFolders = Set(references.keys.flatMap { path -> [String] in
+            let parts = referenceParts(path)
+            return (1..<parts.count).map { parts[..<$0].joined(separator: "/") }
+        })
+        if let clash = references.keys.first(where: pendingFolders.contains) {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "\(clash) can't be both a reference and a folder of references.",
+            ])
+        }
         var adding = 0
         for (path, text) in references {
             guard isReferencePath(path) else { throw unsafeSkillStorageError() }
