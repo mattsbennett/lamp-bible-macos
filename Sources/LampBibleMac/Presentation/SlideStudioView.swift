@@ -883,7 +883,7 @@ struct SlideStudioView: View {
                             if let composed = slideBinding.wrappedValue.composedPlan {
                                 Divider().padding(.vertical, 18)
                                 // Frames are the deck agent's until Studio
-                                // draws them (core record 0054); what Studio
+                                // draws them (core record 0057); what Studio
                                 // can do is say so, and take them away.
                                 StudioInspectorSection("Arrangement") {
                                     VStack(alignment: .leading, spacing: 10) {
@@ -2198,7 +2198,7 @@ struct SlideStudioView: View {
     /// Whether a new picture goes behind `slide` rather than beside its
     /// words: where it draws none beside them, as an arranged slide never
     /// does. Asked of core, which says what a slide draws in one place
-    /// (record 0054).
+    /// (record 0057).
     static func placesBehind(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
         !slide.drawsPictureBeside
     }
@@ -2508,7 +2508,11 @@ private struct LampSlideBlockEditor: View {
                 // is: as a bordered pop-up it read as one more form field.
                 Menu {
                     Picker("Role", selection: $block.kind) {
-                        ForEach(LampPresentationBlockKind.authorableHere(including: block.kind)) { kind in
+                        // An arranged slide draws no chart, so a block can't
+                        // become one there.
+                        ForEach(LampPresentationBlockKind.authorableHere(including: block.kind).filter {
+                            !(isArranged && $0 == .chart && block.kind != .chart)
+                        }) { kind in
                             // The picture's row named as the heading is, so
                             // the checked role is the one shown.
                             Text(kind == block.kind ? block.studioName : kind.displayName).tag(kind)

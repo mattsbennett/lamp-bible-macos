@@ -563,7 +563,7 @@ struct DeckToolTests {
     }
     /// `render_deck`'s plain drawing takes out a slide's composition and
     /// its blocks' frames, and nothing else, not even what this build
-    /// doesn't read (record 0054).
+    /// doesn't read (record 0057).
     @Test func aPlainDrawingTakesOutCompositionAndNothingElse() throws {
         let json = #"""
         {"title":"D","later":{"kept":true},"slides":[

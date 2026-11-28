@@ -696,7 +696,7 @@ struct DeckValidatorAgreementTests {
                       clip: .init(source: "https://youtu.be/dQw4w9WgXcQ")),
             ]),
         ]),
-        // Composition (record 0054): frames named twice, off the slide, with
+        // Composition (record 0057): frames named twice, off the slide, with
         // nothing in them or values Lamp doesn't draw; blocks naming a frame
         // that isn't there, or naming one when they aren't words; what a
         // composed slide leaves out, and what only its layout would.
@@ -735,6 +735,14 @@ struct DeckValidatorAgreementTests {
                 .init(name: "first", x: 0.05, y: 0.05, width: 0.4, height: 0.4),
                 .init(name: "second", x: 0.5, y: 0.5, width: 0.4, height: 0.4),
             ])),
+            // The caption the layout gives a side picture goes with it, and
+            // is never the credit of the picture behind.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/e.jpg", altText: "E", placement: .background),
+                .init(kind: .image, assetPath: "Assets/f.jpg", altText: "F"),
+                .init(kind: .caption, text: "Photo: the side picture's"),
+                .init(kind: .body, text: "Words.", frame: "only"),
+            ], composition: .init(frames: [.init(name: "only", x: 0.05, y: 0.05, width: 0.5, height: 0.5)])),
             // A frame named with no composition at all.
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .title, text: "Heading"),

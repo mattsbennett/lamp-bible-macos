@@ -218,7 +218,7 @@ struct SlidePresentationView: View {
         let nextIndex = currentIndex + 1
         // An arranged slide goes as its layout's projection, which a remote
         // that draws only layouts shows as the room sees it, and beside it as
-        // it is (core record 0054).
+        // it is (core record 0057).
         let current = LampPresentationRemoteState.sent(currentSlide, at: position.step)
         let next = visibleSlides.indices.contains(nextIndex) ? visibleSlides[nextIndex] : nil
         remoteHost.broadcast(

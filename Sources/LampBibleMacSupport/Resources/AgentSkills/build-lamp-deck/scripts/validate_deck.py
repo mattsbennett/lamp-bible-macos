@@ -735,6 +735,8 @@ def read_columns(blocks: list) -> tuple[list[dict], list[tuple[int, str]]]:
 
 
 FRAME_ALIGNS = {"leading", "center", "trailing"}
+# The layouts that draw a picture or chart beside the words.
+SIDE_PICTURE_LAYOUTS = {"title-and-body", "blank", "scripture", "quotation", "image"}
 FRAME_ANCHORS = {"top", "middle", "bottom"}
 FRAMED_KINDS = {"title", "subtitle", "body", "scripture", "quotation", "citation", "caption"}
 FRAME_SIZES = (14, 160)
@@ -818,6 +820,20 @@ def composed_plan(slide: dict, blocks: list):
     names = [name for _, name in frames]
     placed: dict[str, list[int]] = {name: [] for name in names}
     background = next((index for index, block in enumerate(blocks) if is_background(block)), None)
+    # A caption credits the picture its layout gives it to: where the layout
+    # has a picture or chart beside the words, its first caption is that
+    # one's, and goes with it. Mirrors core's `besideCaption`.
+    has_side = slide.get("layout") in SIDE_PICTURE_LAYOUTS and any(
+        isinstance(block, dict) and block.get("kind") in ("image", "chart") and not is_background(block)
+        for block in blocks
+    )
+    beside_caption = next(
+        (
+            index for index, block in enumerate(blocks)
+            if isinstance(block, dict) and block.get("kind") == "caption" and nonempty(block.get("text"))
+        ),
+        None,
+    ) if has_side else None
     ignored: list[int] = []
     strays: list[int] = []
     credit = None
@@ -841,7 +857,10 @@ def composed_plan(slide: dict, blocks: list):
             placed[named].append(index)
             previous = named
             continue
-        if named is None and kind == "caption" and background is not None and credit is None:
+        if named is None and index == beside_caption:
+            ignored.append(index)
+            continue
+        if named is None and kind == "caption" and background is not None and not has_side and credit is None:
             credit = index
             continue
         if named is not None:

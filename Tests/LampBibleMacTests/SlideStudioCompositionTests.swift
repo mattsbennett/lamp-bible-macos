@@ -4,7 +4,7 @@ import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
 
-/// Slide Studio on a composed slide (core record 0054), which draws a
+/// Slide Studio on a composed slide (core record 0057), which draws a
 /// picture only behind its frames: a picture or video added there goes
 /// behind it, where it is seen, not beside the words, where it never is.
 struct SlideStudioCompositionTests {
