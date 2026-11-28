@@ -786,6 +786,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             self.hasLoadedContent = true
             self.loadAttempts = 0
             self.applyReviewMarks()
+            self.applyPendingReveal()
             self.updateVisibility()
         }
     }
@@ -952,6 +953,39 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     func insertFootnote(id: String, content: String = "") {
         guard isReady else { return }
         evaluate("window.editorAPI.insertFootnote(\(Self.javascriptString(id)), \(Self.javascriptString(content)))")
+    }
+
+    // MARK: - Showing a place
+
+    /// A place to show, as `revealMarked` takes it, until the page holds the
+    /// text it was found in: asked just after a tab switch, the page is
+    /// still loading the document, and a place found in one text is never
+    /// looked for in another.
+    private var pendingReveal: (marked: String, loadsLeft: Int)?
+
+    /// Shows a place in the page: the writing's Markdown with a marker at
+    /// each edge of it (`LampWritingReview.markedMarkdown(_:ranges:)`). The
+    /// caret goes to its start and the place flashes; nothing in the text or
+    /// its undo changes. A chat link to the writing leads here.
+    func reveal(_ marked: String) {
+        pendingReveal = (marked, 2)
+        applyPendingReveal()
+    }
+
+    private func applyPendingReveal() {
+        guard isReady, hasLoadedContent, let pending = pendingReveal else { return }
+        let argument = Self.javascriptString(editorMarkdown(from: pending.marked))
+        evaluate("window.editorAPI.revealMarked ? window.editorAPI.revealMarked(\(argument)) : true") { [weak self] shown in
+            guard let self else { return }
+            // Refused where the page still holds another text: kept for the
+            // next load, which is the document it was asked for, and then
+            // let go of.
+            if shown as? Bool == false, pending.loadsLeft > 1, self.pendingReveal?.marked == pending.marked {
+                self.pendingReveal = (pending.marked, pending.loadsLeft - 1)
+            } else if self.pendingReveal?.marked == pending.marked {
+                self.pendingReveal = nil
+            }
+        }
     }
 
     // MARK: - Review marks

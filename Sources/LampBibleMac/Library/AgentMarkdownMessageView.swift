@@ -19,13 +19,15 @@ import SwiftUI
 /// one paragraph, list or table into the next. Code keeps its own panel.
 struct AgentMarkdownMessageView: View {
     let markdown: String
+    @Environment(\.writingChatDocuments) private var documents
+    @Environment(\.writingChatPlaceOpener) private var opener
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(AgentProseText.segments(of: markdown).enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .prose(let blocks):
-                    SelectableProseView(blocks: blocks)
+                    SelectableProseView(blocks: blocks, documents: documents, opener: opener)
                 case .code(let language, let code):
                     CodeBlockView(language: language, code: code)
                 }
@@ -39,6 +41,10 @@ struct AgentMarkdownMessageView: View {
 /// selects across everything it holds.
 private struct SelectableProseView: NSViewRepresentable {
     let blocks: [LampProseBlock]
+    /// In a writing's chat, its documents: links to them are drawn as the
+    /// writer knows them and open in the editor.
+    let documents: WritingChatDocuments?
+    let opener: WritingChatPlaceOpener?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -78,10 +84,13 @@ private struct SelectableProseView: NSViewRepresentable {
 
     func updateNSView(_ textView: NSTextView, context: Context) {
         context.coordinator.openURL = context.environment.openURL
-        guard context.coordinator.blocks != blocks else { return }
+        context.coordinator.opener = opener
+        guard context.coordinator.blocks != blocks || context.coordinator.documents != documents else { return }
         context.coordinator.blocks = blocks
+        context.coordinator.documents = documents
+        let text = AgentProseText.attributedString(for: blocks, style: Self.style)
         textView.textStorage?.setAttributedString(
-            AgentProseText.attributedString(for: blocks, style: Self.style)
+            documents?.relabel(text, bodyFont: .systemFont(ofSize: Self.style.fontSize)) ?? text
         )
     }
 
@@ -116,10 +125,25 @@ private struct SelectableProseView: NSViewRepresentable {
 
         var blocks: [LampProseBlock]?
         var openURL: OpenURLAction?
+        var documents: WritingChatDocuments?
+        var opener: WritingChatPlaceOpener?
 
         /// Links open as they did when replies were SwiftUI text, through the
         /// app's handler, so Lamp's own links stay in Lamp.
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            // One of this writing's own documents: its tab, and the place in
+            // it. Decided by the link's path alone; nothing is opened outside
+            // Lamp. The label's words, as drawn, are what is looked for.
+            if let documents, let opener, let place = documents.place(linkedBy: link) {
+                var words: String?
+                if let storage = textView.textStorage, charIndex < storage.length {
+                    var range = NSRange()
+                    _ = storage.attribute(.link, at: charIndex, effectiveRange: &range)
+                    words = (storage.string as NSString).substring(with: range)
+                }
+                opener.open?(place, words)
+                return true
+            }
             let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
             guard let url else { return false }
             // A file, by the checked route; see `AgentChatFileLink`. Known by

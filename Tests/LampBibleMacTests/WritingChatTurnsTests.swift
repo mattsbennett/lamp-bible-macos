@@ -205,6 +205,15 @@ struct WritingChatTurnsTests {
         #expect(without.contains("Keep the final devotional body in `draft.md`.\n- Inspect"))
     }
 
+    /// The agent is told the writer sees tab names and no line numbers, and
+    /// how to point at a passage instead.
+    @Test func theInstructionsSayHowToPointAtAPassage() {
+        let text = DevotionalAgentWorkspaceStore.instructions(contextFiles: [], reviewMarks: false)
+        #expect(text.contains("\"Main Prose\""))
+        #expect(text.contains("Don't tell the writer a line number"))
+        #expect(text.contains("(draft.md#L36)"))
+    }
+
     @Test func aWritingIsWatchedForAsLongAsAnyWindowHasIt() {
         let id = "watched-\(UUID().uuidString)"
         #expect(!WritingChatTurns.isWatched(id))

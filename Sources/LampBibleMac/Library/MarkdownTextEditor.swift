@@ -18,6 +18,9 @@ struct MarkdownTextEditor: NSViewRepresentable {
     /// sight. A token rather than a flag: revealing the same line twice is two
     /// requests, and a flag would only answer the first.
     var revealToken: Int = 0
+    /// Flashed when `revealToken` moves, to show where the caret went: a
+    /// place a chat link led to.
+    var revealIndicator: NSRange?
     /// What the writing editor's find bar searches this text view through.
     var finder: MarkdownTextFinder?
     /// The longest line, in characters, before the text is held to a centred
@@ -154,6 +157,13 @@ struct MarkdownTextEditor: NSViewRepresentable {
             textView.scrollRangeToVisible(textView.selectedRange())
             if let window = textView.window, window.firstResponder !== textView {
                 window.makeFirstResponder(textView)
+            }
+            if let revealIndicator, revealIndicator.length > 0,
+               NSMaxRange(revealIndicator) <= (textView.string as NSString).length {
+                textView.scrollRangeToVisible(revealIndicator)
+                // After layout settles on the scroll, or the flash is drawn
+                // where the text was.
+                DispatchQueue.main.async { textView.showFindIndicator(for: revealIndicator) }
             }
         }
     }

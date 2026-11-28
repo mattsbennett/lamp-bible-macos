@@ -1,0 +1,97 @@
+import AppKit
+import Foundation
+import LampCore
+
+/// The documents of the writing a chat belongs to, as its chat links them
+/// (`lamp-bible-core/Documentation/WritingChatLinksPlan.md`).
+///
+/// A link is one of these only by its path: the workspace's own path, then a
+/// relative path that is one of the editor's tabs. Nothing on disk is looked
+/// at, so a file swapped for a link, or one the agent made, changes nothing:
+/// a click only switches to a tab whose text the editor has already loaded by
+/// its own guarded route. Anything else is left to `AgentChatFileLink`.
+public struct WritingChatDocuments: Equatable, Sendable {
+    /// The writing's workspace, as a standardized path.
+    public let workspacePath: String
+    /// Each tab, by its path in the workspace, with the name it shows:
+    /// `draft.md` as "Main Prose".
+    public let tabs: [String: String]
+
+    public init(workspace: URL, tabs: [String: String]) {
+        workspacePath = workspace.standardizedFileURL.path
+        self.tabs = tabs
+    }
+
+    /// One of the writing's documents a link names, and the lines it cites.
+    public struct Place: Equatable, Sendable {
+        public let relativePath: String
+        public let lines: ClosedRange<Int>?
+    }
+
+    /// The document a link names, or nil for anything that is not one of
+    /// this writing's tabs.
+    public func place(linkedBy link: Any) -> Place? {
+        let destination: String
+        if let url = link as? URL {
+            destination = url.isFileURL ? url.absoluteString : (url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+        } else if let text = link as? String {
+            destination = text
+        } else {
+            return nil
+        }
+        guard let target = LampWritingChatLink.target(of: destination) else { return nil }
+        let relative: String
+        if target.path.hasPrefix("/") {
+            let path = URL(fileURLWithPath: target.path).standardizedFileURL.path
+            guard path.hasPrefix(workspacePath + "/") else { return nil }
+            relative = String(path.dropFirst(workspacePath.count + 1))
+        } else {
+            // Relative to the workspace, and never out of it.
+            let parts = target.path.split(separator: "/", omittingEmptySubsequences: false)
+            guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+            relative = target.path
+        }
+        guard tabs[relative] != nil else { return nil }
+        return Place(relativePath: relative, lines: target.lines)
+    }
+
+    /// A reply's text with each link to one of these documents drawn as the
+    /// writer knows it: a file's name as its tab's name, a line alone as ¶
+    /// with a tooltip saying where it leads. A code span that is exactly a
+    /// tab's file name is drawn as that tab's name and linked to it. Links
+    /// elsewhere, and labels that say more, are left as written.
+    public func relabel(_ text: NSAttributedString, bodyFont: NSFont) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: text)
+        var edits: [(NSRange, NSAttributedString)] = []
+        result.enumerateAttributes(in: NSRange(location: 0, length: result.length)) { attributes, range, _ in
+            let label = (result.string as NSString).substring(with: range)
+            if let link = attributes[.link], let place = place(linkedBy: link),
+               let tab = tabs[place.relativePath] {
+                var redrawn = attributes
+                switch LampWritingChatLink.label(label, document: place.relativePath, tabName: tab) {
+                case .asWritten:
+                    return
+                case .documentName(let name):
+                    edits.append((range, NSAttributedString(string: name, attributes: redrawn)))
+                case .place(let name):
+                    redrawn[.toolTip] = "Show in \(name)"
+                    edits.append((range, NSAttributedString(string: LampWritingChatLink.placeMark, attributes: redrawn)))
+                }
+                return
+            }
+            // `draft.md`, written as code by an agent that does not link.
+            if attributes[.link] == nil, (attributes[.font] as? NSFont)?.isFixedPitch == true,
+               let (relative, tab) = tabs.first(where: { $0.key == label || ($0.key as NSString).lastPathComponent == label }) {
+                var redrawn = attributes
+                redrawn[.font] = bodyFont
+                redrawn[.backgroundColor] = nil
+                redrawn[.link] = URL(fileURLWithPath: workspacePath).appendingPathComponent(relative)
+                edits.append((range, NSAttributedString(string: tab, attributes: redrawn)))
+            }
+        }
+        for (range, replacement) in edits.reversed() {
+            result.replaceCharacters(in: range, with: replacement)
+        }
+        return result
+    }
+}

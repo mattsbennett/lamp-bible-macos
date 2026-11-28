@@ -1,0 +1,62 @@
+import AppKit
+import Foundation
+import Testing
+@testable import LampBibleMacSupport
+
+/// A writing chat's links to the writing's own documents
+/// (`lamp-bible-core/Documentation/WritingChatLinksPlan.md`).
+struct WritingChatLinkSupportTests {
+    /// A workspace that does not exist: the match is by path alone, and never
+    /// looks at the disk.
+    private let documents = WritingChatDocuments(
+        workspace: URL(fileURLWithPath: "/nowhere/Library/AgentWorkspaces/Writing/w-1"),
+        tabs: ["draft.md": "Main Prose", "notes/outline.md": "Outline"]
+    )
+
+    @Test func aLinkToOneOfTheTabsIsItsPlace() {
+        let draft = URL(string: "file:///nowhere/Library/AgentWorkspaces/Writing/w-1/draft.md#L36")!
+        #expect(documents.place(linkedBy: draft) == .init(relativePath: "draft.md", lines: 36...36))
+        #expect(documents.place(linkedBy: "/nowhere/Library/AgentWorkspaces/Writing/w-1/notes/outline.md:4-9")
+            == .init(relativePath: "notes/outline.md", lines: 4...9))
+        #expect(documents.place(linkedBy: "draft.md:12") == .init(relativePath: "draft.md", lines: 12...12))
+        #expect(documents.place(linkedBy: URL(string: "draft.md")!) == .init(relativePath: "draft.md", lines: nil))
+    }
+
+    /// Anything but a tab of this writing is left to the file route.
+    @Test(arguments: [
+        "/nowhere/Library/AgentWorkspaces/Writing/w-1/context/source.md",
+        "/nowhere/Library/AgentWorkspaces/Writing/w-1/../w-2/draft.md",
+        "/nowhere/Library/AgentWorkspaces/Writing/w-2/draft.md",
+        "file://otherhost/nowhere/Library/AgentWorkspaces/Writing/w-1/draft.md",
+        "../w-2/draft.md",
+        "notes.md",
+        "https://example.com/draft.md",
+    ])
+    func whatIsNoTabIsNoPlace(link: String) {
+        #expect(documents.place(linkedBy: link) == nil)
+    }
+
+    private func reply(_ markdown: String) -> NSAttributedString {
+        AgentProseText.inline(markdown, font: .systemFont(ofSize: 14), color: .labelColor)
+    }
+
+    @Test func aFilesNameIsDrawnAsItsTabAndALineAsAMark() {
+        let workspace = "file:///nowhere/Library/AgentWorkspaces/Writing/w-1"
+        let drawn = documents.relabel(reply(
+            "Applied in [draft.md](\(workspace)/draft.md). Trimmed ([L36](\(workspace)/draft.md#L36)) "
+                + "and [the legend](\(workspace)/draft.md#L40); see [L3 of the source](\(workspace)/context/a.md#L3)."
+        ), bodyFont: .systemFont(ofSize: 14))
+        #expect(drawn.string == "Applied in Main Prose. Trimmed (¶) and the legend; see L3 of the source.")
+        let mark = (drawn.string as NSString).range(of: "¶")
+        #expect(drawn.attribute(.toolTip, at: mark.location, effectiveRange: nil) as? String == "Show in Main Prose")
+        #expect(drawn.attribute(.link, at: mark.location, effectiveRange: nil) != nil)
+    }
+
+    @Test func aFilesNameInCodeIsDrawnAsItsTabAndLinked() throws {
+        let drawn = documents.relabel(reply("Edited `outline.md` and `other.md`."), bodyFont: .systemFont(ofSize: 14))
+        #expect(drawn.string == "Edited Outline and other.md.")
+        let outline = (drawn.string as NSString).range(of: "Outline")
+        let link = try #require(drawn.attribute(.link, at: outline.location, effectiveRange: nil) as? URL)
+        #expect(documents.place(linkedBy: link) == .init(relativePath: "notes/outline.md", lines: nil))
+    }
+}

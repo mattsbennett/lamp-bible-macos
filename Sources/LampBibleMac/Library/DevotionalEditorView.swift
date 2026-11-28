@@ -777,6 +777,11 @@ struct DevotionalEditorView: View {
     /// whose note is kept there can put the writer on that line.
     @State private var footnotesSelection = NSRange(location: 0, length: 0)
     @State private var footnotesRevealToken = 0
+    /// Moved to show a place in the body: one a chat link led to.
+    @State private var bodyRevealToken = 0
+    @State private var bodyRevealIndicator: NSRange?
+    /// Handed to the chat once; its action is set as the window appears.
+    @State private var chatPlaceOpener = WritingChatPlaceOpener()
     /// Inspector groups the writer has opened or closed by hand. A group
     /// left alone is open while it holds something and folded while empty.
     @State private var foldedOpen: [String: Bool] = [:]
@@ -1216,6 +1221,10 @@ struct DevotionalEditorView: View {
                                 }
                             )
                         )
+                        // Its chat links to this writing's documents open
+                        // here, in their tabs (`WritingChatLinksPlan.md`).
+                        .environment(\.writingChatDocuments, chatDocuments)
+                        .environment(\.writingChatPlaceOpener, chatPlaceOpener)
                         .id(identifier)
                     }
                     // Kept in the view tree whether it is shown or not.
@@ -1304,6 +1313,7 @@ struct DevotionalEditorView: View {
             saveDirtyWorkspaceDocuments()
         }
         .onAppear {
+            chatPlaceOpener.open = { place, words in showChatPlace(place, words: words) }
             LampPendingWrites.shared.register(pendingWritesID) { flushPendingSaves() }
         }
         .onDisappear {
@@ -2016,6 +2026,8 @@ struct DevotionalEditorView: View {
                 text: activeTextBinding,
                 selection: activeSelectionBinding,
                 fontSize: editorFontSize,
+                revealToken: bodyRevealToken,
+                revealIndicator: bodyRevealIndicator,
                 finder: markdownFinder,
                 measure: 76,
                 reviewRanges: reviewKey != nil ? reviewSession.ranges : [],
@@ -3474,6 +3486,41 @@ struct DevotionalEditorView: View {
     /// two files can format to one title, and then both show their paths.
     private var workspaceDocumentTitles: [String: String] {
         WorkspaceDocumentTitle.titles(for: workspaceDocuments.map(\.relativePath))
+    }
+
+    /// This writing's documents as its chat links them: the writing itself
+    /// as "Main Prose", the rest by their tabs' names.
+    private var chatDocuments: WritingChatDocuments {
+        var tabs = [LampWritingWorkspace.draftFilename: "Main Prose"]
+        for document in workspaceDocuments { tabs[document.relativePath] = title(of: document) }
+        return WritingChatDocuments(workspace: workspaceURL, tabs: tabs)
+    }
+
+    /// Shows a place a chat link led to: its document's tab, then the place
+    /// in it, by the link's words near the cited line, as a caret and a
+    /// flash, in whichever view the document is open in. Never a selection,
+    /// which the first keystroke would replace.
+    private func showChatPlace(_ place: WritingChatDocuments.Place, words: String?) {
+        let id: String? = place.relativePath == LampWritingWorkspace.draftFilename
+            ? nil
+            : workspaceDocuments.first { $0.relativePath == place.relativePath }?.id
+        guard id != nil || place.relativePath == LampWritingWorkspace.draftFilename else { return }
+        if selectedWorkspaceDocumentID != id { selectedWorkspaceDocumentID = id }
+        let text = id.flatMap { id in workspaceDocuments.first { $0.id == id }?.text } ?? content
+        guard let found = LampWritingChatLink.place(words: words, lines: place.lines, in: text) else { return }
+        let caret = NSRange(location: found.location, length: 0)
+        if let id, let index = workspaceDocuments.firstIndex(where: { $0.id == id }) {
+            workspaceDocuments[index].selection = caret
+        } else {
+            contentSelection = caret
+        }
+        if activeEditorMode == .visual, let tipTapCoordinator,
+           let marked = LampWritingReview.markedMarkdown(text, ranges: [found]) {
+            tipTapCoordinator.reveal(marked)
+        } else {
+            bodyRevealIndicator = found
+            bodyRevealToken += 1
+        }
     }
 
     private func title(of document: DevotionalWorkspaceEditorDocument) -> String {

@@ -200,6 +200,8 @@
 		A1000000000000000000C5C0 /* SkillsSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000C5C1 /* SkillsSettingsSection.swift */; };
 		A1000000000000000000C5C2 /* SkillEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000C5C3 /* SkillEditorView.swift */; };
 		A1000000000000000000C5C4 /* SkillEditorWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000C5C5 /* SkillEditorWindow.swift */; };
+		A1000000000000000000C5C8 /* WritingChatLinkSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000C5C9 /* WritingChatLinkSupport.swift */; };
+		A1000000000000000000C5C6 /* WritingChatLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000C5C7 /* WritingChatLinks.swift */; };
 		A1000000000000000000F806 /* AgentRemoteHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F807 /* AgentRemoteHost.swift */; };
 		A10000000000000000000043 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = G1000000000000000000000C /* Sparkle */; };
 		A10000000000000000000044 /* SoftwareUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000003E /* SoftwareUpdater.swift */; };
@@ -369,6 +371,8 @@
 		B1000000000000000000C5C1 /* SkillsSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/SkillsSettingsSection.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000C5C3 /* SkillEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/SkillEditorView.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000C5C5 /* SkillEditorWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/SkillEditorWindow.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000C5C9 /* WritingChatLinkSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingChatLinkSupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000C5C7 /* WritingChatLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/WritingChatLinks.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000F807 /* AgentRemoteHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/AgentRemoteHost.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000003E /* SoftwareUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/SoftwareUpdater.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000045 /* SyncConflictRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/SyncConflictRow.swift; sourceTree = SOURCE_ROOT; };
@@ -569,6 +573,8 @@
 				B1000000000000000000C5C1 /* SkillsSettingsSection.swift */,
 				B1000000000000000000C5C3 /* SkillEditorView.swift */,
 				B1000000000000000000C5C5 /* SkillEditorWindow.swift */,
+				B1000000000000000000C5C9 /* WritingChatLinkSupport.swift */,
+				B1000000000000000000C5C7 /* WritingChatLinks.swift */,
 				B1000000000000000000F807 /* AgentRemoteHost.swift */,
 				B1000000000000000000003C /* ReaderChatSupport.swift */,
 				B10000000000000000000039 /* WorkspaceTextFileSupport.swift */,
@@ -891,6 +897,8 @@
 				A1000000000000000000C5C0 /* SkillsSettingsSection.swift in Sources */,
 				A1000000000000000000C5C2 /* SkillEditorView.swift in Sources */,
 				A1000000000000000000C5C4 /* SkillEditorWindow.swift in Sources */,
+				A1000000000000000000C5C8 /* WritingChatLinkSupport.swift in Sources */,
+				A1000000000000000000C5C6 /* WritingChatLinks.swift in Sources */,
 				A1000000000000000000F806 /* AgentRemoteHost.swift in Sources */,
 				A10000000000000000000041 /* ReaderChatSupport.swift in Sources */,
 				A1000000000000000000003E /* WorkspaceTextFileSupport.swift in Sources */,
