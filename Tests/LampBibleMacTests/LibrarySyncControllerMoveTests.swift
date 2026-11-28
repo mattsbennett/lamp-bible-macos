@@ -67,7 +67,7 @@ extension LibrarySyncControllerPassTests {
         guard case .perFile = layout else { Issue.record("still \(layout)"); return }
         let made = harness.server.connections.dropFirst(before).dropLast()
         #expect(made.count == 1)
-        #expect(made.first?.username == SyncHarness.username && made.first?.password == "secret")
+        #expect(made.first?.username == SyncHarness.username && made.first?.password == SyncHarness.password)
         #expect(harness.defaults.object(forKey: "sync.lastCompleted") != nil)
         #expect(await harness.controller.sync(library: harness.library), "and syncs as moved")
     }
@@ -205,7 +205,7 @@ extension LibrarySyncControllerPassTests {
     /// username, that would make the Move's requests anonymous — another
     /// account, and on some servers another library.
     @Test func aMoveStopsWhenThePasswordCannotBeRead() async throws {
-        let harness = try SyncHarness(username: "", password: "secret")
+        let harness = try SyncHarness(username: "")
         defer { harness.tearDown() }
         harness.server.put(try Self.macArchive().compressedData(), at: LampSyncSettingsStore.path)
         _ = await harness.controller.sync(library: harness.library)
@@ -219,6 +219,57 @@ extension LibrarySyncControllerPassTests {
         #expect(harness.server.writes.isEmpty)
         #expect(harness.controller.errorMessage != nil)
         #expect(harness.controller.moveOffer == .migrate)
+    }
+
+    /// Offered for one server and pressed once sync points at another: the
+    /// offer was not for that one, so nothing is asked of it.
+    @Test(arguments: ["endpoint", "username"])
+    func anOfferIsOnlyForTheServerItWasMadeFor(_ change: String) async throws {
+        let harness = try harnessOnAnArchive(try Self.phoneArchive())
+        defer { harness.tearDown() }
+        _ = await harness.controller.sync(library: harness.library)
+        #expect(harness.controller.moveOffer == .join)
+        if change == "endpoint" {
+            harness.defaults.set("https://lamp.invalid/other/", forKey: "sync.webdav.endpoint")
+        } else {
+            harness.defaults.set("other", forKey: "sync.webdav.username")
+        }
+        let requests = harness.server.requests.count
+
+        #expect(await !harness.controller.move(library: harness.library))
+
+        #expect(harness.server.requests.count == requests, "nothing asked of it")
+        #expect(harness.controller.moveOffer == nil, "offered again by the next pass, if at all")
+        #expect(harness.controller.errorMessage?.contains("somewhere else") == true)
+    }
+
+    /// A sync folder the phone kept, holding its notes as the phone writes
+    /// them: judged by core's folder rules, it is offered Join, and joining
+    /// claims it. Judged as if its tree were an archive, the notes read as
+    /// the Mac's and it was offered a Move that core refuses.
+    @Test func aPhonesSyncFolderIsOfferedJoin() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let folder = harness.root.appendingPathComponent("iCloud Lamp", isDirectory: true)
+        for (path, bytes) in ["UserData/user-settings.db": "settings", "Notes/notes.lamp": "notes"] {
+            let file = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try Data(bytes.utf8).write(to: file)
+        }
+        harness.defaults.set(
+            try folder.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil),
+            forKey: "sync.folderBookmark"
+        )
+        harness.defaults.set(LibrarySyncController.Provider.folder.rawValue, forKey: "sync.provider")
+
+        #expect(await !harness.controller.sync(library: harness.library))
+        #expect(harness.controller.moveOffer == .join, "\(harness.controller.errorMessage ?? "")")
+
+        _ = await harness.controller.move(library: harness.library)
+        let store = LampSyncDirectoryStore(root: folder)
+        #expect(try await LampSyncSettingsStore.read(from: store) != nil, "the bundle claims it")
     }
 
     /// Waits for `condition` and for no pass to be running, or two seconds.

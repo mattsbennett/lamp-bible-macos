@@ -19,10 +19,12 @@ final class SyncHarness {
     let root: URL
     let library: LampLibrary
     let server = FakeWebDAVServer()
-    let passwords = FakeSyncPasswords("secret")
+    /// Made up per run, so no password is ever written in a test.
+    nonisolated static let password = UUID().uuidString
+    let passwords = FakeSyncPasswords()
     private(set) var controller: LibrarySyncController!
 
-    init(workspaceSync: Bool = true, username: String = SyncHarness.username, password: String? = "secret") throws {
+    init(workspaceSync: Bool = true, username: String = SyncHarness.username, password: String? = SyncHarness.password) throws {
         defaults = try #require(UserDefaults(suiteName: suite))
         defaults.set(LibrarySyncController.Provider.webDAV.rawValue, forKey: "sync.provider")
         defaults.set(Self.endpoint, forKey: "sync.webdav.endpoint")
@@ -176,7 +178,7 @@ struct LibrarySyncControllerPassTests {
         #expect(!harness.server.paths.isEmpty, "the bundle went up")
         let connection = try #require(harness.server.connections.first)
         #expect(connection.url.absoluteString == SyncHarness.endpoint)
-        #expect(connection.username == SyncHarness.username && connection.password == "secret")
+        #expect(connection.username == SyncHarness.username && connection.password == SyncHarness.password)
 
         let written = harness.server.writes.count
         #expect(await harness.controller.sync(library: harness.library))

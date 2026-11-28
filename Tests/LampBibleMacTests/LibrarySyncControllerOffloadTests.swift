@@ -137,7 +137,7 @@ extension LibrarySyncControllerPassTests {
     /// cleared under a run, the next request would be anonymous — another
     /// account.
     @Test func anAnonymousFlipUnderARunStopsTheRest() async throws {
-        let harness = try SyncHarness(username: "", password: "secret")
+        let harness = try SyncHarness(username: "")
         defer { harness.tearDown() }
         for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.attach(name, "bytes of \(name)") }
         _ = await harness.controller.sync(library: harness.library)
@@ -162,7 +162,7 @@ extension LibrarySyncControllerPassTests {
         _ = await harness.controller.sync(library: harness.library)
         for name in ["a.pdf", "b.pdf", "c.pdf"] { try await harness.request(name) }
         let passwords = harness.passwords
-        harness.onReadBack(2) { passwords.password = "new" }
+        harness.onReadBack(2) { passwords.password = UUID().uuidString }
 
         _ = await harness.controller.sync(library: harness.library)
 
@@ -256,19 +256,28 @@ extension LibrarySyncControllerPassTests {
         #expect(await harness.leaving() == ["history.pdf"])
     }
 
-    /// A pass that failed leaves no look, so the offloads after it do not
-    /// run on the one before.
-    @Test func aPassThatFailsLeavesTheLastLookUnused() async throws {
+    /// A pass that failed leaves no look — not the one before it, and not
+    /// its own from a gather that came before the failure — so nothing
+    /// after it acts on one.
+    @Test(arguments: [true, false])
+    func aPassThatFailsLeavesNoLook(afterTheGather: Bool) async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
         try await harness.sourceOnTheServer("history.pdf", "Daniell, 1870")
         try await harness.request("history.pdf")
+        #expect(harness.controller.offloadObservation() != nil, "the last pass's look")
+        // Something new, so the pass writes the bundle after its gather. A
+        // failed upload of a file is said and the pass goes on; a bundle
+        // that cannot be written fails it.
+        try await harness.attach("letters.pdf", "Newman, 1891")
         harness.server.onRequest { request in
-            if request.path == "lamp-bible.lampsync" { throw URLError(.networkConnectionLost) }
+            guard request.path == "lamp-bible.lampsync" else { return }
+            if !afterTheGather || request.method == .put { throw URLError(.networkConnectionLost) }
         }
 
         #expect(await !harness.controller.sync(library: harness.library))
 
+        #expect(harness.controller.offloadObservation() == nil)
         #expect(harness.server.readBacks.isEmpty)
         #expect(harness.isHere("history.pdf"))
     }

@@ -134,8 +134,9 @@ final class FakeWebDAVServer: @unchecked Sendable {
         switch condition {
         case .unconditional: true
         case .ifAbsent: files[path] == nil
+        // As a server compares If-Match: the tag exactly, strong only.
         case .ifRevision(let revision):
-            files[path].map { LampSyncConditionalWrite.namesSameRevision($0.etag, revision) } ?? false
+            files[path].map { $0.etag == revision && !revision.hasPrefix("W/") } ?? false
         }
     }
 

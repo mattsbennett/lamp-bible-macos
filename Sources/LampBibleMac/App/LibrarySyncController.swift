@@ -90,6 +90,15 @@ final class LibrarySyncController: ObservableObject {
     /// since.
     private var importedArchiveRevision: String??
 
+    /// Where the offer was made: the source, and the account its pass reached
+    /// it as. A Move or Join pressed after sync was pointed elsewhere would
+    /// otherwise act on a server nobody offered it.
+    private var moveOfferDestination: String?
+
+    private static func destination(source: String, account: String) -> String {
+        source + "\n" + account
+    }
+
     private let defaults: UserDefaults
     private let fileManager: FileManager
     private let automaticSync = LampSyncOnce()
@@ -1510,6 +1519,7 @@ extension LibrarySyncController {
             // until this move and the pass after it have finished.
             let store: any LampSyncRemoteStore
             let source: String
+            var account = ""
             let preferenceSource: String
             var folderScope: URL?
             switch provider {
@@ -1519,7 +1529,8 @@ extension LibrarySyncController {
                 }
                 // Unreadable is not none: see `withConnection`.
                 let storedPassword = try passwords.read()
-                let credentials = SyncAccount.identity(username: username, password: storedPassword).isEmpty
+                account = SyncAccount.identity(username: username, password: storedPassword)
+                let credentials = account.isEmpty
                     ? nil : LampWebDAVCredentials(username: username, password: storedPassword)
                 store = makeWebDAVStore(url, credentials)
                 source = LampSyncFileRecords.webDAVSource(url)
@@ -1534,6 +1545,16 @@ extension LibrarySyncController {
                 throw LibrarySyncError.providerNotConfigured
             }
             defer { folderScope?.stopAccessingSecurityScopedResource() }
+
+            // Offered for another server, or another account on it: say so,
+            // and let the next pass look at what is there now.
+            guard moveOfferDestination == Self.destination(source: source, account: account) else {
+                moveOffer = nil
+                moveOfferDestination = nil
+                importedArchiveRevision = nil
+                errorMessage = "Sync points somewhere else now than when the move was offered, so nothing was changed. Sync again to see what's there."
+                return false
+            }
 
             switch offer {
             case .migrate:
@@ -1565,6 +1586,7 @@ extension LibrarySyncController {
             }
 
             moveOffer = nil
+            moveOfferDestination = nil
             importedArchiveRevision = nil
             statusMessage = "Moved. Checking every file once…"
             try await runBundlePass(
@@ -1634,6 +1656,7 @@ extension LibrarySyncController {
     ) async throws {
         if case .perFile = try await LampSyncLibraryLayout.of(store) {
             moveOffer = nil
+            moveOfferDestination = nil
             importedArchiveRevision = nil
             try await runBundlePass(
                 library: library,
@@ -1650,9 +1673,21 @@ extension LibrarySyncController {
         // the whole of it.
         if moveOffer == nil {
             statusMessage = "Reading the library…"
-            let archive = try await archiveToMove(from: store, importedRevision: nil)
-            moveOffer = LampSyncSettingsStore.earlierLibrary(ofArchive: archive) == .phone
-                ? .join : .migrate
+            let keeper: LampSyncSettingsStore.EarlierLibrary?
+            if case .folder = provider {
+                // A folder by core's folder rules, which Join's claim uses
+                // too: its tree is not an archive, and judged as one, a
+                // phone's folder holding its notes reads as the Mac's.
+                keeper = try await LampSyncSettingsStore.earlierLibrary(in: store)
+            } else {
+                keeper = LampSyncSettingsStore.earlierLibrary(
+                    ofArchive: try await archiveToMove(from: store, importedRevision: nil)
+                )
+            }
+            moveOffer = keeper == .phone ? .join : .migrate
+            moveOfferDestination = Self.destination(
+                source: source, account: provider == .webDAV ? accountOfThisPass : ""
+            )
             importedArchiveRevision = .some(
                 (try? await store.revision(path: LampSyncFolderLayout.bundlePath)) ?? nil
             )
