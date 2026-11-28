@@ -279,7 +279,7 @@ struct LibraryRootView: View {
             // Read again only when a pass ran, since only then can anything
             // have changed underneath.
             if await syncController.syncAutomaticallyIfNeeded(library: model.library) {
-                model.refresh()
+                model.refresh(quiet: true)
             }
         }
         // The library chooses a translation when it has read itself and this
@@ -321,7 +321,7 @@ struct LibraryRootView: View {
                 try? await Task.sleep(for: .seconds(30))
                 guard !Task.isCancelled else { return }
                 if await syncController.syncRemoteChangesIfAny(library: model.library) {
-                    model.refresh()
+                    model.refresh(quiet: true)
                 }
             }
         }

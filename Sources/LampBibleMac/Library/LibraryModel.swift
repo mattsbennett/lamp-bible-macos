@@ -392,8 +392,14 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    func refresh() {
-        Task { await refreshLibrary() }
+    /// Reads the library again. `quiet` is for a read a sync pass asks for
+    /// while the reader works: no overlay, and nothing published that did
+    /// not change. A pass that brought nothing in used to show "Refreshing
+    /// Library…" and rebuild the writing and the list under the writer's
+    /// caret (owner, 2026-11-28; `decisions/0061`).
+    @discardableResult
+    func refresh(quiet: Bool = false) -> Task<Void, Never> {
+        Task { await refreshLibrary(quiet: quiet) }
     }
 
     /// `refresh`, for a caller that goes on only once the library is read
@@ -2015,16 +2021,23 @@ final class LibraryModel: ObservableObject {
     /// nowhere of its own opens. After the first read the active reader
     /// reads its chapter again, since what changed may be its notes and
     /// highlights.
-    private func refreshLibrary(reloadingReader: Bool = true) async {
-        isRefreshing = true
+    private func refreshLibrary(reloadingReader: Bool = true, quiet: Bool = false) async {
+        if !quiet { isRefreshing = true }
         do {
             try LampSyncSettingsCommit.recover(from: library.rootURL, to: defaults)
-            errorMessage = nil
+            if errorMessage != nil { errorMessage = nil }
         } catch {
             errorMessage = error.localizedDescription
         }
+        // What a quiet read finds changed: only then are the indexes built
+        // again.
+        var modulesChanged = !quiet
         do {
-            modules = try await library.installedModules()
+            let installed = try await library.installedModules()
+            if installed != modules {
+                modules = installed
+                modulesChanged = true
+            }
             resolveHiddenModules()
             // The reader's own translation first, and the rest after the
             // reader is up (`loadTheRestOfTheLibrary`). Book names for every
@@ -2045,11 +2058,16 @@ final class LibraryModel: ObservableObject {
                     translationBookNames, uniquingKeysWith: { first, _ in first }
                 )
             }
-            highlightSets = (try? await library.highlightSets()) ?? []
-            plans = try await library.readingPlans()
-            selectedPlanIDs = try await library.selectedPlanIDs()
-            let completed = try await library.completedReadings(year: planProgressYear)
-            completedReadingIDs = Set(completed.map(\.id))
+            // Each published only where it changed: a publish rebuilds every
+            // view that reads the library, the open writing among them.
+            let sets = (try? await library.highlightSets()) ?? []
+            if sets != highlightSets { highlightSets = sets }
+            let readPlans = try await library.readingPlans()
+            if readPlans != plans { plans = readPlans }
+            let selected = try await library.selectedPlanIDs()
+            if selected != selectedPlanIDs { selectedPlanIDs = selected }
+            let completed = Set(try await library.completedReadings(year: planProgressYear).map(\.id))
+            if completed != completedReadingIDs { completedReadingIDs = completed }
             let availableTranslations = translations
             // Where the reader's remembered translation enters the app, and
             // so where a renamed ID is resolved — once, here, rather than at
@@ -2085,21 +2103,23 @@ final class LibraryModel: ObservableObject {
             errorMessage = error.localizedDescription
             markInitialContentLoaded()
         }
-        hasReadLibrary = true
-        isRefreshing = false
+        if !hasReadLibrary { hasReadLibrary = true }
+        if isRefreshing { isRefreshing = false }
         // What nothing on screen is waiting for: the writings, the quizzes,
         // and the other translations' book names. Each is published as it
         // arrives, so a section that opens before they land fills in rather
         // than staying empty.
         restOfTheLibrary?.cancel()
-        restOfTheLibrary = Task { [weak self] in await self?.loadTheRestOfTheLibrary() }
+        restOfTheLibrary = Task { [weak self] in await self?.loadTheRestOfTheLibrary(quiet: quiet) }
         // Only once the reader is already up. On the launch pass this would
         // start in the same turn that sets `hasReadLibrary`, which is what
         // triggers the reader's restore — see `buildStrongsIndexes`.
-        if hasLoadedInitialContent { buildStrongsIndexes() }
+        if hasLoadedInitialContent, modulesChanged { buildStrongsIndexes() }
     }
 
     private var restOfTheLibrary: Task<Void, Never>?
+    /// The second stage of the last read, for a test to wait on.
+    var restOfTheLibraryRead: Task<Void, Never>? { restOfTheLibrary }
 
     /// The translation the reader will open, as `refreshLibrary` resolves it
     /// a few lines later — asked early so its book names can be read before
@@ -2125,10 +2145,22 @@ final class LibraryModel: ObservableObject {
     /// book names of the translations not being read follow for the same
     /// reason: a Spanish translation's Génesis matters when something shows
     /// that translation.
-    private func loadTheRestOfTheLibrary() async {
-        if let listed = try? await library.devotionals() { publishDevotionals(listed) }
+    private func loadTheRestOfTheLibrary(quiet: Bool = false) async {
+        if let listed = try? await library.devotionals() {
+            if quiet {
+                // Compared off the main thread: every writing's whole text.
+                // And published only if nothing was published meanwhile — a
+                // save — which the list read before it would undo.
+                let current = devotionals, revision = devotionalsRevision
+                let same = await Task.detached(priority: .utility) { listed == current }.value
+                if !same, !Task.isCancelled, devotionalsRevision == revision { publishDevotionals(listed) }
+            } else {
+                publishDevotionals(listed)
+            }
+        }
         if Task.isCancelled { return }
-        quizModules = (try? await library.quizModules()) ?? quizModules
+        let quizzes = (try? await library.quizModules()) ?? quizModules
+        if quizzes != quizModules { quizModules = quizzes }
         if Task.isCancelled { return }
         // Every translation, not only the ones with no names yet: sync
         // replaces a translation under the same ID, and skipping those would
