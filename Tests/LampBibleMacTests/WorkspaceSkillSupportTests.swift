@@ -311,6 +311,18 @@ struct WorkspaceSkillStoreTests {
             }
         }
         #expect(try skillText(fixture) == made.skillFile)
+        // Nor when the probe made an entry past the system's path limit before
+        // the clash: taken apart a name at a time, it still goes.
+        let wide = String(repeating: "\u{6587}", count: 100)
+        let deep = "references/a\(wide)/\(wide)/\(wide).md"
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.saveSkill(
+                name: "series-planner", description: "Plans", instructions: "Changed.",
+                references: [deep: "D.", "references/x.md": "X.", "references/x.md/c.md": "C."],
+                creating: [deep, "references/x.md", "references/x.md/c.md"],
+                expecting: made.skillFile, isNew: false, in: fixture.libraryRoot
+            )
+        }
         // The probe leaves nothing behind, refused or not.
         let skillFolder = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot).appendingPathComponent("series-planner")
         #expect(try FileManager.default.contentsOfDirectory(atPath: skillFolder.path)
