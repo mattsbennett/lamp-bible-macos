@@ -539,6 +539,11 @@ def nothing_to_light(slide: dict) -> bool:
     if slide.get("variant") == "comparison" and slide.get("layout") == "two-column":
         return False
     blocks = slide.get("blocks") if isinstance(slide.get("blocks"), list) else []
+    # A composed slide draws a figure as its lines, so any of its words can
+    # light.
+    composed = composed_plan(slide, blocks)
+    if composed is not None:
+        return not any(blocks[index].get("emphasis") for index in composed["drawn"])
     def drawn_map(block: dict) -> bool:
         # A map prints its places' names plain.
         return (
@@ -727,6 +732,231 @@ def read_columns(blocks: list) -> tuple[list[dict], list[tuple[int, str]]]:
     for column in columns[MOST_COLUMNS:]:
         undrawn.extend((index, str(kinds[index])) for index in column["indexes"])
     return columns, sorted(set(undrawn))
+
+
+FRAME_ALIGNS = {"leading", "center", "trailing"}
+# The layouts that draw a picture or chart beside the words.
+SIDE_PICTURE_LAYOUTS = {"title-and-body", "blank", "scripture", "quotation", "image"}
+FRAME_ANCHORS = {"top", "middle", "bottom"}
+FRAMED_KINDS = {"title", "subtitle", "body", "scripture", "quotation", "citation", "caption"}
+FRAME_SIZES = (14, 160)
+FRAME_TOLERANCE = 0.0001
+
+
+def frame_number(frame: object, key: str):
+    value = frame.get(key) if isinstance(frame, dict) else None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        # An integer too large for a double, which Lamp reads as a number it
+        # can't use either.
+        return None
+    return value if finite else None
+
+
+def frame_name_key(name: object):
+    """A frame's name as Swift compares it: trimmed, and one string however
+    its accents are composed, since Swift's strings compare canonically."""
+    if not isinstance(name, str):
+        return None
+    trimmed = unicodedata.normalize("NFC", name).strip(SWIFT_WHITESPACE)
+    return trimmed or None
+
+
+def frame_name(frame: object):
+    return frame_name_key(frame.get("name")) if isinstance(frame, dict) else None
+
+
+def frame_geometry_valid(frame: object) -> bool:
+    x, y, width, height = (frame_number(frame, key) for key in ("x", "y", "width", "height"))
+    if None in (x, y, width, height):
+        return False
+    return 0 <= x <= 1 and 0 <= y <= 1 and 0 < width <= 1 and 0 < height <= 1
+
+
+def frame_lies_on_slide(frame: object) -> bool:
+    if not frame_geometry_valid(frame):
+        return False
+    # Starting inside the slide, as core's `liesOnSlide`.
+    return (
+        frame_number(frame, "x") < 1
+        and frame_number(frame, "y") < 1
+        and frame_number(frame, "x") + frame_number(frame, "width") <= 1 + FRAME_TOLERANCE
+        and frame_number(frame, "y") + frame_number(frame, "height") <= 1 + FRAME_TOLERANCE
+    )
+
+
+def composition_frames(slide: dict) -> list:
+    composition = slide.get("composition")
+    frames = composition.get("frames") if isinstance(composition, dict) else None
+    return frames if isinstance(frames, list) else []
+
+
+def drawn_frames(frames: list) -> list[tuple[int, str]]:
+    """The frames Lamp draws: the first of each name, if it lies on the
+    slide. Mirrors core's `LampPresentationComposition.drawnFrames`."""
+    seen: set[str] = set()
+    drawn: list[tuple[int, str]] = []
+    for index, frame in enumerate(frames):
+        name = frame_name(frame)
+        if name is None or name in seen:
+            continue
+        seen.add(name)
+        if frame_lies_on_slide(frame):
+            drawn.append((index, name))
+    return drawn
+
+
+def composed_plan(slide: dict, blocks: list):
+    """Which frame each block is drawn in, or None where the slide has no
+    frame Lamp draws. Mirrors core's `LampPresentationSlide.composedPlan`."""
+    if slide.get("composition") is None:
+        return None
+    frames = drawn_frames(composition_frames(slide))
+    if not frames:
+        return None
+    names = [name for _, name in frames]
+    placed: dict[str, list[int]] = {name: [] for name in names}
+    background = next((index for index, block in enumerate(blocks) if is_background(block)), None)
+    # A caption credits the picture its layout gives it to: where the layout
+    # has a picture or chart beside the words, its first caption is that
+    # one's, and goes with it. Mirrors core's `besideCaption`.
+    has_side = slide.get("layout") in SIDE_PICTURE_LAYOUTS and any(
+        isinstance(block, dict) and block.get("kind") in ("image", "chart") and not is_background(block)
+        for block in blocks
+    )
+    beside_caption = next(
+        (
+            index for index, block in enumerate(blocks)
+            if isinstance(block, dict) and block.get("kind") == "caption" and nonempty(block.get("text"))
+        ),
+        None,
+    ) if has_side else None
+    ignored: list[int] = []
+    strays: list[int] = []
+    credit = None
+    previous = None
+    for index, block in enumerate(blocks):
+        if not isinstance(block, dict) or block.get("kind") not in BLOCK_KINDS:
+            continue
+        if is_background(block):
+            if index != background:
+                ignored.append(index)
+            continue
+        kind = block.get("kind")
+        if kind not in FRAMED_KINDS:
+            ignored.append(index)
+            continue
+        if not nonempty(block.get("text")):
+            continue
+        raw = block.get("frame")
+        named = (frame_name_key(raw) or "") if isinstance(raw, str) else None
+        if named is not None and named in placed:
+            placed[named].append(index)
+            previous = named
+            continue
+        if named is None and index == beside_caption:
+            ignored.append(index)
+            continue
+        if named is None and kind == "caption" and background is not None and not has_side and credit is None:
+            credit = index
+            continue
+        if named is not None:
+            strays.append(index)
+        home = previous or names[0]
+        placed[home].append(index)
+        previous = home
+    return {
+        "frames": [(index, name, placed[name]) for index, name in frames],
+        "ignored": ignored,
+        "strays": strays,
+        "background": background,
+        "drawn": {index for _, _, members in [(i, n, placed[n]) for i, n in frames] for index in members}
+        | ({credit} if credit is not None else set()),
+    }
+
+
+def composition_issues(slide: dict, composed, path: str) -> tuple[list[str], list[str]]:
+    """Mirrors core's `compositionIssues`. Every fault is a warning, since
+    Lamp opens the deck and draws what it can: a frame it can't draw is left
+    out, and a slide with none is drawn by its layout."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    base = f"{path}.composition"
+    named: set[str] = set()
+    for index, frame in enumerate(composition_frames(slide)):
+        frame_path = f"{base}.frames[{index}]"
+        if not isinstance(frame, dict):
+            frame = {}
+        name = frame_name(frame)
+        if name is None:
+            warnings.append(f"{frame_path}.name: a frame needs a name, for its blocks to give as their frame")
+        elif name in named:
+            warnings.append(f"{frame_path}.name: frame name '{name}' is duplicated; the first is drawn")
+        else:
+            named.add(name)
+        for key, is_position in (("x", True), ("y", True), ("width", False), ("height", False)):
+            value = frame_number(frame, key)
+            fits = value is not None and (0 <= value <= 1 if is_position else 0 < value <= 1)
+            if not fits:
+                warnings.append(
+                    f"{frame_path}.{key}: a frame's x, y, width and height are fractions of the slide "
+                    "from 0 to 1, its width and height more than 0"
+                )
+        if frame_geometry_valid(frame) and not frame_lies_on_slide(frame):
+            warnings.append(
+                f"{frame_path}: this frame runs off the slide: its x plus its width, and its y plus "
+                "its height, are at most 1"
+            )
+        # A value Lamp can't read is drawn as if absent, as core decodes it.
+        size = frame.get("size")
+        if size is not None:
+            if frame_number(frame, "size") is None:
+                warnings.append(
+                    f"{frame_path}.size: this frame's size isn't a number Lamp can read; it runs from 14 "
+                    "to 160 design units. This frame starts at 48"
+                )
+            elif not FRAME_SIZES[0] <= size <= FRAME_SIZES[1]:
+                drawn = int(min(max(size, FRAME_SIZES[0]), FRAME_SIZES[1]))
+                warnings.append(
+                    f"{frame_path}.size: a frame's size runs from 14 to 160 design units; "
+                    f"this frame starts at {drawn}"
+                )
+        align = frame.get("align")
+        if align is not None:
+            if not isinstance(align, str):
+                warnings.append(
+                    f"{frame_path}.align: this frame's align isn't a word Lamp can read; use leading, "
+                    "center or trailing. This frame is aligned leading"
+                )
+            elif align not in FRAME_ALIGNS:
+                warnings.append(
+                    f"{frame_path}.align: '{align}' is not an alignment Lamp draws; use leading, center "
+                    "or trailing. This frame is aligned leading"
+                )
+        anchor = frame.get("anchor")
+        if anchor is not None:
+            if not isinstance(anchor, str):
+                warnings.append(
+                    f"{frame_path}.anchor: this frame's anchor isn't a word Lamp can read; use top, "
+                    "middle or bottom. This frame's words start at the top"
+                )
+            elif anchor not in FRAME_ANCHORS:
+                warnings.append(
+                    f"{frame_path}.anchor: '{anchor}' is not an anchor Lamp draws; use top, middle or "
+                    "bottom. This frame's words start at the top"
+                )
+    if composed is None:
+        warnings.append(
+            f"{base}: this composition has no frame Lamp can draw, so the slide is drawn by its layout"
+        )
+    else:
+        for index, _, members in composed["frames"]:
+            if not members:
+                warnings.append(f"{base}.frames[{index}]: no block is drawn in this frame")
+    return errors, warnings
 
 
 def is_background(block: object) -> bool:
@@ -1450,7 +1680,8 @@ def chart_filter_issues(
 
 
 def nonempty(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    # What Lamp trims, zero-width space included.
+    return isinstance(value, str) and bool(value.strip(SWIFT_WHITESPACE))
 
 
 def positive_integer(value: object) -> bool:
@@ -1660,11 +1891,28 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             continue
         if not blocks and slide.get("layout") != "blank":
             errors.append(f"{path}.blocks: this layout requires content")
+        # A slide arranged by its author, in frames its blocks name.
+        composed = composed_plan(slide, blocks)
+        if slide.get("composition") is not None:
+            composition_errors, composition_warnings = composition_issues(slide, composed, path)
+            errors.extend(composition_errors)
+            warnings.extend(composition_warnings)
+        if composed is not None:
+            for index in composed["ignored"]:
+                warnings.append(
+                    f"{path}.blocks[{index}]: a composed slide draws words in its frames and one picture "
+                    f"behind them; this {blocks[index].get('kind')} is not drawn. Move it to another "
+                    "slide, or remove the slide's composition"
+                )
         # One video plays on a slide: the picture behind it's, else the first
         # that has one, of those Lamp can play. Mirrors core.
+        # A composed slide draws, and so plays, only the picture behind it.
+        def drawn_media(index: int) -> bool:
+            return composed is None or index == composed["background"]
+
         videos = [
             index for index, block in enumerate(blocks)
-            if isinstance(block, dict) and block.get("kind") == "image"
+            if drawn_media(index) and isinstance(block, dict) and block.get("kind") == "image"
             and isinstance(block.get("video"), str) and safe_asset_path(block["video"])
             and video_playable(block["video"])
         ]
@@ -1677,7 +1925,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 )
         clips = [
             index for index, block in enumerate(blocks)
-            if isinstance(block, dict) and block.get("kind") == "image"
+            if drawn_media(index) and isinstance(block, dict) and block.get("kind") == "image"
             and isinstance(block.get("clip"), dict) and clip_origin(block["clip"].get("source")) is not None
         ]
         played_clip = next((index for index in clips if is_background(blocks[index])), clips[0] if clips else None)
@@ -1765,12 +2013,33 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     warnings.append(f"{block_path}.figure: {figure!r} is not a figure Lamp draws, so the lines are drawn as text")
                 elif figure != "none":
                     warnings.extend(figure_warnings(figure, block, block_path))
-                    if kind == "body" and slide.get("layout") not in FIGURE_LAYOUTS:
+                    if kind == "body" and composed is not None and block_index in composed["drawn"]:
+                        warnings.append(
+                            f"{block_path}.figure: in a frame a figure's lines are drawn as text; "
+                            "give the figure a slide of its own to draw it"
+                        )
+                    elif kind == "body" and slide.get("layout") not in FIGURE_LAYOUTS:
                         warnings.append(
                             f"{block_path}.figure: a {slide.get('layout')} slide draws a figure's lines "
                             "as a list; a figure is drawn on title-and-body, blank, scripture and "
                             "quotation slides"
                         )
+            frame = block.get("frame")
+            if frame is not None:
+                if not isinstance(frame, str):
+                    warnings.append(
+                        f"{block_path}.frame: this block's frame isn't a name Lamp can read, so Lamp reads the "
+                        "block as naming no frame"
+                    )
+                elif kind not in FRAMED_KINDS or is_background(block):
+                    warnings.append(f"{block_path}.frame: only words are placed in a frame; this {kind} block's frame is not read")
+                elif composed is None:
+                    warnings.append(f"{block_path}.frame: this slide has no frame Lamp draws, so the block is drawn by its layout")
+                elif block_index in composed["strays"]:
+                    warnings.append(
+                        f"{block_path}.frame: this slide draws no frame named '{frame}'; the block is drawn "
+                        "in the frame of the block before it, or the first"
+                    )
             map_options = block.get("map")
             if map_options is not None:
                 route = map_options.get("route") if isinstance(map_options, dict) else None
@@ -1868,33 +2137,56 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             warnings.extend(f"{block_path}.{issue}" for issue in chart_warnings)
 
         # Images the deck names but nobody delivered. They render as
-        # placeholders rather than failing, so this is a warning.
+        # placeholders rather than failing, so this is a warning. A composed
+        # slide draws only the picture behind it; another picture's file
+        # still matters to a Lamp that draws the layout, where it draws it.
+        # Mirrors core's asset-aware validate.
         if isinstance(blocks, list) and deck_directory is not None:
+            plain_variant = slide.get("variant")
+            plain_variant = (
+                plain_variant
+                if isinstance(plain_variant, str)
+                and VARIANTS.get(plain_variant) is not None
+                and slide.get("layout") in VARIANTS[plain_variant]
+                else None
+            )
+            layout_leaves = {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, plain_variant)}
+
+            def missing(index: int, field: str, file: str, what: str, otherwise: str) -> str:
+                if composed is not None and index in composed["ignored"]:
+                    if index not in layout_leaves:
+                        return (
+                            f"{path}.blocks[{index}].{field}: no file at {file!r}; the composed slide doesn't "
+                            f"draw this picture, but a Lamp that draws its layout {what}"
+                        )
+                    return (
+                        f"{path}.blocks[{index}].{field}: no file at {file!r}; neither the composed slide "
+                        "nor its layout draws this picture"
+                    )
+                return f"{path}.blocks[{index}].{field}: no file at {file!r}; {otherwise}"
+
             for index, block in enumerate(blocks):
                 if not isinstance(block, dict) or block.get("kind") != "image":
                     continue
                 asset = block.get("assetPath")
-                if not isinstance(asset, str) or not safe_asset_path(asset):
-                    continue
-                if not (deck_directory / asset).is_file():
-                    warnings.append(
-                        f"{path}.blocks[{index}].assetPath: no file at {asset!r}; "
-                        "the slide renders a placeholder until the image is delivered "
-                        "beside the deck"
-                    )
+                if isinstance(asset, str) and safe_asset_path(asset) and not (deck_directory / asset).is_file():
+                    warnings.append(missing(
+                        index, "assetPath", asset, "shows a placeholder for it",
+                        "the slide renders a placeholder until the image is delivered beside the deck",
+                    ))
                 clip = block.get("clip")
                 origin = clip_origin(clip.get("source")) if isinstance(clip, dict) else None
                 if origin and origin[0] == "file" and not (deck_directory / origin[1]).is_file():
-                    warnings.append(
-                        f"{path}.blocks[{index}].clip: no file at {origin[1]!r}; "
-                        "the picture is shown still until the clip is delivered beside the deck"
-                    )
+                    warnings.append(missing(
+                        index, "clip", origin[1], "shows it still",
+                        "the picture is shown still until the clip is delivered beside the deck",
+                    ))
                 video = block.get("video")
                 if isinstance(video, str) and safe_asset_path(video) and not (deck_directory / video).is_file():
-                    warnings.append(
-                        f"{path}.blocks[{index}].video: no file at {video!r}; "
-                        "the picture is shown still until the video is delivered beside the deck"
-                    )
+                    warnings.append(missing(
+                        index, "video", video, "shows it still",
+                        "the picture is shown still until the video is delivered beside the deck",
+                    ))
 
         # Videos a deck carries that are too big, or that not every device
         # plays: warnings pointing to prepare_video, so decks already made
@@ -1917,7 +2209,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
 
         # Blocks the layout will never draw. Saying nothing here is what sent
         # deck authors to read the renderer to find out why a slide was bare.
-        if isinstance(blocks, list):
+        if isinstance(blocks, list) and composed is None:
             layout_variant = slide.get("variant")
             drawn_variant = (
                 layout_variant

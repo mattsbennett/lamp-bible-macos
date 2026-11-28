@@ -561,4 +561,102 @@ struct DeckToolTests {
         #expect(found[3].candidates.contains { $0.name == "Sea of Galilee" })
         #expect(found[4].draws == nil && found[4].candidates.isEmpty)
     }
+    /// `render_deck`'s plain drawing takes out a slide's composition and
+    /// its blocks' frames, and nothing else, not even what this build
+    /// doesn't read (record 0058).
+    @Test func aPlainDrawingTakesOutCompositionAndNothingElse() throws {
+        let json = #"""
+        {"title":"D","later":{"kept":true},"slides":[
+         {"id":"s","layout":"title","composition":{"frames":[{"name":"f"}]},"futureKey":1,
+          "blocks":[{"id":"b","kind":"title","text":"Hi","frame":"f","newer":"yes"}]},
+         "not a slide"]}
+        """#
+        let plain = try LampDeckTools.withoutComposition(Data(json.utf8))
+        let deck = try #require(try JSONSerialization.jsonObject(with: plain) as? [String: Any])
+        let slides = try #require(deck["slides"] as? [Any])
+        let slide = try #require(slides.first as? [String: Any])
+        let block = try #require((slide["blocks"] as? [[String: Any]])?.first)
+        #expect(slide["composition"] == nil)
+        #expect(block["frame"] == nil)
+        #expect(slide["futureKey"] as? Int == 1)
+        #expect(block["newer"] as? String == "yes")
+        #expect((deck["later"] as? [String: Any])?["kept"] as? Bool == true)
+        #expect(slides.last as? String == "not a slide")
+        // What isn't a deck is passed on as it is, for the renderer to refuse.
+        #expect(try LampDeckTools.withoutComposition(Data("[1]".utf8)) == Data("[1]".utf8))
+        // JSON it can't edit is refused, rather than drawn composed.
+        #expect(throws: LampDeckTools.PlainDrawingError.unreadable) {
+            try LampDeckTools.withoutComposition(Data(#"{"slides":[],"huge":1e400}"#.utf8))
+        }
+    }
+    /// A composed slide's drawing is reported for what it draws: words in
+    /// frames on an image layout are not "not drawn", a frame its words
+    /// overrun is named, and drawn plain the layout's own account returns.
+    @Test func aComposedSlidesDrawingIsReportedForWhatItDraws() async throws {
+        let endless = String(repeating: "By grace you have been saved through faith. ", count: 60)
+        let deck: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D",
+            "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc8", "layout": "image", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [
+                    ["name": "small", "x": 0.05, "y": 0.05, "width": 0.3, "height": 0.2],
+                    ["name": "roomy", "x": 0.5, "y": 0.5, "width": 0.45, "height": 0.45],
+                ]],
+                "blocks": [
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "body", "text": endless, "frame": "small"],
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd65", "kind": "body", "text": "Fits.", "frame": "roomy"],
+                ],
+            ], [
+                // A frame at the slide's very top, and a side picture the
+                // composition leaves out: neither is cut off nor a placeholder.
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc9", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [["name": "edge", "x": 0, "y": 0, "width": 0.6, "height": 0.2, "size": 60]]],
+                "blocks": [
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd66", "kind": "title", "text": "ÅÉÎ ÓÜ"],
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd67", "kind": "image", "text": "", "assetPath": "Assets/side.jpg", "altText": "Side"],
+                ],
+            ], [
+                // A roomy frame beside a cramped one: the cramped one's small
+                // type is said, whatever its neighbour's size.
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cca", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [
+                    ["name": "roomy", "x": 0.05, "y": 0.05, "width": 0.6, "height": 0.6],
+                    ["name": "cramped", "x": 0.7, "y": 0.05, "width": 0.25, "height": 0.3],
+                ]],
+                "blocks": [
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd68", "kind": "title", "text": "Grace", "frame": "roomy"],
+                    ["id": "3921b8a7-335a-4424-945b-bcb9d949bd69", "kind": "body",
+                     "text": String(repeating: "By grace you have been saved through faith. ", count: 14), "frame": "cramped"],
+                ],
+            ]],
+        ]
+        let json = try JSONSerialization.data(withJSONObject: deck)
+        func slides(plain: Bool) async throws -> [[String: Any]] {
+            let drawn = try await LampDeckTools.render(
+                deckJSON: json, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, plain: plain
+            )
+            let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+            return try #require(report["slides"] as? [[String: Any]])
+        }
+        func notes(plain: Bool) async throws -> [String] {
+            try #require(try await slides(plain: plain).first?["notes"] as? [String])
+        }
+        let drawnSlides = try await slides(plain: false)
+        let cramped = try #require(drawnSlides.last?["notes"] as? [String])
+        #expect(cramped.contains { $0.contains("frame 'cramped' were set at about") }, "\(cramped)")
+        #expect(!cramped.contains { $0.contains("frame 'roomy'") })
+        let edge = drawnSlides[1]
+        #expect(edge["clipped"] as? Bool == false)
+        let edgeNotes = try #require(edge["notes"] as? [String])
+        #expect(!edgeNotes.contains { $0.contains("cut off") || $0.contains("placeholder") }, "\(edgeNotes)")
+        #expect(edgeNotes.contains { $0.contains("image content is not drawn") }, "\(edgeNotes)")
+        let composed = try await notes(plain: false)
+        #expect(composed.contains { $0.contains("frame 'small'") }, "\(composed)")
+        #expect(!composed.contains { $0.contains("frame 'roomy'") })
+        #expect(!composed.contains { $0.contains("does not draw") }, "\(composed)")
+        let plain = try await notes(plain: true)
+        #expect(plain.contains { $0.contains("does not draw") }, "\(plain)")
+    }
 }

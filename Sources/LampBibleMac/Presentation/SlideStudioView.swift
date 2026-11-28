@@ -880,6 +880,29 @@ struct SlideStudioView: View {
                                     theme: deckBinding.wrappedValue.theme
                                 )
                             }
+                            if slideBinding.wrappedValue.composition != nil {
+                                let composed = slideBinding.wrappedValue.composedPlan
+                                Divider().padding(.vertical, 18)
+                                // Frames are the deck agent's until Studio
+                                // draws them (core record 0058); what Studio
+                                // can do is say so, and take them away.
+                                StudioInspectorSection("Arrangement") {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text(composed.map { composed in
+                                            "Arranged in \(composed.frames.count == 1 ? "a frame" : "\(composed.frames.count) frames"). "
+                                                + "Its words are edited here; pictures go behind them, and Lamp sets their colour."
+                                        } ?? "This slide's arrangement has no frame Lamp can draw, so it is drawn by its layout.")
+                                            .font(.callout)
+                                            .foregroundStyle(Color.lampSecondaryText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Button("Remove Arrangement") {
+                                            slideBinding.wrappedValue = slideBinding.wrappedValue.removingArrangement()
+                                        }
+                                        .buttonStyle(.lampSecondary)
+                                        .help("Lay the slide out by its layout again; nothing on it is deleted")
+                                    }
+                                }
+                            }
                             Divider().padding(.vertical, 18)
                             StudioInspectorSection("Content") {
                                 VStack(spacing: 18) {
@@ -895,11 +918,24 @@ struct SlideStudioView: View {
                                             chooseClip: { chooseMovie(for: block.id, as: .clip) },
                                             addClipLink: { addClipLink(for: block.id) },
                                             isPreparingVideo: preparingVideos["\(selectedSlide?.id ?? "")/\(block.id)"] != nil,
-                                            besideWords: Self.drawsBeside(block.id, on: slideBinding.wrappedValue),
-                                            isShown: !slideBinding.wrappedValue.plan.ignored.contains { $0.id == block.id },
+                                            besideWords: slideBinding.wrappedValue.drawsPictureBeside,
+                                            isShown: slideBinding.wrappedValue.draws(block),
+                                            isArranged: slideBinding.wrappedValue.composedPlan != nil,
                                             layoutName: slideBinding.wrappedValue.layout.displayName,
                                             remove: { removeBlock(block.id) }
                                         )
+                                        if block.kind == .chart, slideBinding.wrappedValue.composedPlan != nil,
+                                           !slideBinding.wrappedValue.draws(block) {
+                                            Text(slideBinding.wrappedValue.removingArrangement().draws(block)
+                                                ? "An arranged slide shows no chart, so this one is not shown. "
+                                                    + "Remove the arrangement to show it."
+                                                : "An arranged slide shows no chart, and this slide's layout has no room for it "
+                                                    + "either; give it a slide of its own.")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
                                         if block.id != slideBinding.blocks.wrappedValue.last?.id {
                                             Divider()
                                         }
@@ -908,6 +944,8 @@ struct SlideStudioView: View {
                                     Menu("Add Content", systemImage: "plus") {
                                         ForEach(LampPresentationBlockKind.authorableHere) { kind in
                                             Button(kind.displayName) { addBlock(kind) }
+                                                // An arranged slide draws no chart.
+                                                .disabled(kind == .chart && slideBinding.wrappedValue.composedPlan != nil)
                                         }
                                         // A video is a picture that moves, so
                                         // each of these adds a picture block
@@ -2101,9 +2139,29 @@ struct SlideStudioView: View {
             // a deck that will not save. Behind the slide where its layout
             // frames none beside the words.
             var picture = LampPresentationBlock(kind: .image)
-            if let slide = deck?.slides[index],
-               !Self.drawsBeside(picture.id, on: LampPresentationSlide(layout: slide.layout, blocks: [picture])) {
-                picture.placement = .background
+            if let slide = deck?.slides[index] {
+                picture.placement = Self.placement(for: picture, on: slide)
+            }
+            // Where the slide already draws a still picture in that place, the
+            // new one takes it: a second picture there would never be drawn.
+            if let slide = deck?.slides[index], let taken = Self.stillTaking(picture, on: slide),
+               let takenIndex = slide.blocks.firstIndex(where: { $0.id == taken }) {
+                // The old picture's description goes with it, or VoiceOver
+                // would read it of the new one; it comes back if none is
+                // chosen.
+                let before = slide.blocks[takenIndex]
+                deck?.slides[index].blocks[takenIndex].altText = nil
+                chooseImage(for: taken)
+                if let slideIndex = deck?.slides.firstIndex(where: { $0.id == slideID }),
+                   let after = deck?.slides[slideIndex].blocks.firstIndex(where: { $0.id == taken }),
+                   let slide = deck?.slides[slideIndex] {
+                    if slide.blocks[after].assetPath == before.assetPath {
+                        deck?.slides[slideIndex].blocks[after].altText = before.altText
+                    } else {
+                        Self.askToCheckCredit(of: taken, on: slide)
+                    }
+                }
+                return
             }
             deck?.slides[index].blocks.append(picture)
             chooseImage(for: picture.id)
@@ -2143,21 +2201,65 @@ struct SlideStudioView: View {
         if let purpose { chooseMovie(for: nil, as: purpose) } else { addClipLink(for: nil) }
     }
 
-    /// Whether a slide of this layout draws a picture beside its words at
-    /// all, whatever else is on it: a title or closing slide frames none,
-    /// only one behind it.
-    static func drawsBeside(_ blockID: String, on slide: LampPresentationSlide) -> Bool {
-        guard var picture = slide.blocks.first(where: { $0.id == blockID }) else { return true }
-        picture.placement = nil
-        let probe = LampPresentationSlide(layout: slide.layout, blocks: [picture])
-        return !probe.plan.ignored.contains { $0.id == blockID }
+    /// Whether a new picture goes behind `slide` rather than beside its
+    /// words: where it draws none beside them, as an arranged slide never
+    /// does. Asked of core, which says what a slide draws in one place
+    /// (record 0058).
+    static func placesBehind(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
+        !slide.drawsPictureBeside
+    }
+
+    /// Where a new picture goes on `slide`: behind it where it draws none
+    /// beside the words, and where the place beside them is taken but none
+    /// is behind, so the new one is drawn and the one there kept; else
+    /// beside.
+    static func placement(
+        for picture: LampPresentationBlock, on slide: LampPresentationSlide
+    ) -> LampPresentationImagePlacement? {
+        if placesBehind(picture, on: slide) { return .background }
+        // An image slide's picture is the slide, not a picture beside its
+        // words: a new one takes its place there.
+        if slide.layout == .image { return nil }
+        var beside = picture
+        beside.placement = nil
+        return !slide.wouldDraw(beside) && slide.pictureBehind == nil ? .background : nil
+    }
+
+    /// The still picture a new `picture` replaces, where `slide` already
+    /// draws one in the place it would go and it would not be drawn beside
+    /// it. Nil where it is drawn as added, or where the picture there plays a
+    /// video or clip, which a new still would leave out of step with it.
+    static func stillTaking(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> String? {
+        guard !slide.wouldDraw(picture) else { return nil }
+        guard let shown = picture.placement == .background ? slide.pictureBehind : slide.pictureBeside,
+              shown.kind == .image, shown.video == nil, shown.clip == nil
+        else { return nil }
+        return shown.id
+    }
+
+    /// Shows the author the words crediting the picture `blockID` replaced
+    /// on `slide`, which stay until they change them.
+    static func askToCheckCredit(of blockID: String, on slide: LampPresentationSlide) {
+        guard let credit = credit(of: blockID, on: slide) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Check the picture's credit"
+        alert.informativeText = "This slide credits its picture “\(credit)”. "
+            + "If that names the picture you replaced, change it in the slide's caption."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    /// The words crediting the picture `blockID` on `slide`, where a
+    /// caption credits it: the composed slide's credit, or the layout's
+    /// caption under its picture.
+    static func credit(of blockID: String, on slide: LampPresentationSlide) -> String? {
+        let text = slide.credit(of: blockID)?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
     }
 
     /// Whether `slide` would draw `block` if it were added to it.
     static func drawn(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
-        var probe = slide
-        probe.blocks.append(block)
-        return !probe.plan.ignored.contains { $0.id == block.id }
+        slide.wouldDraw(block)
     }
 
     /// What `preparingVideos` calls a video on its way to a new block.
@@ -2181,26 +2283,24 @@ struct SlideStudioView: View {
             // there, and behind the slide where it would not: a title slide
             // frames no picture, and one added to it would never be seen.
             var placed = block
-            if !Self.drawsBeside(placed.id, on: LampPresentationSlide(layout: slide.layout, blocks: [placed])) {
-                placed.placement = .background
-            }
+            placed.placement = Self.placement(for: placed, on: slide)
             // Where the slide already draws a picture in that place, beside
             // the words or behind them, the video becomes that picture's,
             // keeping how it is cropped, tinted and moved: a second picture
             // there is never drawn.
-            let plan = slide.plan
             if !Self.drawn(placed, on: slide),
-               let shown = placed.placement == .background ? plan.background : plan.image,
+               let shown = placed.placement == .background ? slide.pictureBehind : slide.pictureBeside,
                shown.kind == .image,
                let index = slide.blocks.firstIndex(where: { $0.id == shown.id }) {
                 var existing = slide.blocks[index]
                 existing.assetPath = placed.assetPath
                 existing.video = placed.video
                 existing.clip = placed.clip
-                if existing.altText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-                    existing.altText = placed.altText
-                }
+                // New media, so its own description: the old one describes
+                // what is no longer there.
+                existing.altText = placed.altText
                 deck?.slides[slideIndex].blocks[index] = existing
+                Self.askToCheckCredit(of: existing.id, on: slide)
                 return
             }
             deck?.slides[slideIndex].blocks.append(placed)
@@ -2409,6 +2509,9 @@ private struct LampSlideBlockEditor: View {
     var besideWords = true
     /// Whether the slide draws this block at all.
     var isShown = true
+    /// Whether the slide is arranged in frames, which draw a picture only
+    /// behind them and no chart.
+    var isArranged = false
     var layoutName = ""
     let remove: () -> Void
     /// Whether the picture's file could not be read.
@@ -2425,7 +2528,12 @@ private struct LampSlideBlockEditor: View {
                 // is: as a bordered pop-up it read as one more form field.
                 Menu {
                     Picker("Role", selection: $block.kind) {
-                        ForEach(LampPresentationBlockKind.authorableHere(including: block.kind)) { kind in
+                        // An arranged slide draws no chart, and a picture only
+                        // behind it, which Add Content places; so a block
+                        // can't become either there.
+                        ForEach(LampPresentationBlockKind.authorableHere(including: block.kind).filter {
+                            !(isArranged && ($0 == .chart || $0 == .image) && block.kind != $0)
+                        }) { kind in
                             // The picture's row named as the heading is, so
                             // the checked role is the one shown.
                             Text(kind == block.kind ? block.studioName : kind.displayName).tag(kind)
@@ -2573,7 +2681,10 @@ private struct LampSlideBlockEditor: View {
                         )
                         if !isShown {
                             Text(!besideWords && block.placement != .background
-                                ? "A \(layoutName) slide shows a picture only behind it, so this one is not shown yet."
+                                ? (isArranged
+                                    ? "An arranged slide shows a picture only behind its words, so this one is not shown. "
+                                        + "Choose Behind the slide, or remove the arrangement."
+                                    : "A \(layoutName) slide shows a picture only behind it, so this one is not shown yet.")
                                 : "This slide already shows another picture there, so this one is not shown.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

@@ -696,6 +696,59 @@ struct DeckValidatorAgreementTests {
                       clip: .init(source: "https://youtu.be/dQw4w9WgXcQ")),
             ]),
         ]),
+        // Composition (record 0058): frames named twice, off the slide, with
+        // nothing in them or values Lamp doesn't draw; blocks naming a frame
+        // that isn't there, or naming one when they aren't words; what a
+        // composed slide leaves out, and what only its layout would.
+        LampPresentationDeck(title: "Composition", slides: [
+            .init(layout: .title, blocks: [
+                .init(kind: .image, assetPath: "Assets/a.jpg", altText: "A", placement: .background, frame: "top"),
+                .init(kind: .title, text: "Heading", frame: "top"),
+                .init(kind: .body, text: "First line."),
+                .init(kind: .body, text: "Second line.", frame: "nowhere"),
+                .init(kind: .image, assetPath: "Assets/b.jpg", altText: "B"),
+                .init(kind: .body, text: "1000 BC: David\n960 BC: Temple", figure: .timeline, frame: "top"),
+                .init(kind: .caption, text: "Photo credit"),
+            ], composition: .init(frames: [
+                .init(name: "top", x: 0.05, y: 0.05, width: 0.6, height: 0.5),
+                .init(name: "top", x: 0, y: 0, width: 0.2, height: 0.2),
+                .init(x: -0.1, y: 0, width: 0, height: 0.5),
+                .init(name: "edge", x: 0.7, y: 0.1, width: 0.5, height: 0.2),
+                .init(name: "empty", x: 0.5, y: 0.6, width: 0.4, height: 0.3, align: "justified", anchor: "baseline", size: 200),
+            ])),
+            // No frame Lamp can draw: the layout draws the slide.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading"),
+                .init(kind: .body, text: "Words.", frame: "a"),
+            ], composition: .init(frames: [.init(name: "a", x: 0.9, y: 0, width: 0.5, height: 0.5)])),
+            // What a composed slide plays: only the picture behind it, so a
+            // side picture's clip isn't warned of as shown still. And words
+            // that are only a zero-width space are no words, to either.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/c.jpg", altText: "C", placement: .background,
+                      clip: .init(source: "https://youtu.be/dQw4w9WgXcQ")),
+                .init(kind: .image, assetPath: "Assets/d.jpg", altText: "D", clip: .init(source: "https://vimeo.com/76979871")),
+                .init(kind: .title, text: "Heading", frame: "first"),
+                .init(kind: .body, text: "\u{200B}", frame: "second"),
+                .init(kind: .body, text: "Words."),
+            ], composition: .init(frames: [
+                .init(name: "first", x: 0.05, y: 0.05, width: 0.4, height: 0.4),
+                .init(name: "second", x: 0.5, y: 0.5, width: 0.4, height: 0.4),
+            ])),
+            // The caption the layout gives a side picture goes with it, and
+            // is never the credit of the picture behind.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/e.jpg", altText: "E", placement: .background),
+                .init(kind: .image, assetPath: "Assets/f.jpg", altText: "F"),
+                .init(kind: .caption, text: "Photo: the side picture's"),
+                .init(kind: .body, text: "Words.", frame: "only"),
+            ], composition: .init(frames: [.init(name: "only", x: 0.05, y: 0.05, width: 0.5, height: 0.5)])),
+            // A frame named with no composition at all.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading"),
+                .init(kind: .body, text: "Words.", frame: "a"),
+            ]),
+        ]),
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -712,6 +765,64 @@ struct DeckValidatorAgreementTests {
             fromPython == fromSwift,
             "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())"
         )
+    }
+
+    /// A composition of a shape Lamp doesn't read, and a frame that isn't an
+    /// object: Lamp opens the deck and draws the slide by its layout, and
+    /// both validators say so in the same places.
+    @Test func bothValidatorsReadAMalformedCompositionAlike() throws {
+        let json = #"""
+        {"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"D","aspectRatio":"widescreen",
+         "theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},
+         "slides":[
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cc8","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":"grid",
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd64","kind":"title","text":"Heading"}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cc9","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":{"frames":["not a frame",{"name":"f","x":0,"y":0,"width":1,"height":1,"align":5,"anchor":[],"size":"big"}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd65","kind":"title","text":"Heading","frame":7}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cca","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":{"frames":[{"name":"caf\u00e9","x":0,"y":0,"width":0.5,"height":0.5},
+                                    {"name":" cafe\u0301 ","x":0.5,"y":0.5,"width":0.5,"height":0.5}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd66","kind":"title","text":"Heading","frame":"cafe\u0301"}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862ccb","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "composition":{"frames":[{"name":"title","x":0,"y":0,"width":0.5,"height":0.5},
+                                    {"name":"title\u200b","x":0.5,"y":0.5,"width":0.5,"height":0.5},
+                                    {"name":"huge","x":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,"y":0,"width":0.1,"height":0.1}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd67","kind":"title","text":"Heading","frame":"title"}]}]}
+        """#
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        #expect(fromSwift.isSuperset(of: [
+            "slides[0].composition", "slides[1].blocks[0].frame", "slides[1].composition.frames[1].align",
+            "slides[1].composition.frames[1].anchor", "slides[1].composition.frames[1].size",
+            "slides[2].composition.frames[1].name", "slides[3].composition.frames[1].name",
+            "slides[3].composition.frames[2].x",
+        ]))
+        // Both open it: nothing here is an error to either.
+        #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
+        #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
+    }
+
+    /// The script's exit status for the deck `json`.
+    private func pythonExitStatus(forJSON json: Data) throws -> Int32 {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let deckURL = directory.appendingPathComponent("presentation.lampdeck")
+        try json.write(to: deckURL)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", scriptURL.path, deckURL.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
     }
 
     /// The deck skill checks map lines against its own copy of the places,

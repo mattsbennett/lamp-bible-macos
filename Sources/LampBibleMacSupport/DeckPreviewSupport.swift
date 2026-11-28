@@ -13,6 +13,24 @@ import SwiftUI
 /// same look before anyone stands up to present it.
 @MainActor
 enum LampDeckPreview {
+    /// A frame's prose below this, in design units, is set as small as a
+    /// layout's text is when `render_deck` calls it shrunk: under about 20 of
+    /// the slide's 900 rows a line.
+    static let smallestComfortableFrameSize = 22.0
+
+    /// The smallest size a frame's words to be read are drawn at, its prose
+    /// set at `size`: a title larger, as the canvas sets it. A citation and a
+    /// caption are small by design, and not counted; nil where only they are.
+    static func readingSize(of placed: LampPresentationComposedPlan.Placed, at size: Double) -> Double? {
+        placed.blocks.compactMap { block -> Double? in
+            switch block.kind {
+            case .title: size * LampPresentationComposition.headingScale
+            case .subtitle, .body, .scripture, .quotation: size
+            case .citation, .caption, .image, .chart: nil
+            }
+        }.min()
+    }
+
     struct SlideReport: Codable {
         var index: Int
         var id: String
@@ -142,11 +160,13 @@ enum LampDeckPreview {
             let number = offset + 1
             if let wanted, !wanted.contains(number) { continue }
             var treatment: LampPresentationBackdrop.Treatment?
+            var frameFits: [LampPresentationFrameFit] = []
             let canvas = LampPresentationSlideCanvas(
                 slide: slide,
                 style: .init(deck: deck),
                 assetURL: resolve,
-                reportsBackdrop: { treatment = $0 }
+                reportsBackdrop: { treatment = $0 },
+                reportsFrames: { frameFits = $0 }
             )
             .frame(width: width, height: height)
             let renderer = ImageRenderer(content: canvas)
@@ -203,27 +223,65 @@ enum LampDeckPreview {
                     )
                 }
             }
-            if measurement.clipped {
+            // A composed slide's frames may stand at the slide's edge, so ink
+            // there proves nothing; whether its words were cut is its
+            // frames' to say (record 0058).
+            let composed = slide.composedPlan
+            let overflowing = frameFits.filter(\.overflows).map(\.name)
+            let clipped = composed == nil ? measurement.clipped : !overflowing.isEmpty
+            if composed == nil, measurement.clipped {
                 notes.append("Content reaches the edge of the slide and is being cut off.")
             }
             // Below roughly 20px at 900 high, text is under ~28pt on a
             // 1,600-point slide: legible on a laptop, not from a back row.
             let floor = 20.0 * (height / 900)
-            if measurement.textHeight > 0 && Double(measurement.textHeight) < floor {
+            // A composed slide's frames each fit their own words, so each is
+            // judged by the size it set them at; a slide-wide median would let
+            // one roomy frame hide a cramped one.
+            for fit in frameFits where !fit.overflows {
+                guard let placed = composed?.frames.first(where: { $0.id == fit.name }),
+                      let read = Self.readingSize(of: placed, at: fit.size),
+                      read < Self.smallestComfortableFrameSize
+                else { continue }
+                notes.append(
+                    fit.size < placed.frame.drawnSize
+                        ? "The words in frame '\(fit.name)' were set at about \(Int(read.rounded())) of the "
+                            + "slide's 900 units to fit it; make the frame larger or its words fewer."
+                        : "The words in frame '\(fit.name)' are set at about \(Int(read.rounded())) of the "
+                            + "slide's 900 units, small to read across a room; give the frame a larger size."
+                )
+            }
+            if composed == nil, measurement.textHeight > 0 && Double(measurement.textHeight) < floor {
                 notes.append(
                     "Text was shrunk to about \(measurement.textHeight)px a line to fit; "
                         + "move some of this to another slide."
                 )
             }
-            for ignored in slide.plan.ignored {
-                notes.append("A \(slide.layout.rawValue) slide does not draw this slide's "
-                    + "\(ignored.kind.rawValue) content.")
+            // What the drawing left out: a composed slide's own, else its
+            // layout's (record 0058).
+            if let composed {
+                for ignored in composed.ignored {
+                    notes.append("A composed slide draws words in its frames and one picture behind "
+                        + "them, so this slide's \(ignored.kind.rawValue) content is not drawn.")
+                }
+                for name in overflowing {
+                    notes.append("The words in frame '\(name)' don't fit it even at the smallest size, "
+                        + "and run past it. Make the frame larger or its words fewer.")
+                }
+            } else {
+                for ignored in slide.plan.ignored {
+                    notes.append("A \(slide.layout.rawValue) slide does not draw this slide's "
+                        + "\(ignored.kind.rawValue) content.")
+                }
             }
             // A file the slide names that is not there: drawn as a
             // placeholder, or shown still, so a problem of this slide's, not
             // only a line in the deck's warnings.
             let present = { (path: String) in resolve(.init(kind: .image, assetPath: path)) != nil }
-            for block in slide.blocks where block.kind == .image {
+            // A composed slide draws only the picture behind it; one it leaves
+            // out is said to be left out, not drawn as a placeholder.
+            let pictures = composed.map { $0.background.map { [$0] } ?? [] } ?? slide.blocks
+            for block in pictures where block.kind == .image {
                 if let assetPath = block.assetPath, LampPresentationDeckValidator.isSafeAssetPath(assetPath),
                    !present(assetPath) {
                     notes.append("No file at '\(assetPath)', so a placeholder was drawn in its place.")
@@ -242,7 +300,7 @@ enum LampDeckPreview {
                 title: slide.displayTitle,
                 file: destination.path,
                 textHeight: measurement.textHeight,
-                clipped: measurement.clipped,
+                clipped: clipped,
                 background: treatment.map {
                     BackgroundReport(
                         text: $0.text,

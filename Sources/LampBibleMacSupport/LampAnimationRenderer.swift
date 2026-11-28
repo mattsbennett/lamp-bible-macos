@@ -35,15 +35,20 @@ public enum LampAnimationRenderer {
         /// deck's files in when the deck changes, and a deck naming the same
         /// files as before would keep the old video.
         public var fingerprintsNames: Bool
+        /// How long the page has to draw a frame before it is given up on.
+        /// `frameTimeout` unless a test needs one it needn't wait out.
+        public var frameTimeout: Double
 
         public init(
             width: Int = 1_920,
             height: Int = 1_080,
             framesPerSecond: Int = 30,
             duration: Double? = nil,
-            fingerprintsNames: Bool = false
+            fingerprintsNames: Bool = false,
+            frameTimeout: Double = LampAnimationRenderer.frameTimeout
         ) {
             self.fingerprintsNames = fingerprintsNames
+            self.frameTimeout = frameTimeout
             self.width = width
             self.height = height
             self.framesPerSecond = framesPerSecond
@@ -108,7 +113,7 @@ public enum LampAnimationRenderer {
     }
 
     nonisolated public static let longestDuration = 20.0
-    nonisolated static let frameTimeout = 10.0
+    nonisolated public static let frameTimeout = 10.0
     nonisolated static let readyTimeout = 15.0
     /// The largest file a page may read from its folder: a model or texture,
     /// not anything that would fill the helper's memory.
@@ -155,6 +160,11 @@ public enum LampAnimationRenderer {
               options.width % 2 == 0, options.height % 2 == 0
         else { throw RenderError.badSize(options.width, options.height) }
         let framesPerSecond = min(max(options.framesPerSecond, 12), 60)
+        // The option shortens only the wait for the page to draw a frame;
+        // setting up, showing and saying what it drew keep the usual time.
+        // A wait Duration can't hold, or none at all, is the usual one.
+        let drawTimeout = options.frameTimeout.isFinite && options.frameTimeout > 0 && options.frameTimeout <= 3_600
+            ? options.frameTimeout : frameTimeout
 
         let key = videoURL.standardizedFileURL.path
         guard rendering.insert(key).inserted else { throw RenderError.busy(page.lastPathComponent) }
@@ -397,7 +407,7 @@ public enum LampAnimationRenderer {
         }) ?? false
         if drawsWithWebGPU == true {
             do {
-                _ = try await within(frameTimeout, "to draw a frame") {
+                _ = try await within(drawTimeout, "to draw a frame") {
                     try await script(view, "await window.lamp.render(0); return true;", server: server)
                 }
             } catch RenderError.timedOut {
@@ -413,7 +423,7 @@ public enum LampAnimationRenderer {
                 // loop would hold it twice.
                 let seconds = Double(index) / Double(framesPerSecond)
                 do {
-                    _ = try await within(frameTimeout, "to draw a frame") {
+                    _ = try await within(drawTimeout, "to draw a frame") {
                         try await script(view, "await window.lamp.render(t); return true;", arguments: ["t": seconds], server: server)
                     }
                 } catch RenderError.timedOut {

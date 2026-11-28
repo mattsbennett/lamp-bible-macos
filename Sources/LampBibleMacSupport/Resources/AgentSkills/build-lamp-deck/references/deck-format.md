@@ -92,6 +92,9 @@ Every slide has:
 - `speakerNotes`: a string, including an empty string.
 - `isHidden`: boolean.
 
+It may also have a `composition`, which places its words in frames of your own
+(see "Arranging a slide yourself").
+
 Supported layouts:
 
 | Layout | Intended use |
@@ -225,11 +228,76 @@ Lamp chooses the size of a slide's prose from how much the slide carries. A
 slide with two short lines is set large; a slide with six is set smaller; and
 everything on one slide shares one size. There is nothing to set and nothing to
 pad: do not add words, split a point across lines, or merge slides to change the
-size of the type.
+size of the type. A composed slide's frames take a size of their own (below).
+
+### Arranging a slide yourself: `composition`
+
+A layout arranges a slide for you. To put its words where you choose instead,
+give the slide a `composition`: named frames, each a place on the slide, and on
+each block the `frame` it is drawn in.
+
+```json
+{ "id": "…", "layout": "title",
+  "composition": { "frames": [
+    { "name": "heading", "x": 0.06, "y": 0.08, "width": 0.5, "height": 0.3, "anchor": "bottom", "size": 56 },
+    { "name": "verse", "x": 0.06, "y": 0.58, "width": 0.42, "height": 0.34, "size": 36 }
+  ] },
+  "blocks": [
+    { "id": "…", "kind": "image", "text": "", "assetPath": "Assets/dawn.jpg",
+      "altText": "Dawn over the hills of Judea", "placement": "background" },
+    { "id": "…", "kind": "title", "text": "He Is Risen", "frame": "heading" },
+    { "id": "…", "kind": "scripture", "text": "He is not here, for he has risen, as he said.", "frame": "verse" },
+    { "id": "…", "kind": "citation", "text": "Matthew 28:6 (ESV)" },
+    { "id": "…", "kind": "caption", "text": "Photo: …" }
+  ],
+  "speakerNotes": "", "isHidden": false }
+```
+
+- **A frame** has a `name`, and `x`, `y`, `width` and `height` as fractions of
+  the slide from its top left, so one composition serves a widescreen and a
+  standard deck. It must lie on the slide.
+- **`align`** is `leading` (the default), `center` or `trailing`. **`anchor`**
+  is `top` (the default), `middle` or `bottom`: where in the frame its words
+  sit when they are shorter than it.
+- **`size`** is the frame's prose size, from 14 to 160 design units on the
+  900-high slide; 48 if left out. Lamp steps it down until the frame's words
+  fit. Words that don't fit even at the smallest size are cut off at the
+  frame's edge, and `render_deck` names the frame: make it larger or its words
+  fewer. A frame much too small for its words reads small, and `render_deck`
+  names that frame too. A title is set 1.6
+  times as large; a citation follows its passage, a
+  subtitle and a citation are in the accent, and a caption is smaller.
+- **Which frame a block is in.** A block names its frame with `frame`. A block
+  that names none, or names one the slide doesn't draw, goes in the frame of
+  the block before it, else the first frame, so a citation needs no `frame`
+  after the passage it credits. A `caption` that names no frame, under a picture
+  behind the slide, stays that picture's credit in the lower right corner.
+- **What a composed slide draws:** words in its frames and one picture behind
+  them, and nothing else. A chart or a picture beside the words is not drawn,
+  so don't put one on a composed slide: Lamp warns of it, and a phone that
+  draws the layout isn't sent it either. A figure (a timeline, a structure or
+  a map) is drawn as its lines of text, so give those a slide of their own.
+- **A caption credits the picture its layout gives it to.** An unframed
+  caption is the credit of the picture behind a composed slide, at its foot. Reveals, emphasis, quotation marks and the manuscript
+  check work as on any slide; a slide revealed `stepwise` arrives frame by
+  frame in the order the frames are listed.
+- **The words' colour is Lamp's,** as on any slide with a picture behind it:
+  Lamp reads the picture under each frame's words and covers it as far as
+  reading needs. Place frames where the picture is quiet.
+- **Choose the layout as if there were no composition.** A version of Lamp
+  that does not know composition draws the slide by its layout, and so does a
+  slide whose frames Lamp can't draw. Pick the layout, and the order of the
+  blocks, that reads well plain, and check it with `render_deck`'s `plain`
+  option. Add nothing for that drawing alone: a composed slide carries only
+  what its frames and its picture draw.
+- **Design the picture, place the words.** Panels, gradients, textures, shapes
+  and the rest of a slide's design are drawn into its background picture or
+  video, made with `render_animation` or any tool you have; the words stay
+  blocks, so the writer can still edit them in Slide Studio.
 
 ## Content block
 
-Every block has `id`, `kind`, and `text`. It may also contain `assetPath`, `altText`, `placement`, `listStyle`, `scriptureReference`, `chart`, or `emphasis`. Supported kinds are:
+Every block has `id`, `kind`, and `text`. It may also contain `assetPath`, `altText`, `placement`, `listStyle`, `scriptureReference`, `chart`, `emphasis`, or `frame` (see "Arranging a slide yourself"). Supported kinds are:
 
 - `title`
 - `subtitle`
@@ -602,9 +670,8 @@ same `tint`, drifting if it drifts.
 ```
 
 - **Keep `assetPath`.** It is the video's still, shown in thumbnails, Slide
-  Studio, PDFs, with Reduce Motion on, and by older versions of Lamp, and the
-  words over the picture are coloured for it. It should be a frame of the
-  video. Slide Studio's Choose Video takes the first frame for you; an agent
+  Studio, PDFs, with Reduce Motion on, and by older versions of Lamp. It should
+  be a frame of the video. Slide Studio's Choose Video takes the first frame for you; an agent
   delivering a video must deliver a still beside it.
 - **Formats:** `.mp4`, `.mov` or `.m4v`. Anything else is shown as its still,
   and Lamp warns.
@@ -614,8 +681,9 @@ same `tint`, drifting if it drifts.
   words, or else its first picture. Any other is shown as its still, and Lamp
   warns.
 - Choose quiet footage whose colours stay near the still's: water, clouds,
-  candlelight. Words are set once, for the still, and cannot follow a video
-  that turns from dark to light.
+  candlelight. Lamp can't see a video's frames ahead of time, so the words over
+  one are set to read over any colour at all, which covers more of the picture
+  behind them than the still alone would need.
 
 ### A clip the talk stops to watch: `clip`
 
@@ -741,9 +809,10 @@ the new video: after every render, write the names it returned into the deck.
 - **Size:** `width` and `height` default to 1920 × 1080, a widescreen slide's
   shape; for a 4:3 deck behind the slide use 1440 × 1080. A framed animation
   can be any shape. A loop runs from 1 to 20 seconds.
-- **Behind words:** the words are coloured for the still, the first frame, and
-  cannot follow the animation. Keep where the words fall quiet and of one
-  tone, or put the animation beside the words instead.
+- **Behind words:** Lamp can't see the animation's frames ahead of time, so the
+  words over it are set to read over any colour at all, which covers more of
+  the animation behind them. Keep where the words fall quiet and of one tone,
+  or put the animation beside the words instead.
 - **Put words on the slide, not in the animation.** Lamp sets the slide's words
   to fit and read; text drawn into a video does neither.
 - **A reconstruction is a reconstruction.** Model what the text describes, say

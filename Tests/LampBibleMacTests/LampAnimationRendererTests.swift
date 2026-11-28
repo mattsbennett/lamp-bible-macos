@@ -135,7 +135,11 @@ struct LampAnimationRendererTests {
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/empty.mp4").path))
     }
 
-    @Test func aFrameThatNeverFinishesIsGivenUpOnAndLeavesNothing() async throws {
+    /// Given a short timeout, so the test proves the giving up without
+    /// waiting out the real one; and judged by what was thrown and left, not
+    /// by how long the machine took, which load stretched past any bound.
+    @Test(.timeLimit(.minutes(1)))
+    func aFrameThatNeverFinishesIsGivenUpOnAndLeavesNothing() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let page = root.appendingPathComponent("Assets/stuck.html")
@@ -146,18 +150,20 @@ struct LampAnimationRendererTests {
         window.lamp = { duration: 1, render(t) { return t > 0.2 ? window.pending : null; } };
         </script></body></html>
         """.write(to: page, atomically: true, encoding: .utf8)
-        let started = Date()
+        let timeout = 0.5
+        let started = ContinuousClock.now
         // At 12 frames a second, 0.25 s is the first frame past 0.2.
         await #expect(throws: LampAnimationRenderer.RenderError.frameTimedOut(0.25)) {
             try await LampAnimationRenderer.render(
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/stuck.mp4"),
                 stillURL: root.appendingPathComponent("Assets/stuck.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .init(width: 128, height: 128, framesPerSecond: 12, frameTimeout: timeout)
             )
         }
-        let waited = Date().timeIntervalSince(started)
-        #expect(waited >= LampAnimationRenderer.frameTimeout && waited < LampAnimationRenderer.frameTimeout + 10)
+        // It waited the frame out, and didn't give up early; however long
+        // the machine took past that is not this test's to judge.
+        #expect(ContinuousClock.now - started >= .seconds(timeout))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.mp4").path))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.jpg").path))
     }

@@ -233,6 +233,45 @@ public enum LampDeckTools {
         public var unreadable: [Int]
     }
 
+    /// `deckJSON` with every slide's composition and every block's frame
+    /// taken out, and nothing else changed, so its slides draw by their
+    /// layouts as an app that knows no composition draws them (record 0058).
+    /// Edited as JSON rather than decoded, which would drop what this build
+    /// doesn't read either. JSON that isn't a deck's is left for the
+    /// renderer to refuse; JSON this can't edit but the renderer might still
+    /// read is refused here, since drawing it composed would answer a plain
+    /// drawing with the wrong picture.
+    nonisolated static func withoutComposition(_ deckJSON: Data) throws -> Data {
+        guard let parsed = try? JSONSerialization.jsonObject(with: deckJSON) else {
+            throw PlainDrawingError.unreadable
+        }
+        guard var deck = parsed as? [String: Any], let slides = deck["slides"] as? [Any] else { return deckJSON }
+        deck["slides"] = slides.map { value -> Any in
+            guard var slide = value as? [String: Any] else { return value }
+            slide.removeValue(forKey: "composition")
+            if let blocks = slide["blocks"] as? [Any] {
+                slide["blocks"] = blocks.map { value -> Any in
+                    guard var block = value as? [String: Any] else { return value }
+                    block.removeValue(forKey: "frame")
+                    return block
+                }
+            }
+            return slide
+        }
+        guard let edited = try? JSONSerialization.data(withJSONObject: deck) else { throw PlainDrawingError.unreadable }
+        return edited
+    }
+
+    /// Why a deck could not be drawn by its layouts alone.
+    public enum PlainDrawingError: LocalizedError, Equatable {
+        case unreadable
+
+        public var errorDescription: String? {
+            "The deck couldn't be read to draw it by its layouts, so it wasn't drawn. Check that its JSON "
+                + "holds only ordinary numbers and strings."
+        }
+    }
+
     /// Draws the deck and hands back the pictures themselves.
     ///
     /// A report cannot show a layout, which is the whole reason this step
@@ -251,9 +290,11 @@ public enum LampDeckTools {
         libraryRoot: URL?,
         slideNumbers: [Int]?,
         width: Double,
-        workspace: URL? = nil
+        workspace: URL? = nil,
+        plain: Bool = false
     ) async throws -> RenderResult {
-        try await inScratchDirectory { scratch in
+        let deckJSON = plain ? try Self.withoutComposition(deckJSON) : deckJSON
+        return try await inScratchDirectory { scratch in
             // The deck and the files it names in a folder of their own, so a
             // file the deck names cannot meet the pictures drawn beside it.
             let deckFolder = scratch.appendingPathComponent("deck", isDirectory: true)

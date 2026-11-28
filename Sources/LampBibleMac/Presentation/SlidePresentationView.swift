@@ -216,6 +216,11 @@ struct SlidePresentationView: View {
     private func broadcastRemoteState() {
         guard let deck, let currentSlide else { return }
         let nextIndex = currentIndex + 1
+        // An arranged slide goes as its layout's projection, which a remote
+        // that draws only layouts shows as the room sees it, and beside it as
+        // it is (core record 0058).
+        let current = LampPresentationRemoteState.sent(currentSlide, at: position.step)
+        let next = visibleSlides.indices.contains(nextIndex) ? visibleSlides[nextIndex] : nil
         remoteHost.broadcast(
             LampPresentationRemoteState(
                 deckID: deck.id,
@@ -227,13 +232,16 @@ struct SlidePresentationView: View {
                 slideReferences: visibleSlides.enumerated().map { index, slide in
                     .init(index: index, id: slide.id, title: slide.displayTitle)
                 },
-                currentSlide: currentSlide,
-                nextSlide: visibleSlides.indices.contains(nextIndex) ? visibleSlides[nextIndex] : nil,
+                currentSlide: current.slide,
+                nextSlide: next?.layoutProjection,
                 elapsedSeconds: max(0, Int(Date().timeIntervalSince(presentationStartedAt))),
                 isBlackout: isBlack,
                 canGoPrevious: position.retreated(in: visibleSlides) != nil,
                 canGoNext: position.advanced(in: visibleSlides) != nil,
-                currentRevealStep: position.step,
+                currentRevealStep: current.step,
+                composedSlide: current.composed,
+                composedNextSlide: next?.composedPlan == nil ? nil : next,
+                composedRevealStep: current.composedStep,
                 isClipPaused: isClipPaused
             )
         )
