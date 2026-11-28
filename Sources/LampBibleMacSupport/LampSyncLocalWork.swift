@@ -122,6 +122,13 @@ public enum LampSyncLocalWork {
                 marks["\(LampWorkspaceSync.portableDirectoryName)/\(workspace.lastPathComponent)/\(key)"] =
                     file.modified
             }
+            // Which skills the writing has, its own and Lamp's: ticking one
+            // writes only this file, and nothing else recorded it, so a tick
+            // waited for some other change to be published.
+            if includingWorkspaceFiles,
+               let time = modified(WorkspaceSkillStore.selectionURL(in: workspace)) {
+                marks["\(LampWorkspaceSync.portableDirectoryName)/\(workspace.lastPathComponent)/\(WorkspaceSkillStore.selectionFilename)"] = time
+            }
         }
 
         return marks

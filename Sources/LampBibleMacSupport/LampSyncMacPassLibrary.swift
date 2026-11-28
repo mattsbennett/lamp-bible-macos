@@ -622,13 +622,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 libraryRootURL: library.rootURL,
                 fileManager: fileManager
             )
-        case .skillFile(let name, let relativePath):
-            // On the workspace files' owner, as the reader's own removal is;
-            // a skill no longer whole leaves the writings that used it.
-            try await WorkspaceSkillStore.removeDeletedSkillFile(
-                name: name, relativePath: relativePath,
-                in: library.rootURL, fileManager: fileManager
-            )
+        case .skillFile:
+            // Asked without knowing what was last agreed: kept if it is there
+            // at all, which loses nothing.
+            try await deleteLocally(path, agreedDigest: nil)
         case .module(let moduleID):
             // A highlight module is an installed module on the phone and a
             // *set* here, so the one allowed deletion that needs translating
@@ -662,6 +659,18 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// with the server on: a document edited here since is kept as a copy
     /// rather than removed (`LampWritingDocumentStore.remove`).
     public func deleteLocally(_ path: String, agreedDigest: String?) async throws {
+        if case .skillFile(let name, let relativePath) = LampSyncLocalDeletion.target(of: path) {
+            // On the workspace files' owner, as the reader's own removal is,
+            // and against the live file: one edited here since it was last
+            // agreed is kept. A skill no longer whole leaves the writings
+            // that used it.
+            try await WorkspaceSkillStore.removeDeletedSkillFile(
+                name: name, relativePath: relativePath,
+                in: library.rootURL, agreedDigest: agreedDigest, fileManager: fileManager
+            )
+            noteSynced(path)
+            return
+        }
         guard case .writingDocument = LampSyncLocalDeletion.target(of: path) else {
             return try await deleteLocally(path)
         }

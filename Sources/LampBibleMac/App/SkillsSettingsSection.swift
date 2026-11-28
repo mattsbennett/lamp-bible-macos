@@ -195,9 +195,13 @@ struct SkillsSettingsSection: View {
     private func remove(_ skill: DevotionalAgentSkill) async {
         do {
             try await WorkspaceSkillStore.deleteSkill(named: skill.name, in: model.library.rootURL)
-            loadError = nil
         } catch {
-            loadError = error.localizedDescription
+            // Said, and left standing: the list read again below would
+            // otherwise clear it, and nothing else has changed.
+            let failure = error.localizedDescription
+            await loadYourSkills()
+            loadError = failure
+            return
         }
         LampSkillChoices.setInReaderChats(false, yourSkill: skill.name)
         await loadYourSkills()

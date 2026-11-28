@@ -41,6 +41,24 @@ struct WorkspaceSkillStoreTests {
             .appendingPathComponent(".claude/skills/series-planner").path))
     }
 
+    /// A writing whose `.agents` is a link is not swept through it: its
+    /// skills are brought up to date nowhere but in the writing.
+    @Test func aWritingsLinkedProviderFolderIsNotSweptThrough() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let elsewhere = fixture.root.appendingPathComponent("elsewhere/skills/someone-elses", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: fixture.firstWorkspace.appendingPathComponent(".agents"),
+            withDestinationURL: fixture.root.appendingPathComponent("elsewhere")
+        )
+        await #expect(throws: (any Error).self) {
+            try await WorkspaceSkillStore.synchronizeWorkspace(fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot)
+        }
+        #expect(FileManager.default.fileExists(atPath: elsewhere.path))
+    }
+
     /// Lamp's own skills are turned off, never removed.
     @Test func aBuiltInSkillCannotBeRemoved() async throws {
         let fixture = try Fixture()
@@ -73,16 +91,149 @@ struct WorkspaceSkillStoreTests {
             guard case .skillFile(let name, let relativePath) = LampSyncLocalDeletion.target(of: path) else {
                 Issue.record("\(path) is not a skill's file"); continue
             }
+            let agreed = try LampSyncContentRevision.digest(forFileAt: skill.appendingPathComponent(relativePath))
             try await WorkspaceSkillStore.removeDeletedSkillFile(
-                name: name, relativePath: relativePath, in: fixture.libraryRoot
+                name: name, relativePath: relativePath, in: fixture.libraryRoot, agreedDigest: agreed
             )
             #expect(!FileManager.default.fileExists(atPath: copy.path))
         }
         #expect(!FileManager.default.fileExists(atPath: skill.path))
         // Nothing here asks anything of a path outside the skill.
         try await WorkspaceSkillStore.removeDeletedSkillFile(
-            name: "series-planner", relativePath: "../../Library.sqlite", in: fixture.libraryRoot
+            name: "series-planner", relativePath: "../../Library.sqlite", in: fixture.libraryRoot, agreedDigest: nil
         )
+    }
+
+    /// A deletion from another Mac never takes a save it did not see: a file
+    /// edited here since it was last agreed is kept.
+    @Test func aSkillEditedHereOutlivesADeletionElsewhere() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series", instructions: "Plan.", in: fixture.libraryRoot
+        )
+        let file = WorkspaceSkillStore.catalogDirectory(in: fixture.libraryRoot)
+            .appendingPathComponent("series-planner/SKILL.md")
+        let agreed = try LampSyncContentRevision.digest(forFileAt: file)
+        try await WorkspaceSkillStore.saveSkill(
+            name: "series-planner", description: "Plans a series", instructions: "Plan better.", in: fixture.libraryRoot
+        )
+        try await WorkspaceSkillStore.removeDeletedSkillFile(
+            name: "series-planner", relativePath: "SKILL.md", in: fixture.libraryRoot, agreedDigest: agreed
+        )
+        #expect(try await WorkspaceSkillStore.catalogSkills(in: fixture.libraryRoot).map(\.instructions) == ["Plan better."])
+    }
+
+    // MARK: A writing's own choice of Lamp's skills
+
+    private var shipped: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AgentSkills", isDirectory: true)
+    }
+
+    private func rawNames(_ workspace: URL) throws -> [String] {
+        try JSONDecoder().decode(
+            WorkspaceSkillSelection.self,
+            from: Data(contentsOf: WorkspaceSkillStore.selectionURL(in: workspace))
+        ).names
+    }
+
+    /// A writing's off-list rides in its selection as `off:` entries, which
+    /// the reading every build shares ignores, and every writer here keeps.
+    @Test func aWritingsOffListSurvivesEveryWriter() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let workspace = fixture.firstWorkspace, library = fixture.libraryRoot
+        try await WorkspaceSkillStore.saveSkill(name: "planner", description: "Plans", instructions: "Plan.", in: library)
+        try await WorkspaceSkillStore.saveSkill(name: "outliner", description: "Outlines", instructions: "Outline.", in: library)
+        try await WorkspaceSkillStore.setBuiltInSkill("sola-scriptura", on: false, in: workspace, libraryRootURL: library)
+        #expect(try await WorkspaceSkillStore.builtInSkillsOff(in: workspace) == ["sola-scriptura"])
+        #expect(try rawNames(workspace) == ["off:sola-scriptura"])
+
+        try await WorkspaceSkillStore.enableSkill(named: "planner", in: workspace, libraryRootURL: library)
+        try await WorkspaceSkillStore.enableSkill(named: "outliner", in: workspace, libraryRootURL: library)
+        try await WorkspaceSkillStore.disableSkill(named: "outliner", in: workspace, libraryRootURL: library)
+        try await WorkspaceSkillStore.deleteSkill(named: "outliner", in: library)
+        // A selection from a backup made before there were any to say.
+        try await WorkspaceSkillStore.applySelectionData(
+            JSONEncoder().encode(WorkspaceSkillSelection(names: ["planner"])), to: workspace, libraryRootURL: library
+        )
+        #expect(try rawNames(workspace) == ["off:sola-scriptura", "planner"])
+        // What every build reads of it is the reader's skills alone.
+        #expect(try await WorkspaceSkillStore.enabledSkillNames(in: workspace, libraryRootURL: library) == ["planner"])
+
+        // One that says arrives as it says.
+        try await WorkspaceSkillStore.applySelectionData(
+            JSONEncoder().encode(WorkspaceSkillSelection(names: ["planner", "off:build-lamp-deck"])),
+            to: workspace, libraryRootURL: library
+        )
+        #expect(try await WorkspaceSkillStore.builtInSkillsOff(in: workspace) == ["build-lamp-deck"])
+
+        try await WorkspaceSkillStore.setBuiltInSkill("build-lamp-deck", on: true, in: workspace, libraryRootURL: library)
+        #expect(try rawNames(workspace) == ["planner"])
+    }
+
+    /// An `off:` entry is matched against Lamp's table, never looked up as a
+    /// path; one for a skill this build lacks is kept for the build that has
+    /// it, and one that could not be a skill's name is dropped.
+    @Test func anOffEntryIsANameNeverAPath() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let workspace = fixture.firstWorkspace, library = fixture.libraryRoot
+        let selection = WorkspaceSkillStore.selectionURL(in: workspace)
+        try FileManager.default.createDirectory(at: selection.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(WorkspaceSkillSelection(names: [
+            "off:import-lamp-writing", "off:../x", "off:", "off:a-future-skill", "off:Sola",
+        ])).write(to: selection)
+        #expect(try await WorkspaceSkillStore.builtInSkillsOff(in: workspace).isEmpty)
+        try await WorkspaceSkillStore.setBuiltInSkill("original-languages", on: false, in: workspace, libraryRootURL: library)
+        #expect(try rawNames(workspace) == ["off:a-future-skill", "off:import-lamp-writing", "off:original-languages"])
+        #expect(try await WorkspaceSkillStore.builtInSkillsOff(in: workspace) == ["original-languages"])
+        // Turning off what a writing cannot is nothing.
+        try await WorkspaceSkillStore.setBuiltInSkill("import-lamp-writing", on: true, in: workspace, libraryRootURL: library)
+        #expect(try rawNames(workspace).contains("off:import-lamp-writing"))
+    }
+
+    /// Arrived from another Mac, a writing's off entry takes that skill out
+    /// of the writing here; dropped by an older Mac's rewrite, nothing throws
+    /// and the skill is the writing's again.
+    @Test func aWritingsOffListReachesItsFolders() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let workspace = fixture.firstWorkspace, library = fixture.libraryRoot
+        try WorkspaceSkillStore.installBundledSkills(
+            named: LampBundledSkills.names(for: .writing), from: shipped, intoSkillDirectoriesOf: workspace
+        )
+        try await WorkspaceSkillStore.applySelectionData(
+            JSONEncoder().encode(WorkspaceSkillSelection(names: ["off:sola-scriptura"])),
+            to: workspace, libraryRootURL: library
+        )
+        for root in [".agents/skills", ".claude/skills"] {
+            let held = try FileManager.default.contentsOfDirectory(atPath: workspace.appendingPathComponent(root).path)
+            #expect(!held.contains("sola-scriptura"))
+            #expect(held.contains("original-languages"))
+        }
+        // An older Mac's encoder, which knows only the reader's names.
+        try JSONEncoder().encode(WorkspaceSkillSelection(names: [])).write(to: WorkspaceSkillStore.selectionURL(in: workspace))
+        #expect(try await WorkspaceSkillStore.builtInSkillsOff(in: workspace).isEmpty)
+        try await WorkspaceSkillStore.synchronizeWorkspace(workspace, libraryRootURL: library)
+    }
+
+    /// Ticking a skill writes only the selection, so the selection is among
+    /// what starts a sync.
+    @Test func aTickStartsASync() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.prepareWorkspaces()
+        let before = LampSyncLocalWork.marks(inLibraryAt: fixture.libraryRoot)
+        try await WorkspaceSkillStore.setBuiltInSkill(
+            "sola-scriptura", on: false, in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot
+        )
+        #expect(LampSyncLocalWork.marks(inLibraryAt: fixture.libraryRoot) != before)
     }
 
     /// A new skill is saved even where a writing's selection can't be read:

@@ -2166,7 +2166,14 @@ extension LibrarySyncController {
         // the server's copy reaped, and a later pass deleting the
         // replacement here. A file that is present again is not deleted.
         let heldSources = Set(described.files.lazy.map(\.path).filter(LampWorkspaceSync.namesAsource))
-        let restored = removals.keys.filter { heldDocuments.contains($0) || heldSources.contains($0) }
+        // And a skill's files: one removed and made again under its name
+        // before the next pass is the new skill, not the old one's deletion.
+        let heldSkillFiles = Set(described.files.lazy.map(\.path).filter {
+            LampWritingWorkspaceLayout.skillFile(ofPath: $0) != nil
+        })
+        let restored = removals.keys.filter {
+            heldDocuments.contains($0) || heldSources.contains($0) || heldSkillFiles.contains($0)
+        }
         if !restored.isEmpty {
             try LampSyncRemovedModules.forget(restored, inLibraryAt: library.rootURL, fileManager: fileManager)
         }
@@ -2313,6 +2320,21 @@ extension LibrarySyncController {
             }
         )
         result.gathered.savedAt.merge(sourceTimes) { _, source in source }
+        // A skill's files by when each was saved here, so a skill saved after
+        // another Mac removed it outlives the removal rather than being taken
+        // for the copy that Mac deleted.
+        if syncsWorkspaceFilesThisPass {
+            let catalog = WorkspaceSkillStore.catalogDirectory(in: library.rootURL)
+            for file in described.files {
+                guard let skill = LampWritingWorkspaceLayout.skillFile(ofPath: file.path),
+                      let saved = LampFileModification.date(
+                          of: catalog.appendingPathComponent(skill.name, isDirectory: true)
+                              .appendingPathComponent(skill.relativePath)
+                      )
+                else { continue }
+                result.gathered.savedAt[file.path] = Int64(saved.timeIntervalSince1970 * 1_000)
+            }
+        }
 
         // The paths no folder listing reaches: the manifest names them, and
         // their folders are listed for them — one request a folder rather

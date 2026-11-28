@@ -738,6 +738,20 @@ enum DevotionalAgentWorkspaceStore {
     }
 
     @WritingWorkspaceFiles
+    static func builtInSkillsOff(in workspace: URL) throws -> Set<String> {
+        try WorkspaceSkillStore.builtInSkillsOff(in: workspace)
+    }
+
+    /// One of Lamp's skills on or off for this writing alone, then the
+    /// writing's skills and instructions brought to what it now has.
+    @WritingWorkspaceFiles
+    static func setBuiltInSkill(_ name: String, on: Bool, in workspace: URL, libraryRootURL: URL) throws {
+        try WorkspaceSkillStore.setBuiltInSkill(name, on: on, in: workspace, libraryRootURL: libraryRootURL)
+        try installBundledSkillsIfNeeded(in: workspace)
+        try updateInstructions(in: workspace)
+    }
+
+    @WritingWorkspaceFiles
     static func addSkill(named name: String, to workspace: URL, libraryRootURL: URL) throws {
         try WorkspaceSkillStore.enableSkill(
             named: name,
@@ -864,7 +878,7 @@ enum DevotionalAgentWorkspaceStore {
         let offloaded = rows.filter { !$0.isHere && $0.state != .noLongerOnTheServer }.map(\.relativePath)
         return instructions(
             contextFiles: here, offloadedSources: offloaded, reviewMarks: WritingReviewMarks.isEnabledNow,
-            bundledSkills: LampSkillChoices.current().bundledSkillNames(for: .writing)
+            bundledSkills: writingSkills(in: workspace)
         )
     }
 
@@ -1001,10 +1015,21 @@ enum DevotionalAgentWorkspaceStore {
     /// offered the import tools and can still read it — `read_skill` falls
     /// back to the catalog — and a workspace that has a copy from an older
     /// build has it taken out.
+    /// Lamp's skills this writing is given: Settings' choice, less what the
+    /// writing turned off for itself.
+    @WritingWorkspaceFiles
+    private static func writingSkills(in workspace: URL) -> Set<String> {
+        LampBundledSkills.names(
+            for: .writing,
+            offEverywhere: LampSkillChoices.current().offEverywhere,
+            offOnSurface: (try? WorkspaceSkillStore.builtInSkillsOff(in: workspace)) ?? []
+        )
+    }
+
     @WritingWorkspaceFiles
     private static func installBundledSkillsIfNeeded(in workspace: URL) throws {
         try WorkspaceSkillStore.installBundledSkills(
-            named: LampSkillChoices.current().bundledSkillNames(for: .writing),
+            named: writingSkills(in: workspace),
             from: LampBundledSkills.catalogURL,
             intoSkillDirectoriesOf: workspace
         )
@@ -1370,7 +1395,8 @@ struct DevotionalAgentWorkspaceView: View {
     /// bytes are not on this Mac, so the click would destroy the only copy.
     @State private var isDropTargeted = false
     @State private var skillEditorRequest: DevotionalAgentSkillEditorRequest?
-    @State private var skillPendingDeletion: DevotionalAgentSkill?
+    /// Lamp's skills this writing has turned off for itself.
+    @State private var builtInsOff: Set<String> = []
     @State private var activeProvider: AIProviderCLI?
     @State private var terminalID = UUID()
     @State private var terminalExitCode: Int32?
@@ -1666,20 +1692,6 @@ struct DevotionalAgentWorkspaceView: View {
                 )
             }
         }
-        .confirmationDialog(
-            "Remove \(skillPendingDeletion?.name ?? "skill") from this workspace?",
-            isPresented: Binding(
-                get: { skillPendingDeletion != nil },
-                set: { if !$0 { skillPendingDeletion = nil } }
-            )
-        ) {
-            Button("Remove Skill", role: .destructive) {
-                if let skillPendingDeletion { Task { await deleteSkill(skillPendingDeletion) } }
-                skillPendingDeletion = nil
-            }
-        } message: {
-            Text("The skill remains in your Lamp library and can be added here again later.")
-        }
     }
 
     /// One row where the pane is wide enough, two where it is not. The model
@@ -1923,61 +1935,70 @@ struct DevotionalAgentWorkspaceView: View {
         } isTargeted: { isDropTargeted = $0 }
     }
 
+    /// One list of checkboxes: Lamp's skills a writing can have, then the
+    /// reader's own. A built-in turned off in Settings is off here too, and
+    /// says so; turning one off here is this writing's alone. Ticking is a
+    /// choice, not a deletion, so it is never asked about.
     private var skillsSection: some View {
-        let enabledNames = Set(skills.map(\.name))
-        let addableSkills = librarySkills.filter { !enabledNames.contains($0.name) }
+        let installed = Dictionary(skills.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let builtIns = LampBundledSkills.table.filter { $0.installsInWorkspace && $0.canBeTurnedOff }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                sectionHeader("Workspace Skills", systemImage: "wand.and.stars")
+                sectionHeader("Skills", systemImage: "wand.and.stars")
                 Spacer()
                 Menu {
-                    if addableSkills.isEmpty {
-                        Button("All library skills are added") {}
-                            .disabled(true)
-                    } else {
-                        ForEach(addableSkills) { skill in
-                            Button {
-                                Task { await addLibrarySkill(skill) }
-                            } label: {
-                                Label(skill.name, systemImage: "wand.and.stars")
-                            }
-                        }
-                    }
-                    Divider()
-                    Button("Create New Skill…", systemImage: "plus") {
+                    Button("New Skill…", systemImage: "plus") {
                         skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: nil)
                     }
-                    // Lamp's own skills are turned off, and the reader's own
-                    // edited, in Settings: they belong to the library, not to
-                    // this writing.
+                    // Lamp's own skills are turned off everywhere, and the
+                    // reader's own removed, in Settings: they belong to the
+                    // library, not to this writing.
                     Button("Manage Skills…", systemImage: "gearshape") {
                         SettingsDestination.shared.section = .aiAndAgents
                         SettingsDestination.shared.anchor = .skills
                         openSettings()
                     }
                 } label: {
-                    Label("Add Skill", systemImage: "plus")
+                    Label("Skills", systemImage: "ellipsis.circle")
                 }
                 .lampMenu()
                 .controlSize(.small)
                 .fixedSize()
             }
-            if skills.isEmpty {
-                Text("No workspace skills. Add one from your synced skill library or create a new reusable skill.")
+            ForEach(builtIns, id: \.name) { skill in
+                let offInSettings = libraryModel.skillChoices.offEverywhere.contains(skill.name)
+                HStack(alignment: .firstTextBaseline) {
+                    Toggle(isOn: builtInIsOn(skill.name, offInSettings: offInSettings)) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(skill.title).font(.callout.weight(.medium))
+                            Text(offInSettings ? "Off in Settings" : skill.name)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .disabled(offInSettings || workspaceURL == nil)
+                    Spacer()
+                    if let copy = installed[skill.name] {
+                        Button("View", systemImage: "doc.text.magnifyingglass") {
+                            skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: copy)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("See what this skill tells the assistant")
+                    }
+                }
+            }
+            if librarySkills.isEmpty {
+                Text("Skills of your own appear here once you make one, with New Skill… above or in Settings.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else {
-                ForEach(skills) { skill in
-                    HStack {
+            }
+            ForEach(librarySkills) { skill in
+                HStack(alignment: .firstTextBaseline) {
+                    Toggle(isOn: yourSkillIsOn(skill)) {
                         VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 5) {
-                                Text(skill.name).font(.callout.weight(.medium))
-                                if skill.isBuiltIn {
-                                    Label("Built-in", systemImage: "lock.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                            Text(skill.name).font(.callout.weight(.medium))
                             if !skill.description.isEmpty {
                                 Text(skill.description)
                                     .font(.caption)
@@ -1985,30 +2006,44 @@ struct DevotionalAgentWorkspaceView: View {
                                     .lineLimit(2)
                             }
                         }
-                        Spacer()
-                        if skill.isBuiltIn {
-                            Button("View", systemImage: "doc.text.magnifyingglass") {
-                                skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: skill)
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .help("View built-in skill definition")
-                        } else {
-                            Button("Edit", systemImage: "pencil") {
-                                skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: skill)
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            Button("Remove", systemImage: "minus.circle", role: .destructive) {
-                                skillPendingDeletion = skill
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .help("Remove from this workspace")
-                        }
                     }
+                    .toggleStyle(.checkbox)
+                    .disabled(workspaceURL == nil)
+                    Spacer()
+                    Button("Edit", systemImage: "pencil") {
+                        skillEditorRequest = DevotionalAgentSkillEditorRequest(skill: installed[skill.name] ?? skill)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Edit this skill, in every writing that uses it")
                 }
             }
+        }
+    }
+
+    private func builtInIsOn(_ name: String, offInSettings: Bool) -> Binding<Bool> {
+        Binding {
+            !offInSettings && !builtInsOff.contains(name)
+        } set: { isOn in
+            guard let workspaceURL else { return }
+            Task {
+                do {
+                    try await DevotionalAgentWorkspaceStore.setBuiltInSkill(
+                        name, on: isOn, in: workspaceURL, libraryRootURL: libraryRootURL
+                    )
+                    await refreshWorkspaceMetadata(in: workspaceURL)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func yourSkillIsOn(_ skill: DevotionalAgentSkill) -> Binding<Bool> {
+        Binding {
+            skills.contains { $0.name == skill.name && !$0.isBuiltIn }
+        } set: { isOn in
+            Task { isOn ? await addLibrarySkill(skill) : await deleteSkill(skill) }
         }
     }
 
@@ -2758,6 +2793,10 @@ struct DevotionalAgentWorkspaceView: View {
             libraryRootURL: libraryRootURL
         ), catalogue != librarySkills {
             librarySkills = catalogue
+        }
+        if let off = try? await DevotionalAgentWorkspaceStore.builtInSkillsOff(in: workspace),
+           off != builtInsOff {
+            builtInsOff = off
         }
         reloadRevisionsIfChanged(in: workspace)
     }

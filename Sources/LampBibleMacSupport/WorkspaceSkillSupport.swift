@@ -232,6 +232,78 @@ public enum WorkspaceSkillStore {
         return Set(selection.names.filter(isValidSkillName))
     }
 
+    // MARK: A writing's own choice of Lamp's skills
+
+    /// A writing turns one of Lamp's skills off for itself with an
+    /// `off:<name>` entry among its selection's names. An older Mac reads
+    /// only valid skill names, so it ignores these and serves nothing
+    /// different; if it rewrites the selection — the reader ticking a skill
+    /// in that writing on that Mac — they are dropped and the writing's
+    /// built-ins come back on, visibly. No new file, which an older Mac would
+    /// fetch and never place, on every pass (`decisions/0050`).
+    public static let offMarkerPrefix = "off:"
+
+    /// The `off:` entries among a selection's names whose name could be a
+    /// skill's, kept verbatim whether or not this build ships that skill: a
+    /// later build may. Anything else that starts so is dropped.
+    private static func offMarkers(in names: [String]) -> Set<String> {
+        Set(names.filter {
+            $0.hasPrefix(offMarkerPrefix) && isValidSkillName(String($0.dropFirst(offMarkerPrefix.count)))
+        })
+    }
+
+    /// The selection's names as written, `off:` entries and all; none if
+    /// there is no selection yet.
+    private static func rawSelectionNames(in workspace: URL, fileManager: FileManager) throws -> [String] {
+        let manifest = selectionURL(in: workspace)
+        guard fileManager.fileExists(atPath: manifest.path) else { return [] }
+        let values = try manifest.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw unsafeSkillStorageError()
+        }
+        let selection = try JSONDecoder().decode(WorkspaceSkillSelection.self, from: Data(contentsOf: manifest))
+        guard selection.formatVersion == 1 else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [
+                NSLocalizedDescriptionKey: "The workspace skill selection uses an unsupported format.",
+            ])
+        }
+        return selection.names
+    }
+
+    /// Lamp's skills this writing has turned off for itself: only those the
+    /// table says a writing has and may turn off, matched by name, never
+    /// looked up as a path.
+    @WritingWorkspaceFiles
+    public static func builtInSkillsOff(in workspace: URL, fileManager: FileManager = .default) throws -> Set<String> {
+        let switchable = Set(LampBundledSkills.table.lazy
+            .filter { $0.installsInWorkspace && $0.canBeTurnedOff }.map(\.name))
+        return Set(offMarkers(in: try rawSelectionNames(in: workspace, fileManager: fileManager))
+            .map { String($0.dropFirst(offMarkerPrefix.count)) })
+            .intersection(switchable)
+    }
+
+    /// Turns one of Lamp's skills on or off for this writing alone. Its copy
+    /// is installed or taken out by the caller's next preparation.
+    @WritingWorkspaceFiles
+    public static func setBuiltInSkill(
+        _ name: String,
+        on: Bool,
+        in workspaceURL: URL,
+        libraryRootURL: URL,
+        fileManager: FileManager = .default
+    ) throws {
+        guard LampBundledSkills.table.contains(where: {
+            $0.name == name && $0.installsInWorkspace && $0.canBeTurnedOff
+        }) else { return }
+        _ = try validatedWorkspace(
+            workspaceURL, libraryRootURL: libraryRootURL, fileManager: fileManager, createIfNeeded: true
+        )
+        var markers = offMarkers(in: try rawSelectionNames(in: workspaceURL, fileManager: fileManager))
+        if on { markers.remove(offMarkerPrefix + name) } else { markers.insert(offMarkerPrefix + name) }
+        let enabled = try enabledSkillNames(in: workspaceURL, libraryRootURL: libraryRootURL, fileManager: fileManager)
+        try writeSelection(enabled, offMarkers: markers, in: workspaceURL, fileManager: fileManager)
+    }
+
     /// Migrates custom skills from the former workspace-owned layout on first
     /// use. Conflicting definitions are retained under a unique skill name.
     @WritingWorkspaceFiles
@@ -412,14 +484,15 @@ public enum WorkspaceSkillStore {
         )
     }
 
-    /// `bundledSkills` is what this writing is given of Lamp's own; one
-    /// left out of it is taken away here, and installed again only when the
-    /// workspace is next prepared.
+    /// `bundledSkills` is what this writing is given of Lamp's own, by
+    /// default Settings' choice less what the writing turned off for itself;
+    /// one left out of it is taken away here, and installed again only when
+    /// the workspace is next prepared.
     @WritingWorkspaceFiles
     public static func synchronizeWorkspace(
         _ workspaceURL: URL,
         libraryRootURL: URL,
-        bundledSkills: Set<String> = LampSkillChoices.current().bundledSkillNames(for: .writing),
+        bundledSkills given: Set<String>? = nil,
         fileManager: FileManager = .default
     ) throws {
         let workspace = try validatedWorkspace(
@@ -427,6 +500,11 @@ public enum WorkspaceSkillStore {
             libraryRootURL: libraryRootURL,
             fileManager: fileManager,
             createIfNeeded: true
+        )
+        let bundledSkills = given ?? LampBundledSkills.names(
+            for: .writing,
+            offEverywhere: LampSkillChoices.current().offEverywhere,
+            offOnSurface: (try? builtInSkillsOff(in: workspace, fileManager: fileManager)) ?? []
         )
         let enabled = try enabledSkillNames(
             in: workspace,
@@ -440,6 +518,12 @@ public enum WorkspaceSkillStore {
             claudeSkillsDirectory(in: workspace),
         ] {
             try ensureSafeDirectory(providerRoot, fileManager: fileManager)
+            // Every folder from the writing down, `.agents` and `.claude`
+            // too: an agent can make one a link, and the sweep below would
+            // then remove skills wherever it points.
+            guard isConfined(providerRoot, in: workspace, fileManager: fileManager) else {
+                throw unsafeSkillStorageError()
+            }
             for installed in try safeChildDirectories(in: providerRoot, fileManager: fileManager) {
                 let name = installed.lastPathComponent
                 if builtInSkillNames.contains(name) {
@@ -500,8 +584,11 @@ public enum WorkspaceSkillStore {
         let directory = catalogDirectory(in: libraryRootURL).appendingPathComponent(name, isDirectory: true)
         guard isSafeDirectory(catalogDirectory(in: libraryRootURL), fileManager: fileManager),
               isSafeDirectory(directory, fileManager: fileManager) else { return }
-        let members = try publishedFiles(in: directory, fileManager: fileManager).map {
-            try LampWritingWorkspaceLayout.skillPath(name: name, relativePath: $0)
+        // Only what sync can publish: a file it never sends is nothing to
+        // delete anywhere, and must not stop the skill being removed here.
+        let members = try publishedFiles(in: directory, fileManager: fileManager).compactMap {
+            (try? LampWritingWorkspaceLayout.skillPath(name: name, relativePath: $0))
+                .flatMap { LampSyncFolderLayout.kind(of: $0) == nil ? nil : $0 }
         }
         if !members.isEmpty {
             let time = Int64(now.timeIntervalSince1970 * 1_000)
@@ -510,11 +597,13 @@ public enum WorkspaceSkillStore {
             }
         }
         try fileManager.removeItem(at: directory)
+        // Only the writings that had it, each on its own: one that can't be
+        // brought up to date does not keep the skill in the rest.
         for workspace in try writingWorkspaces(in: libraryRootURL, fileManager: fileManager) {
             var enabled = (try? enabledSkillNames(in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)) ?? []
-            if enabled.remove(name) != nil {
-                try writeSelection(enabled, in: workspace, fileManager: fileManager)
-            }
+            let listed = enabled.remove(name) != nil
+            guard listed || holdsCopy(of: name, in: workspace, fileManager: fileManager) else { continue }
+            if listed { try? writeSelection(enabled, in: workspace, fileManager: fileManager) }
             try? synchronizeWorkspace(workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
         }
     }
@@ -523,11 +612,19 @@ public enum WorkspaceSkillStore {
     /// another Mac. Once the skill has no SKILL.md it is no longer a skill:
     /// the rest of its folder goes when its own deletions arrive, and the
     /// writings lose their copies now.
+    ///
+    /// `agreedDigest` is what this Mac last agreed with the server on for the
+    /// file. One edited here since is kept, as a writing's document is
+    /// (`LampWritingDocumentMerge.keepsOnDeletion`): a deletion takes away the
+    /// skill another Mac removed, never a save it did not see. Checked here,
+    /// on the owner, against the live file, so a save made while the pass ran
+    /// is seen too.
     @WritingWorkspaceFiles
     public static func removeDeletedSkillFile(
         name: String,
         relativePath: String,
         in libraryRootURL: URL,
+        agreedDigest: String?,
         fileManager: FileManager = .default
     ) throws {
         guard isValidSkillName(name), !builtInSkillNames.contains(name) else { return }
@@ -539,6 +636,10 @@ public enum WorkspaceSkillStore {
                 || file.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL,
               isSafeDirectory(directory, fileManager: fileManager) else { return }
         let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        if values?.isRegularFile == true, values?.isSymbolicLink != true,
+           LampWritingDocumentMerge.keepsOnDeletion(held: try? Data(contentsOf: file), agreedDigest: agreedDigest) {
+            return
+        }
         if values?.isRegularFile == true || values?.isSymbolicLink == true {
             try fileManager.removeItem(at: file)
         }
@@ -551,7 +652,10 @@ public enum WorkspaceSkillStore {
             folder = folder.deletingLastPathComponent()
         }
         if try definition(in: directory) == nil {
-            try? synchronizeAllEnabledWorkspaces(in: libraryRootURL, fileManager: fileManager)
+            for workspace in (try? writingWorkspaces(in: libraryRootURL, fileManager: fileManager)) ?? []
+            where holdsCopy(of: name, in: workspace, fileManager: fileManager) {
+                try? synchronizeWorkspace(workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
+            }
         }
     }
 
@@ -680,7 +784,12 @@ public enum WorkspaceSkillStore {
         let names = Set(selection.names.filter {
             isValidSkillName($0) && !builtInSkillNames.contains($0)
         })
-        try writeSelection(names, in: workspaceURL, fileManager: fileManager)
+        // What the incoming selection turns off, if it says; a selection made
+        // before there were any to say leaves this writing's as they are.
+        let incoming = offMarkers(in: selection.names)
+        try writeSelection(
+            names, offMarkers: incoming.isEmpty ? nil : incoming, in: workspaceURL, fileManager: fileManager
+        )
         try synchronizeWorkspace(
             workspaceURL,
             libraryRootURL: libraryRootURL,
@@ -725,16 +834,22 @@ public enum WorkspaceSkillStore {
         return importedName
     }
 
+    ///
+    /// `offMarkers` nil keeps the writing's own `off:` entries as the file
+    /// holds them, so no writer here drops what another set: every caller
+    /// passes only the reader's skill names.
     private static func writeSelection(
         _ names: Set<String>,
+        offMarkers markers: Set<String>? = nil,
         in workspaceURL: URL,
         fileManager: FileManager
     ) throws {
         let parent = selectionURL(in: workspaceURL).deletingLastPathComponent()
         try ensureSafeDirectory(parent, fileManager: fileManager)
+        let kept = try markers ?? offMarkers(in: rawSelectionNames(in: workspaceURL, fileManager: fileManager))
         let selection = WorkspaceSkillSelection(names: names.filter {
             isValidSkillName($0) && !builtInSkillNames.contains($0)
-        })
+        }.union(kept))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(selection).write(to: selectionURL(in: workspaceURL), options: .atomic)
@@ -1053,6 +1168,13 @@ public enum WorkspaceSkillStore {
             try fileManager.createDirectory(at: workspace, withIntermediateDirectories: true)
         }
         return workspace
+    }
+
+    /// Whether a writing holds a copy of a skill, in either provider folder.
+    private static func holdsCopy(of name: String, in workspace: URL, fileManager: FileManager) -> Bool {
+        [codexSkillsDirectory(in: workspace), claudeSkillsDirectory(in: workspace)].contains {
+            fileManager.fileExists(atPath: $0.appendingPathComponent(name, isDirectory: true).path)
+        }
     }
 
     /// The writings' workspaces that have a skill selection.
