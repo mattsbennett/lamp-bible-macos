@@ -777,8 +777,11 @@ def frame_geometry_valid(frame: object) -> bool:
 def frame_lies_on_slide(frame: object) -> bool:
     if not frame_geometry_valid(frame):
         return False
+    # Starting inside the slide, as core's `liesOnSlide`.
     return (
-        frame_number(frame, "x") + frame_number(frame, "width") <= 1 + FRAME_TOLERANCE
+        frame_number(frame, "x") < 1
+        and frame_number(frame, "y") < 1
+        and frame_number(frame, "x") + frame_number(frame, "width") <= 1 + FRAME_TOLERANCE
         and frame_number(frame, "y") + frame_number(frame, "height") <= 1 + FRAME_TOLERANCE
     )
 
