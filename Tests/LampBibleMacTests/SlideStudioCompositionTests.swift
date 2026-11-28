@@ -39,6 +39,10 @@ struct SlideStudioCompositionTests {
         full.blocks.append(.init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background))
         #expect(SlideStudioView.placement(for: picture, on: full) == nil)
         #expect(SlideStudioView.stillTaking(picture, on: full) == side.id)
+        // On an image slide the picture is the slide, so a new one takes its
+        // place rather than going behind it.
+        let imageSlide = LampPresentationSlide(layout: .image, blocks: [side])
+        #expect(SlideStudioView.placement(for: picture, on: imageSlide) == nil)
     }
 
     /// A picture added where the slide already draws one takes its place,

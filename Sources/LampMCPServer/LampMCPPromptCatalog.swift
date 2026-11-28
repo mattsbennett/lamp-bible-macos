@@ -249,8 +249,15 @@ public enum LampMCPPromptCatalog {
     - Use speaker notes for delivery prompts, transitions, context, and material \
       intentionally omitted from the screen. Do not put complete manuscript \
       paragraphs on slides by default.
-    - Use semantic layouts and block roles. Do not invent coordinates, font \
-      sizes, or unsupported fields. An animation is a video, made with the \
+    - Use semantic layouts and block roles, and let a layout arrange most \
+      slides. To design a slide yourself, give it a `composition`: named \
+      frames, each `x`, `y`, `width` and `height` as fractions of the slide \
+      with an optional `align`, `anchor` and `size`, and on each block the \
+      `frame` it is drawn in; draw the rest of its design into the picture \
+      behind it. A composed slide carries only words and one picture behind \
+      them. Choose its layout as if there were no composition, since that is \
+      what an older Lamp draws, and check it with `render_deck`'s \
+      `plain: true`. Do not invent unsupported fields. An animation is a video, made with the \
       `render_animation` tool or with any other tool and brought in with \
       `prepare_video`, in a session opened on a writing's workspace, never a \
       field of the deck.

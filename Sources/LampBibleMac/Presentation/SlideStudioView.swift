@@ -2217,6 +2217,9 @@ struct SlideStudioView: View {
         for picture: LampPresentationBlock, on slide: LampPresentationSlide
     ) -> LampPresentationImagePlacement? {
         if placesBehind(picture, on: slide) { return .background }
+        // An image slide's picture is the slide, not a picture beside its
+        // words: a new one takes its place there.
+        if slide.layout == .image { return nil }
         var beside = picture
         beside.placement = nil
         return !slide.wouldDraw(beside) && slide.pictureBehind == nil ? .background : nil
