@@ -780,6 +780,9 @@ struct DevotionalEditorView: View {
     /// Moved to show a place in the body: one a chat link led to.
     @State private var bodyRevealToken = 0
     @State private var bodyRevealIndicator: NSRange?
+    /// A place a chat link asked for in a document whose page is still being
+    /// made, for that page to show once it reports ready.
+    @State private var pendingChatReveal: PendingChatReveal?
     /// Handed to the chat once; its action is set as the window appears.
     @State private var chatPlaceOpener = WritingChatPlaceOpener()
     /// Inspector groups the writer has opened or closed by hand. A group
@@ -1772,6 +1775,10 @@ struct DevotionalEditorView: View {
                 onCoordinatorReady: { coordinator in
                     tipTapCoordinator = coordinator
                     visualEditorIsReady = true
+                    if let pending = pendingChatReveal, pending.documentID == selectedWorkspaceDocumentID {
+                        pendingChatReveal = nil
+                        coordinator.reveal(pending.marked)
+                    }
                     // The writing's own page only. A companion document's
                     // page would take these marks, draw them wherever its
                     // text happened to match, and hand a press back as
@@ -2028,6 +2035,7 @@ struct DevotionalEditorView: View {
                 fontSize: editorFontSize,
                 revealToken: bodyRevealToken,
                 revealIndicator: bodyRevealIndicator,
+                revealsWhenMade: false,
                 finder: markdownFinder,
                 measure: 76,
                 reviewRanges: reviewKey != nil ? reviewSession.ranges : [],
@@ -3500,12 +3508,23 @@ struct DevotionalEditorView: View {
     /// in it, by the link's words near the cited line, as a caret and a
     /// flash, in whichever view the document is open in. Never a selection,
     /// which the first keystroke would replace.
+    ///
+    /// The page's typing is read in first, as a tab switch reads it: the page
+    /// reports edits after a pause, so a click just after typing would
+    /// otherwise lose them to the switch, or look for the place in text the
+    /// page no longer holds.
     private func showChatPlace(_ place: WritingChatDocuments.Place, words: String?) {
         let id: String? = place.relativePath == LampWritingWorkspace.draftFilename
             ? nil
             : workspaceDocuments.first { $0.relativePath == place.relativePath }?.id
         guard id != nil || place.relativePath == LampWritingWorkspace.draftFilename else { return }
-        if selectedWorkspaceDocumentID != id { selectedWorkspaceDocumentID = id }
+        collectVisualEditorText { showCollectedChatPlace(place, in: id, words: words) }
+    }
+
+    private func showCollectedChatPlace(_ place: WritingChatDocuments.Place, in id: String?, words: String?) {
+        workspaceDocumentError = nil
+        let switches = selectedWorkspaceDocumentID != id
+        if switches { selectedWorkspaceDocumentID = id }
         let text = id.flatMap { id in workspaceDocuments.first { $0.id == id }?.text } ?? content
         guard let found = LampWritingChatLink.place(words: words, lines: place.lines, in: text) else { return }
         let caret = NSRange(location: found.location, length: 0)
@@ -3514,9 +3533,16 @@ struct DevotionalEditorView: View {
         } else {
             contentSelection = caret
         }
-        if activeEditorMode == .visual, let tipTapCoordinator,
+        if activeEditorMode == .visual,
            let marked = LampWritingReview.markedMarkdown(text, ranges: [found]) {
-            tipTapCoordinator.reveal(marked)
+            // A switch gives the document a page of its own (`editorPane`),
+            // which takes the place when it reports ready.
+            pendingChatReveal = nil
+            if !switches, let tipTapCoordinator {
+                tipTapCoordinator.reveal(marked)
+            } else {
+                pendingChatReveal = PendingChatReveal(documentID: id, marked: marked)
+            }
         } else {
             bodyRevealIndicator = found
             bodyRevealToken += 1
@@ -3580,14 +3606,20 @@ struct DevotionalEditorView: View {
     /// Brings the visual editor's latest text into the document it is editing,
     /// before leaving it for the Markdown editor or another document. The editor
     /// reports what is typed only after a pause, so it has to be asked.
-    private func collectVisualEditorText() {
-        guard isEditingVisually, let coordinator = tipTapCoordinator else { return }
+    /// `then` runs once the page's text is in, or at once if no page is
+    /// being edited.
+    private func collectVisualEditorText(then: (() -> Void)? = nil) {
+        guard isEditingVisually, let coordinator = tipTapCoordinator else {
+            then?()
+            return
+        }
         let textBefore = activeTextBinding.wrappedValue
         // Only an edit is taken, so a document that was only looked at isn't
         // rewritten in the editor's style — or stripped of what it can't show.
         guard let documentID = selectedWorkspaceDocumentID else {
             coordinator.getEditedContent { latestMarkdown in
                 DispatchQueue.main.async {
+                    defer { then?() }
                     // Do not overwrite an edit made immediately after switching
                     // into the Markdown surface.
                     if let latestMarkdown, content == textBefore {
@@ -3602,6 +3634,7 @@ struct DevotionalEditorView: View {
         }
         coordinator.getEditedContent { latestMarkdown in
             DispatchQueue.main.async {
+                defer { then?() }
                 guard let latestMarkdown,
                       let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }),
                       workspaceDocuments[index].text == textBefore
@@ -5643,4 +5676,10 @@ private struct RestoreNotRecordedAlert: ViewModifier {
             Text("The wording is back, but the writing hasn’t saved yet, so it isn’t recorded. Lamp will record it with the next save.")
         }
     }
+}
+
+/// A place a chat link asked for, held until its document's page is ready.
+private struct PendingChatReveal {
+    let documentID: String?
+    let marked: String
 }

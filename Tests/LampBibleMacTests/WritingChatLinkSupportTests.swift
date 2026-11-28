@@ -36,6 +36,27 @@ struct WritingChatLinkSupportTests {
         #expect(documents.place(linkedBy: link) == nil)
     }
 
+    /// An encoded `#` is part of the file's name, not a line: the link is to
+    /// `draft.md#appendix.md`, which is no tab.
+    @Test func anEncodedHashIsPartOfTheName() {
+        for link in ["draft.md%23appendix.md", "/nowhere/Library/AgentWorkspaces/Writing/w-1/draft.md%23appendix.md"] {
+            #expect(documents.place(linkedBy: URL(string: link)!) == nil, "\(link)")
+        }
+    }
+
+    /// A label is read whole, whatever styles run through it.
+    @Test func aLabelWithStylesInItIsReadWhole() {
+        let link = URL(string: "draft.md#L36")!
+        let text = NSMutableAttributedString(string: "See ")
+        text.append(NSAttributedString(string: "L36 ", attributes: [.link: link, .font: NSFont.systemFont(ofSize: 14)]))
+        text.append(NSAttributedString(string: "of the outline", attributes: [.link: link, .font: NSFont.boldSystemFont(ofSize: 14)]))
+        text.append(NSAttributedString(string: "."))
+        let drawn = documents.relabel(text, bodyFont: .systemFont(ofSize: 14))
+        #expect(drawn.string == "See L36 of the outline.")
+        let bold = (drawn.string as NSString).range(of: "outline")
+        #expect((drawn.attribute(.font, at: bold.location, effectiveRange: nil) as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+    }
+
     private func reply(_ markdown: String) -> NSAttributedString {
         AgentProseText.inline(markdown, font: .systemFont(ofSize: 14), color: .labelColor)
     }

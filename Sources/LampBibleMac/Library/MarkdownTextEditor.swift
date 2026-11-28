@@ -21,6 +21,11 @@ struct MarkdownTextEditor: NSViewRepresentable {
     /// Flashed when `revealToken` moves, to show where the caret went: a
     /// place a chat link led to.
     var revealIndicator: NSRange?
+    /// Whether a text view made with a token already moved answers it. The
+    /// footnotes field does: its host unfolds it and asks in one step. The
+    /// body doesn't, since it is made again for another document, where the
+    /// last token's place means nothing.
+    var revealsWhenMade = true
     /// What the writing editor's find bar searches this text view through.
     var finder: MarkdownTextFinder?
     /// The longest line, in characters, before the text is held to a centred
@@ -52,7 +57,9 @@ struct MarkdownTextEditor: NSViewRepresentable {
     var onEditsConsidered: ((Int, Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(self)
+        let coordinator = Coordinator(self)
+        if !revealsWhenMade { coordinator.revealedToken = revealToken }
+        return coordinator
     }
 
     func makeNSView(context: Context) -> NSScrollView {

@@ -33,7 +33,9 @@ public struct WritingChatDocuments: Equatable, Sendable {
     public func place(linkedBy link: Any) -> Place? {
         let destination: String
         if let url = link as? URL {
-            destination = url.isFileURL ? url.absoluteString : (url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+            // Undecoded: core splits off the fragment first, so an encoded
+            // `#` stays part of the file's name.
+            destination = url.absoluteString
         } else if let text = link as? String {
             destination = text
         } else {
@@ -62,23 +64,26 @@ public struct WritingChatDocuments: Equatable, Sendable {
     /// elsewhere, and labels that say more, are left as written.
     public func relabel(_ text: NSAttributedString, bodyFont: NSFont) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: text)
+        let whole = NSRange(location: 0, length: result.length)
         var edits: [(NSRange, NSAttributedString)] = []
-        result.enumerateAttributes(in: NSRange(location: 0, length: result.length)) { attributes, range, _ in
+        // A link's whole label at once, whatever styles run through it: read
+        // a run at a time, `L36 **of the outline**` would be taken for a line.
+        result.enumerateAttribute(.link, in: whole) { link, range, _ in
+            guard let link, let place = place(linkedBy: link), let tab = tabs[place.relativePath] else { return }
             let label = (result.string as NSString).substring(with: range)
-            if let link = attributes[.link], let place = place(linkedBy: link),
-               let tab = tabs[place.relativePath] {
-                var redrawn = attributes
-                switch LampWritingChatLink.label(label, document: place.relativePath, tabName: tab) {
-                case .asWritten:
-                    return
-                case .documentName(let name):
-                    edits.append((range, NSAttributedString(string: name, attributes: redrawn)))
-                case .place(let name):
-                    redrawn[.toolTip] = "Show in \(name)"
-                    edits.append((range, NSAttributedString(string: LampWritingChatLink.placeMark, attributes: redrawn)))
-                }
+            var redrawn = result.attributes(at: range.location, effectiveRange: nil)
+            switch LampWritingChatLink.label(label, document: place.relativePath, tabName: tab) {
+            case .asWritten:
                 return
+            case .documentName(let name):
+                edits.append((range, NSAttributedString(string: name, attributes: redrawn)))
+            case .place(let name):
+                redrawn[.toolTip] = "Show in \(name)"
+                edits.append((range, NSAttributedString(string: LampWritingChatLink.placeMark, attributes: redrawn)))
             }
+        }
+        result.enumerateAttributes(in: whole) { attributes, range, _ in
+            let label = (result.string as NSString).substring(with: range)
             // `draft.md`, written as code by an agent that does not link.
             if attributes[.link] == nil, (attributes[.font] as? NSFont)?.isFixedPitch == true,
                let (relative, tab) = tabs.first(where: { $0.key == label || ($0.key as NSString).lastPathComponent == label }) {
@@ -89,7 +94,7 @@ public struct WritingChatDocuments: Equatable, Sendable {
                 edits.append((range, NSAttributedString(string: tab, attributes: redrawn)))
             }
         }
-        for (range, replacement) in edits.reversed() {
+        for (range, replacement) in edits.sorted(by: { $0.0.location > $1.0.location }) {
             result.replaceCharacters(in: range, with: replacement)
         }
         return result
