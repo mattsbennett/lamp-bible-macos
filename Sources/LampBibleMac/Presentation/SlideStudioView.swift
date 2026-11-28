@@ -924,6 +924,16 @@ struct SlideStudioView: View {
                                             layoutName: slideBinding.wrappedValue.layout.displayName,
                                             remove: { removeBlock(block.id) }
                                         )
+                                        .onChange(of: block.kind) { _, kind in
+                                            // A block made a picture goes where the slide
+                                            // shows one, as one added from Add Content does:
+                                            // behind an arranged slide, which shows none
+                                            // beside its words.
+                                            guard kind == .image, block.placement == nil else { return }
+                                            var others = slideBinding.wrappedValue
+                                            others.blocks.removeAll { $0.id == block.id }
+                                            block.placement = Self.placement(for: block, on: others)
+                                        }
                                         if block.kind == .chart, slideBinding.wrappedValue.composedPlan != nil,
                                            !slideBinding.wrappedValue.draws(block) {
                                             Text(slideBinding.wrappedValue.removingArrangement().draws(block)
