@@ -924,16 +924,6 @@ struct SlideStudioView: View {
                                             layoutName: slideBinding.wrappedValue.layout.displayName,
                                             remove: { removeBlock(block.id) }
                                         )
-                                        .onChange(of: block.kind) { _, kind in
-                                            // A block made a picture goes where the slide
-                                            // shows one, as one added from Add Content does:
-                                            // behind an arranged slide, which shows none
-                                            // beside its words.
-                                            guard kind == .image, block.placement == nil else { return }
-                                            var others = slideBinding.wrappedValue
-                                            others.blocks.removeAll { $0.id == block.id }
-                                            block.placement = Self.placement(for: block, on: others)
-                                        }
                                         if block.kind == .chart, slideBinding.wrappedValue.composedPlan != nil,
                                            !slideBinding.wrappedValue.draws(block) {
                                             Text(slideBinding.wrappedValue.removingArrangement().draws(block)
@@ -2535,10 +2525,11 @@ private struct LampSlideBlockEditor: View {
                 // is: as a bordered pop-up it read as one more form field.
                 Menu {
                     Picker("Role", selection: $block.kind) {
-                        // An arranged slide draws no chart, so a block can't
-                        // become one there.
+                        // An arranged slide draws no chart, and a picture only
+                        // behind it, which Add Content places; so a block
+                        // can't become either there.
                         ForEach(LampPresentationBlockKind.authorableHere(including: block.kind).filter {
-                            !(isArranged && $0 == .chart && block.kind != .chart)
+                            !(isArranged && ($0 == .chart || $0 == .image) && block.kind != $0)
                         }) { kind in
                             // The picture's row named as the heading is, so
                             // the checked role is the one shown.

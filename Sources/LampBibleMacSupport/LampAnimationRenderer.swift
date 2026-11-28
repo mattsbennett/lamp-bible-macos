@@ -35,9 +35,8 @@ public enum LampAnimationRenderer {
         /// deck's files in when the deck changes, and a deck naming the same
         /// files as before would keep the old video.
         public var fingerprintsNames: Bool
-        /// How long the page has to say its length, set up its scene, or
-        /// draw a frame, before it is given up on. `frameTimeout` unless a
-        /// test needs one it needn't wait out.
+        /// How long the page has to draw a frame before it is given up on.
+        /// `frameTimeout` unless a test needs one it needn't wait out.
         public var frameTimeout: Double
 
         public init(
@@ -161,7 +160,9 @@ public enum LampAnimationRenderer {
               options.width % 2 == 0, options.height % 2 == 0
         else { throw RenderError.badSize(options.width, options.height) }
         let framesPerSecond = min(max(options.framesPerSecond, 12), 60)
-        let frameTimeout = options.frameTimeout
+        // The option shortens only the wait for the page to draw a frame;
+        // setting up, showing and saying what it drew keep the usual time.
+        let drawTimeout = options.frameTimeout
 
         let key = videoURL.standardizedFileURL.path
         guard rendering.insert(key).inserted else { throw RenderError.busy(page.lastPathComponent) }
@@ -404,7 +405,7 @@ public enum LampAnimationRenderer {
         }) ?? false
         if drawsWithWebGPU == true {
             do {
-                _ = try await within(frameTimeout, "to draw a frame") {
+                _ = try await within(drawTimeout, "to draw a frame") {
                     try await script(view, "await window.lamp.render(0); return true;", server: server)
                 }
             } catch RenderError.timedOut {
@@ -420,7 +421,7 @@ public enum LampAnimationRenderer {
                 // loop would hold it twice.
                 let seconds = Double(index) / Double(framesPerSecond)
                 do {
-                    _ = try await within(frameTimeout, "to draw a frame") {
+                    _ = try await within(drawTimeout, "to draw a frame") {
                         try await script(view, "await window.lamp.render(t); return true;", arguments: ["t": seconds], server: server)
                     }
                 } catch RenderError.timedOut {
