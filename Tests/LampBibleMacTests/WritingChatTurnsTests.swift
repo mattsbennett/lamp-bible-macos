@@ -189,6 +189,22 @@ struct WritingChatTurnsTests {
         #expect(off.contains("- `context/notes.md`"))
     }
 
+    /// The deck line is there only while the workspace holds the deck skill:
+    /// told of one it was not given, the agent looks for it and finds nothing.
+    @Test func theDeckLineFollowsTheDeckSkill() {
+        let with = DevotionalAgentWorkspaceStore.instructions(contextFiles: [], reviewMarks: false)
+        let without = DevotionalAgentWorkspaceStore.instructions(
+            contextFiles: [], reviewMarks: false,
+            bundledSkills: WorkspaceSkillStore.bundledSkillNames(
+                for: .writing, offEverywhere: ["build-lamp-deck"]
+            )
+        )
+        #expect(with.contains("`build-lamp-deck`"))
+        #expect(!without.contains("build-lamp-deck"))
+        #expect(!without.contains("presentation.lampdeck"))
+        #expect(without.contains("Keep the final devotional body in `draft.md`.\n- Inspect"))
+    }
+
     @Test func aWritingIsWatchedForAsLongAsAnyWindowHasIt() {
         let id = "watched-\(UUID().uuidString)"
         #expect(!WritingChatTurns.isWatched(id))

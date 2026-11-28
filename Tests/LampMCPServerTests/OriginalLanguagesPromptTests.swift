@@ -23,7 +23,7 @@ struct OriginalLanguagesPromptTests {
 /// Exact delivery parity, not phrase matching: changing any instruction or
 /// reference must reach both MCP and workspace consumers without a second edit.
 struct StudySkillDeliveryTests {
-    @Test(arguments: LampBundledSkills.studySkillNames.sorted())
+    @Test(arguments: WorkspaceSkillStore.bundledSkillNames(for: .readerChat).sorted())
     func promptAndBothToolSurfacesServeCanonicalFiles(name: String) async throws {
         let catalog = try #require(LampBundledSkills.catalogURL)
         let workspace = FileManager.default.temporaryDirectory

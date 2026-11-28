@@ -95,15 +95,13 @@ public struct ReaderChatContext: Equatable, Sendable {
     /// installs, so a chat cannot be told about a skill that is not there, or
     /// left unaware of one that is. That is the failure this whole change is
     /// about, in a smaller form.
-    public static var instructions: String { instructionsNaming(skills: installedSkills) }
-
-    /// What `ReaderChatWorkspaceStore.prepare` installs, so the text and the
-    /// folder cannot disagree about what is there.
-    private static var installedSkills: [String] {
-        WorkspaceSkillStore.readOnlyBundledSkillNames.sorted()
+    public static var instructions: String {
+        instructionsNaming(skills: WorkspaceSkillStore.bundledSkillNames(for: .readerChat).sorted())
     }
 
-    static func instructionsNaming(skills: [String]) -> String {
+    /// `ReaderChatWorkspaceStore.prepare` passes what it installs, so the
+    /// text and the folder cannot disagree about what is there.
+    public static func instructionsNaming(skills: [String]) -> String {
         let sentence = skills.isEmpty
             ? "No skills are installed for this chat."
             : """
@@ -648,19 +646,22 @@ public enum ReaderChatWorkspaceStore {
         bundledSkillsCatalog: URL? = nil
     ) throws {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        // Only the skills a read-only chat can carry out in full. The deck skill
+        // ends in a file this workspace cannot write, and an agent that follows
+        // it to that point has spent the reader's time for nothing. Worked out
+        // once, so the folder and every file naming its skills agree.
+        let skills = WorkspaceSkillStore.bundledSkillNames(for: .readerChat)
+        let instructions = ReaderChatContext.instructionsNaming(skills: skills.sorted())
         for filename in ["AGENTS.md", "CLAUDE.md"] {
-            try (ReaderChatContext.instructions + "\n").write(
+            try (instructions + "\n").write(
                 to: workspace.appendingPathComponent(filename), atomically: true, encoding: .utf8
             )
         }
-        // Only the skills a read-only chat can carry out in full. The deck skill
-        // ends in a file this workspace cannot write, and an agent that follows
-        // it to that point has spent the reader's time for nothing.
         try WorkspaceSkillStore.installBundledSkills(
-            named: WorkspaceSkillStore.readOnlyBundledSkillNames,
+            named: skills,
             from: bundledSkillsCatalog,
             intoSkillDirectoriesOf: workspace
         )
-        try configuration.writeProviderConfigurations(to: workspace, readOnly: true)
+        try configuration.writeProviderConfigurations(to: workspace, readerInstructions: instructions)
     }
 }

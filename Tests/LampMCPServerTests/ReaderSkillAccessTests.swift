@@ -137,8 +137,8 @@ struct ReaderSkillAccessTests {
     /// The deck skill writes files, so a read-only chat is not given it and
     /// cannot read it either — the tool serves what was installed, nothing more.
     @Test func areaderChatIsOfferedOnlyTheSkillsItCanCarryOut() {
-        #expect(WorkspaceSkillStore.readOnlyBundledSkillNames == ["original-languages", "sola-scriptura"])
-        #expect(!WorkspaceSkillStore.readOnlyBundledSkillNames.contains("build-lamp-deck"))
+        #expect(WorkspaceSkillStore.bundledSkillNames(for: .readerChat) == ["original-languages", "sola-scriptura"])
+        #expect(!WorkspaceSkillStore.bundledSkillNames(for: .readerChat).contains("build-lamp-deck"))
     }
 
     /// The three have to agree: the chat is told to call a tool, that tool
@@ -150,7 +150,7 @@ struct ReaderSkillAccessTests {
             "the reader is told about skills without being told how to reach them"
         )
         // Named, not described, which saves the agent a call to list them.
-        for skill in WorkspaceSkillStore.readOnlyBundledSkillNames {
+        for skill in WorkspaceSkillStore.bundledSkillNames(for: .readerChat) {
             #expect(
                 instructions.contains(skill),
                 "\(skill) is installed for the reader and never named to it"
@@ -219,7 +219,7 @@ struct ReaderSkillAccessTests {
             skillsURL: value(of: "--skills")
         )
 
-        for skill in WorkspaceSkillStore.readOnlyBundledSkillNames {
+        for skill in WorkspaceSkillStore.bundledSkillNames(for: .readerChat) {
             let reading = try await handler.call(
                 name: "read_skill", arguments: ["name": .string(skill)]
             )
@@ -302,7 +302,7 @@ struct ReaderSkillAccessTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AgentSkills", isDirectory: true)
         try WorkspaceSkillStore.installBundledSkills(
-            named: WorkspaceSkillStore.readOnlyBundledSkillNames,
+            named: WorkspaceSkillStore.bundledSkillNames(for: .readerChat),
             from: shipped,
             intoSkillDirectoriesOf: root
         )
@@ -315,7 +315,7 @@ struct ReaderSkillAccessTests {
             listing.structuredContent?.objectValue?["available"]?.arrayValue?
                 .compactMap(\.stringValue) ?? []
         )
-        #expect(names == WorkspaceSkillStore.readOnlyBundledSkillNames)
+        #expect(names == WorkspaceSkillStore.bundledSkillNames(for: .readerChat))
         await #expect(throws: (any Error).self) {
             try await handler.call(
                 name: "read_skill", arguments: ["name": .string("import-lamp-writing")]

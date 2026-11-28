@@ -204,14 +204,14 @@ struct BundledSkillInstallTests {
     /// The read-only set is the table's own answer, not a second list to keep
     /// in step with it.
     @Test func thereadOnlySetIsThoseThatWriteNothing() {
-        #expect(WorkspaceSkillStore.readOnlyBundledSkillNames
+        #expect(WorkspaceSkillStore.bundledSkillNames(for: .readerChat)
             .isSubset(of: WorkspaceSkillStore.bundledSkillNames))
-        #expect(!WorkspaceSkillStore.readOnlyBundledSkillNames.contains("build-lamp-deck"))
-        #expect(WorkspaceSkillStore.readOnlyBundledSkillNames.contains("sola-scriptura"))
-        #expect(WorkspaceSkillStore.readOnlyBundledSkillNames.contains("original-languages"))
+        #expect(!WorkspaceSkillStore.bundledSkillNames(for: .readerChat).contains("build-lamp-deck"))
+        #expect(WorkspaceSkillStore.bundledSkillNames(for: .readerChat).contains("sola-scriptura"))
+        #expect(WorkspaceSkillStore.bundledSkillNames(for: .readerChat).contains("original-languages"))
         #expect(WorkspaceSkillStore.bundledSkills.filter(\.writesFiles).map(\.name)
             == ["build-lamp-deck", "import-lamp-writing"])
-        #expect(!WorkspaceSkillStore.readOnlyBundledSkillNames.contains("import-lamp-writing"))
+        #expect(!WorkspaceSkillStore.bundledSkillNames(for: .readerChat).contains("import-lamp-writing"))
     }
 
     /// Writing a file and belonging to a writing are two different questions.
@@ -223,11 +223,43 @@ struct BundledSkillInstallTests {
     /// the last place anyone would look for it. `read_skill` serves it from
     /// Lamp's catalog instead.
     @Test func theworkspaceSetIsNotSimplyTheSkillsThatWriteFiles() {
-        #expect(WorkspaceSkillStore.workspaceBundledSkillNames
+        #expect(WorkspaceSkillStore.bundledSkillNames(for: .writing)
             == ["build-lamp-deck", "original-languages", "sola-scriptura"])
-        #expect(!WorkspaceSkillStore.workspaceBundledSkillNames.contains("import-lamp-writing"))
-        #expect(WorkspaceSkillStore.workspaceBundledSkillNames
+        #expect(!WorkspaceSkillStore.bundledSkillNames(for: .writing).contains("import-lamp-writing"))
+        #expect(WorkspaceSkillStore.bundledSkillNames(for: .writing)
             .isSubset(of: WorkspaceSkillStore.bundledSkillNames))
+    }
+
+    /// An app outside Lamp reads the study skills and the import's format:
+    /// the deck skill's shell steps are no use to it, and it has its own
+    /// prompt for that.
+    @Test func aConnectedAppReadsTheStudySkillsAndTheImport() {
+        #expect(WorkspaceSkillStore.bundledSkillNames(for: .connectedApp)
+            == ["import-lamp-writing", "original-languages", "sola-scriptura"])
+        #expect(LampBundledSkills.externalSkillNames
+            == WorkspaceSkillStore.bundledSkillNames(for: .connectedApp))
+    }
+
+    /// Off wins, on every surface, from either list; a skill Lamp needs on
+    /// stays whatever either says.
+    @Test func aSkillOffInEitherListIsNotGiven() {
+        for surface in LampSkillSurface.allCases {
+            let all = WorkspaceSkillStore.bundledSkillNames(for: surface)
+            #expect(!WorkspaceSkillStore.bundledSkillNames(
+                for: surface, offEverywhere: ["sola-scriptura"]
+            ).contains("sola-scriptura"))
+            #expect(!WorkspaceSkillStore.bundledSkillNames(
+                for: surface, offOnSurface: ["sola-scriptura"]
+            ).contains("sola-scriptura"))
+            #expect(WorkspaceSkillStore.bundledSkillNames(
+                for: surface, offEverywhere: ["sola-scriptura"]
+            ) == all.subtracting(["sola-scriptura"]))
+            #expect(WorkspaceSkillStore.bundledSkillNames(
+                for: surface, offEverywhere: ["import-lamp-writing"], offOnSurface: ["import-lamp-writing"]
+            ) == all)
+        }
+        #expect(WorkspaceSkillStore.bundledSkills.filter { !$0.canBeTurnedOff }.map(\.name)
+            == ["import-lamp-writing"])
     }
 
     /// A bundled skill a surface is no longer given is taken out of it.
@@ -258,7 +290,7 @@ struct BundledSkillInstallTests {
             .write(to: mine.appendingPathComponent("SKILL.md"))
 
         try WorkspaceSkillStore.installBundledSkills(
-            named: WorkspaceSkillStore.workspaceBundledSkillNames,
+            named: WorkspaceSkillStore.bundledSkillNames(for: .writing),
             from: catalog,
             intoSkillDirectoriesOf: workspace
         )

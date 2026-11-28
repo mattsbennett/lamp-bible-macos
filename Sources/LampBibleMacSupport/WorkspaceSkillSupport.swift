@@ -34,48 +34,18 @@ public enum WorkspaceSkillStore {
 
     private static let catalogDirectoryName = "AgentSkills"
 
-    /// The skills that ship with Lamp, by the folder name each has under
-    /// `Resources/AgentSkills`, and what each one asks of the surface it is
-    /// installed on.
-    ///
-    /// Written down once because five different rules read it — a built-in is
-    /// kept out of the custom catalog, refused by every editing path, left out
-    /// of the sync export, installed into a writing's workspace, and installed
-    /// into a reader chat — and a skill added to the resources but not here
-    /// becomes editable and syncable, which is how a reader's copy silently
-    /// diverges from the one their build ships.
-    ///
-    /// `writesFiles` keeps a skill out of a read-only surface. A reader chat
-    /// cannot write anything, and a skill whose steps end in a file is worse
-    /// there than no skill at all: the agent follows it and fails at the last
-    /// step, having spent the reader's time.
-    ///
-    /// `installsInWorkspace` is a separate question, because writing a file is
-    /// not the same as belonging to a writing. `import-lamp-writing` builds its
-    /// bundle outside the library and brings in writings that do not exist yet,
-    /// so no one writing's workspace is its home — it was installed into every
-    /// one of them, which is the last place anybody would look for it. It is
-    /// read from the bundled catalog instead, wherever `read_skill` is offered
-    /// alongside the import tools.
-    public static let bundledSkills: [
-        (name: String, writesFiles: Bool, installsInWorkspace: Bool)
-    ] = [
-        ("build-lamp-deck", true, true),
-        ("import-lamp-writing", true, false),
-        ("original-languages", false, true),
-        ("sola-scriptura", false, true),
-    ]
+    /// Lamp's own skills; see `LampBundledSkills.table`.
+    public static var bundledSkills: [LampBundledSkill] { LampBundledSkills.table }
 
-    public static var bundledSkillNames: Set<String> { Set(bundledSkills.map(\.name)) }
+    public static var bundledSkillNames: Set<String> { LampBundledSkills.names }
 
-    /// The bundled skills a writing's own workspace carries.
-    public static var workspaceBundledSkillNames: Set<String> {
-        Set(bundledSkills.lazy.filter(\.installsInWorkspace).map(\.name))
-    }
-
-    /// The bundled skills a read-only surface can carry out in full.
-    public static var readOnlyBundledSkillNames: Set<String> {
-        Set(bundledSkills.lazy.filter { !$0.writesFiles }.map(\.name))
+    /// See `LampBundledSkills.names(for:offEverywhere:offOnSurface:)`.
+    public static func bundledSkillNames(
+        for surface: LampSkillSurface,
+        offEverywhere: Set<String> = [],
+        offOnSurface: Set<String> = []
+    ) -> Set<String> {
+        LampBundledSkills.names(for: surface, offEverywhere: offEverywhere, offOnSurface: offOnSurface)
     }
 
     private static var builtInSkillNames: Set<String> { bundledSkillNames }
@@ -438,7 +408,7 @@ public enum WorkspaceSkillStore {
                     // `import-lamp-writing` left here by an older build would
                     // otherwise be read by an agent in place of the catalog's,
                     // for as long as this workspace is never prepared again.
-                    if !workspaceBundledSkillNames.contains(name) {
+                    if !bundledSkillNames(for: .writing).contains(name) {
                         try fileManager.removeItem(at: installed)
                     }
                     continue

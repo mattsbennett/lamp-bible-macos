@@ -148,7 +148,9 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         }
     }
 
-    public func writeProviderConfigurations(to workspace: URL, readOnly: Bool = false) throws {
+    /// `readerInstructions` makes the set a reader chat's: read-only, with
+    /// OpenCode's agent told what the chat's own instruction files say.
+    public func writeProviderConfigurations(to workspace: URL, readerInstructions: String? = nil) throws {
         let fileManager = FileManager.default
         let codexDirectory = workspace.appendingPathComponent(".codex", isDirectory: true)
         try fileManager.createDirectory(at: codexDirectory, withIntermediateDirectories: true)
@@ -164,7 +166,7 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
             encoding: .utf8
         )
         let openCode = answering(provider: AgentChatWireProvider.openCode.rawValue)
-        try (readOnly ? openCode.readOnlyOpenCodeJSON : openCode.openCodeJSON).write(
+        try (readerInstructions.map(openCode.readOnlyOpenCodeJSON) ?? openCode.openCodeJSON).write(
             to: workspace.appendingPathComponent("opencode.json"),
             atomically: true,
             encoding: .utf8
@@ -233,13 +235,13 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         Self.prettyJSON(openCodeConfiguration)
     }
 
-    public var readOnlyOpenCodeJSON: String {
+    public func readOnlyOpenCodeJSON(instructions: String) -> String {
         var configuration = openCodeConfiguration
         configuration["agent"] = [
             "lamp-reader": [
                 "description": "Discuss scripture using read-only Lamp module tools",
                 "mode": "primary",
-                "prompt": ReaderChatContext.instructions,
+                "prompt": instructions,
                 "permission": ["*": "deny", "lamp_*": "allow"],
             ] as [String: Any],
         ]

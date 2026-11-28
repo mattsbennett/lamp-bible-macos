@@ -6,6 +6,15 @@ import MCP
 import Testing
 
 struct LampMCPServerTests {
+    /// Every prompt is one of Lamp's skills, so what Settings turns off can
+    /// take it away; a prompt under a name the table does not know could not
+    /// be.
+    @Test func everyPromptIsABundledSkill() {
+        let names = Set(LampMCPPromptCatalog.prompts.map(\.name))
+        #expect(names.isSubset(of: WorkspaceSkillStore.bundledSkillNames))
+        #expect(names.count == LampMCPPromptCatalog.prompts.count)
+    }
+
     /// Every tool is read-only except the one that writes, and that one says
     /// so.
     ///

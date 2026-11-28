@@ -492,7 +492,7 @@ struct LampWritingStartsTests {
 
         // The files in the workspace are each one provider's.
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        try configuration.writeProviderConfigurations(to: workspace, readOnly: true)
+        try configuration.writeProviderConfigurations(to: workspace, readerInstructions: ReaderChatContext.instructions)
         let openCode = try String(contentsOf: workspace.appendingPathComponent("opencode.json"), encoding: .utf8)
         #expect(openCode.contains("openCode"))
         let toml = try String(contentsOf: workspace.appendingPathComponent(".codex/config.toml"), encoding: .utf8)
