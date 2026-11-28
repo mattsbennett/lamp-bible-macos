@@ -353,6 +353,11 @@ private final class CurrentTabs {
 /// reads as lifted out of it. A hairline under it meets the content.
 /// The bar the tabs sit in.
 struct LibraryTabBarTrack: View {
+    /// Whether the bar draws the line under itself, inside its height. A bar
+    /// with a `Divider()` under it, as the writing's document tabs have,
+    /// leaves it off: drawn twice, the line was two points thick and began a
+    /// point above the line under the assistant's header beside it.
+    var drawsBottomLine = true
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -362,9 +367,11 @@ struct LibraryTabBarTrack: View {
             // bar sits right under the toolbar.
             .background(.background, ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color(nsColor: .separatorColor))
-                    .frame(height: 1)
+                if drawsBottomLine {
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor))
+                        .frame(height: 1)
+                }
             }
     }
 }

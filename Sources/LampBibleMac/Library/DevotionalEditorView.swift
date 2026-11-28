@@ -1433,7 +1433,9 @@ struct DevotionalEditorView: View {
             workspaceControls
         }
         .frame(height: LibraryTabStrip.height)
-        .background { LibraryTabBarTrack() }
+        // The `Divider()` under it draws the line, as the one under the
+        // assistant's header does, so the two lines meet across the window.
+        .background { LibraryTabBarTrack(drawsBottomLine: false) }
     }
 
     private var documentTabRank: some View {
