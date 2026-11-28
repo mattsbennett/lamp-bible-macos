@@ -344,10 +344,15 @@ struct AIProviderAccountsSettingsView: View {
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(provider.name)
-                    Label(states[provider, default: .checking].label,
-                          systemImage: states[provider, default: .checking].systemImage)
-                        .font(.caption)
-                        .foregroundStyle(states[provider, default: .checking].color)
+                    // Not a `Label`: in a grouped form one takes the list
+                    // row's style, which sets its icon in a column of its
+                    // own, well apart from the text.
+                    HStack(spacing: 4) {
+                        Image(systemName: states[provider, default: .checking].systemImage)
+                        Text(states[provider, default: .checking].label)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(states[provider, default: .checking].color)
                     if states[provider] == .connected, AgentUsageService.reports(provider) {
                         AgentUsageSummary(provider: provider)
                     }
