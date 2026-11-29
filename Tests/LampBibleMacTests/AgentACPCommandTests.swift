@@ -65,12 +65,22 @@ struct AgentACPCommandRunnerTests {
         var ran: Bool { FileManager.default.fileExists(atPath: marker.path) }
     }
 
-    private func fake() throws -> Fake {
+    /// `requests`: how many times it asks, one after another, each awaiting
+    /// Lamp's answer, under the ids "1", "2", ….
+    private func fake(requests: Int = 1) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agy-fake-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let fake = Fake(folder: folder)
         func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
-        let request = #"{"jsonrpc":"2.0","id":"1","method":"session/request_permission","params":"# + AgentACPCommandTests.recorded.trimmingCharacters(in: .whitespacesAndNewlines) + "}"
+        func request(_ id: Int) -> String {
+            #"{"jsonrpc":"2.0","id":"\#(id)","method":"session/request_permission","params":"#
+                + AgentACPCommandTests.recorded.trimmingCharacters(in: .whitespacesAndNewlines) + "}"
+        }
+        let asking = (1...requests).flatMap { id in [
+            "echo \(quoted(request(id)))",
+            #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"outcome"'*) break;; esac; done"#,
+            #"case "$l" in *'"allow"'*) touch "$marker";; esac"#,
+        ] }
         let lines = [
             "#!/bin/sh",
             "log=\(quoted(fake.log.path)); marker=\(quoted(fake.marker.path))",
@@ -78,9 +88,7 @@ struct AgentACPCommandRunnerTests {
             #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'"#,
             #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"jsonrpc":"2.0","id":3,"result":{}}'"#,
             #"read -r l; printf '%s\n' "$l" >> "$log""#,
-            "echo \(quoted(request))",
-            #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"outcome"'*) break;; esac; done"#,
-            #"case "$l" in *'"allow"'*) touch "$marker";; esac"#,
+        ] + asking + [
             #"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}'"#,
             #"echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
             #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
@@ -92,11 +100,14 @@ struct AgentACPCommandRunnerTests {
 
     private func run(
         _ fake: Fake, runner: AgentCLIProcessRunner = AgentCLIProcessRunner(), answerSeconds: Double = 30,
+        access: AgentChatAccess = .standard,
+        onLine: (@Sendable (AgentCLIProcessRunner, String) -> Void)? = nil,
         onApprovals: (@Sendable (AgentCLIProcessRunner, [AgentToolApprovalRequest]) -> Void)? = nil
     ) async -> AgentCLIProcessResult {
         await runner.runACP(
             executableName: fake.script.path, workingDirectory: fake.folder, mode: .writing,
-            sessionID: nil, model: nil, effort: nil, prompt: "Check the version", answerSeconds: answerSeconds,
+            sessionID: nil, model: nil, effort: nil, prompt: "Check the version", access: access, answerSeconds: answerSeconds,
+            onLine: { onLine?(runner, $0) },
             onApprovals: { onApprovals?(runner, $0) }
         )
     }
@@ -110,6 +121,32 @@ struct AgentACPCommandRunnerTests {
         }
         #expect(result.exitCode == 0)
         #expect(fake.ran)
+    }
+
+    /// With full access a command is allowed once, unasked. Turn Off stops
+    /// the turn (`NativeAgentChatModel.endFullAccess`), as Stop does: the
+    /// next request is cancelled, neither allowed by the access the turn was
+    /// sent with nor put on the card.
+    @Test func aRequestAfterTurnOffIsCancelled() async throws {
+        let fake = try fake(requests: 2)
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let shown = Locked<[String]>([])
+        _ = await run(fake, access: .full, onLine: { runner, line in
+            // Turn Off as the second request arrives.
+            if line.contains(#""id":"2""#) { runner.cancel() }
+        }) { _, list in shown.mutate { $0 += list.map(\.id) } }
+        let answers = fake.sent.split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }.filter { $0["result"] != nil }
+        func outcome(_ id: String) -> [String: Any]? {
+            (answers.first { $0["id"] as? String == id }?["result"] as? [String: Any])?["outcome"] as? [String: Any]
+        }
+        // The first, while on: allowed once, never shown.
+        #expect(outcome("1")?["optionId"] as? String == "allow")
+        // The second, after: cancelled, and never on the card.
+        #expect(outcome("2")?["outcome"] as? String == "cancelled")
+        #expect(shown.value.isEmpty)
+        #expect(!fake.sent.contains("allow_always"))
     }
 
     @Test func deniedItDoesNot() async throws {

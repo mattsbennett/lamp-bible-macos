@@ -441,6 +441,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         model: String?,
         effort: String?,
         prompt: String,
+        access: AgentChatAccess = .standard,
         answerSeconds: Double = AgentCodexRun.answerSeconds,
         onLine: (@Sendable (String) -> Void)? = nil,
         onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)? = nil
@@ -450,7 +451,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 continuation.resume(returning: runACPSynchronously(
                     executableName: executableName, workingDirectory: workingDirectory, mode: mode,
                     writingServer: writingServer,
-                    sessionID: sessionID, model: model, effort: effort, prompt: prompt,
+                    sessionID: sessionID, model: model, effort: effort, prompt: prompt, access: access,
                     answerSeconds: answerSeconds, onLine: onLine, onApprovals: onApprovals
                 ))
             }
@@ -466,6 +467,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         model: String?,
         effort: String?,
         prompt: String,
+        access: AgentChatAccess,
         answerSeconds: Double,
         onLine: (@Sendable (String) -> Void)?,
         onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)?
@@ -665,8 +667,11 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     }
                     guard let message else { continue }
                     if let method = message["method"] as? String, let id = message["id"] {
-                        // A request from the agent.
-                        if method == "session/request_permission", let params = message["params"] as? [String: Any],
+                        // A request from the agent. Full access is the turn's,
+                        // decided as it was sent; turning it off stops the
+                        // turn, whose requests are then cancelled.
+                        let full = !mode.isReadOnly && access == .full
+                        if method == "session/request_permission", !full, let params = message["params"] as? [String: Any],
                            let ask = AgentACPRun.commandRequest(
                                permission: params, readOnly: mode.isReadOnly, id: "agy-\(UUID().uuidString)",
                                sessionFolder: workingDirectory.path
@@ -732,7 +737,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             // outstanding request with `cancelled` then.
                             let choice = isCancelled ? nil : AgentACPRun.decide(
                                 permission: params, readOnly: mode.isReadOnly, workspace: workingDirectory,
-                                home: home, sessionID: currentSession
+                                home: home, sessionID: currentSession, access: full ? .full : .standard
                             )
                             let outcome: [String: Any] = choice.map { ["outcome": "selected", "optionId": $0] }
                                 ?? ["outcome": "cancelled"]
@@ -840,6 +845,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         model: String?,
         effort: String?,
         prompt: String,
+        access: AgentChatAccess = .standard,
         answerSeconds: Double = AgentCodexRun.answerSeconds,
         onLine: (@Sendable (String) -> Void)? = nil,
         onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)? = nil
@@ -849,7 +855,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 continuation.resume(returning: runCodexAppServerSynchronously(
                     executableName: executableName, workingDirectory: workingDirectory,
                     writingServer: writingServer, threadID: threadID, model: model, effort: effort,
-                    prompt: prompt, answerSeconds: answerSeconds, onLine: onLine, onApprovals: onApprovals
+                    prompt: prompt, access: access, answerSeconds: answerSeconds, onLine: onLine, onApprovals: onApprovals
                 ))
             }
         }
@@ -920,6 +926,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         model: String?,
         effort: String?,
         prompt: String,
+        access: AgentChatAccess,
         answerSeconds: Double,
         onLine: (@Sendable (String) -> Void)?,
         onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)?
@@ -1206,7 +1213,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     switch method {
                     case "initialize":
                         send(["method": "initialized"])
-                        let open = AgentCodexRun.open(threadID: resumed, workspace: workingDirectory, model: model)
+                        let open = AgentCodexRun.open(threadID: resumed, workspace: workingDirectory, model: model, access: access)
                         request(open.method, open.params)
                     case "thread/start", "thread/resume":
                         guard let id = (result["thread"] as? [String: Any])?["id"] as? String else {
@@ -1513,6 +1520,9 @@ struct TurnStepsContent {
 struct CopiedConversationContent {
     let copiedAt: Date
 }
+
+/// A turn that ran with full access (`AgentChatTranscript.Event.fullAccess`).
+struct FullAccessTurnContent {}
 
 /// What the person typed. Lamp draws it rather than SwiftyChat, whose text cell
 /// can't be selected.
@@ -2321,6 +2331,86 @@ private struct TurnStepsRow: View {
     }
 }
 
+/// The line under a question sent while full access was on: what Lamp asked
+/// for, not a claim of what the agent did.
+struct FullAccessTurnRow: View {
+    let providerName: String
+
+    var body: some View {
+        Label("Sent with full access on", systemImage: "exclamationmark.shield")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .help("This message was sent with full access on: \(providerName) could run commands and change files without asking.")
+    }
+}
+
+/// What a writing chat shows above its composer while full access is on: it
+/// is never on unseen.
+struct FullAccessStrip: View {
+    var kind: AgentChatFullAccessStrip = .on
+    let providerName: String
+    /// Whether turning it off also stops a reply sent with it, which it does.
+    var stopsTheReply = false
+    let turnOff: () -> Void
+
+    private var words: String {
+        switch kind {
+        case .on: "Full access is on. \(providerName) runs commands and changes files without asking."
+        case .stopping: "Full access is off. Stopping the reply, which has it until it has stopped."
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label {
+                Text(words)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: kind == .on ? "exclamationmark.shield.fill" : "stop.circle")
+                    .foregroundStyle(.orange)
+            }
+            .font(.callout)
+            Spacer(minLength: 0)
+            if kind == .on {
+                Button(stopsTheReply ? "Turn Off and Stop" : "Turn Off", action: turnOff)
+                    .buttonStyle(.lampSecondary)
+                    .controlSize(.small)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Turns a writing chat's full access on (asking first) or off, in the
+/// chat's header or its host's row.
+struct FullAccessButton: View {
+    let isOn: Bool
+    let providerName: String
+    /// Whether turning it off also stops the reply running, sent with it.
+    var stopsTheReply = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(isOn ? (stopsTheReply ? "Turn Off Full Access and Stop" : "Turn Off Full Access") : "Full Access…",
+               systemImage: isOn ? "exclamationmark.shield.fill" : "lock.shield", action: action)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .foregroundStyle(isOn ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            .help(isOn
+                ? "Full access is on: \(providerName) runs commands and changes files without asking. Click to turn it off"
+                    + (stopsTheReply ? " and stop the reply." : ".")
+                : "Let \(providerName) run commands and change files in this chat without asking")
+    }
+}
+
 /// The line under a conversation copied in from a reader chat, saying that it
 /// was a copy and that the two chats go their own ways from here.
 private struct CopiedConversationRow: View {
@@ -2778,6 +2868,9 @@ final class NativeAgentChatModel: ObservableObject {
             guard let key = AgentChatCommandGrants.key(provider: provider.rawValue, workspace: workspace, conversation: left)
             else { return }
             AgentChatCommandGrants.shared.removeAll(for: key)
+            // And full access, which is the chat's as they are: a reply
+            // sent with it is stopped.
+            endFullAccess(for: key)
         }
     }
     private var conversationStartedAt: Date?
@@ -3171,7 +3264,8 @@ final class NativeAgentChatModel: ObservableObject {
         messageID: UUID? = nil,
         inConversation expected: UUID? = nil,
         notifiesWhenDone: Bool = true,
-        placeholder: UUID? = nil
+        placeholder: UUID? = nil,
+        origin: AgentChatTurnOrigin = .mac
     ) async -> Bool {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         // Nothing new starts once Lamp is quitting: a message queued behind
@@ -3228,6 +3322,9 @@ final class NativeAgentChatModel: ObservableObject {
         needsProviderSetup = false
         stoppedNotice = nil
         notifiesThisRun = notifiesWhenDone
+        // The last turn's access is over.
+        runningTurnAccess = .standard
+        runningTurnKey = nil
         lastTurnOutcome = nil
         isRunning = true
         // Counted for a Terminal launch checking this writing; see
@@ -3245,9 +3342,24 @@ final class NativeAgentChatModel: ObservableObject {
 
         let earlier = transcriptMessages()
         if earlier.isEmpty, conversationID == nil {
+            // Full access turned on before the first message is this
+            // conversation's: naming it would otherwise end it.
+            let carried = isFullAccessOn
             conversationID = UUID()
             conversationStartedAt = Date()
+            if carried, let chatGrantKey { AgentChatFullAccess.shared.set(true, for: chatGrantKey) }
         }
+        // The turn's one decision about full access, made here and nowhere
+        // else, from this chat's grant and nothing the agent can write; never
+        // for a reader chat or a device's turn. Constant for the run and its
+        // retry: nothing after it reads the grant. Ending the grant stops
+        // the turn instead (`endFullAccess`).
+        let access = AgentChatAccessRule.access(
+            requested: AgentChatAccessRule.isOffered(provider: provider.wireProvider) && isFullAccessOn,
+            mode: mode, origin: origin, workspace: workspace
+        )
+        runningTurnAccess = access
+        runningTurnKey = access == .full ? chatGrantKey : nil
         // This conversation's allowed commands, whoever started the turn.
         runner.useChatGrants(chatGrantKey)
 
@@ -3273,6 +3385,12 @@ final class NativeAgentChatModel: ObservableObject {
             AgentChatTranscript.Event.said, role: .user,
             text: prompt, at: userMessage.date
         )
+        // Said in the transcript, under the question and in the same first
+        // save, so a turn sent to act without asking reads as one afterwards:
+        // what Lamp asked for, marked even for a turn stopped before it
+        // started, never missing from one that acted. Just after the
+        // question, so it is drawn after it.
+        if access == .full { record(AgentChatTranscript.Event.fullAccess, at: userMessage.date.addingTimeInterval(0.001)) }
         let loadingID = shown.count == 2 ? shown[1].id : UUID()
         loadingMessageID = loadingID
         messages.append(NativeAgentChatMessage(
@@ -3295,7 +3413,7 @@ final class NativeAgentChatModel: ObservableObject {
         let firstPrompt = sessionID == nil
             ? AgentChatContinuation.prompt(continuing: earlier, with: contextualPrompt)
             : contextualPrompt
-        var outcome = await run(prompt: firstPrompt, resuming: sessionID)
+        var outcome = await run(prompt: firstPrompt, resuming: sessionID, access: access)
 
         if outcome.resumedSessionID != nil,
            !cancelRequested,
@@ -3308,7 +3426,8 @@ final class NativeAgentChatModel: ObservableObject {
             continuityNotice = "The earlier \(provider.shortName) session is no longer available, so this chat continues from a recap of the conversation."
             outcome = await run(
                 prompt: AgentChatContinuation.prompt(continuing: earlier, with: contextualPrompt),
-                resuming: nil
+                resuming: nil,
+                access: access
             )
         }
         finish(outcome)
@@ -3389,14 +3508,71 @@ final class NativeAgentChatModel: ObservableObject {
         AgentChatCommandGrants.key(provider: provider.rawValue, workspace: workspace, conversation: conversationID ?? unnamedConversation)
     }
 
+    /// Whether this chat offers full access: a writing's, with a provider
+    /// that has a way to run without asking.
+    var offersFullAccess: Bool {
+        !mode.isReadOnly && AgentChatAccessRule.isOffered(provider: provider.wireProvider)
+            && AgentChatAccessRule.isWritingWorkspace(workspace)
+    }
+
+    /// Whether the person has turned full access on for this chat. A turn
+    /// reads it as it starts; Antigravity's, at each request too.
+    var isFullAccessOn: Bool { offersFullAccess && AgentChatFullAccess.shared.isOn(for: chatGrantKey) }
+
+    /// The access the running turn was sent with, decided once at `send`;
+    /// standard between turns.
+    @Published private(set) var runningTurnAccess = AgentChatAccess.standard
+    /// The grant the running turn was sent with full access under.
+    private var runningTurnKey: String?
+
+    /// What the strip above the composer says; `settingOn` is the setting
+    /// as the pane last read it.
+    func fullAccessStrip(settingOn: Bool) -> AgentChatFullAccessStrip? {
+        AgentChatFullAccessStrip.shown(settingOn: settingOn, running: isRunning, runningTurnAccess: runningTurnAccess)
+    }
+
+    /// Whether turning full access off now also stops a reply: one sent
+    /// with it is running.
+    var turnOffStopsTheReply: Bool { isRunning && runningTurnAccess == .full }
+
+    /// Turns full access off for this chat, stopping a reply sent with it.
+    func turnOffFullAccess() {
+        guard let chatGrantKey else { return }
+        endFullAccess(for: chatGrantKey)
+    }
+
+    /// The one way full access ends: Turn Off, New Chat, or the conversation
+    /// replaced. The grant goes, and a reply sent with it under that grant
+    /// is stopped, as Stop stops it: no turn acts unasked once its grant has
+    /// gone. Only the model writes the grants.
+    private func endFullAccess(for key: String) {
+        AgentChatFullAccess.shared.set(false, for: key)
+        if isRunning, runningTurnAccess == .full, runningTurnKey == key { cancel() }
+    }
+
+    /// Turns full access on for the chat the person was asked about, until
+    /// New Chat, a conversation replaced by sync, or a quit: `askedFor` is
+    /// its key as the confirmation was put up, and a chat replaced since (by
+    /// sync, or New Chat in another window) is refused, never granted in its
+    /// place. Whether it went on.
+    @discardableResult
+    func turnOnFullAccess(askedFor: String) -> Bool {
+        guard offersFullAccess, let chatGrantKey, chatGrantKey == askedFor else { return false }
+        AgentChatFullAccess.shared.set(true, for: chatGrantKey)
+        return true
+    }
+
     /// The name a conversation saved before conversations had ids goes by
     /// here, for its grants alone; a new chat is given another.
     private var unnamedConversation = UUID()
 
     func clearConversation() {
         guard !isRunning else { return }
-        // What was allowed for the chat goes with it.
-        if let chatGrantKey { AgentChatCommandGrants.shared.removeAll(for: chatGrantKey) }
+        // What was allowed for the chat goes with it, and full access too.
+        if let chatGrantKey {
+            AgentChatCommandGrants.shared.removeAll(for: chatGrantKey)
+            endFullAccess(for: chatGrantKey)
+        }
         unnamedConversation = UUID()
         // A message still being prepared belongs to the conversation going.
         placeholderToken = nil
@@ -3448,7 +3624,15 @@ final class NativeAgentChatModel: ObservableObject {
         }
     }
 
-    private func run(prompt: String, resuming resumedSessionID: String?) async -> RunOutcome {
+    #if DEBUG
+    /// The program a test runs in the provider's place.
+    var executableForTesting: String?
+    private var executable: String { executableForTesting ?? provider.executable }
+    #else
+    private var executable: String { provider.executable }
+    #endif
+
+    private func run(prompt: String, resuming resumedSessionID: String?, access: AgentChatAccess) async -> RunOutcome {
         // Each attempt shows its own progress: a run retried after a session
         // could not be resumed starts from nothing, as it does.
         streamedReply = ""
@@ -3497,9 +3681,10 @@ final class NativeAgentChatModel: ObservableObject {
         // account change must not stand meanwhile, or for good if the
         // check says nothing Lamp recognises.
         if provider == .codex { billingNotice = nil }
+        let executable = self.executable
         let billingCheck: Task<Void, Never>? = provider == .codex ? Task { [weak self, workspace] in
             let status = await billingRunner.run(
-                executableName: AIProviderCLI.codex.executable,
+                executableName: executable,
                 arguments: ["login", "status"],
                 workingDirectory: workspace
             )
@@ -3530,7 +3715,6 @@ final class NativeAgentChatModel: ObservableObject {
         // executable through the login shell, which launches zsh with the
         // reader's startup files: about two seconds, measured, during which
         // the whole window froze on the first message to that provider.
-        let executable = provider.executable
         let runner = self.runner
         // Asked side by side: each is a process the first time for a CLI,
         // and none needs another's answer.
@@ -3550,9 +3734,31 @@ final class NativeAgentChatModel: ObservableObject {
         async let snapshots = Task.detached {
             asksSnapshots ? runner.helpLists("--system-prompt-snapshot", executableNamed: executable) ?? true : true
         }.value
+        // An OpenCode turn sent with full access runs with `--auto`, which
+        // only an OpenCode whose `run --help` lists it takes: an unknown flag
+        // prints usage instead of answering. Asked once per program and kept.
+        let asksAuto = wire == .openCode && access == .full
+        async let takesAuto = Task.detached {
+            asksAuto ? runner.helpLists("--auto ", executableNamed: executable, asking: ["run", "--help"]) ?? false : true
+        }.value
         let providerMajorVersion = await majorVersion
         let codexIgnoresRules = await ignoresRules
         let claudeSnapshots = await snapshots
+        // Not started without it: the turn was sent with full access, and
+        // running it with less is not what was asked. Said, as a missing
+        // instructions file is.
+        guard await takesAuto else {
+            lines.finish()
+            await absorbing.value
+            return RunOutcome(
+                result: AgentCLIProcessResult(
+                    exitCode: -1, output: "",
+                    launchError: "OpenCode wasn’t started: full access is on for this chat, and this OpenCode has no --auto to run with it. Update OpenCode, or turn full access off and send again."
+                ),
+                proposedSessionID: proposedSessionID,
+                resumedSessionID: resumedSessionID
+            )
+        }
         // Read as the run starts rather than held on the model: the picker
         // writes straight to this chat's own choices, and a chat left open
         // while they changed would otherwise keep launching the old one. This
@@ -3637,13 +3843,14 @@ final class NativeAgentChatModel: ObservableObject {
             }
             runnerApprovals = true
             result = await runner.runCodexAppServer(
-                executableName: provider.executable,
+                executableName: executable,
                 workingDirectory: workspace,
                 writingServer: WritingChatTurns.mcpConfiguration(forWorkspace: workspace),
                 threadID: resumedSessionID,
                 model: chosenModel,
                 effort: chosenEffort,
                 prompt: prompt,
+                access: access,
                 onLine: onLine,
                 onApprovals: showApprovals
             )
@@ -3660,7 +3867,7 @@ final class NativeAgentChatModel: ObservableObject {
             runnerApprovals = true
             defer { runnerApprovals = false }
             result = await runner.runACP(
-                executableName: provider.executable,
+                executableName: executable,
                 workingDirectory: workspace,
                 mode: mode,
                 // Made by Lamp, never read from the workspace.
@@ -3669,12 +3876,13 @@ final class NativeAgentChatModel: ObservableObject {
                 model: chosenModel,
                 effort: chosenEffort,
                 prompt: prompt,
+                access: access,
                 onLine: onLine,
                 onApprovals: showApprovals
             )
         } else {
             result = await runner.run(
-                executableName: provider.executable,
+                executableName: executable,
                 arguments: AgentChatLaunchArguments.make(
                     provider: wire,
                     prompt: prompt,
@@ -3690,7 +3898,10 @@ final class NativeAgentChatModel: ObservableObject {
                     // from a file the agent can change.
                     writingServer: mode == .writing ? WritingChatTurns.mcpConfiguration(forWorkspace: workspace) : nil,
                     writingInstructionsFile: writingInstructionsFile,
-                    claudeSnapshots: claudeSnapshots
+                    claudeSnapshots: claudeSnapshots,
+                    access: access,
+                    // Full access for OpenCode was only kept where it does.
+                    openCodeTakesAuto: access == .full
                 ),
                 workingDirectory: workspace,
                 onLine: onLine
@@ -3883,6 +4094,8 @@ final class NativeAgentChatModel: ObservableObject {
     private func finish(_ outcome: RunOutcome) {
         let result = outcome.result
         isRunning = false
+        runningTurnAccess = .standard
+        runningTurnKey = nil
         streamTask?.cancel()
         streamTask = nil
         activity = nil
@@ -4063,6 +4276,16 @@ final class NativeAgentChatModel: ObservableObject {
         return transcript.turns.flatMap { turn -> [NativeAgentChatMessage] in
             var rows: [NativeAgentChatMessage] = []
             for event in turn.events {
+                if event.kind == AgentChatTranscript.Event.fullAccess {
+                    rows.append(NativeAgentChatMessage(
+                        id: event.id,
+                        user: agentUser,
+                        messageKind: .custom(FullAccessTurnContent()),
+                        isSender: false,
+                        date: event.date
+                    ))
+                    continue
+                }
                 if event.kind == ReaderChatWritingCopy.copiedEventKind {
                     rows.append(NativeAgentChatMessage(
                         id: event.id,
@@ -4555,6 +4778,16 @@ struct NativeAgentChatView: View {
     @State private var showingSavedPermissions = false
     @State private var chatGrants: [AgentChatCommandGrant] = []
     @State private var showingChatGrants = false
+    /// Whether full access is on for this chat, as last read from
+    /// `AgentChatFullAccess`.
+    @State private var fullAccessOn = false
+    @State private var showingFullAccessConfirmation = false
+    /// The chat the confirmation asks about, by its key as it was put up.
+    @State private var fullAccessAskedFor: String?
+    /// The host's row offers the full-access button instead of this header;
+    /// see `fullAccessShownByHost(asked:state:)`.
+    private var fullAccessAsked: Binding<Bool>?
+    private var fullAccessState: ((_ offered: Bool, _ on: Bool, _ stopsTheReply: Bool) -> Void)?
 
     /// The conversation, and after it the message being prepared, if one
     /// is; only the conversation is ever written back.
@@ -4835,6 +5068,10 @@ struct NativeAgentChatView: View {
                         if let attachment {
                             ChatAttachmentChip(attachment: attachment, dismiss: dismissAttachment)
                         }
+                        if let strip = model.fullAccessStrip(settingOn: fullAccessOn) {
+                            FullAccessStrip(kind: strip, providerName: provider.shortName,
+                                            stopsTheReply: model.turnOffStopsTheReply) { turnOffFullAccess() }
+                        }
                         if isHeldByTerminal {
                             TerminalHoldNotice(
                                 end: { terminalHolds.end(in: workspaceFolder) },
@@ -4910,6 +5147,8 @@ struct NativeAgentChatView: View {
                         TurnStepsRow(steps: content.steps)
                     } else if let content = payload as? CopiedConversationContent {
                         CopiedConversationRow(copiedAt: content.copiedAt)
+                    } else if payload is FullAccessTurnContent {
+                        FullAccessTurnRow(providerName: provider.shortName)
                     }
                 }
                 .environment(\.chatStyle, chatStyle)
@@ -4972,6 +5211,7 @@ struct NativeAgentChatView: View {
         .onAppear {
             loadSavedPermissions()
             loadChatGrants()
+            loadFullAccess()
             // A refused message whose pane went before it could be handed
             // back.
             if let unsent = model.unsentPrompt {
@@ -4988,7 +5228,39 @@ struct NativeAgentChatView: View {
         }
         .onChange(of: model.isRunning) { _, _ in loadChatGrants() }
         // A new chat arriving from another Mac has none of these.
-        .onChange(of: model.chatGrantKey) { _, _ in loadChatGrants() }
+        .onChange(of: model.chatGrantKey) { _, key in
+            loadChatGrants()
+            loadFullAccess()
+            // The chat it asked about has gone: the question goes with it.
+            if showingFullAccessConfirmation, key != fullAccessAskedFor {
+                showingFullAccessConfirmation = false
+                fullAccessAskedFor = nil
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AgentChatFullAccess.changed)) { _ in loadFullAccess() }
+        .onChange(of: fullAccessAsked?.wrappedValue == true) { _, asked in
+            guard asked else { return }
+            fullAccessAsked?.wrappedValue = false
+            askToChangeFullAccess()
+        }
+        .onChange(of: [model.offersFullAccess, fullAccessOn, model.turnOffStopsTheReply], initial: true) { _, state in
+            fullAccessState?(state[0], state[1], state[2])
+        }
+        .confirmationDialog(
+            "Give \(provider.shortName) full access in this chat?",
+            isPresented: $showingFullAccessConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Turn On Full Access", role: .destructive) {
+                // For the chat it was asked about, or not at all.
+                if let asked = fullAccessAskedFor { model.turnOnFullAccess(askedFor: asked) }
+                fullAccessAskedFor = nil
+                loadFullAccess()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(fullAccessWarning)
+        }
         .onReceive(NotificationCenter.default.publisher(for: AgentChatCommandGrants.changed)) { _ in loadChatGrants() }
         .onChange(of: model.isRunning, initial: true) { _, running in
             onRunningChanged(running)
@@ -5166,6 +5438,51 @@ struct NativeAgentChatView: View {
     private var headerHasActions: Bool {
         (connectionState != .connected && connectionState != .checking) || model.isRunning
             || (!hostShowsNewChat && !model.messages.isEmpty) || !savedPermissions.isEmpty || !chatGrants.isEmpty
+            || (!hostShowsFullAccess && model.offersFullAccess)
+    }
+
+    /// See `fullAccessAsked`: `asked` is set by the host's button and put
+    /// back here; `state` is told whether this chat offers full access,
+    /// whether it is on, and whether turning it off would stop a reply.
+    func fullAccessShownByHost(
+        asked: Binding<Bool>, state: @escaping (_ offered: Bool, _ on: Bool, _ stopsTheReply: Bool) -> Void
+    ) -> NativeAgentChatView {
+        var copy = self
+        copy.fullAccessAsked = asked
+        copy.fullAccessState = state
+        return copy
+    }
+
+    private var hostShowsFullAccess: Bool { fullAccessAsked != nil }
+
+    private func loadFullAccess() {
+        let on = model.isFullAccessOn
+        if on != fullAccessOn { fullAccessOn = on }
+    }
+
+    private func turnOffFullAccess() {
+        model.turnOffFullAccess()
+        loadFullAccess()
+    }
+
+    /// Off at once; on only once the person has read what it means, and
+    /// only for the chat they were asked about.
+    private func askToChangeFullAccess() {
+        if fullAccessOn {
+            turnOffFullAccess()
+        } else if model.offersFullAccess, let key = model.chatGrantKey {
+            fullAccessAskedFor = key
+            showingFullAccessConfirmation = true
+        }
+    }
+
+    private var fullAccessWarning: String {
+        "\(provider.shortName) will run commands and change files without asking, anywhere your Mac account can, "
+            + "not only in this writing: your other writings, Lamp’s library, and the settings other chats start from. "
+            + "Each message sent this way is marked in the chat. It applies from your next message, and lasts until "
+            + "you turn it off, start a new chat, or quit Lamp; turning it off stops a reply sent with it. "
+            + (provider == .openCode ? "OpenCode already allows most things by its own settings; this also approves what it would ask about. " : "")
+            + "Messages sent from a paired device still ask."
     }
 
     /// What Allow for This Chat remembered for this conversation.
@@ -5255,6 +5572,10 @@ struct NativeAgentChatView: View {
                             if let key = model.chatGrantKey { AgentChatCommandGrants.shared.remove(grant, for: key) }
                         }
                     }
+            }
+            if !hostShowsFullAccess, model.offersFullAccess {
+                FullAccessButton(isOn: fullAccessOn, providerName: provider.shortName,
+                                 stopsTheReply: model.turnOffStopsTheReply) { askToChangeFullAccess() }
             }
             if !hostShowsNewChat {
                 Button("New Chat", systemImage: "square.and.pencil") {

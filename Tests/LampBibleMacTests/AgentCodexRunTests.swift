@@ -283,11 +283,12 @@ struct AgentCodexRunnerTests {
 
     private func run(
         _ fake: Fake, runner: AgentCLIProcessRunner = AgentCLIProcessRunner(), threadID: String? = nil,
+        access: AgentChatAccess = .standard,
         answerSeconds: Double = 30, onApprovals: (@Sendable (AgentCLIProcessRunner, [AgentToolApprovalRequest]) -> Void)? = nil
     ) async -> AgentCLIProcessResult {
         await runner.runCodexAppServer(
             executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
-            threadID: threadID, model: nil, effort: nil, prompt: "Render it", answerSeconds: answerSeconds,
+            threadID: threadID, model: nil, effort: nil, prompt: "Render it", access: access, answerSeconds: answerSeconds,
             onApprovals: { list in onApprovals?(runner, list) }
         )
     }
@@ -315,6 +316,23 @@ struct AgentCodexRunnerTests {
         #expect(fake.sent.contains(#""approvalsReviewer":"user""#))
         #expect(fake.sent.contains(#""approvalPolicy":"on-request""#))
         #expect(fake.sent.contains(#""method":"initialized""#))
+    }
+
+    /// Full access opens the thread outside the sandbox, never asking; a
+    /// standard turn after it, on the same thread, is back in the sandbox.
+    @Test func fullAccessOpensTheThreadUnsandboxedAndTheNextStandardTurnDoesNot() async throws {
+        for access in [AgentChatAccess.full, .standard] {
+            let fake = try fake(requests: [])
+            defer { try? FileManager.default.removeItem(at: fake.folder) }
+            let result = await run(fake, threadID: "t1", access: access)
+            #expect(result.exitCode == 0)
+            let open = fake.sent.split(separator: "\n").compactMap {
+                try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+            }.first { $0["method"] as? String == "thread/resume" }?["params"] as? [String: Any]
+            #expect(open?["sandbox"] as? String == (access == .full ? "danger-full-access" : "workspace-write"))
+            #expect(open?["approvalPolicy"] as? String == (access == .full ? "never" : "on-request"))
+            #expect(open?["approvalsReviewer"] as? String == "user")
+        }
     }
 
     @Test func deniedItDoesNotRun() async throws {

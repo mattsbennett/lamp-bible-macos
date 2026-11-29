@@ -446,8 +446,13 @@ public enum AgentChatLaunchArguments {
         codexIgnoresRules: Bool = true,
         writingServer: LampAgentMCPConfiguration? = nil,
         writingInstructionsFile: URL? = nil,
-        claudeSnapshots: Bool = true
+        claudeSnapshots: Bool = true,
+        access: AgentChatAccess = .standard,
+        openCodeTakesAuto: Bool = false
     ) -> [String] {
+        // Full access is a writing chat's alone: a reader chat's arguments
+        // are the same whatever it says (`AgentChatAccessRule`).
+        let full = access == .full && mode == .writing
         // The effort is given to both: one of them takes it. A provider with a
         // setting of its own gets a flag for it, and OpenCode, which has none,
         // has it written onto the model's name instead.
@@ -486,7 +491,8 @@ public enum AgentChatLaunchArguments {
         case .claude:
             var arguments = [
                 "-p", "--output-format", "stream-json", "--verbose",
-                "--include-partial-messages", "--permission-mode", mode.isReadOnly ? "dontAsk" : "acceptEdits",
+                "--include-partial-messages", "--permission-mode",
+                mode.isReadOnly ? "dontAsk" : full ? "bypassPermissions" : "acceptEdits",
             ]
             arguments += modelArguments
             if case .reader(let configuration) = mode {
@@ -547,6 +553,12 @@ public enum AgentChatLaunchArguments {
                     arguments += ["--pure"]
                 }
                 arguments += ["--agent", "lamp-reader"]
+            } else if full, openCodeTakesAuto {
+                // "Auto-approve permissions that are not explicitly denied":
+                // only where this OpenCode's `run --help` lists it, since an
+                // unknown flag prints usage instead of answering. Nothing is
+                // written into `opencode.json`, which 0043 vouches for.
+                arguments += ["--auto"]
             }
             if let sessionID { arguments += ["--session", sessionID] }
             arguments += ["--", prompt]
@@ -2152,8 +2164,12 @@ public enum AgentACPRun {
     /// - Everything else — commands, the web, schedules, subagents, writes
     ///   outside — is turned down. Work that outlives a turn would go on
     ///   after Lamp had stopped listening.
+    /// - With full access, in a writing chat, anything but a question is
+    ///   allowed, once: never `allow_always`, which writes a rule into the
+    ///   person's settings and then refuses every reader chat (0039).
     public static func decide(
-        permission params: [String: Any], readOnly: Bool, workspace: URL, home: URL, sessionID: String?
+        permission params: [String: Any], readOnly: Bool, workspace: URL, home: URL, sessionID: String?,
+        access: AgentChatAccess = .standard
     ) -> String? {
         guard let options = params["options"] as? [[String: Any]] else { return nil }
         func option(_ kind: String) -> String? {
@@ -2162,6 +2178,7 @@ public enum AgentACPRun {
         let reject = option("reject_once") ?? option("reject_always")
         guard let call = params["toolCall"] as? [String: Any] else { return reject }
         if (call["toolCallId"] as? String)?.hasPrefix("interaction_") == true { return reject }
+        if access == .full, !readOnly { return option("allow_once") ?? reject }
         let name = call["name"] as? String ?? ""
         let kind = call["kind"] as? String ?? ""
         let paths = (call["locations"] as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
@@ -2340,11 +2357,18 @@ public enum AgentCodexRun {
     /// person whose Codex settings name `auto_review` would otherwise have
     /// a model answer, and one whose settings say `never` would never be
     /// asked. A thread `codex exec` made resumes here (tried).
-    public static func open(threadID: String?, workspace: URL, model: String?) -> (method: String, params: [String: Any]) {
+    ///
+    /// With full access the thread runs outside the sandbox and never asks
+    /// (`danger-full-access`, `never`), set as explicitly, every open, so a
+    /// thread opened with it and resumed without goes back to the sandbox.
+    public static func open(
+        threadID: String?, workspace: URL, model: String?, access: AgentChatAccess = .standard
+    ) -> (method: String, params: [String: Any]) {
+        let full = access == .full
         var params: [String: Any] = [
             "cwd": workspace.path,
-            "sandbox": "workspace-write",
-            "approvalPolicy": "on-request",
+            "sandbox": full ? "danger-full-access" : "workspace-write",
+            "approvalPolicy": full ? "never" : "on-request",
             "approvalsReviewer": "user",
         ]
         if let model = AgentChatModelChoice.canonical(model) { params["model"] = model }

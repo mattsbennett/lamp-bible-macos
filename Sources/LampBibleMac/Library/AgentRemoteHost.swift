@@ -1313,10 +1313,11 @@ final class AgentRemoteHost: ObservableObject {
         LampPendingWrites.shared.begin()
         defer { LampPendingWrites.shared.end() }
         // No notification on this Mac when it ends: whoever asked is on the
-        // phone, which follows the reply as it arrives.
+        // phone, which follows the reply as it arrives. Never with full
+        // access, which is granted at the Mac for the Mac's own turns.
         let taken = await open.model.send(
             text, contextualPrompt: prompt, messageID: turn, inConversation: conversation,
-            notifiesWhenDone: false
+            notifiesWhenDone: false, origin: .device
         )
         waits.end()
         // How it ended, read now: the collecting below waits, and a turn

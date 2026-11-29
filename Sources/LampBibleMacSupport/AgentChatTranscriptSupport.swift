@@ -75,6 +75,10 @@ public struct AgentChatTranscript: Codable, Equatable, Sendable {
         public static let tool = "tool"
         public static let activity = "activity"
         public static let failed = "failed"
+        /// The turn ran with full access (`AgentChatAccess`): its agent ran
+        /// commands and changed files without asking. Kept by a Lamp that
+        /// has no name for it, as any kind is, and drawn by none that hasn't.
+        public static let fullAccess = "fullAccess"
     }
 
     /// Replaced whenever the conversation is cleared, so a clear on one Mac can be

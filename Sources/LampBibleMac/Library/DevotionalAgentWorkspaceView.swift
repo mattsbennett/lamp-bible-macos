@@ -1503,6 +1503,12 @@ struct DevotionalAgentWorkspaceView: View {
     /// `NativeAgentChatView.newChatShownByHost(asked:available:)`.
     @State private var newChatAsked = false
     @State private var chatCanStartNew = false
+    /// The chat's full access, asked from the same row; see
+    /// `NativeAgentChatView.fullAccessShownByHost(asked:state:)`.
+    @State private var fullAccessAsked = false
+    @State private var chatOffersFullAccess = false
+    @State private var chatFullAccessOn = false
+    @State private var chatFullAccessStops = false
     /// The setup was opened because the provider needed it,
     /// so it folds again once the provider is connected.
     @State private var setupOpenedForConnection = false
@@ -1954,6 +1960,10 @@ struct DevotionalAgentWorkspaceView: View {
                   : "Choose the agent and model, and add context and skills. It reads and edits this writing's files.")
             // Only where the conversation is the one shown: the terminal has
             // its own way to start over.
+            if sessionMode == .native, sessionIsMounted, chatOffersFullAccess {
+                FullAccessButton(isOn: chatFullAccessOn, providerName: selectedProvider.shortName,
+                                 stopsTheReply: chatFullAccessStops) { fullAccessAsked = true }
+            }
             if sessionMode == .native, sessionIsMounted {
                 Button("New Chat", systemImage: "square.and.pencil") { newChatAsked = true }
                     .labelStyle(.iconOnly)
@@ -2353,6 +2363,11 @@ struct DevotionalAgentWorkspaceView: View {
                 .hiddenByHost(sessionMode != .native)
                 .identityShownByHost()
                 .newChatShownByHost(asked: $newChatAsked) { chatCanStartNew = $0 }
+                .fullAccessShownByHost(asked: $fullAccessAsked) { offered, on, stops in
+                    chatOffersFullAccess = offered
+                    chatFullAccessOn = on
+                    chatFullAccessStops = stops
+                }
                 .onConnectionChanged { state in providerConnection = state }
                 .id("\(selectedProvider.rawValue)|\(workspaceURL.path)")
                 // Covers the terminal kept alive beneath it.
