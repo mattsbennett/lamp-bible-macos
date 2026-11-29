@@ -298,6 +298,40 @@ public struct BookSectionRequest: Equatable, Sendable {
     }
 }
 
+/// The section the latest link Lamp was opened with asks for, and its
+/// anchor, kept as one. The reader reads them once the book's sections are
+/// read, which is a wait: read apart, a second link into the same book
+/// arriving in that wait opened the first link's section at the second's
+/// anchor.
+public struct BookOutsideLink: Equatable, Sendable {
+    public let request: BookSectionRequest
+    public let anchor: String?
+
+    /// Nil for a link that names no section, which asks only for its book.
+    public init?(bookID: String?, sectionID: String?, anchor: String?) {
+        guard sectionID != nil else { return nil }
+        request = BookSectionRequest(bookID: bookID, sectionID: sectionID)
+        self.anchor = anchor
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        /// `sections` are another book's: the link waits for its own.
+        case waiting
+        /// Open `section` at `anchor`; the link is spent.
+        case open(LampBookSection, anchor: String?)
+        /// Its book has no such section; the link is spent.
+        case missing
+    }
+
+    public func outcome(in sections: [LampBookSection], openBookID: String?) -> Outcome {
+        switch request.outcome(in: sections, openBookID: openBookID) {
+        case .notHere: .waiting
+        case .section(let section): .open(section, anchor: anchor)
+        case .missing: .missing
+        }
+    }
+}
+
 /// Two IDs the same by bytes, as core compares one: `String` equality takes
 /// two spellings of "Café" as one.
 private func sameBytes(_ a: String, _ b: String) -> Bool {

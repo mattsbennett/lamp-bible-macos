@@ -240,6 +240,30 @@ struct BookAnchorSupportTests {
     /// A section asked for from outside the reader is its own book's: in
     /// another book with a section of that ID it waits, and in its own book
     /// without one it is used up, so its anchor cannot reach another book.
+    /// Two links Lamp is opened with, into two sections of book A, the
+    /// second while A's sections are still read: what is read after the
+    /// wait is the second link's section with the second's anchor, never
+    /// the first's section with the second's anchor.
+    @Test func anOutsideLinkOpensItsOwnSectionAtItsOwnAnchor() throws {
+        let a = [section("ch-1", in: "A"), section("ch-2", in: "A")]
+        let b = [section("ch-1", in: "B")]
+        var waiting = try #require(BookOutsideLink(bookID: "A", sectionID: "ch-1", anchor: "fig-1"))
+        // B's sections are still the reader's while A's are read.
+        #expect(waiting.outcome(in: b, openBookID: "A") == .waiting)
+        waiting = try #require(BookOutsideLink(bookID: "A", sectionID: "ch-2", anchor: "table-3"))
+        #expect(waiting.outcome(in: a, openBookID: "A") == .open(a[1], anchor: "table-3"))
+        #expect(
+            try #require(BookOutsideLink(bookID: "A", sectionID: "ch-1", anchor: nil))
+                .outcome(in: a, openBookID: "A") == .open(a[0], anchor: nil),
+            "a link without an anchor opens its section at no anchor"
+        )
+        #expect(
+            try #require(BookOutsideLink(bookID: "A", sectionID: "ch-9", anchor: "x"))
+                .outcome(in: a, openBookID: "A") == .missing
+        )
+        #expect(BookOutsideLink(bookID: "A", sectionID: nil, anchor: "x") == nil, "only a book is asked for")
+    }
+
     @Test func aRequestedSectionIsOnlyItsOwnBooks() {
         let a = [section("intro", in: "A")]
         let b = [section("ch-1", in: "B"), section("ch-2", in: "B")]

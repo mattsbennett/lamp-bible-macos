@@ -70,6 +70,11 @@ struct BookModulesView: View {
     /// Links followed whose places are still being looked up: only the
     /// last lands, and moving by hand lands none.
     @State private var placeLookups = BookPlaceLookups()
+    /// The section the latest link Lamp was opened with asks for, with its
+    /// anchor (`BookOutsideLink`): state rather than read from the
+    /// properties, which a load of sections already waiting holds as they
+    /// were when it began.
+    @State private var outsideLink: BookOutsideLink?
 
     var initialBookID: String? = nil
     var initialSectionID: String? = nil
@@ -346,6 +351,7 @@ struct BookModulesView: View {
             Task { await loadContinueReading() }
         }
         .onChange(of: initialBookID) { _, newBookID in
+            recordOutsideLink()
             guard let newBookID, books.contains(where: { $0.id == newBookID }) else { return }
             // A link Lamp was opened with is newer than one in the text.
             placeLookups.supersede()
@@ -367,23 +373,22 @@ struct BookModulesView: View {
                 await loadContinueReading()
             }
         }
-        .onAppear { if initialBookID != nil { isShowingShelf = false } }
+        .onAppear {
+            recordOutsideLink()
+            if initialBookID != nil { isShowingShelf = false }
+        }
         // Gone to another part of the Library, or its window closed: a link
         // still looked up then opened its web address in the browser.
         .onDisappear { placeLookups.supersede() }
-        .onChange(of: initialSectionID) { _, newSectionID in
+        .onChange(of: initialSectionID) { _, _ in
+            recordOutsideLink()
             // Only the asked-for book's: asked for with another book, the
             // open one's section of the same name was taken, and the anchor
             // with it, before the other's sections were read.
-            switch BookSectionRequest(bookID: initialBookID, sectionID: newSectionID)
-                .outcome(in: sections, openBookID: selectedBookID) {
-            case .notHere: break
-            case .section(let section):
+            if case let (section, anchor)? = takeOutsideLink() {
                 // A link into the book open before going back to the shelf.
                 placeLookups.supersede()
-                showSection(section, anchor: takeInitialAnchor())
-            case .missing:
-                _ = takeInitialAnchor()
+                showSection(section, anchor: anchor)
             }
         }
         .modifier(bookManagement)
@@ -561,10 +566,28 @@ struct BookModulesView: View {
         anchorRequest = BookAnchorRequest(sectionRowID: section.id, anchor: anchor, serial: anchorSerial)
     }
 
-    private func takeInitialAnchor() -> String? {
-        let anchor = initialAnchor.wrappedValue
-        if anchor != nil { initialAnchor.wrappedValue = nil }
-        return anchor
+    /// The link Lamp was just opened with, its book, section and anchor
+    /// read together, replacing any still waiting for its book.
+    private func recordOutsideLink() {
+        outsideLink = BookOutsideLink(
+            bookID: initialBookID,
+            sectionID: initialSectionID,
+            anchor: initialAnchor.wrappedValue
+        )
+    }
+
+    /// The section and anchor the waiting outside link opens, once its own
+    /// book's sections are read. Spent then, found or not; the anchor is
+    /// cleared where it came from, so coming back to the book later opens it
+    /// where it was left rather than at the link's block.
+    private func takeOutsideLink() -> (LampBookSection, String?)? {
+        guard let link = outsideLink else { return nil }
+        let outcome = link.outcome(in: sections, openBookID: selectedBookID)
+        if outcome == .waiting { return nil }
+        outsideLink = nil
+        if initialAnchor.wrappedValue != nil { initialAnchor.wrappedValue = nil }
+        guard case .open(let section, let anchor) = outcome else { return nil }
+        return (section, anchor)
     }
 
     /// A link in a book's text to a place in the app (`BookLinkActions`):
@@ -720,29 +743,17 @@ struct BookModulesView: View {
             errorMessage = nil
             let linked = linkedSection?.moduleID == selectedBookID ? linkedSection : nil
             if linked != nil { linkedSection = nil }
-            // Used up once its own book is read, found or not.
-            var requested: LampBookSection?
-            var requestedAnchor: String?
-            switch BookSectionRequest(bookID: initialBookID, sectionID: initialSectionID)
-                .outcome(in: sections, openBookID: selectedBookID) {
-            case .notHere: break
-            case .section(let section):
-                requested = section
-                requestedAnchor = takeInitialAnchor()
-            case .missing:
-                _ = takeInitialAnchor()
-            }
+            // Read now, after the wait, so a link that arrived during it is
+            // the one opened, with its own anchor.
+            let requested = takeOutsideLink()
             if let linked, let section = sections.first(where: { $0.id == linked.sectionRowID }) {
                 showSection(section, anchor: linked.anchor)
+            } else if case let (section, anchor)? = requested {
+                showSection(section, anchor: anchor)
             } else if !sections.contains(where: { $0.id == selectedSectionID }) {
                 let restored = readingState.position(for: selectedBookID)?.sectionID
-                selectedSectionID = requested?.id
-                    ?? sections.first(where: { $0.id == restored })?.id
+                selectedSectionID = sections.first(where: { $0.id == restored })?.id
                     ?? sections.first?.id
-                if let requested, let anchor = requestedAnchor {
-                    anchorSerial += 1
-                    anchorRequest = BookAnchorRequest(sectionRowID: requested.id, anchor: anchor, serial: anchorSerial)
-                }
             }
         } catch {
             sections = []
