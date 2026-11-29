@@ -67,6 +67,9 @@ struct BookModulesView: View {
     /// A section a link in the text asked for in another book, shown once
     /// that book's sections have been read.
     @State private var linkedSection: BookLinkedSection?
+    /// Links followed whose places are still being looked up: only the
+    /// last lands, and moving by hand lands none.
+    @State private var placeLookups = BookPlaceLookups()
 
     var initialBookID: String? = nil
     var initialSectionID: String? = nil
@@ -155,6 +158,7 @@ struct BookModulesView: View {
     }
 
     private func openFromShelf(_ bookID: String) {
+        placeLookups.supersede()
         selectedBookID = bookID
         isShowingShelf = false
     }
@@ -221,7 +225,10 @@ struct BookModulesView: View {
                                 if let selectedBookID { bookInformation = BookInformationRequest(id: selectedBookID) }
                             },
                             toggleBookmark: toggleCurrentBookmark,
-                            selectSection: { selectedSectionID = $0.id },
+                            selectSection: {
+                                placeLookups.supersede()
+                                selectedSectionID = $0.id
+                            },
                             anchorRequest: $anchorRequest
                         )
                         .id(section.id)
@@ -242,6 +249,7 @@ struct BookModulesView: View {
             if !isShowingShelf {
                 ToolbarItem(placement: .navigation) {
                     Button("All Books", systemImage: "chevron.backward") {
+                        placeLookups.supersede()
                         isShowingShelf = true
                     }
                     .help("Back to the shelf of books")
@@ -330,6 +338,8 @@ struct BookModulesView: View {
         }
         .onChange(of: initialBookID) { _, newBookID in
             guard let newBookID, books.contains(where: { $0.id == newBookID }) else { return }
+            // A link Lamp was opened with is newer than one in the text.
+            placeLookups.supersede()
             selectedBookID = newBookID
             isShowingShelf = false
         }
@@ -358,6 +368,7 @@ struct BookModulesView: View {
             case .notHere: break
             case .section(let section):
                 // A link into the book open before going back to the shelf.
+                placeLookups.supersede()
                 showSection(section, anchor: takeInitialAnchor())
             case .missing:
                 _ = takeInitialAnchor()
@@ -413,7 +424,14 @@ struct BookModulesView: View {
     }
 
     private var contentsList: some View {
-        List(selection: $selectedSectionID) {
+        List(selection: Binding(
+            get: { selectedSectionID },
+            set: { sectionID in
+                // Only a section chosen, never the list echoing one.
+                if sectionID != nil, sectionID != selectedSectionID { placeLookups.supersede() }
+                selectedSectionID = sectionID
+            }
+        )) {
             if !sectionSearchText.isEmpty {
                 Section("Search Results") {
                     ForEach(filteredSections) { section in
@@ -539,8 +557,10 @@ struct BookModulesView: View {
     /// a book here, in this window, standalone or not; a commentary's note
     /// by the host. What neither can show — not installed, or a section or
     /// chapter it does not have (`BookPlaceRoute.opening`) — calls
-    /// `otherwise`, and the text opens it its own way.
+    /// `otherwise`, and the text opens it its own way. Only the last link
+    /// followed does either (`BookPlaceLookups`).
     private func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
+        let lookup = placeLookups.begin()
         guard let route = BookPlaceRoute(
             link: link, bookIDs: books.map(\.id), commentaryIDs: model.commentaries.map(\.id)
         ) else { return otherwise() }
@@ -560,14 +580,16 @@ struct BookModulesView: View {
                         .isEmpty
                 }
             )
-            switch opening {
-            case nil:
+            switch placeLookups.outcome(of: lookup, found: opening) {
+            case .superseded:
+                return
+            case .otherwise:
                 otherwise()
-            case .book(let moduleID):
+            case .open(.book(let moduleID)):
                 linkedSection = nil
                 selectedBookID = moduleID
                 isShowingShelf = false
-            case .section(let moduleID, let section, let read, let anchor):
+            case .open(.section(let moduleID, let section, let read, let anchor)):
                 if moduleID == selectedBookID, sections.contains(where: { $0.id == section.id }) {
                     showSection(section, anchor: anchor)
                 } else {
@@ -577,7 +599,7 @@ struct BookModulesView: View {
                     selectedBookID = moduleID
                     isShowingShelf = false
                 }
-            case .commentary(let moduleID, let reference):
+            case .open(.commentary(let moduleID, let reference)):
                 openCommentaryPassage?(moduleID, reference)
             }
         }

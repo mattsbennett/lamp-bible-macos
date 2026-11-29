@@ -200,6 +200,48 @@ extension BookPlaceRoute {
     }
 }
 
+/// The links followed in a book's text whose places are being looked up.
+/// Only the last link followed lands: a link into the open book reads
+/// sections already read and lands at once, so a link to another book
+/// followed just before it, still reading that book, finished after it and
+/// took the reader there anyway, or opened its web address. A newer link,
+/// or the reader moving by hand, makes an older lookup land nowhere.
+public struct BookPlaceLookups: Equatable, Sendable {
+    public struct Lookup: Equatable, Sendable {
+        fileprivate let serial: Int
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        /// Overtaken while it was looked up: neither moves the reader nor
+        /// opens the link its own way.
+        case superseded
+        /// Nothing installed shows the place: the link opens its own way.
+        case otherwise
+        case open(BookPlaceOpening)
+    }
+
+    private var latest = 0
+
+    public init() {}
+
+    /// A link just followed, which overtakes every lookup still running.
+    public mutating func begin() -> Lookup {
+        latest += 1
+        return Lookup(serial: latest)
+    }
+
+    /// The reader moved by hand: every lookup still running lands nowhere.
+    public mutating func supersede() {
+        latest += 1
+    }
+
+    /// What `lookup` does now that it has found `opening`.
+    public func outcome(of lookup: Lookup, found opening: BookPlaceOpening?) -> Outcome {
+        guard lookup.serial == latest else { return .superseded }
+        return opening.map(Outcome.open) ?? .otherwise
+    }
+}
+
 /// A book's section asked for from outside the reader, as a link Lamp is
 /// opened with asks, with an anchor beside it (`initialAnchor`). It is for
 /// its own book only: taken as any book's, a link to a section book A has

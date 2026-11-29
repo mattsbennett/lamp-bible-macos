@@ -211,6 +211,42 @@ struct BookAnchorSupportTests {
         ) == nil)
     }
 
+    /// A link to another book, still reading that book's sections when a
+    /// link into the open book lands, lands nowhere after it: neither in
+    /// the other book nor, had it found nothing, at its web address.
+    @Test @MainActor func anOlderLookupLandsNowhereAfterANewerLink() async {
+        let nave = [section("ch-1", in: "NAVE"), section("ch-2", in: "NAVE")]
+        let open = [section("intro", in: "OPEN")]
+        var lookups = BookPlaceLookups()
+        var naveRead: CheckedContinuation<[LampBookSection], Never>?
+        let first = lookups.begin()
+        let older = Task { @MainActor in
+            await BookPlaceRoute.book(moduleID: "NAVE", sectionID: "ch-2", anchor: nil).opening(
+                sections: { _ in await withCheckedContinuation { naveRead = $0 } },
+                hasNotes: { _, _, _ in false }
+            )
+        }
+        while naveRead == nil { await Task.yield() }
+        // The open book's sections are read already: this lands first.
+        let second = lookups.begin()
+        let newer = await BookPlaceRoute.book(moduleID: "OPEN", sectionID: "intro", anchor: nil).opening(
+            sections: { _ in open }, hasNotes: { _, _, _ in false }
+        )
+        #expect(lookups.outcome(of: second, found: newer) == .open(.section(
+            moduleID: "OPEN", section: open[0], sections: open, anchor: nil
+        )))
+        naveRead?.resume(returning: nave)
+        let found = await older.value
+        #expect(found == .section(moduleID: "NAVE", section: nave[1], sections: nave, anchor: nil))
+        #expect(lookups.outcome(of: first, found: found) == .superseded)
+        #expect(lookups.outcome(of: first, found: nil) == .superseded)
+        // The latest lookup finding nothing opens the link its own way.
+        #expect(lookups.outcome(of: second, found: nil) == .otherwise)
+        // Moving by hand overtakes the latest too.
+        lookups.supersede()
+        #expect(lookups.outcome(of: second, found: newer) == .superseded)
+    }
+
     /// A section asked for from outside the reader is its own book's: in
     /// another book with a section of that ID it waits, and in its own book
     /// without one it is used up, so its anchor cannot reach another book.
