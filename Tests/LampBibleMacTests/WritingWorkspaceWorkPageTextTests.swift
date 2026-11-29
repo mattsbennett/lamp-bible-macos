@@ -128,7 +128,7 @@ struct WritingWorkspaceWorkPageTextTests {
             synchronize: { synchronised.append($0) }
         )
 
-        #expect(editor.reads == 1)
+        #expect(editor.reads >= 1, "the page is read before the text is taken")
         #expect(work.editorText == "Mine, typed")
         #expect(synchronised == ["Mine, typed"], "and it reaches the workspace")
     }
@@ -145,6 +145,26 @@ struct WritingWorkspaceWorkPageTextTests {
             synchronize: { text in
                 synchronised.append(text)
                 if synchronised.count == 1 { editor.text = "Mine, typed on" }
+            }
+        )
+
+        #expect(synchronised == ["Mine", "Mine, typed on"])
+        #expect(work.editorText == "Mine, typed on")
+    }
+
+    /// A word typed on the page while the synchronise runs, which the page
+    /// has not reported yet, is taken in too: the editor's text alone would
+    /// still match what was synchronised.
+    @Test func typingThePageHasNotReportedDuringTheSynchroniseIsTakenIn() async throws {
+        let editor = Editor(text: "Mine")
+        let work = work(holding: "Mine")
+        var synchronised: [String] = []
+
+        try await work.takeInPageText(
+            readPage: { await editor.readPage() }, liveWriting: { editor.text },
+            synchronize: { text in
+                synchronised.append(text)
+                if synchronised.count == 1 { editor.unreported = "Mine, typed on" }
             }
         )
 

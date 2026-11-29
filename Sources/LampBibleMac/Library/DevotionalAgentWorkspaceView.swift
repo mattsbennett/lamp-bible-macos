@@ -1296,11 +1296,14 @@ final class WritingWorkspaceWork {
         liveWriting: () -> String,
         synchronize: (String) async throws -> Void
     ) async throws {
-        await readPage()
         for _ in 0..<Self.takeInTries {
+            // The page each time, not only the editor: a word typed while the
+            // last synchronise ran is on the page, unreported, for 300 ms.
+            await readPage()
             let text = liveWriting()
             editorText = text
             try await synchronize(text)
+            await readPage()
             if liveWriting() == text { return }
         }
         throw WritingKeptMoving()
