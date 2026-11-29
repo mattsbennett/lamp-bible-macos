@@ -756,6 +756,17 @@ struct DeckToolTests {
         ])
         #expect(LampDeckPreview.overruledNotes([frame(ink: true, color: true)]).first?.contains("on a backing in #777777") == true)
         #expect(LampDeckPreview.overruledNotes([frame(ink: false, color: false)]).isEmpty)
+        // An ink taken from the slide's theme is named as the slide's, never
+        // as an empty request of the frame's (Codex, round 4).
+        var inherited = frame(ink: true, color: false)
+        inherited.askedInk = nil
+        inherited.inheritedInk = "#8B1A1A"
+        #expect(LampDeckPreview.overruledNotes([inherited]) == [
+            "Frame 'f' takes the slide theme's foregroundColor #8B1A1A, which doesn't read here, so Lamp used #F9FAFB.",
+        ])
+        inherited.colorOverruled = true
+        let both = LampDeckPreview.overruledNotes([inherited]).first ?? ""
+        #expect(both.contains("foregroundColor #8B1A1A") && both.contains("backing in #777777") && !both.contains("ink ,"))
     }
 
     /// An ink the theme can't better on a slide's own ground is kept, and

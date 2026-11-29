@@ -67,6 +67,9 @@ enum LampDeckPreview {
         var contrast: Double
         /// The ink the frame named, as written; absent where it named none.
         var askedInk: String?
+        /// The slide theme's `foregroundColor`, taken in the frame's place
+        /// where it names no ink (record 0065).
+        var inheritedInk: String?
         /// Whether Lamp overruled the ink or backing colour the frame named.
         var overruled: Bool
         /// Which of them: the ink, the backing colour, or both.
@@ -78,12 +81,24 @@ enum LampDeckPreview {
     /// colour, Lamp didn't use because its words wouldn't read in it.
     static func overruledNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
         frames.compactMap { frame in
+            // An ink the frame took from the slide's theme is named as that,
+            // not as an ink the frame asked for.
+            let inherited = frame.askedInk == nil ? frame.inheritedInk : nil
             switch (frame.inkOverruled, frame.colorOverruled) {
             case (true, true):
+                if let inherited {
+                    return "Frame '\(frame.name)' takes the slide theme's foregroundColor \(inherited) and asked for "
+                        + "a backing in \(frame.askedColor ?? ""), which don't read here, so Lamp used \(frame.text) on "
+                        + "\(frame.scrim ?? "its own")."
+                }
                 return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? "") on a backing in "
                     + "\(frame.askedColor ?? ""), which don't read here, so Lamp used \(frame.text) on "
                     + "\(frame.scrim ?? "its own")."
             case (true, false):
+                if let inherited {
+                    return "Frame '\(frame.name)' takes the slide theme's foregroundColor \(inherited), which doesn't "
+                        + "read here, so Lamp used \(frame.text)."
+                }
                 return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? ""), which doesn't read here, "
                     + "so Lamp used \(frame.text)."
             case (false, true):
@@ -386,6 +401,7 @@ enum LampDeckPreview {
                         backing: $0.form.rawValue,
                         contrast: ($0.contrast.isFinite ? ($0.contrast * 10).rounded() / 10 : 21),
                         askedInk: $0.askedInk,
+                        inheritedInk: $0.inheritedInk,
                         overruled: $0.wasOverruled,
                         inkOverruled: $0.inkOverruled,
                         colorOverruled: $0.colorOverruled
