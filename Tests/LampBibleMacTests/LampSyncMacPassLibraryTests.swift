@@ -236,6 +236,71 @@ struct LampSyncMacPassLibraryTests {
         #expect(asked.paths.sorted() == ["CommentaryMedia/R/one.png", "CommentaryMedia/R/two.png"], "what is here is not asked for")
     }
 
+    /// A folder where a picture goes keeps its files: the install is
+    /// refused and says where.
+    @Test func aCommentarysPictureIsNotInstalledOverAFolder() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mine = root.appendingPathComponent("Media/Commentaries/R/map.png/notes.txt")
+        try FileManager.default.createDirectory(at: mine.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: mine)
+        let incoming = workspace.appendingPathComponent("incoming")
+        try Data("a map".utf8).write(to: incoming)
+
+        await #expect(throws: LampSyncMacPassLibrary.PassError.occupied("CommentaryMedia/R/map.png")) {
+            try await passLibrary(library, workspace: workspace).install("CommentaryMedia/R/map.png", from: incoming)
+        }
+        #expect(try Data(contentsOf: mine) == Data("mine".utf8))
+    }
+
+    /// A removed commentary's folder is not another's of its spelling: a
+    /// picture for `Study` is not put over `study`'s.
+    @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let left = root.appendingPathComponent("Media/Commentaries/study/map.png")
+        try FileManager.default.createDirectory(at: left.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("study's".utf8).write(to: left)
+        let incoming = workspace.appendingPathComponent("incoming")
+        try Data("Study's".utf8).write(to: incoming)
+
+        await #expect(throws: LampSyncMacPassLibrary.PassError.unsupported("CommentaryMedia/Study/map.png")) {
+            try await passLibrary(library, workspace: workspace).install("CommentaryMedia/Study/map.png", from: incoming)
+        }
+        #expect(try Data(contentsOf: left) == Data("study's".utf8))
+    }
+
+    /// Not fetched by name where the manifest names the picture under
+    /// another spelling: the pass takes neither of two (`decisions/0013`),
+    /// and one fetched here would trade places with the other every pass.
+    /// Nor over a folder in its place, whose files stay.
+    @Test func aPictureIsNotFetchedByNameOverAnotherSpellingOrAFolder() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let module = try CommentaryFixture.lamp(
+            id: "R", pictures: ["map.png", "two.png", "three.png", "four.png"], in: workspace
+        )
+        let mine = root.appendingPathComponent("Media/Commentaries/R/four.png/notes.txt")
+        try FileManager.default.createDirectory(at: mine.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: mine)
+        let members = LampSyncMacPassLibrary.ServerMembers()
+        members.set([
+            "CommentaryMedia/R/Map.png", "CommentaryMedia/R/map.png",
+            "CommentaryMedia/R/TWO.png",
+            "CommentaryMedia/R/three.png",
+        ])
+        let asked = Asked()
+
+        try await LampSyncMacPassLibrary(library: library, workspace: workspace, serverMembers: members) { path in
+            asked.add(path)
+            return Data(path.utf8)
+        }.install("Commentaries/R.lamp", from: module)
+
+        #expect(asked.paths == ["CommentaryMedia/R/three.png"])
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Media/Commentaries/R/map.png").path))
+        #expect(try Data(contentsOf: mine) == Data("mine".utf8))
+    }
+
     /// Any other failure still fails the install, so the next pass tries
     /// again; the pictures after it are fetched all the same.
     @Test func aPictureThatFailsOtherwiseFailsTheInstall() async throws {

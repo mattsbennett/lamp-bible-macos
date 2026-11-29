@@ -403,6 +403,48 @@ struct LampSyncLocalFilesTests {
         #expect(found.candidates.isEmpty)
     }
 
+    /// A folder where a picture goes holds the person's files, and
+    /// installing the picture would delete it first: refused, so the pass
+    /// neither fetches nor records it, and says so (`decisions/0013`).
+    @Test func aFolderWhereACommentarysPictureGoesIsRefused() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("mine", at: "Media/Commentaries/R/map.png/notes.txt", in: library)
+        try write("a chart", at: "Media/Commentaries/R/chart.png", in: library)
+
+        let found = LampSyncLocalFiles.commentaryMedia(
+            commentaries: [], commentariesHere: [],
+            remotePaths: ["CommentaryMedia/R/map.png"], inLibraryAt: library
+        )
+
+        #expect(found.refused.map(\.path) == ["CommentaryMedia/R/map.png"])
+        #expect(found.candidates.map(\.path) == ["CommentaryMedia/R/chart.png"])
+    }
+
+    /// A commentary removed leaves its folder. Another of an ID this volume
+    /// gives the same folder reads nothing from it: `study`'s pictures are
+    /// not `Study`'s to publish, and the server's are refused rather than
+    /// fetched to a folder they cannot go in. `study` itself, back again,
+    /// still reads its own.
+    @Test func aRemovedCommentarysFolderIsNotAnothersOfItsSpelling() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("study's", at: "Media/Commentaries/study/map.png", in: library)
+
+        let other = LampSyncLocalFiles.commentaryMedia(
+            commentaries: ["Study"], commentariesHere: ["Study"],
+            remotePaths: ["CommentaryMedia/Study/map.png"], inLibraryAt: library
+        )
+        #expect(other.candidates.isEmpty)
+        #expect(other.refused.map(\.path) == ["CommentaryMedia/Study/map.png"])
+
+        let back = LampSyncLocalFiles.commentaryMedia(
+            commentaries: ["study"], commentariesHere: ["study"], remotePaths: [], inLibraryAt: library
+        )
+        #expect(back.candidates.map(\.path) == ["CommentaryMedia/study/map.png"])
+        #expect(back.refused.isEmpty)
+    }
+
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
         let library = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: library) }

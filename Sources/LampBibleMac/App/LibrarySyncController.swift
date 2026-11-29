@@ -1791,9 +1791,12 @@ extension LibrarySyncController {
             highlightModuleIDs,
             existingSetIDs: try await library.highlightSets().map(\.id)
         )
+        // The manifest's members, for the pass library's fetches by name,
+        // which keep the pass's own rule for two spellings of one path.
+        let serverMembers = LampSyncMacPassLibrary.ServerMembers()
         let passLibrary = LampSyncMacPassLibrary(
             library: library, workspace: staging, fileManager: fileManager, learned: learned,
-            highlightSetIDsByModule: setIDsByModule
+            highlightSetIDsByModule: setIDsByModule, serverMembers: serverMembers
         ) { path in
             // Absent said as absent, so a fetch by name can tell a file not
             // published yet from a failure: a commentary installs without a
@@ -1873,6 +1876,7 @@ extension LibrarySyncController {
             receiving: { snapshot in
                 let bundle = snapshot.bundle
                 manifest = bundle.manifest
+                serverMembers.set(bundle.manifest.members.map(\.path))
                 preparedFrom = bundle
                 plannedSettings = try settings.receive(bundle)
                 try await LampSyncBundleLedgers.apply(
@@ -2133,6 +2137,8 @@ extension LibrarySyncController {
         )
         candidates += commentaryPictures.candidates
         result.gaps += commentaryPictures.unplaceable
+        // To the pass alone, which reports each (`decisions/0013`).
+        for refusal in commentaryPictures.refused { result.gathered.refused[refusal.path] = refusal.reason }
 
         let decks = LampSyncLocalFiles.decks(
             inLibraryAt: library.rootURL, fileManager: fileManager

@@ -380,32 +380,104 @@ extension LampSyncLocalFiles {
     /// (`LampBookMediaFiles.outgoing(commentaries:…)`), from
     /// `Media/Commentaries/<module>`, which only commentaries write to.
     ///
-    /// `commentariesHere`: every commentary this Mac holds, a list as core
-    /// asks, so two whose IDs one folder would hold on this volume read
-    /// nothing, rather than each publish the other's pictures. No other kind
-    /// of module writes to those folders, so none needs naming, as it does
-    /// for a book.
+    /// `commentariesHere`: every commentary this Mac holds. With the folders
+    /// already on disk it decides which IDs have a folder at all
+    /// (`commentaryFolders`).
+    ///
+    /// `refused`, for the pass's `Gathered.refused` (core's `decisions/0013`),
+    /// so a path is neither fetched nor recorded, and is reported:
+    /// - a folder or a link where a picture goes, whose contents an install
+    ///   would otherwise delete to put the picture there;
+    /// - each picture the server holds for a commentary that has no folder
+    ///   here, because its folder is another commentary's as this volume
+    ///   compares names. Fetched, it could only fail to install, on every
+    ///   pass.
     public static func commentaryMedia(
         commentaries: Set<String>,
         commentariesHere: [String],
         remotePaths: [String],
         inLibraryAt libraryRoot: URL,
         fileManager: FileManager = .default
-    ) -> (candidates: [Candidate], unplaceable: [Unreadable]) {
-        let found = LampBookMediaFiles.outgoing(
-            commentaries: commentaries, remotePaths: remotePaths,
-            folders: {
-                LampBookMediaFiles.libraryFolders(
-                    libraryRootURL: libraryRoot, moduleID: $0, kind: .commentary,
-                    otherModulesOfKind: commentariesHere
-                )
-            },
-            fileManager: fileManager
+    ) -> (candidates: [Candidate], unplaceable: [Unreadable], refused: [Unreadable]) {
+        let folders = commentaryFolders(
+            inLibraryAt: libraryRoot, commentariesHere: commentariesHere, fileManager: fileManager
         )
+        let found = LampBookMediaFiles.outgoing(
+            commentaries: commentaries, remotePaths: remotePaths, folders: folders, fileManager: fileManager
+        )
+        var refused: [Unreadable] = []
+        let named = Dictionary(grouping: remotePaths.filter {
+            LampSyncFolderLayout.kind(of: $0) == .commentaryMedia
+        }) { $0.split(separator: "/")[1] }
+        let ids = commentaries.union(LampBookMediaFiles.commentaryModuleIDs(inRemotePaths: remotePaths))
+        for moduleID in ids.sorted() {
+            let folder = folders(moduleID)
+            guard !folder.read.isEmpty else {
+                for path in (named[Substring(moduleID)] ?? []).sorted() {
+                    refused.append(Unreadable(
+                        path: path,
+                        reason: "Its folder on this Mac, Media/Commentaries/\(moduleID), would be another commentary's too, so the picture was left on the server."
+                    ))
+                }
+                continue
+            }
+            let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+            for url in (try? fileManager.contentsOfDirectory(
+                at: folder.install, includingPropertiesForKeys: keys, options: []
+            )) ?? [] {
+                guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                      values.isRegularFile != true || values.isSymbolicLink == true,
+                      let path = try? LampSyncFolderLayout.commentaryMediaPath(
+                          moduleID: moduleID, filename: url.lastPathComponent
+                      ),
+                      LampSyncFolderLayout.kind(of: path) == .commentaryMedia
+                else { continue }
+                refused.append(Unreadable(
+                    path: path,
+                    reason: "A folder or a link is where this picture goes on this Mac, so it was left alone."
+                ))
+            }
+        }
         return (
             found.files.map { Candidate(path: $0.remotePath, kind: .commentaryMedia, url: $0.url) },
-            found.unplaceable.map { Unreadable(path: $0.path, reason: $0.reason) }
+            found.unplaceable.map { Unreadable(path: $0.path, reason: $0.reason) },
+            refused
         )
+    }
+
+    /// Each commentary's folders in this library (`LampBookMediaFiles
+    /// .libraryFolders`), told of the commentaries here and of every folder
+    /// already in `Media/Commentaries`. A commentary removed leaves its
+    /// pictures, so `study`'s folder can outlive it, and on a volume that
+    /// folds case a commentary `Study` installed later would read that
+    /// folder as its own: publish `study`'s pictures as its own, and take
+    /// one of them for its own copy. A folder whose name is another
+    /// spelling of the ID, as the volume compares names, is another's, so
+    /// the ID has no folder here. Core's rule for two commentaries here
+    /// (`otherModulesOfKind`) covers a folder left behind too, once its name
+    /// is among them.
+    public static func commentaryFolders(
+        inLibraryAt libraryRoot: URL,
+        commentariesHere: [String],
+        fileManager: FileManager = .default
+    ) -> (String) -> LampBookMediaFiles.Folders {
+        let held = ((try? fileManager.contentsOfDirectory(
+            atPath: libraryRoot.appendingPathComponent(
+                "Media/\(LampBookMediaFiles.Kind.commentary.folder)", isDirectory: true
+            ).path
+        )) ?? [])
+        return { moduleID in
+            // A folder's name as the file system hands it back may be
+            // decomposed where the ID was written composed. That is the
+            // commentary's own folder, not another's, so only another
+            // spelling past normalization counts.
+            let id = moduleID.precomposedStringWithCanonicalMapping
+            return LampBookMediaFiles.libraryFolders(
+                libraryRootURL: libraryRoot, moduleID: moduleID, kind: .commentary,
+                otherModulesOfKind: commentariesHere
+                    + held.filter { $0.precomposedStringWithCanonicalMapping != id }
+            )
+        }
     }
 
     /// The pictures a book shows, as this library keeps them.

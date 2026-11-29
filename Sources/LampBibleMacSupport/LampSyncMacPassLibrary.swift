@@ -39,6 +39,9 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         case refusedToDeleteACollection(String)
         case missingRemoteFile(String)
         case deletedHereDuringThePass(String)
+        /// Something other than a file is where it goes: a folder, whose
+        /// contents installing would delete, or a link.
+        case occupied(String)
 
         public var errorDescription: String? {
             switch self {
@@ -50,7 +53,25 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 "\(path) is named by the library but is not on the server."
             case .deletedHereDuringThePass(let path):
                 "\(path) was deleted on this Mac while sync was running, so it was left deleted."
+            case .occupied(let path):
+                "\(path) was not installed: a folder or a link is where it goes on this Mac, so it was left alone."
             }
+        }
+    }
+
+    /// The paths the manifest names as members, for the pass's own
+    /// by-name fetches. Set by the caller once it has read the bundle, before
+    /// anything is installed.
+    public final class ServerMembers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _paths: [String] = []
+
+        public init() {}
+
+        public var paths: [String] { lock.withLock { _paths } }
+
+        public func set(_ paths: [String]) {
+            lock.withLock { _paths = paths }
         }
     }
 
@@ -81,6 +102,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// the set's own ID, and this is the only place that direction is known.
     private let highlightSetIDsByModule: [String: String]
     private let readRemote: (String) async throws -> Data
+    private let serverMembers: ServerMembers
 
     /// `workspace` is a scratch directory for this pass; `readRemote` fetches
     /// a path's bytes, which only writing attachments need.
@@ -90,8 +112,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         fileManager: FileManager = .default,
         learned: Learned = Learned(),
         highlightSetIDsByModule: [String: String] = [:],
+        serverMembers: ServerMembers = ServerMembers(),
         readRemote: @escaping (String) async throws -> Data
     ) {
+        self.serverMembers = serverMembers
         self.highlightSetIDsByModule = highlightSetIDsByModule
         self.library = library
         self.workspace = workspace
@@ -326,6 +350,14 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             forCommentaryRemotePath: remotePath,
             folders: commentaryFolders(among: try await library.installedModules())
         ) else { throw PassError.unsupported(remotePath) }
+        // `place` removes what is there first. A picture's own copy may go,
+        // but a folder in its place holds files of the person's, which are
+        // left alone (`decisions/0013`); the gather refuses the path as
+        // well, so a pass does not fetch it at all.
+        if let type = try? fileManager.attributesOfItem(atPath: destination.path)[.type] as? FileAttributeType,
+           type != .typeRegular {
+            throw PassError.occupied(remotePath)
+        }
         try place(url, at: destination)
     }
 
@@ -341,14 +373,26 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// device that has it publishes it. Failing the install instead would
     /// have the commentary fetched and imported again on every pass until
     /// then. Any other failure still fails the install, after the rest have
-    /// been tried, so the next pass tries again.
+    /// been tried, and the pass reports it.
+    ///
+    /// Not where the manifest names the picture under another spelling, as
+    /// the pass compares spellings, folded. Two such members are refused by
+    /// the pass, neither taken (`decisions/0013`), and fetched here by the
+    /// spelling the commentary gives, one would land and the next pass take
+    /// the other over it, for ever. One such member comes as a member.
+    ///
+    /// Nothing is fetched over what is already in a picture's place,
+    /// `downloadMissing`'s rule: a folder there keeps its files.
     private func downloadCommentaryMedia(of moduleID: String) async throws {
+        let members = Dictionary(grouping: serverMembers.paths, by: Self.folded)
         let items = LampBookMediaFiles.referencedMedia(
             ofCommentary: moduleID,
             mediaJSON: try await commentaryMediaJSON(of: moduleID),
             in: commentaryFolders(among: try await library.installedModules())(moduleID),
             fileManager: fileManager
-        )
+        ).filter { item in
+            (members[Self.folded(item.remotePath)] ?? []).allSatisfy { $0 == item.remotePath }
+        }
         var firstFailure: Error?
         for item in items {
             do {
@@ -379,19 +423,22 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         }
     }
 
-    /// A commentary's folders in this library, given what is installed: an
-    /// ID that shares its folder with another commentary here, as the volume
-    /// compares names, has none.
+    /// A commentary's folders in this library, given what is installed and
+    /// the folders already there (`LampSyncLocalFiles.commentaryFolders`).
     private func commentaryFolders(
         among modules: [LampInstalledModule]
     ) -> (String) -> LampBookMediaFiles.Folders {
-        let root = library.rootURL
-        let commentaries = modules.filter { $0.kind == .commentary }.map(\.id)
-        return {
-            LampBookMediaFiles.libraryFolders(
-                libraryRootURL: root, moduleID: $0, kind: .commentary, otherModulesOfKind: commentaries
-            )
-        }
+        LampSyncLocalFiles.commentaryFolders(
+            inLibraryAt: library.rootURL,
+            commentariesHere: modules.filter { $0.kind == .commentary }.map(\.id),
+            fileManager: fileManager
+        )
+    }
+
+    /// A path as the pass compares two spellings of one
+    /// (`LampSyncBundlePass`'s own rule, which core keeps private).
+    static func folded(_ path: String) -> String {
+        path.precomposedStringWithCanonicalMapping.lowercased()
     }
 
     private func installFile(from url: URL, to directory: URL, named path: String) throws {

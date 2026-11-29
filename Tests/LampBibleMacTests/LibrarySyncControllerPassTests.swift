@@ -261,6 +261,31 @@ struct LibrarySyncControllerPassTests {
         #expect(moduleFetches(second.server) == fetched)
     }
 
+    /// A folder where the picture goes keeps its files: the pass neither
+    /// fetches nor installs the picture there, and says where.
+    @Test func aFolderWhereAPictureGoesKeepsItsFiles() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        try FileManager.default.createDirectory(
+            at: picture("one.png", of: first).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("a map".utf8).write(to: picture("one.png", of: first))
+        #expect(await first.controller.sync(library: first.library))
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") != nil)
+        let mine = picture("one.png", of: second).appendingPathComponent("notes.txt")
+        try FileManager.default.createDirectory(at: mine.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: mine)
+
+        _ = await second.controller.sync(library: second.library)
+
+        #expect(try Data(contentsOf: mine) == Data("mine".utf8))
+        #expect(second.controller.statusMessage?.contains("CommentaryMedia/R/one.png") == true, "\(second.controller.statusMessage ?? "")")
+        #expect(
+            !second.server.requests.contains { $0.path == "CommentaryMedia/R/one.png" && ($0.method == .get || $0.method == .streamedGet) },
+            "fetched over a folder: \(second.server.requests.filter { $0.path.hasPrefix("CommentaryMedia") })"
+        )
+    }
+
     /// Any other failure fetching it fails the commentary's install: the
     /// pass says so, and records nothing, so the next pass fetches the
     /// module again. (There it finds the same bytes already here and settles
