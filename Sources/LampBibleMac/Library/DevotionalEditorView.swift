@@ -843,8 +843,12 @@ struct DevotionalEditorView: View {
     /// it, before the editor loads; otherwise the writing as loaded, so an
     /// editor that could not find its writing holds no claim on it.
     private var claimedWritingID: String {
-        if let id = request.devotionalID, model.devotionals.contains(where: { $0.id == id }) { return id }
-        return identifier
+        guard let id = request.devotionalID else { return identifier }
+        // Loaded: the writing it opened, which is the one asked for only if
+        // the library had it then. One that arrives later is not claimed by
+        // an editor showing a blank draft in its place.
+        if hasLoaded { return identifier }
+        return model.devotionals.contains(where: { $0.id == id }) ? id : identifier
     }
 
     /// Another editor has this writing: this one is going, and loads nothing
