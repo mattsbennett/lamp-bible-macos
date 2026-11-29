@@ -4611,6 +4611,18 @@ final class NativeAgentChatModel: ObservableObject {
         try? AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)
     }
 
+    /// Keeps a typed message the chat refused, waiting, held for the
+    /// person's word; whether it was saved. Saved, it is the one copy to send
+    /// again: the copy kept on the chat for a pane made again
+    /// (`unsentPrompt`) goes, or reopening would put it in the field as well
+    /// and it would be sent twice.
+    func keepRefusedMessage(_ prompt: String) -> Bool {
+        guard enqueue(prompt) != nil else { return false }
+        holdQueue()
+        if unsentPrompt == prompt { unsentPrompt = nil }
+        return true
+    }
+
     /// The new message's id, only once it is saved: one kept in memory alone
     /// would be lost at a quit, so the caller keeps the words itself then.
     @discardableResult
@@ -5157,8 +5169,8 @@ struct NativeAgentChatView: View {
                         // Refused with a reason, in the conversation it was
                         // written in: kept on the chat, held, as a refused
                         // check keeps it, not in a field that may go.
-                        if model.errorMessage != nil, conversation == model.conversationID, model.enqueue(prompt) != nil {
-                            model.holdQueue()
+                        if model.errorMessage != nil, conversation == model.conversationID, model.keepRefusedMessage(prompt) {
+                            // Waiting on the chat, and only there.
                         } else if draft.isEmpty {
                             draft = prompt
                         }

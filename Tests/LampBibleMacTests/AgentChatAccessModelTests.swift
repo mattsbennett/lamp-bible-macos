@@ -305,6 +305,28 @@ struct AgentChatFullAccessTurnTests {
         _ = await sending.value
     }
 
+    /// A refused full-access message kept waiting in the queue is the one
+    /// copy to send again: the copy kept on the chat for a reopened pane
+    /// goes, or it would be put in the field as well and sent twice.
+    @Test func aRefusedMessageKeptInTheQueueIsNotAlsoKeptForTheField() async throws {
+        let workspace = try writingWorkspace()
+        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
+        let fake = try fakeCodex(in: root(of: workspace))
+        let model = try chat(in: workspace, running: fake.script)
+        // The transcript can't be written; the queue can.
+        try FileManager.default.createDirectory(
+            at: AgentChatTranscriptStore.url(providerID: AIProviderCLI.codex.rawValue, in: workspace),
+            withIntermediateDirectories: true
+        )
+        #expect(await send(model).value == false)
+        #expect(model.unsentPrompt == "Build the deck")
+        // As the pane keeps it, refused with a reason.
+        #expect(model.keepRefusedMessage("Build the deck"))
+        #expect(model.queued.map(\.text) == ["Build the deck"])
+        #expect(model.unsentPrompt == nil)
+        model.turnOffFullAccess()
+    }
+
     /// The mark is what Lamp asked for, saved with the question in the
     /// turn's first save: on disk before the provider starts.
     @Test func theMarkIsSavedWithTheQuestionBeforeTheTurnStarts() async throws {
