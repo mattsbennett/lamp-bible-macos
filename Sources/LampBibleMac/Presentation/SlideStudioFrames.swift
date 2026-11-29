@@ -249,6 +249,10 @@ enum SlideStudioFrames {
             switch verdict {
             case let .inkReplaced(_, drawn):
                 lines.ink = "Not readable here; Lamp is using \(drawn)."
+            case let .inkUnknown(asked, drawn, inherited):
+                lines.ink = unknown(asked) + (inherited == nil
+                    ? "Lamp is using \(drawn)."
+                    : "Lamp is using the slide’s ink, \(drawn).")
             case let .inheritedInkReplaced(inherited, drawn, asked):
                 lines.ink = unknown(asked)
                     + "The slide’s ink, \(inherited), is not readable here; Lamp is using \(drawn)."
@@ -278,16 +282,14 @@ enum SlideStudioFrames {
 @Observable
 final class SlideStudioFrameFocus {
     var frameName: String?
-    /// How the canvas drew the slide `treatmentsSlideID`'s frames, read from
-    /// its preference once drawn (`slideStudioReadsFrameTreatments`).
-    var treatments: [LampPresentationFrameTreatment] = []
-    var treatmentsSlideID: String?
+    /// How the canvas drew each slide's frames, by the slide's id, read
+    /// from its preference once drawn (`slideStudioReadsFrameTreatments`).
+    var treatments: [String: [LampPresentationFrameTreatment]] = [:]
 
     /// What became of frame `name`'s asks on slide `slideID`, as the canvas
     /// last drew it; none until it has.
     func verdicts(of name: String, on slideID: String) -> [LampPresentationFrameVerdict] {
-        guard treatmentsSlideID == slideID else { return [] }
-        return treatments.first { $0.name == name }?.verdicts ?? []
+        treatments[slideID]?.first { $0.name == name }?.verdicts ?? []
     }
 }
 
@@ -354,8 +356,7 @@ private struct SlideStudioFrameTreatmentsReader: ViewModifier {
         // reports the same treatments, is still read as itself.
         content.onPreferenceChange(LampFrameTreatmentsPreference.self) { value in
             MainActor.assumeIsolated {
-                focus?.treatments = value.treatments
-                focus?.treatmentsSlideID = value.slideID
+                focus?.treatments = value.slides
             }
         }
     }

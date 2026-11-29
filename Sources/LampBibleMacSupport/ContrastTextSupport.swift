@@ -7,9 +7,12 @@ import Foundation
 public enum LampContrastText {
     /// The ratio in tenths, rounded down, for a report's numbers.
     public static func tenths(_ ratio: Double) -> Double {
-        // A hair over, so a ratio written in tenths, such as 2.3, which a
-        // double holds as 22.999… tenths, isn't taken down a tenth.
-        (ratio * 10 + 1e-9).rounded(.down) / 10
+        // The nearest tenth where it isn't above the ratio, which keeps a
+        // ratio written in tenths, such as 2.3 (22.999… tenths in a
+        // double), as itself; else the tenth below. Compared with the ratio
+        // itself, so nothing short of a tenth is rounded up to it.
+        let nearest = (ratio * 10).rounded() / 10
+        return nearest <= ratio ? nearest : (ratio * 10).rounded(.down) / 10
     }
 
     /// The ratio in tenths, rounded down, for a message.

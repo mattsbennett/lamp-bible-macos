@@ -91,8 +91,10 @@ enum LampDeckPreview {
         var ink: LampPresentationFrameVerdict?
         var backing: (asked: String, laid: LampPresentationFrameVerdict.Laid)?
         var short: LampPresentationFrameVerdict?
+        var unknownInk: (asked: String, drawn: String, inherited: String?)?
         for verdict in verdicts {
             switch verdict {
+            case let .inkUnknown(asked, drawn, inherited): unknownInk = (asked, drawn, inherited)
             case .inkReplaced, .inheritedInkReplaced: ink = verdict
             case let .backingReplaced(asked, laid): backing = (asked, laid)
             case .short, .inheritedShort: short = verdict
@@ -114,6 +116,15 @@ enum LampDeckPreview {
             }
         }
         var notes: [String] = []
+        // A name Lamp couldn't read, with a colour that reads in its place:
+        // said so, never called unreadable.
+        if let unknownInk {
+            notes.append(unknownInk.inherited == nil
+                ? "Frame '\(name)' asked for ink '\(unknownInk.asked)', which isn't a colour Lamp knows, so Lamp "
+                    + "used \(unknownInk.drawn)."
+                : "Frame '\(name)' \(unknown(unknownInk.asked))takes the slide theme's foregroundColor "
+                    + "\(unknownInk.drawn).")
+        }
         switch (ink, backing) {
         case let (.inheritedInkReplaced(inherited, drawn, asked)?, backing?):
             notes.append("Frame '\(name)' \(unknown(asked))takes the slide theme's foregroundColor \(inherited) and "

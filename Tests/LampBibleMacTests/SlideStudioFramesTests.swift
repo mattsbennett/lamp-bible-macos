@@ -570,7 +570,7 @@ struct SlideStudioFramesTests {
         #expect(focus.verdicts(of: "f", on: original.id).count == 1)
         renderer.content = preview(copy)
         _ = renderer.cgImage
-        #expect(focus.treatmentsSlideID == copy.id)
+        #expect(focus.treatments[copy.id] != nil)
         #expect(focus.verdicts(of: "f", on: copy.id).count == 1)
     }
 
@@ -606,8 +606,12 @@ struct SlideStudioFramesTests {
             askedInk: nil, askedColor: nil, usedPreferred: false, treatment: nil, ruleContrast: 2.97
         )
         #expect(LampDeckPreview.shortRuleNotes([rule]).first?.contains("only 2.9:1") == true)
-        // A ratio in tenths stays itself.
+        // A ratio in tenths stays itself, and one a hair short of a tenth
+        // is never rounded up to it.
         #expect(LampContrastText.shortfall(2.3) == "2.3" && LampContrastText.shortfall(4.5) == "4.5")
+        #expect(LampContrastText.tenths(Double(4.5).nextDown) == 4.4)
+        #expect(LampContrastText.tenths(Double(3).nextDown) == 2.9)
+        #expect(LampContrastText.tenths(4.5) == 4.5 && LampContrastText.tenths(Double(4.5).nextUp) == 4.5)
     }
 
     /// render_deck's numbers agree with its notes: #F9FAFB on #747474 is
@@ -634,6 +638,26 @@ struct SlideStudioFramesTests {
         #expect(contrast == 4.4)
         let notes = try #require(slide["notes"] as? [String])
         #expect(notes.contains { $0.contains("reaches only 4.4:1") }, "\(notes)")
+    }
+
+    /// An ink name Lamp can't read, with a readable colour in its place, is
+    /// said to be unknown in Studio's line and render_deck's note, never
+    /// unreadable.
+    @Test @MainActor func anUnknownInkIsSaidToBeUnknown() {
+        typealias V = LampPresentationFrameVerdict
+        let own = [V.inkUnknown(asked: "not-a-colour", drawn: "#F9FAFB", inherited: nil)]
+        #expect(SlideStudioFrames.lines(own).ink == "‘not-a-colour’ isn’t a colour Lamp knows. Lamp is using #F9FAFB.")
+        #expect(LampDeckPreview.notes("f", own) == [
+            "Frame 'f' asked for ink 'not-a-colour', which isn't a colour Lamp knows, so Lamp used #F9FAFB.",
+        ])
+        let slides = [V.inkUnknown(asked: "not-a-colour", drawn: "#F2E6C9", inherited: "#F2E6C9")]
+        #expect(SlideStudioFrames.lines(slides).ink
+            == "‘not-a-colour’ isn’t a colour Lamp knows. Lamp is using the slide’s ink, #F2E6C9.")
+        #expect(LampDeckPreview.notes("f", slides) == [
+            "Frame 'f' asked for ink 'not-a-colour', which isn't a colour Lamp knows, so it takes the slide theme's "
+                + "foregroundColor #F2E6C9.",
+        ])
+        #expect(!(SlideStudioFrames.lines(own).ink ?? "").contains("readable"))
     }
 
     /// Each verdict is said under its own control.
