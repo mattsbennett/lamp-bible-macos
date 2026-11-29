@@ -5,7 +5,7 @@ import Testing
 @testable import LampBibleMacSupport
 
 /// Slide Studio offers a picture only the choices that keep what the slide
-/// draws (record 0082), and says what isn't drawn in core's words.
+/// draws (record 0084), and says what isn't drawn in core's words.
 struct SlideStudioPictureChoicesTests {
     typealias Choices = SlideStudioPictureChoices
 
@@ -252,7 +252,7 @@ struct SlideStudioPictureChoicesTests {
 
     /// On a laid-out slide too, a picture behind isn't offered Beside while
     /// another stands beside the words, nor one beside offered Behind while
-    /// another is behind: the other would no longer be shown (record 0082).
+    /// another is behind: the other would no longer be shown (record 0084).
     @Test func aLaidOutSlidesPictureKeepsTheOtherShown() {
         let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
             .init(id: "t", kind: .title, text: "Heading"),

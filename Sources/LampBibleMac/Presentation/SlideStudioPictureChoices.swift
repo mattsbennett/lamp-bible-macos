@@ -2,7 +2,7 @@ import Foundation
 import LampCore
 
 /// What Slide Studio offers a picture, judged by the slide each choice would
-/// make (record 0082): a choice is offered only where the slide it makes
+/// make (record 0084): a choice is offered only where the slide it makes
 /// still draws every picture and chart it draws now. What a slide doesn't
 /// draw is said from the slide as it is, in core's words where core has a
 /// reason. The one place in Studio that reads what core says of pictures

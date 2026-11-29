@@ -916,7 +916,7 @@ struct SlideStudioView: View {
                                             addClipLink: { addClipLink(for: block.id) },
                                             isPreparingVideo: preparingVideos["\(selectedSlide?.id ?? "")/\(block.id)"] != nil,
                                             // What each choice would leave the slide
-                                            // drawing, and why it isn't drawn (record 0082).
+                                            // drawing, and why it isn't drawn (record 0084).
                                             offers: SlideStudioPictureChoices.offers(for: block.id, on: slideBinding.wrappedValue),
                                             undrawnReason: SlideStudioPictureChoices.reason(for: block.id, on: slideBinding.wrappedValue),
                                             isArranged: slideBinding.wrappedValue.composedPlan != nil,
@@ -1961,7 +1961,7 @@ struct SlideStudioView: View {
             }
             // Judged on the slide as it is now, which may have changed while
             // the video was prepared: dropped, with why, where the slide
-            // would lose a picture it draws (record 0082).
+            // would lose a picture it draws (record 0084).
             if case .dropped(let reason) = SlideStudioPictureChoices.attaching(block, to: slide) {
                 errorMessage = "Lamp didn't add that video. " + reason
                 return
@@ -2047,7 +2047,7 @@ struct SlideStudioView: View {
             if block.altText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 block.altText = videoTitle ?? LampSlideBlockEditor.clipSummary(block.clip!)
             }
-            // As a file's import is judged (record 0082).
+            // As a file's import is judged (record 0084).
             if case .dropped(let reason) = SlideStudioPictureChoices.attaching(block, to: slide) {
                 try? FileManager.default.removeItem(at: stillFile)
                 errorMessage = "Lamp didn't add that video. " + reason
@@ -2315,7 +2315,7 @@ struct SlideStudioView: View {
         func works(_ way: Placing) -> Bool {
             guard draws(way) else { return false }
             // It loses nothing the slide draws but the picture it replaces
-            // (record 0082).
+            // (record 0084).
             guard SlideStudioPictureChoices.lost(from: slide, to: way.slide).allSatisfy({ $0.block.id == way.replaced })
             else { return false }
             let after = way.slide.playback(locate: locate, exists: exists)
@@ -2610,7 +2610,7 @@ private struct LampSlideBlockEditor: View {
     var isPreparingVideo = false
     /// The choices this picture's row offers: each only where the slide it
     /// makes still draws what it draws now (`SlideStudioPictureChoices`,
-    /// record 0082).
+    /// record 0084).
     var offers = SlideStudioPictureChoices.Offers()
     /// Why the slide doesn't draw this picture, where it doesn't.
     var undrawnReason: String?
@@ -2793,7 +2793,7 @@ private struct LampSlideBlockEditor: View {
                 StudioStackedField("Placement") {
                     VStack(alignment: .leading, spacing: 4) {
                         // Only the places that keep what the slide draws, and
-                        // where it is now (record 0082).
+                        // where it is now (record 0084).
                         StudioChoiceTiles(
                             selection: $block.placement,
                             choices: (offers.offers(.beside)
@@ -2805,7 +2805,7 @@ private struct LampSlideBlockEditor: View {
                         )
                         // Why it isn't drawn; else why a place it could go
                         // isn't offered, so the author knows what to move or
-                        // remove first (record 0082).
+                        // remove first (record 0084).
                         ForEach(SlideStudioPictureChoices.placementLines(offers: offers, undrawnReason: undrawnReason), id: \.self) {
                             Text($0)
                                 .font(.caption)
