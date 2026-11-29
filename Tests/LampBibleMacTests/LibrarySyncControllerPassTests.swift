@@ -362,6 +362,67 @@ struct LibrarySyncControllerPassTests {
         #expect(try Data(contentsOf: picture("two.png", of: second)) == Data("a chart".utf8))
     }
 
+    /// With the commentary installed and a new picture its only change, a
+    /// picture whose fetch failed is tried again by itself: a later remote
+    /// check, with nothing pressed and nothing else changed, brings it. And
+    /// tried a bounded number of times, never for ever.
+    @Test func aFailedPictureIsTriedAgainWithoutBeingAsked() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        #expect(await second.controller.sync(library: second.library), "the commentary arrives")
+        second.defaults.set(true, forKey: "sync.automatic")
+        second.controller.remoteCheckQuiet = 0
+        second.controller.pictureRetrySpacing = 0
+        // The first check after a pass only takes the bundle's revision.
+        #expect(await second.controller.syncRemoteChangesIfAny(library: second.library) == false)
+        try await publishThePicture(from: first)
+        struct Unreachable: Error {}
+        let failing = Counter()
+        second.server.onRequest { request in
+            if request.path == "CommentaryMedia/R/one.png", request.method == .streamedGet || request.method == .get,
+               failing.next() <= 1 {
+                throw Unreachable()
+            }
+        }
+
+        // The bundle moved: a pass, whose fetch of the picture fails.
+        #expect(await second.controller.syncRemoteChangesIfAny(library: second.library))
+        #expect(!FileManager.default.fileExists(atPath: picture("one.png", of: second).path))
+
+        // Nothing else has changed, and nobody pressed Sync.
+        #expect(await second.controller.syncRemoteChangesIfAny(library: second.library), "no pass tried it again")
+        #expect(try Data(contentsOf: picture("one.png", of: second)) == Data("a map".utf8))
+        #expect(await second.controller.syncRemoteChangesIfAny(library: second.library) == false, "nothing left to try")
+    }
+
+    /// A picture that keeps failing is tried a bounded number of times.
+    @Test func aPictureThatKeepsFailingIsTriedABoundedNumberOfTimes() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        #expect(await second.controller.sync(library: second.library))
+        second.defaults.set(true, forKey: "sync.automatic")
+        second.controller.remoteCheckQuiet = 0
+        second.controller.pictureRetrySpacing = 0
+        // The first check after a pass only takes the bundle's revision.
+        #expect(await second.controller.syncRemoteChangesIfAny(library: second.library) == false)
+        try await publishThePicture(from: first)
+        struct Unreachable: Error {}
+        second.server.onRequest { request in
+            if request.path == "CommentaryMedia/R/one.png", request.method == .streamedGet || request.method == .get {
+                throw Unreachable()
+            }
+        }
+        let before = pictureFetches(second.server)
+
+        for _ in 0..<(LibrarySyncController.pictureRetryLimit + 5) {
+            _ = await second.controller.syncRemoteChangesIfAny(library: second.library)
+        }
+
+        // The fetch in the pass the bundle started, then one for each retry,
+        // then no more.
+        #expect(pictureFetches(second.server) - before == 1 + LibrarySyncController.pictureRetryLimit)
+    }
+
     /// A picture whose fetch fails is the pass's failure for that picture
     /// alone: the commentary is installed and recorded, and the next pass
     /// brings the picture without fetching the commentary again.
