@@ -196,4 +196,30 @@ struct AgentTerminalHoldsTests {
         #expect(!model.isRunning)
         #expect(model.queued.map(\.id).contains(first))
     }
+
+    /// A held queue is read at the send by the message's being in it, not by
+    /// which message is reserved: a phone's turn completing in the same chat
+    /// clears another message's reservation, and that message still waits.
+    @Test func aClearedReservationStillCannotSendWhileHeld() async throws {
+        let place = try workspace()
+        let model = KeptAgentChats.model(provider: .codex, workspace: place, mode: .writing)
+        defer {
+            model.releaseQueue()
+            KeptAgentChats.drop(model)
+        }
+        model.load()
+        let first = try #require(model.enqueue("first"))
+        #expect(model.reserveNextQueued()?.id == first)
+        // A phone's turn: its id was never a queued message's.
+        model.completeQueued(UUID())
+        #expect(!model.isReserved(first))
+        KeptAgentChats.holdQueues(in: place)
+        #expect(model.queueHeld)
+        let taken = await model.send(
+            "first", contextualPrompt: "first", messageID: first, inConversation: model.conversationID
+        )
+        #expect(!taken)
+        #expect(!model.isRunning)
+        #expect(model.queued.map(\.id).contains(first))
+    }
 }

@@ -1,0 +1,74 @@
+import Foundation
+import Testing
+@testable import LampBibleMac
+
+/// A run is asked to stop once, whoever asks again: Stop pressed twice, or a
+/// Terminal launch stopping a reply someone already stopped. For Codex the
+/// first ask is the protocol's interrupt, with a grace to end the turn and
+/// save the session before the process is stopped; a second ask must not cut
+/// that short.
+struct AgentRunnerStopsOnceTests {
+    private struct Fake: Sendable {
+        let folder: URL
+        var script: URL { folder.appendingPathComponent("codex") }
+        var log: URL { folder.appendingPathComponent("sent.log") }
+        /// Touched when the server is sent SIGTERM, which it ignores.
+        var termed: URL { folder.appendingPathComponent("termed") }
+        var sent: String { (try? String(contentsOf: log, encoding: .utf8)) ?? "" }
+        var wasTermed: Bool { FileManager.default.fileExists(atPath: termed.path) }
+    }
+
+    /// An app server that starts a turn and never ends it, interrupted or not.
+    private func fake() throws -> Fake {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codex-stop-once-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fake = Fake(folder: folder)
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        let lines = [
+            "#!/bin/sh",
+            "log=\(quoted(fake.log.path)); termed=\(quoted(fake.termed.path))",
+            #"trap 'touch "$termed"' TERM"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":1,"result":{}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log""#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":2,"result":{"thread":{"id":"t1"}}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
+            #"while :; do if read -r l; then printf '%s\n' "$l" >> "$log"; else sleep 0.05; fi; done"#,
+        ]
+        try lines.joined(separator: "\n").write(to: fake.script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.script.path)
+        return fake
+    }
+
+    @Test func aRunAlreadyStoppingIsNotStoppedAgain() async throws {
+        let fake = try fake()
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let runner = AgentCLIProcessRunner()
+        let run = Task.detached {
+            await runner.runCodexAppServer(
+                executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
+                threadID: nil, model: nil, effort: nil, prompt: "Go on", answerSeconds: 30,
+                onApprovals: { _ in }
+            )
+        }
+        // The turn under way, as the runner has heard.
+        for _ in 0..<100 where !fake.sent.contains(#""method":"turn/start""#) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+
+        // Stop, then Stop again: the person, then a Terminal launch.
+        runner.cancel()
+        try await Task.sleep(for: .milliseconds(100))
+        runner.cancel()
+        try await Task.sleep(for: .milliseconds(800))
+        // Inside the grace: interrupted once, and the process left alone.
+        #expect(fake.sent.components(separatedBy: #""method":"turn/interrupt""#).count - 1 == 1)
+        #expect(!fake.wasTermed)
+
+        // The grace still ends in a stop: the path is whole.
+        _ = await run.value
+        #expect(fake.wasTermed)
+    }
+}

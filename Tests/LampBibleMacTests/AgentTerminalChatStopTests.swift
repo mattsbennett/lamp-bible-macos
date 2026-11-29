@@ -35,7 +35,10 @@ struct AgentTerminalChatStopTests {
         #expect(chosen([Chat(name: "idle", workspace: writing, isRunning: false)], in: writing).isEmpty)
     }
 
-    @Test func aQuietWritingIsNotStoppedAtAll() async {
+    /// A reply that ended while the person was being asked leaves a quiet
+    /// writing, with its waiting messages free to start once nothing holds
+    /// them: confirming holds them all the same, and stops nothing.
+    @Test func confirmingWithNothingRunningStillHoldsTheQueues() async {
         var cancels: [String] = []
         var holds = 0
         let outcome = await AgentTerminalChatStop.stop(
@@ -44,7 +47,7 @@ struct AgentTerminalChatStopTests {
         )
         #expect(outcome == .stopped)
         #expect(cancels.isEmpty)
-        #expect(holds == 0)
+        #expect(holds == 1)
     }
 
     /// Codex's and Antigravity's runners take a second cancel as the order
@@ -89,8 +92,8 @@ struct AgentTerminalChatStopTests {
         #expect(cancels == ["first turn", "next turn"])
     }
 
-    /// Held on every step, before any cancel, so a queue isn't let go by
-    /// a run ending between the hold and the stop.
+    /// Held first, and again after every step, so each cancel comes after
+    /// a hold and what was queued meanwhile waits too.
     @Test func theQueuesAreHeldBeforeEachStop() async {
         var steps = 0
         var events: [String] = []
@@ -101,7 +104,7 @@ struct AgentTerminalChatStopTests {
             hold: { events.append("hold") },
             pause: { steps += 1 }
         )
-        #expect(events == ["hold", "cancel turn 0", "hold", "cancel turn 1"])
+        #expect(events == ["hold", "cancel turn 0", "hold", "cancel turn 1", "hold"])
     }
 
     @Test func aChatThatWillNotStopRunsOutTheWait() async {

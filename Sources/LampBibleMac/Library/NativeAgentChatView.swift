@@ -157,6 +157,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// Set while an ACP turn runs: how to ask the agent to stop, which is
     /// its own `session/cancel` rather than a signal.
     private var acpCancel: (() -> Void)?
+    /// The process `stop` was last asked to stop.
+    private weak var stopping: AgentSpawnedProcess?
     /// Set while a Codex app-server or Antigravity turn runs: how the card's
     /// answer reaches the request waiting on it.
     /// Answers a waiting request: its key, the answer, and whether it is
@@ -277,6 +279,13 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// left of the group is also killed as the run ends; see
     /// `endWhatTheRunLeft`.
     private func stop(_ process: AgentSpawnedProcess) {
+        // Once for a process, whoever asks again: Stop pressed twice, or a
+        // Terminal launch stopping a reply someone already stopped.
+        lock.lock()
+        let already = stopping === process
+        stopping = process
+        lock.unlock()
+        guard !already else { return }
         let members = members(of: process)
         process.terminate()
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.stopGraceSeconds) {
@@ -586,8 +595,13 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     // After the replies, through the same writer, so none is
                     // overtaken by the cancel.
                     replies.async { send(["method": "session/cancel", "params": ["sessionId": sessionToCancel]]) }
-                } else {
+                } else if first {
                     self?.stop(process)
+                    declineAll()
+                } else {
+                    // Asked already: the grace armed then stops it if it
+                    // doesn't end. Stopping now would cut that short, and
+                    // with it the provider's saving its session.
                     declineAll()
                 }
             }
@@ -1024,8 +1038,13 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                         send(["id": 1_000_000, "method": "turn/interrupt",
                               "params": AgentCodexRun.interrupt(threadID: toInterrupt.0, turnID: toInterrupt.1)])
                     }
-                } else {
+                } else if first {
                     self?.stop(process)
+                    declineAll()
+                } else {
+                    // Asked already: the grace armed then stops it if it
+                    // doesn't end. Stopping now would cut that short, and
+                    // with it the provider's saving its session.
                     declineAll()
                 }
             }
@@ -3158,10 +3177,11 @@ final class NativeAgentChatModel: ObservableObject {
         // The last line before a run: nothing starts in a writing a Claude
         // Terminal holds, from whichever pane or device asked.
         guard !AgentTerminalHolds.shared.isHeld(in: workspace) else { return false }
-        // A waiting message held since it was taken to send, by a Terminal
-        // launch stopping this writing's chats, waits on for the person's
-        // Send: refused here, it goes back to waiting, held.
-        if let messageID, messageID == reservedQueued, queueHeld { return false }
+        // A waiting message doesn't go while its queue is held (a Terminal
+        // launch stopping this writing's chats), whenever it was taken to
+        // send: refused here, it goes back to waiting for the person's Send.
+        // Told by its being in the queue, which a phone's turn never is.
+        if let messageID, queueHeld, queued.contains(where: { $0.id == messageID }) { return false }
         // Turns from Terminal, another pane or another Mac may have arrived
         // while this prompt was being prepared, so the conversation is read
         // from disk **before** it is judged against the one the caller
