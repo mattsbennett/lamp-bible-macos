@@ -289,6 +289,24 @@ extension TipTapReviewMarksPageTests {
         #expect(box.deliveries == 0, "a late answer was delivered")
     }
 
+    /// A read of the page in front given up on lets its step go ahead, once,
+    /// and its late answer delivers nothing: a page made since may hold
+    /// typing it would replace.
+    @Test func aReadGivenUpOnGoesAheadOnceAndDeliversNothing() async throws {
+        let reads = PageReleaseReads.shared
+        let patience = reads.patience
+        defer { reads.patience = patience }
+        let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)")
+        defer { coordinator.detach() }
+        await typeInPage(webView)
+        reads.patience = 0
+        var steps = 0
+        coordinator.flush { steps += 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(steps == 1)
+        #expect(box.deliveries == 0, "a late answer was delivered")
+    }
+
     /// An editor with no key is let go as before: nothing is read from its
     /// page, whose binding may already be another document's.
     @Test func aKeylessEditorIsLetGoAsBefore() async throws {

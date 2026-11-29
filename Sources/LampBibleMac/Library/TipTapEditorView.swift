@@ -670,8 +670,12 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 guard let self, self.waitingForRelease else { return }
                 self.waitingForRelease = false
                 let text = self.currentText?() ?? self.pendingContent
+                // Reloading meanwhile: kept for when it is ready again.
+                guard self.isReady else {
+                    self.pendingContent = text
+                    return
+                }
                 self.pendingContent = nil
-                guard self.isReady else { return }
                 if let text { self.setContent(text) }
                 // Only now: a command sent to the page before its text would
                 // be lost when the text went in.
@@ -990,7 +994,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         DispatchQueue.main.asyncAfter(deadline: .now() + PageReleaseReads.shared.patience, execute: proceed)
         let generation = loadGeneration
         evaluate("window.editorAPI.getContent()") { result in
-            if let editorMarkdown = result as? String, generation == self.loadGeneration,
+            // Given up on, it delivers nothing: the step went ahead without it,
+            // and a page made since may hold typing it would replace.
+            if waiting, let editorMarkdown = result as? String, generation == self.loadGeneration,
                !self.hostHasUnseenText {
                 self.deliver(self.portableMarkdown(from: editorMarkdown))
             }

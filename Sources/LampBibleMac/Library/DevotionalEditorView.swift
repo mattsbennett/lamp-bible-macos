@@ -802,6 +802,8 @@ struct DevotionalEditorView: View {
     @State private var tipTapCoordinator: TipTapEditorCoordinator?
     /// A surface asked for while the page's text is read, before the switch.
     @State private var requestedEditorMode: DevotionalEditorMode?
+    /// Counts surface requests, so only the latest one's read switches.
+    @State private var modeRequest = 0
     /// This editor's part of its pages' keys (`pageKey`).
     @State private var pageScope = UUID().uuidString
     /// Moved by every navigation — a tab chosen, a chat link followed — so a
@@ -1789,19 +1791,27 @@ struct DevotionalEditorView: View {
         let turn = navigationTurn
         // The pages being let go first, then the page in front, last before
         // `action`: typed into while the others answered, it is read after.
-        PageReleaseReads.shared.whenSettled(scope: pageScope) {
-            collectVisualEditorText {
-                guard !latestOnly || turn == navigationTurn else { return }
-                action()
+        func settle() {
+            PageReleaseReads.shared.whenSettled(scope: pageScope) {
+                collectVisualEditorText {
+                    // A page let go while the one in front was read: its
+                    // text too, before `action`.
+                    guard !PageReleaseReads.shared.isOwed(scope: pageScope) else { return settle() }
+                    guard !latestOnly || turn == navigationTurn else { return }
+                    action()
+                }
             }
         }
+        settle()
     }
 
     /// The key a document's page goes by: this editor, then the document.
     /// This editor's own, fixed while it lives: `identifier` changes as a
     /// writing loads, after its first page may already be made.
     private func pageKey(_ documentID: String?) -> String {
-        "\(pageScope)/\(documentID ?? LampWritingWorkspace.draftFilename)"
+        // The writing itself by a name no file can have, apart from a
+        // workspace file that happens to be called draft.md.
+        "\(pageScope)/\(documentID ?? "#writing")"
     }
 
     /// Whether the page held now is the one made for `documentID`. Just
@@ -3723,6 +3733,8 @@ struct DevotionalEditorView: View {
     private func switchEditorMode(to newMode: DevotionalEditorMode) {
         guard activeDocumentSupportsVisual, newMode != (requestedEditorMode ?? editorMode) else { return }
         requestedEditorMode = newMode
+        modeRequest += 1
+        let request = modeRequest
         // The Markdown view shows the text once the page's is in, so nothing
         // typed there can be overwritten by the page's last words arriving.
         // Only the latest choice: a click back before the page answered wins.
@@ -3730,7 +3742,9 @@ struct DevotionalEditorView: View {
         // document still being let go would otherwise land after Markdown
         // typing, and be refused.
         afterPageText {
-            guard requestedEditorMode == newMode else { return }
+            // This request's own answer, not an earlier one for the same mode:
+            // that read may be from before typing this one's covers.
+            guard request == modeRequest else { return }
             requestedEditorMode = nil
             guard newMode != editorMode else { return }
             editorMode = newMode
