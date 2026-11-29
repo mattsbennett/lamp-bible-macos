@@ -983,6 +983,54 @@ struct WritingReviewSessionTests {
         #expect(writes.count == 2)
     }
 
+    /// Two saves close together each take the same owed restore, and the
+    /// later one's settle waits for the earlier's. By then the earlier may
+    /// have written it down, whole or in part: the later records only what
+    /// is still owed, and nothing of one settled. A write already being made
+    /// is not made again.
+    @Test func aSettleRecordsOnlyWhatIsStillOwedOnceTheEarlierOneLands() throws {
+        let obligations = WritingReviewObligations(
+            fileURL: try library().appendingPathComponent("owed-restores.json")
+        )
+        let old = "The quick brown fox jumps."
+        let new = "The fast red fox jumps."
+        let review = LampWritingReview(writingID: "w").markingAssistantChange(from: old, to: new)
+        let mark = try #require(review.located(in: new).first?.id)
+        guard case .plan(let plan) = review.restoring(marks: [mark], in: new) else {
+            Issue.record("the passage can be put back")
+            return
+        }
+        let held = plan.applied(to: new)
+        let restore = WritingReviewSession.PageRestore(base: new, restored: held, plan: plan)
+        let key = WritingReviewKey(writingID: "w")
+        let left = UUID()
+
+        // Written down in part by the earlier settle.
+        let partly = WritingReviewSession.OwedRestore(restore: restore, held: held)
+            .pending([mark, left])
+        obligations.owe(partly, for: "w")
+        let takenPartly = try #require(obligations.owing(for: key).first { $0.id == partly.id })
+        let earlier = try #require(obligations.takeForWriting(takenPartly, for: key))
+        #expect(
+            obligations.takeForWriting(takenPartly, for: key) == nil,
+            "its record is being written"
+        )
+        obligations.stillOwed(earlier.pending([left]), for: "w")
+        obligations.wrote(earlier.id)
+        let later = try #require(obligations.takeForWriting(takenPartly, for: key))
+        #expect(later.pendingMarks == [left], "only the passage the earlier settle left owed")
+        obligations.wrote(later.id)
+
+        // Written down whole by the earlier settle.
+        let whole = WritingReviewSession.OwedRestore(restore: restore, held: held)
+        obligations.owe(whole, for: "w")
+        let takenWhole = try #require(obligations.owing(for: key).first { $0.id == whole.id })
+        _ = try #require(obligations.takeForWriting(takenWhole, for: key))
+        obligations.settled(whole.id, for: "w")
+        obligations.wrote(whole.id)
+        #expect(obligations.takeForWriting(takenWhole, for: key) == nil, "settled, so nothing is left to record")
+    }
+
     private actor Log {
         var entries: [String] = []
         func add(_ entry: String) { entries.append(entry) }

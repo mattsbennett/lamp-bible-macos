@@ -170,29 +170,50 @@ final class WritingReviewObligations {
         write()
     }
 
-    // MARK: Retries, one write at a time per restore
+    // MARK: One write at a time per restore
 
-    /// Restores whose record a retry is writing now.
-    private var retrying: Set<UUID> = []
+    /// Restores whose record is being written now, by a retry or by a
+    /// save's settle.
+    private var writing: Set<UUID> = []
+
+    /// The restore `taken` as it is owed now, taken for a write of its
+    /// record, or nil: no longer owed under `key`, or its record already
+    /// being written. `wrote(_:)` gives it back once that write has answered
+    /// and what it settled is said.
+    ///
+    /// As owed now, not as the caller took it earlier: a write that finished
+    /// meanwhile may have settled some passages or all of it. Written
+    /// twice, the history gains the same restore twice, and core trims a
+    /// full history to its newest before it drops duplicates, so an
+    /// unrelated restore is pushed out.
+    func takeForWriting(
+        _ taken: WritingReviewSession.OwedRestore, for key: WritingReviewKey
+    ) -> WritingReviewSession.OwedRestore? {
+        guard !writing.contains(taken.id),
+              let now = owing(for: key).first(where: { $0.id == taken.id })
+        else { return nil }
+        writing.insert(taken.id)
+        return now
+    }
+
+    func wrote(_ id: UUID) {
+        writing.remove(id)
+    }
 
     /// Writes the record of each restore owed under `key` whose writing is
     /// already saved (`bodyCommitted`), and settles each one whose write
     /// lands. `write` calls its second argument once, with whether the
-    /// record was written.
-    ///
-    /// A restore whose record an earlier retry is still writing is left to
-    /// that write. Written twice, the history gains the same restore twice,
-    /// and core trims a full history to its newest before it drops
-    /// duplicates, so an unrelated restore is pushed out. One whose write
-    /// failed is tried again by the next retry.
+    /// record was written. One being written already is left to that write
+    /// (`takeForWriting`); one whose write failed is tried again by the
+    /// next retry.
     func retryCommitted(
         for key: WritingReviewKey,
         write: (WritingReviewSession.OwedRestore, @escaping (Bool) -> Void) -> Void
     ) {
-        for owing in owing(for: key) where owing.bodyCommitted && !retrying.contains(owing.id) {
-            retrying.insert(owing.id)
+        for owed in owing(for: key) where owed.bodyCommitted {
+            guard let owing = takeForWriting(owed, for: key) else { continue }
             write(owing) { kept in
-                self.retrying.remove(owing.id)
+                self.wrote(owing.id)
                 guard kept else { return }
                 self.settled(owing.id, for: key.writingID)
             }

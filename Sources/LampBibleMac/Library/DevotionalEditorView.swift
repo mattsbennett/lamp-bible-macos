@@ -3178,12 +3178,23 @@ struct DevotionalEditorView: View {
     }
 
     private func settle(
-        _ owing: WritingReviewSession.OwedRestore,
+        _ taken: WritingReviewSession.OwedRestore,
         answers: [UUID: LampWritingReview.RestorePlan.Standing],
         current: [UUID: LampWritingReview.RestorePlan.Standing],
         for key: WritingReviewKey,
         then done: @escaping () -> Void
     ) {
+        // As owed now, not as this save took it: the settle this one waited
+        // for may have written some of it down, or all, and a retry may be
+        // writing it now. Its passages written again would record the
+        // restore twice.
+        guard let owing = WritingReviewObligations.shared.takeForWriting(taken, for: key) else {
+            return done()
+        }
+        func finish() {
+            WritingReviewObligations.shared.wrote(owing.id)
+            done()
+        }
         // Core's decision, which the phone makes too
         // (`RestorePlan.settlement`): what this save proves, and what
         // waits for a save that can answer for it.
@@ -3226,7 +3237,7 @@ struct DevotionalEditorView: View {
             if owed.count != pending.count {
                 WritingReviewObligations.shared.stillOwed(owing.pending(owed), for: key.writingID)
             }
-            return done()
+            return finish()
         }
         // Written against the whole plan, so each passage is put back where
         // the plan actually put it, and only these passages are recorded.
@@ -3268,7 +3279,7 @@ struct DevotionalEditorView: View {
                     refusedRestore = "The wording was put back, but Lamp couldn’t record it. It will try again."
                 }
             }
-            done()
+            finish()
         }
     }
 
@@ -3283,9 +3294,10 @@ struct DevotionalEditorView: View {
         // mark of another id, or one naming the writing's own pictures. They
         // stay with the writing, and are tried again once it is done.
         guard newerCopy == nil else { return }
-        // Not one whose record an earlier call is still writing: the way out
-        // calls this twice, and the same restore written twice can push an
-        // unrelated one out of a full history.
+        // Not one whose record is being written already, by an earlier call
+        // or a save's settle: the way out calls this twice, and the same
+        // restore written twice can push an unrelated one out of a full
+        // history.
         WritingReviewObligations.shared.retryCommitted(for: key) { owing, done in
             reviewSession.recordRestore(
                 owing.restore, held: owing.held, for: key, only: owing.pendingMarks,
