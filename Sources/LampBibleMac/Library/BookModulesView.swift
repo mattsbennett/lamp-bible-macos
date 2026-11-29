@@ -551,7 +551,9 @@ struct BookModulesView: View {
     private func showSection(_ section: LampBookSection, anchor: String?) {
         selectedSectionID = section.id
         isShowingShelf = false
-        guard let anchor else { return }
+        // A link with no anchor opens the section as it is, so an older
+        // link's anchor still waiting for the section to prepare is dropped.
+        guard let anchor else { anchorRequest = nil; return }
         anchorSerial += 1
         anchorRequest = BookAnchorRequest(sectionRowID: section.id, anchor: anchor, serial: anchorSerial)
     }
