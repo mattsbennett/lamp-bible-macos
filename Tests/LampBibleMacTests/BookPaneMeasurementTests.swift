@@ -94,8 +94,10 @@ struct BookPaneMeasurementTests {
     /// A table whose first row is headers; every cell a short distinct text,
     /// since the document styles each distinct text once.
     private static func table(id: Int, columns: Int, rows: Int) -> String {
-        let rowsJSON = (0..<rows).map { row in
-            let cells = (0..<columns).map { column in
+        // Typed: with GRDB visible here, an untyped closure of string literals
+        // is inferred as `SQL` and joined into its debug description.
+        let rowsJSON = (0..<rows).map { row -> String in
+            let cells = (0..<columns).map { column -> String in
                 let header = row == 0 ? #","header":true"# : ""
                 let text = row == 0
                     ? "Column \(column + 1)"
@@ -198,6 +200,9 @@ struct BookPaneMeasurementTests {
                     )
                 }
                 let prepared = try #require(document)
+                // A fixture that fails to decode would time an empty pane.
+                #expect(prepared.decoded.discardedBlockCount == 0 && !prepared.decoded.blocks.isEmpty,
+                        "\(fixture.name) decoded whole")
                 var characters = 0
                 for block in prepared.decoded.blocks {
                     characters += block.content?.text.count ?? 0
