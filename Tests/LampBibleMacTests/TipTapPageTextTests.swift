@@ -312,6 +312,33 @@ extension TipTapReviewMarksPageTests {
         #expect(loadedWhenReady == [true], "\(loadedWhenReady)")
     }
 
+    /// A keyed editor's host, which listens for the selection only once the
+    /// editor is ready, still learns the one the page reported as it loaded
+    /// the text: a document opening on a heading shows Heading 1, not body
+    /// text, before the caret moves.
+    @Test func aKeyedEditorsHostLearnsTheSelectionTheTextOpenedOn() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        try await waitUntil("the page is ready") { page.isReady }
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "page-test")
+        defer { coordinator.detach() }
+        let markdown = "# A Heading\n\nThen body text."
+        coordinator.documentKey = "doc-\(UUID().uuidString)"
+        coordinator.currentText = { markdown }
+        var selections: [TipTapSelectionState] = []
+        // As the writing editor's host does: the selection is listened for
+        // from ready on.
+        coordinator.onReady = {
+            coordinator.onSelectionChanged = { selections.append($0) }
+        }
+        coordinator.setContent(markdown)
+        coordinator.attach(page)
+        try await waitUntil("the host learns the selection", seconds: 5) { !selections.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(selections.map(\.heading) == [1], "\(selections)")
+    }
+
     /// A document the host replaced itself after its page was let go — a
     /// file changed on disk, adopted — is not overwritten by that page's late
     /// read, which is about the page before it.

@@ -318,7 +318,25 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// Ready, but holding back the document's text until its last page has
     /// been read: loading now would load the text from before that read.
     private var waitingForRelease = false
-    var onSelectionChanged: ((TipTapSelectionState) -> Void)?
+    /// Given the last selection this document's page reported as soon as it
+    /// is set, on the next turn. The page reports one as it loads a
+    /// document, before its read-back, and an editor with a key reports
+    /// ready only after that (`contentDidLoad`): a host that sets this once
+    /// ready would otherwise show a document opening on a heading as body
+    /// text until the caret moved.
+    var onSelectionChanged: ((TipTapSelectionState) -> Void)? {
+        didSet {
+            guard onSelectionChanged != nil, lastSelection != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                // The latest by then, which a report since may have changed.
+                guard let self, self.page != nil, let selection = self.lastSelection else { return }
+                self.onSelectionChanged?(selection)
+            }
+        }
+    }
+    /// The last selection the page reported about this editor's document;
+    /// nil once the page is given another document.
+    private var lastSelection: TipTapSelectionState?
     /// Called once the editor can take commands, on a later turn of the run
     /// loop than the one that made it ready. See `reportReady`.
     var onReady: (() -> Void)?
@@ -593,6 +611,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         self.page = page
         webView = page.webView
         needsFreshHistory = true
+        lastSelection = nil
         page.owner = self
         if page.isReady { becomeReady() }
         if page.hasPainted {
@@ -764,7 +783,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             deliver(pageMarkdown: editorMarkdown)
 
         case "selectionChanged":
-            onSelectionChanged?(TipTapSelectionState(
+            let selection = TipTapSelectionState(
                 bold: body["bold"] as? Bool ?? false,
                 italic: body["italic"] as? Bool ?? false,
                 heading: body["heading"] as? Int ?? 0,
@@ -773,7 +792,12 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 orderedList: body["orderedList"] as? Bool ?? false,
                 link: body["link"] as? Bool ?? false,
                 table: body["table"] as? Bool ?? false
-            ))
+            )
+            // Kept only when it is this document's: carrying its token (any
+            // other was turned away above), or, from a page that sends none,
+            // once this editor's text is on it.
+            if body["token"] != nil || hasLoadedContent { lastSelection = selection }
+            onSelectionChanged?(selection)
 
         case "contentHeight":
             guard let height = body["height"] as? Double else { return }
@@ -864,6 +888,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         if needsFreshHistory {
             Self.nextDocumentToken += 1
             documentToken = Self.nextDocumentToken
+            // The page is given a new document: a selection kept from the
+            // one it held is not this one's.
+            lastSelection = nil
             replace = "if (window.editorAPI.load) { window.editorAPI.load(\(content), \(Self.nextDocumentToken)); } else { window.editorAPI.setContent(\(content)); }"
         } else {
             replace = "window.editorAPI.setContent(\(content));"
