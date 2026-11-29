@@ -107,39 +107,92 @@ struct AgentTerminalChatStopTests {
         #expect(events == ["hold", "cancel turn 0", "hold", "cancel turn 1", "hold"])
     }
 
+    /// Ten seconds of time passing, on a monotonic clock the test moves.
     @Test func aChatThatWillNotStopRunsOutTheWait() async {
-        var clock = Date(timeIntervalSince1970: 0)
+        var clock = ContinuousClock.now
         var cancels: [String] = []
+        var pauses = 0
         let outcome = await AgentTerminalChatStop.stop(
-            within: 1,
+            within: .seconds(1),
             isBusy: { true },
             running: { ["stuck"] },
             cancel: { cancels.append($0) },
             now: { clock },
-            pause: { clock.addTimeInterval(0.25) }
+            pause: {
+                pauses += 1
+                clock = clock.advanced(by: .milliseconds(250))
+            }
         )
         #expect(outcome == .stillBusy)
         #expect(cancels == ["stuck"])
+        #expect(pauses == 4)
     }
 
-    /// The launch's pane gone, the polling ends: a reply begun afterwards,
-    /// from another window or the phone, is not stopped for a Terminal that
-    /// can no longer open.
-    @Test func aGonePaneStopsNothingMore() async {
+    /// The launch no longer wanted (its pane gone, or back in Chat), the
+    /// polling ends at once: nothing more is held, and a reply begun
+    /// afterwards, from another window or the phone, is not stopped.
+    @Test func aLaunchNoLongerWantedHoldsAndStopsNothingMore() async {
         var steps = 0
-        var paneIsGone = false
-        var cancels: [String] = []
+        var wanted = true
+        var events: [String] = []
         let outcome = await AgentTerminalChatStop.stop(
             isBusy: { true },
             running: { steps == 0 ? ["first reply"] : ["a reply begun from the phone"] },
-            cancel: { cancels.append($0) },
-            goOn: { !paneIsGone },
+            cancel: { events.append("cancel \($0)") },
+            hold: { events.append("hold") },
+            goOn: { wanted },
             pause: {
                 steps += 1
-                paneIsGone = true
+                wanted = false
             }
         )
         #expect(outcome == .abandoned)
-        #expect(cancels == ["first reply"])
+        #expect(events == ["hold", "cancel first reply"])
+    }
+
+    /// Walked away from before the stop began: nothing is held at all.
+    @Test func aLaunchAbandonedBeforeItBeganHoldsNothing() async {
+        var events: [String] = []
+        let outcome = await AgentTerminalChatStop.stop(
+            isBusy: { true },
+            running: { ["reply"] },
+            cancel: { events.append("cancel \($0)") },
+            hold: { events.append("hold") },
+            goOn: { false },
+            pause: {}
+        )
+        #expect(outcome == .abandoned)
+        #expect(events.isEmpty)
+    }
+}
+
+/// A launch the person walked away from, by going back to Chat or closing
+/// the pane, doesn't open its Terminal; a newer launch takes the place of
+/// an older one.
+@MainActor
+struct AgentTerminalPendingLaunchesTests {
+    @Test func aLaunchIsWantedUntilThePaneLeavesTerminalMode() {
+        let launches = AgentTerminalPendingLaunches()
+        let ticket = launches.begin()
+        #expect(launches.isWanted(ticket))
+        launches.abandonAll()
+        #expect(!launches.isWanted(ticket))
+    }
+
+    @Test func aNewerLaunchTakesTheOlderOnesPlace() {
+        let launches = AgentTerminalPendingLaunches()
+        let older = launches.begin()
+        let newer = launches.begin()
+        #expect(!launches.isWanted(older))
+        #expect(launches.isWanted(newer))
+    }
+
+    @Test func aLaunchAfterGoingBackToChatAndReturningIsWanted() {
+        let launches = AgentTerminalPendingLaunches()
+        let abandoned = launches.begin()
+        launches.abandonAll()
+        let again = launches.begin()
+        #expect(!launches.isWanted(abandoned))
+        #expect(launches.isWanted(again))
     }
 }

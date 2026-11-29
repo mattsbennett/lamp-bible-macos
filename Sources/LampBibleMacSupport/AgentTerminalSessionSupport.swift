@@ -650,7 +650,7 @@ public enum AgentTerminalChatStop {
     }
 
     /// How long a launch waits for the chats it stopped to end.
-    public static let wait: TimeInterval = 10
+    public static let wait: Duration = .seconds(10)
 
     /// Stops what is at work until nothing is, or `seconds` pass.
     ///
@@ -670,34 +670,70 @@ public enum AgentTerminalChatStop {
     ///     is at work: a reply that ended while they were being asked left
     ///     its queue free to start. Then again after every step, so what
     ///     was queued meanwhile waits too, and always before a cancel.
-    ///   - goOn: false once the launch's pane has gone. The polling ends
-    ///     there, so a reply begun later from another window or the phone is
-    ///     not stopped for a Terminal that can no longer open; what was
-    ///     already asked to stop goes on stopping by itself.
+    ///   - goOn: false once the launch is no longer wanted: its pane gone,
+    ///     or back in Chat. Asked before every hold, the first included, so
+    ///     nothing more is held or stopped for a Terminal that won't open,
+    ///     and a reply begun later from another window or the phone is left
+    ///     alone; what was already asked to stop goes on stopping by itself.
+    ///   - now: a monotonic clock, so the wait is ten seconds of time passing
+    ///     whatever the wall clock is set to meanwhile.
     @MainActor
     public static func stop<Run: Hashable>(
-        within seconds: TimeInterval = wait,
+        within limit: Duration = wait,
         isBusy: () -> Bool,
         running: () -> [Run],
         cancel: (Run) -> Void,
         hold: () -> Void = {},
         goOn: () -> Bool = { true },
-        now: () -> Date = Date.init,
+        now: () -> ContinuousClock.Instant = { ContinuousClock.now },
         pause: () async -> Void = { try? await Task.sleep(for: .milliseconds(50)) }
     ) async -> Outcome {
-        let deadline = now().addingTimeInterval(seconds)
+        let deadline = now().advanced(by: limit)
         var cancelled: Set<Run> = []
+        guard goOn() else { return .abandoned }
         hold()
         while isBusy() {
-            guard goOn() else { return .abandoned }
             guard now() < deadline else { return .stillBusy }
             for run in running() where cancelled.insert(run).inserted {
                 cancel(run)
             }
             await pause()
+            guard goOn() else { return .abandoned }
             hold()
         }
         return .stopped
+    }
+}
+
+/// The Terminal launches a pane has under way, so one the person has walked
+/// away from doesn't open.
+///
+/// A launch waits: on chats being stopped, then on its checks of the
+/// writing's settings. If the pane goes back to Chat meanwhile, opening the
+/// Terminal anyway would start the CLI unseen beneath the chat, and a hidden
+/// Claude Terminal holds the writing's chats. Each launch carries a ticket;
+/// leaving Terminal mode, or a newer launch, voids it.
+@MainActor
+public final class AgentTerminalPendingLaunches {
+    private var current = 0
+
+    public init() {}
+
+    /// A launch begun: its ticket. A launch still pending from before is
+    /// no longer wanted, the newer one being what the person asked for.
+    public func begin() -> Int {
+        current += 1
+        return current
+    }
+
+    /// The pane left Terminal mode, or went: nothing pending opens.
+    public func abandonAll() {
+        current += 1
+    }
+
+    /// Whether the launch with this ticket may still open its Terminal.
+    public func isWanted(_ ticket: Int) -> Bool {
+        ticket == current
     }
 }
 

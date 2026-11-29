@@ -278,16 +278,20 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// CLI can save its session, which the next message resumes. What is
     /// left of the group is also killed as the run ends; see
     /// `endWhatTheRunLeft`.
-    private func stop(_ process: AgentSpawnedProcess) {
+    func stop(_ process: AgentSpawnedProcess) {
         // Once for a process, whoever asks again: Stop pressed twice, or a
-        // Terminal launch stopping a reply someone already stopped.
+        // Terminal launch stopping a reply someone already stopped. Counted
+        // only once a signal went: a Stop between the run's last check and
+        // the process starting has nothing to signal, and the check after
+        // the start must still send the real one.
         lock.lock()
-        let already = stopping === process
-        stopping = process
+        guard stopping !== process else {
+            lock.unlock()
+            return
+        }
+        if process.terminate() { stopping = process }
         lock.unlock()
-        guard !already else { return }
         let members = members(of: process)
-        process.terminate()
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.stopGraceSeconds) {
             // Whether or not the provider has exited: a child that ignored
             // the ask and holds the output open would otherwise keep the run

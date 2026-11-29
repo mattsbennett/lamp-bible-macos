@@ -1570,6 +1570,9 @@ struct DevotionalAgentWorkspaceView: View {
     @State private var launchFoundChatAtWork: AIProviderCLI?
     /// Set while the chats the person agreed to stop are ending.
     @State private var stoppingChatsForLaunch = false
+    /// The launches under way, voided when the pane leaves Terminal mode or
+    /// goes, so one the person walked away from doesn't open unseen.
+    @State private var pendingLaunches = AgentTerminalPendingLaunches()
     @State private var terminalCapture = TerminalCaptureState()
     /// Whether this pane is seen, so a Terminal turn ending unwatched can
     /// say so (`AgentTurnNotifications`). Registered by writing, since any
@@ -1732,7 +1735,15 @@ struct DevotionalAgentWorkspaceView: View {
             // A launch still checking when the pane goes hands nothing over,
             // and one handed over with no Terminal made for it holds nothing.
             paneLifetime.isGone = true
+            pendingLaunches.abandonAll()
             AgentTerminalHolds.shared.dropIfNotStarted(terminalID)
+        }
+        // Back to Chat: a launch still stopping chats or checking settings
+        // doesn't go on to open a Terminal beneath the chat, where the CLI
+        // would run unseen (and a Claude one hold the chats). What it held
+        // stays held; the chat shows it.
+        .onChange(of: sessionMode) { _, mode in
+            if mode != .terminal { pendingLaunches.abandonAll() }
         }
         .sheet(item: $terminalLaunchCheck) { check in
             TerminalLaunchCheckSheet(check: check) {
@@ -3459,10 +3470,15 @@ struct DevotionalAgentWorkspaceView: View {
         }
     }
 
-    private func launch(_ provider: AIProviderCLI, checked: Bool = false, attempt: Int = 0) async {
+    private func launch(
+        _ provider: AIProviderCLI, checked: Bool = false, attempt: Int = 0, ticket: Int? = nil
+    ) async {
         // No Terminal session for Antigravity; see `sessionMode`.
         guard provider != .antigravity else { return }
         guard let workspaceURL else { return }
+        // This launch's ticket, carried through its retries; see
+        // `pendingLaunches`.
+        let ticket = ticket ?? pendingLaunches.begin()
         // A new Launch, so what the last one said no longer stands.
         if attempt == 0 { launchMessage = nil }
         // What the writing's own settings would run on opening that Lamp did
@@ -3496,6 +3512,9 @@ struct DevotionalAgentWorkspaceView: View {
         // Checked every time, after an answer too: what was shown is what was
         // approved, and anything changed since is asked about again.
         let scanned = await DevotionalAgentWorkspaceStore.terminalScan(in: workspaceURL, lampServer: lampServer)
+        // Asked nothing, and opened nothing, if the person has gone back to
+        // Chat while the settings were read.
+        guard pendingLaunches.isWanted(ticket) else { return }
         let findings = scanned.findings
         // What couldn't be looked at can't be approved.
         if let unchecked = findings.first(where: \.isIncomplete) {
@@ -3519,7 +3538,7 @@ struct DevotionalAgentWorkspaceView: View {
                 launchMessage = "A chat in this writing kept starting while Lamp checked its settings. Open the Terminal when it has finished."
                 return
             }
-            await launch(provider, checked: checked, attempt: attempt + 1)
+            await launch(provider, checked: checked, attempt: attempt + 1, ticket: ticket)
             return
         }
         // The editor's text as it is now, not `draftMarkdown`: this task's
@@ -3539,7 +3558,7 @@ struct DevotionalAgentWorkspaceView: View {
         // reloads its settings while it runs. Every provider's is noted, since
         // an OpenCode turn starts beside none (`decisions/0043`).
         AgentTerminalHolds.shared.dropIfNotStarted(terminalID)
-        guard !paneLifetime.isGone else { return }
+        guard !paneLifetime.isGone, pendingLaunches.isWanted(ticket) else { return }
         activeProvider = provider
         terminalExitCode = nil
         terminalID = UUID()
@@ -3564,6 +3583,8 @@ struct DevotionalAgentWorkspaceView: View {
         defer { stoppingChatsForLaunch = false }
         launchMessage = nil
         let lifetime = paneLifetime
+        let launches = pendingLaunches
+        let ticket = launches.begin()
         let outcome = await AgentTerminalChatStop.stop(
             isBusy: { KeptAgentChats.isBusy(in: workspaceURL) },
             running: {
@@ -3577,7 +3598,8 @@ struct DevotionalAgentWorkspaceView: View {
             // Held before each stop, so what was waiting doesn't start the
             // moment a run ends; it waits for the person's Send.
             hold: { KeptAgentChats.holdQueues(in: workspaceURL) },
-            goOn: { !lifetime.isGone }
+            // Not once the pane has gone, or gone back to Chat.
+            goOn: { !lifetime.isGone && launches.isWanted(ticket) }
         )
         switch outcome {
         case .stopped:
@@ -3588,8 +3610,8 @@ struct DevotionalAgentWorkspaceView: View {
         case .abandoned:
             return
         }
-        guard !lifetime.isGone else { return }
-        await launch(provider)
+        guard !lifetime.isGone, launches.isWanted(ticket) else { return }
+        await launch(provider, ticket: ticket)
     }
 
     /// Plans a Terminal session that carries on the workspace's conversation —

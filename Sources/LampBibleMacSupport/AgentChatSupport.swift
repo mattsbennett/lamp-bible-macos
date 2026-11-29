@@ -1801,15 +1801,20 @@ public final class AgentSpawnedProcess: @unchecked Sendable {
     /// Sends `signal` to every process in the run's group: whether or not
     /// the process Lamp started is still running, since what it started may
     /// be, and safely, because until `release` its number is still its own.
-    public func signalGroup(_ signal: Int32) {
+    /// Returns whether there was a group to signal: false before the
+    /// process has started, or once it is released.
+    @discardableResult
+    public func signalGroup(_ signal: Int32) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard pid > 0, !released else { return }
+        guard pid > 0, !released else { return false }
         killpg(pid, signal)
+        return true
     }
 
     /// Asks the whole group to stop, as `Process.terminate` asked the one.
-    public func terminate() { signalGroup(SIGTERM) }
+    @discardableResult
+    public func terminate() -> Bool { signalGroup(SIGTERM) }
 }
 
 /// Where an account stands against its plan's limits, as lines fit to show.

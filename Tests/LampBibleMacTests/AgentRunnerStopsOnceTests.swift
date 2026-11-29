@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LampBibleMac
+import LampBibleMacSupport
 
 /// A run is asked to stop once, whoever asks again: Stop pressed twice, or a
 /// Terminal launch stopping a reply someone already stopped. For Codex the
@@ -70,5 +71,42 @@ struct AgentRunnerStopsOnceTests {
         // The grace still ends in a stop: the path is whole.
         _ = await run.value
         #expect(fake.wasTermed)
+    }
+
+    /// A Stop between a run's last check and its process starting has
+    /// nothing to signal, and isn't counted: the check after the start
+    /// sends the real one, so the provider is asked, and can save, rather
+    /// than run on until it is killed.
+    @Test func aStopBeforeTheProcessStartsDoesNotCountAsTheStop() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stop-before-start-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let termed = folder.appendingPathComponent("termed")
+        let ready = folder.appendingPathComponent("ready")
+        let process = AgentSpawnedProcess()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [
+            "-c", #"trap 'touch "$1"' TERM; touch "$2"; while :; do sleep 0.05; done"#,
+            "sh", termed.path, ready.path,
+        ]
+        let runner = AgentCLIProcessRunner()
+        // The Stop that lands before the start: nothing to signal yet.
+        runner.stop(process)
+        try process.run()
+        defer {
+            process.signalGroup(SIGKILL)
+            _ = process.waitUntilExit(within: 2)
+            process.release()
+        }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // The check after the start: the real ask to stop.
+        runner.stop(process)
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: termed.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(FileManager.default.fileExists(atPath: termed.path))
     }
 }
