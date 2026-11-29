@@ -157,8 +157,10 @@ final class WritingFindController {
         target = newTarget
         // Moving from an editor to a preview leaves the query, but there is
         // now nothing to replace: the replace row goes rather than sitting
-        // there with its buttons dead.
-        if !canReplace { isReplacing = false }
+        // there with its buttons dead. No target at all is a surface still
+        // loading — the next tab's page, say — and Replace stays chosen for
+        // it; with nothing to search, nothing is found and nothing replaced.
+        if newTarget != nil, !canReplace { isReplacing = false }
         newTarget?.onFindStatusChanged = { [weak self] status in
             guard let self, self.isVisible, !self.query.isEmpty else { return }
             self.status = status

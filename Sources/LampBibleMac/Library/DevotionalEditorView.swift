@@ -2713,6 +2713,7 @@ struct DevotionalEditorView: View {
     private var reviewToolbarControl: some View {
         Menu {
             Button("Mark Selection as Reviewed") { markSelectionAsReviewed() }
+                .disabled(!canMarkSelectionAsReviewed)
             Button("Mark All as Reviewed") { reviewSession.clearAll() }
             Divider()
             // Enabled by what was last drawn, which says whether anything
@@ -3549,15 +3550,27 @@ struct DevotionalEditorView: View {
         }
     }
 
+    /// Clears the marks in the selection: the page's own in the visual
+    /// editor, the Markdown view's in Markdown. Nothing while the visual
+    /// editor has no page ready — a tab just switched to, still loading:
+    /// the selection kept is the Markdown view's, which the writer has not
+    /// made on this page, and clearing by it would clear passages nobody
+    /// selected.
     private func markSelectionAsReviewed() {
-        if activeEditorMode == .visual, let tipTapCoordinator {
-            tipTapCoordinator.reviewMarkdownForSelection { clear in
-                guard let clear else { return }
-                reviewSession.clear(markedMarkdown: clear.marked, pageText: clear.pageText)
-            }
-        } else {
+        guard activeEditorMode == .visual else {
             reviewSession.clear(range: activeSelection)
+            return
         }
+        guard let tipTapCoordinator else { return }
+        tipTapCoordinator.reviewMarkdownForSelection { clear in
+            guard let clear else { return }
+            reviewSession.clear(markedMarkdown: clear.marked, pageText: clear.pageText)
+        }
+    }
+
+    /// Whether there is a selection to clear by: see `markSelectionAsReviewed`.
+    private var canMarkSelectionAsReviewed: Bool {
+        activeEditorMode != .visual || tipTapCoordinator != nil
     }
 
     @ViewBuilder
