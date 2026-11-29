@@ -345,6 +345,9 @@ extension LampSyncLocalFiles {
                     isFixedAtItsPath: isFixedAtItsPath
                 )
             default:
+                // Decks and their images, and anything else the exporter
+                // places that is not a workspace's: each kind has its own
+                // gatherer. A commentary's pictures never come out of it.
                 return nil
             }
         }
@@ -368,6 +371,39 @@ extension LampSyncLocalFiles {
         )
         return (
             found.files.map { Candidate(path: $0.remotePath, kind: .bookMedia, url: $0.url) },
+            found.unplaceable.map { Unreadable(path: $0.path, reason: $0.reason) }
+        )
+    }
+
+    /// The pictures a pass publishes for this library's commentaries and any
+    /// the server already holds pictures for, by core's rules
+    /// (`LampBookMediaFiles.outgoing(commentaries:…)`), from
+    /// `Media/Commentaries/<module>`, which only commentaries write to.
+    ///
+    /// `commentariesHere`: every commentary this Mac holds, a list as core
+    /// asks, so two whose IDs one folder would hold on this volume read
+    /// nothing, rather than each publish the other's pictures. No other kind
+    /// of module writes to those folders, so none needs naming, as it does
+    /// for a book.
+    public static func commentaryMedia(
+        commentaries: Set<String>,
+        commentariesHere: [String],
+        remotePaths: [String],
+        inLibraryAt libraryRoot: URL,
+        fileManager: FileManager = .default
+    ) -> (candidates: [Candidate], unplaceable: [Unreadable]) {
+        let found = LampBookMediaFiles.outgoing(
+            commentaries: commentaries, remotePaths: remotePaths,
+            folders: {
+                LampBookMediaFiles.libraryFolders(
+                    libraryRootURL: libraryRoot, moduleID: $0, kind: .commentary,
+                    otherModulesOfKind: commentariesHere
+                )
+            },
+            fileManager: fileManager
+        )
+        return (
+            found.files.map { Candidate(path: $0.remotePath, kind: .commentaryMedia, url: $0.url) },
             found.unplaceable.map { Unreadable(path: $0.path, reason: $0.reason) }
         )
     }

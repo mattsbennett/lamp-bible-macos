@@ -686,12 +686,14 @@ struct RevisionMembersHeldTests {
     @Test func namesNoModuleTheReaderHas() {
         let folders = LampSyncDiagnostics.folders(named: [
             "BookMedia/nic-romans-moo/plate-3.png",
+            "CommentaryMedia/esvsb-crossway/map-01.png",
             "Media/Notes/43011035/tomb.png",
             "Workspaces/Writing/W1-abc/Revisions/1-A.json",
         ])
 
         #expect(!folders.contains("nic-romans-moo"))
-        #expect(folders == "BookMedia, Media, Workspaces/Writing")
+        #expect(!folders.contains("esvsb-crossway"))
+        #expect(folders == "BookMedia, CommentaryMedia, Media, Workspaces/Writing")
     }
 
     /// A bare name is all name, so it gives up none of itself.

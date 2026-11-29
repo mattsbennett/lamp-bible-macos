@@ -30,6 +30,7 @@ struct LampSyncLocalWorkTests {
             "Databases/mcheyne.sqlite",
             "Presentations/sunday.lampdeck",
             "Presentations/Assets/picture.png",
+            "Media/Commentaries/esvsb/map-01.png",
             "WritingReview/advent.json",
             "AgentSkills/write-a-devotional/SKILL.md",
             "AgentWorkspaces/Writing/Advent/notes.md",
@@ -134,6 +135,38 @@ struct LampSyncLocalWorkTests {
         #expect(marks["Modules"] != nil)
         #expect(marks["Databases"] != nil)
         #expect(marks["Modules/mcheyne.lamp"] == nil)
+    }
+
+    // MARK: - A commentary's pictures
+
+    /// A picture put in a commentary's folder by hand is recorded nowhere
+    /// else, and this Mac is the one that publishes it first.
+    @Test func aPictureAddedToACommentarysFolderIsWorkToPublish() throws {
+        let library = try makeLibrary()
+        defer { try? fileManager.removeItem(at: library) }
+        let before = marks(library)
+
+        try write("a map", to: library.appendingPathComponent("Media/Commentaries/esvsb/map-02.png"))
+
+        let after = marks(library)
+        #expect(after != before)
+        #expect(after["Media/Commentaries/esvsb"] != before["Media/Commentaries/esvsb"])
+    }
+
+    /// And a commentary's first picture, which makes its folder.
+    @Test func aCommentarysNewFolderIsWorkToPublish() throws {
+        let library = try makeLibrary()
+        defer { try? fileManager.removeItem(at: library) }
+        let before = marks(library)
+
+        try write("a chart", to: library.appendingPathComponent("Media/Commentaries/nic-romans/chart.png"))
+
+        let after = marks(library)
+        #expect(after != before)
+        #expect(after["Media/Commentaries/nic-romans"] != nil)
+        #expect(after["Media/Commentaries"] != before["Media/Commentaries"])
+        // By folder: the pictures themselves are not listed one by one.
+        #expect(after["Media/Commentaries/nic-romans/chart.png"] == nil)
     }
 
     // MARK: - Decks
@@ -313,6 +346,10 @@ struct LampSyncLocalWorkTests {
             // pictures arrive with the book, so each is already answered for
             // — by the personal ledger, or by the module folders above.
             return []
+        case .commentaryMedia:
+            // This Mac publishes the first copies, which may be put there by
+            // hand: by folder, since a picture is never rewritten at a path.
+            return ["Media/Commentaries", "Media/Commentaries/esvsb"]
         case .deck:
             return ["Presentations/sunday.lampdeck"]
         case .deckAsset:
@@ -336,7 +373,8 @@ struct LampSyncLocalWorkTests {
         let marks = marks(library)
         let kinds: [LampSyncFileKind] =
             LampSyncContentKind.allCases.map { .module($0) }
-                + [.devotionalMedia, .bookMedia, .deck, .deckAsset, .workspaceFile, .writingReview, .writingDocument]
+                + [.devotionalMedia, .bookMedia, .commentaryMedia, .deck, .deckAsset, .workspaceFile,
+                   .writingReview, .writingDocument]
 
         for kind in kinds {
             for home in homes(of: kind) {

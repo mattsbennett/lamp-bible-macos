@@ -18,13 +18,18 @@ final class SyncHarness {
     let defaults: UserDefaults
     let root: URL
     let library: LampLibrary
-    let server = FakeWebDAVServer()
+    let server: FakeWebDAVServer
     /// Made up per run, so no password is ever written in a test.
     nonisolated static let password = UUID().uuidString
     let passwords = FakeSyncPasswords()
     private(set) var controller: LibrarySyncController!
 
-    init(workspaceSync: Bool = true, username: String = SyncHarness.username, password: String? = SyncHarness.password) throws {
+    /// `server`: another harness's, for a second Mac on the same library.
+    init(
+        workspaceSync: Bool = true, username: String = SyncHarness.username,
+        password: String? = SyncHarness.password, server: FakeWebDAVServer = FakeWebDAVServer()
+    ) throws {
+        self.server = server
         defaults = try #require(UserDefaults(suiteName: suite))
         defaults.set(LibrarySyncController.Provider.webDAV.rawValue, forKey: "sync.provider")
         defaults.set(Self.endpoint, forKey: "sync.webdav.endpoint")
@@ -202,6 +207,85 @@ struct LibrarySyncControllerPassTests {
         await harness.controller.downloadEverySourceOnTheServer(library: harness.library)
         #expect(try Data(contentsOf: file) == Data("Daniell, 1870".utf8))
         #expect(!harness.controller.destinationIsLocked)
+    }
+
+    // MARK: A commentary's pictures
+
+    /// Two Macs on one library, the first holding commentary `R`, whose
+    /// volume names `one.png`, without the picture yet.
+    private func twoMacsWithACommentary() async throws -> (first: SyncHarness, second: SyncHarness) {
+        let first = try SyncHarness()
+        let second = try SyncHarness(server: first.server)
+        let module = try CommentaryFixture.lamp(
+            id: "R", pictures: ["one.png"], in: first.root.appendingPathComponent("fixtures", isDirectory: true)
+        )
+        try await first.library.install(from: module)
+        #expect(await first.controller.sync(library: first.library))
+        #expect(first.server.data(at: "Commentaries/R.lamp") != nil, "\(first.server.paths)")
+        return (first, second)
+    }
+
+    private func picture(_ name: String, of harness: SyncHarness) -> URL {
+        harness.root.appendingPathComponent("Media/Commentaries/R/\(name)")
+    }
+
+    private func moduleFetches(_ server: FakeWebDAVServer) -> Int {
+        server.requests.filter { $0.path == "Commentaries/R.lamp" && ($0.method == .get || $0.method == .streamedGet) }.count
+    }
+
+    /// A commentary whose picture the server does not hold yet is installed
+    /// all the same, and not fetched and imported again on the next pass;
+    /// the picture arrives as a member once the Mac holding it publishes it.
+    @Test func aCommentaryArrivesBeforeItsPictureAndThePictureFollows() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+
+        #expect(await second.controller.sync(library: second.library))
+        #expect(second.controller.errorMessage == nil, "\(second.controller.errorMessage ?? "")")
+        #expect(try await second.library.installedModules().contains { $0.kind == .commentary && $0.id == "R" })
+        let fetched = moduleFetches(second.server)
+        #expect(fetched == 1)
+        #expect(await second.controller.sync(library: second.library))
+        #expect(moduleFetches(second.server) == fetched, "the commentary was fetched again: its install was not recorded")
+
+        // Put there by hand, on the Mac that has it: the first copy.
+        try FileManager.default.createDirectory(
+            at: picture("one.png", of: first).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("a map".utf8).write(to: picture("one.png", of: first))
+        #expect(await first.controller.sync(library: first.library))
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") == Data("a map".utf8), "\(first.server.paths)")
+
+        #expect(await second.controller.sync(library: second.library))
+        #expect(try Data(contentsOf: picture("one.png", of: second)) == Data("a map".utf8))
+        #expect(moduleFetches(second.server) == fetched)
+    }
+
+    /// Any other failure fetching it fails the commentary's install: the
+    /// pass says so, and records nothing, so the next pass fetches the
+    /// module again. (There it finds the same bytes already here and settles
+    /// by them, without importing it again; the picture then comes as a
+    /// member once it is published.) A failure taken for "not there yet"
+    /// would have recorded the install, and the next pass would fetch
+    /// nothing.
+    @Test func aPictureThatFailsOtherwiseFailsTheCommentarysInstall() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        first.server.put(Data("a map".utf8), at: "CommentaryMedia/R/one.png")
+        struct Unreachable: Error {}
+        second.server.onRequest { request in
+            if request.method == .get, request.path == "CommentaryMedia/R/one.png" { throw Unreachable() }
+        }
+
+        _ = await second.controller.sync(library: second.library)
+        #expect(second.controller.statusMessage?.contains("Commentaries/R.lamp") == true, "\(second.controller.statusMessage ?? "")")
+        let fetched = moduleFetches(second.server)
+        #expect(fetched == 1)
+
+        second.server.onRequest(nil)
+        #expect(await second.controller.sync(library: second.library))
+        #expect(moduleFetches(second.server) == fetched + 1, "the failed install was recorded as made")
+        #expect(second.controller.statusMessage?.contains("Commentaries/R.lamp") != true, "\(second.controller.statusMessage ?? "")")
     }
 }
 

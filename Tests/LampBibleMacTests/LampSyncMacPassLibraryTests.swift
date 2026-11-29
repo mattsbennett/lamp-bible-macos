@@ -186,6 +186,73 @@ struct LampSyncMacPassLibraryTests {
         )
     }
 
+    /// A commentary's picture goes to `Media/Commentaries/<module>`, the
+    /// folder its reader and its gather both use.
+    @Test func aCommentarysPictureIsInstalledWhereTheReaderLooks() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let incoming = workspace.appendingPathComponent("incoming")
+        try Data("a map".utf8).write(to: incoming)
+
+        try await passLibrary(library, workspace: workspace)
+            .install("CommentaryMedia/esvsb/map-01.png", from: incoming)
+
+        let folders = LampBookMediaFiles.libraryFolders(
+            libraryRootURL: root, moduleID: "esvsb", kind: .commentary, otherModulesOfKind: []
+        )
+        #expect(try Data(contentsOf: root.appendingPathComponent("Media/Commentaries/esvsb/map-01.png"))
+            == Data("a map".utf8))
+        #expect(LampBookMediaFiles.url(for: "map-01.png", in: folders) != nil, "the reader finds it")
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Media/Books/esvsb").path))
+    }
+
+    // MARK: - A commentary's pictures, by name, as it installs
+
+    /// A commentary installed fetches what its volumes name and this Mac
+    /// lacks; one the server does not hold yet leaves the commentary
+    /// installed, for a later pass to bring as a member.
+    @Test func aCommentaryInstallsWithoutAPictureNotThereYet() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let module = try CommentaryFixture.lamp(
+            id: "R", pictures: ["one.png", "two.png", "three.png"], in: workspace
+        )
+        let held = root.appendingPathComponent("Media/Commentaries/R/three.png")
+        try FileManager.default.createDirectory(at: held.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("held".utf8).write(to: held)
+        let asked = Asked()
+
+        try await LampSyncMacPassLibrary(library: library, workspace: workspace) { path in
+            asked.add(path)
+            guard path == "CommentaryMedia/R/one.png" else {
+                throw LampSyncMacPassLibrary.PassError.missingRemoteFile(path)
+            }
+            return Data("one".utf8)
+        }.install("Commentaries/R.lamp", from: module)
+
+        #expect(try await library.installedModules().contains { $0.kind == .commentary && $0.id == "R" })
+        #expect(try Data(contentsOf: root.appendingPathComponent("Media/Commentaries/R/one.png")) == Data("one".utf8))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Media/Commentaries/R/two.png").path))
+        #expect(asked.paths.sorted() == ["CommentaryMedia/R/one.png", "CommentaryMedia/R/two.png"], "what is here is not asked for")
+    }
+
+    /// Any other failure still fails the install, so the next pass tries
+    /// again; the pictures after it are fetched all the same.
+    @Test func aPictureThatFailsOtherwiseFailsTheInstall() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let module = try CommentaryFixture.lamp(id: "R", pictures: ["one.png", "two.png"], in: workspace)
+        struct Unreachable: Error {}
+
+        await #expect(throws: Unreachable.self) {
+            try await LampSyncMacPassLibrary(library: library, workspace: workspace) { path in
+                guard path == "CommentaryMedia/R/two.png" else { throw Unreachable() }
+                return Data("two".utf8)
+            }.install("Commentaries/R.lamp", from: module)
+        }
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Media/Commentaries/R/two.png").path))
+    }
+
     /// A path outside the layout, and one whose kind this does not place, are
     /// both reported. A pass that silently skipped them would publish or hold
     /// a library quietly missing a file.
@@ -344,6 +411,7 @@ struct MergedCollectionKindsMatchInstallTests {
         .deckAsset,
         .devotionalMedia,
         .bookMedia,
+        .commentaryMedia,
         .workspaceFile,
         .writingReview,
         .writingDocument,
@@ -493,5 +561,51 @@ extension LampSyncMacPassLibraryTests {
         try await passLibrary(library, workspace: workspace)
             .deleteLocally(try LampSyncFolderLayout.writingReviewPath(writingID: "w"))
         #expect(try store.writingIDs().isEmpty)
+    }
+}
+
+/// Paths asked for, from a closure the pass calls.
+final class Asked: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _paths: [String] = []
+    var paths: [String] { lock.withLock { _paths } }
+    func add(_ path: String) { lock.withLock { _paths.append(path) } }
+}
+
+/// A commentary module, compiled as a publisher's would be, whose one volume
+/// names `pictures` in its `media_json`.
+enum CommentaryFixture {
+    static func lamp(id: String, pictures: [String], in directory: URL) throws -> URL {
+        let media = pictures.enumerated().map { index, name in
+            ["id": "m\(index)", "type": "image", "filename": name, "mimeType": "image/png"]
+        }
+        let volume: [String: Any] = [
+            "meta": [
+                "schemaVersion": "2.3", "id": id, "type": "commentary",
+                "seriesAbbrev": id, "seriesFull": "A study of John", "title": "John",
+            ],
+            "book": "John", "bookNumber": 43,
+            "media": media,
+            "chapters": [[
+                "chapter": 1,
+                "sections": [[
+                    "id": "prologue", "title": "Prologue", "sv": 43_001_001,
+                    "blocks": [
+                        ["type": "image", "mediaId": "m0"],
+                        ["type": "paragraph", "content": ["text": "In the beginning."]],
+                    ] as [[String: Any]],
+                ]],
+            ]],
+        ]
+        // Named by its ID, as the compiler requires, in a folder of its own.
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = folder.appendingPathComponent("\(id).lamp")
+        _ = try LampModuleCompiler().compile(
+            data: try JSONSerialization.data(withJSONObject: volume),
+            sourceFilename: "\(id).json",
+            destinationURL: destination
+        )
+        return destination
     }
 }

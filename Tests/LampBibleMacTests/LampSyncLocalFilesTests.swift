@@ -359,6 +359,50 @@ struct LampSyncLocalFilesTests {
         #expect(found.candidates.map(\.path) == ["BookMedia/Study/map.jpg"])
     }
 
+    /// A commentary's pictures are gathered from `Media/Commentaries/<module>`
+    /// for the commentaries here and any the server already names, each one
+    /// plain name; nothing for a commentary neither holds, and a file in a
+    /// folder of its own is reported, not published.
+    @Test func aCommentarysPicturesAreGatheredFromItsOwnFolder() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("a map", at: "Media/Commentaries/esvsb/map-01.png", in: library)
+        try write("nested", at: "Media/Commentaries/esvsb/plates/one.png", in: library)
+        try write("on the server", at: "Media/Commentaries/nic-romans/chart.png", in: library)
+        try write("removed here", at: "Media/Commentaries/gone/old.png", in: library)
+        // A book's of the same ID is not the commentary's.
+        try write("the book's", at: "Media/Books/esvsb/cover.png", in: library)
+
+        let found = LampSyncLocalFiles.commentaryMedia(
+            commentaries: ["esvsb"],
+            commentariesHere: ["esvsb"],
+            remotePaths: ["CommentaryMedia/nic-romans/other.png", "BookMedia/gone/old.png"],
+            inLibraryAt: library
+        )
+
+        #expect(found.candidates.map(\.path) == [
+            "CommentaryMedia/esvsb/map-01.png",
+            "CommentaryMedia/nic-romans/chart.png",
+        ])
+        #expect(found.candidates.allSatisfy { $0.kind == .commentaryMedia })
+        #expect(found.unplaceable.map(\.path) == ["esvsb/plates/one.png"])
+    }
+
+    /// Two commentaries whose IDs this volume gives one folder: whose a file
+    /// is cannot be told, so neither publishes from it.
+    @Test func commentariesSharingAFolderPublishNothingFromIt() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("whose?", at: "Media/Commentaries/study/map.png", in: library)
+
+        let found = LampSyncLocalFiles.commentaryMedia(
+            commentaries: ["study", "Study"], commentariesHere: ["study", "Study"],
+            remotePaths: [], inLibraryAt: library
+        )
+
+        #expect(found.candidates.isEmpty)
+    }
+
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
         let library = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: library) }
@@ -469,6 +513,7 @@ struct LampSyncLocalFilesTests {
             modules.append(module(id: "installed-\(kind.rawValue)", kind: kind, at: url))
         }
         try write("a picture", at: "Media/Books/atonement/plates/one.jpg", in: library)
+        try write("a map", at: "Media/Commentaries/installed-commentary/map.png", in: library)
         try write("an attachment", as: "sunrise.jpg", for: "w1", in: library)
 
         let store = LampPresentationDeckStore(rootURL: library)
@@ -500,13 +545,18 @@ struct LampSyncLocalFilesTests {
             + LampSyncLocalFiles.bookMedia(
                 forBookModuleIDs: ["atonement"], inLibraryAt: library
             ).candidates
+            + LampSyncLocalFiles.commentaryMedia(
+                commentaries: ["installed-commentary"], commentariesHere: ["installed-commentary"],
+                remotePaths: [], inLibraryAt: library
+            ).candidates
             + LampSyncLocalFiles.decks(inLibraryAt: library).candidates
             + (try await LampSyncLocalFiles.workspaceFiles(inLibraryAt: library, stagingIn: staging))
 
         let found = Set(gathered.map(\.kind))
         let kinds: [LampSyncFileKind] =
             LampSyncContentKind.allCases.map { .module($0) }
-                + [.devotionalMedia, .bookMedia, .deck, .deckAsset, .workspaceFile, .writingDocument]
+                + [.devotionalMedia, .bookMedia, .commentaryMedia, .deck, .deckAsset, .workspaceFile,
+                   .writingDocument]
         for kind in kinds {
             #expect(found.contains(kind), "nothing here gathers \(kind)")
         }

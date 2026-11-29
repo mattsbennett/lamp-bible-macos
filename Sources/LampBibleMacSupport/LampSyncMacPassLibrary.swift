@@ -155,7 +155,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 remoteModuleID: Self.remoteWritingModuleID, filename: "\(Self.remoteWritingModuleID).lamp"
             )
         case .module:
-            _ = try await library.install(from: try named(url, as: path))
+            let installed = try await library.install(from: try named(url, as: path))
+            if installed.kind == .commentary {
+                try await downloadCommentaryMedia(of: installed.id)
+            }
             return nil
         case .deck:
             try installFile(from: url, to: deckStore.decksDirectoryURL, named: path)
@@ -165,6 +168,9 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             return nil
         case .bookMedia:
             try installBookMedia(from: url, remotePath: path)
+            return nil
+        case .commentaryMedia:
+            try await installCommentaryMedia(from: url, remotePath: path)
             return nil
         case .writingReview:
             // Merged into the copy here, never put over it: this Mac may
@@ -310,6 +316,82 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             LampBookMediaFiles.libraryFolders(libraryRootURL: root, moduleID: $0)
         }) else { throw PassError.unsupported(remotePath) }
         try place(url, at: destination)
+    }
+
+    /// A commentary's picture, into `Media/Commentaries/<module>/`, the one
+    /// folder core gives a commentary in a library (`libraryFolders`), which
+    /// only commentaries write to.
+    private func installCommentaryMedia(from url: URL, remotePath: String) async throws {
+        guard let destination = LampBookMediaFiles.installURL(
+            forCommentaryRemotePath: remotePath,
+            folders: commentaryFolders(among: try await library.installedModules())
+        ) else { throw PassError.unsupported(remotePath) }
+        try place(url, at: destination)
+    }
+
+    /// The pictures a commentary just installed names in its volumes'
+    /// `media_json`, fetched by name where they are not here already
+    /// (`LampBookMediaFiles.referencedMedia`). Each is a manifest member as
+    /// well, once a device has published it, so on a first sync one may be
+    /// fetched twice, once here and once as a member: accepted, as it is for
+    /// a book.
+    ///
+    /// One the server does not hold is not there yet, and the commentary is
+    /// installed without it: a later pass brings it as a member, once the
+    /// device that has it publishes it. Failing the install instead would
+    /// have the commentary fetched and imported again on every pass until
+    /// then. Any other failure still fails the install, after the rest have
+    /// been tried, so the next pass tries again.
+    private func downloadCommentaryMedia(of moduleID: String) async throws {
+        let items = LampBookMediaFiles.referencedMedia(
+            ofCommentary: moduleID,
+            mediaJSON: try await commentaryMediaJSON(of: moduleID),
+            in: commentaryFolders(among: try await library.installedModules())(moduleID),
+            fileManager: fileManager
+        )
+        var firstFailure: Error?
+        for item in items {
+            do {
+                try await LampSyncReferencedMedia.downloadMissing([item], fileManager: fileManager) { path in
+                    try await readRemote(path)
+                }
+            } catch PassError.missingRemoteFile {
+                continue
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if firstFailure == nil { firstFailure = error }
+            }
+        }
+        if let firstFailure { throw firstFailure }
+    }
+
+    /// Each volume's `media_json`, in the order the module's database keeps
+    /// them, nil for a volume that names none.
+    ///
+    /// Read through the library's record of the module, the one public read
+    /// of `commentary_books` there is.
+    private func commentaryMediaJSON(of moduleID: String) async throws -> [String?] {
+        guard let record = try await library.moduleRecord(kind: .commentary, id: moduleID) else { return [] }
+        return record.tables.filter { $0.name == "commentary_books" }.flatMap(\.rows).map { row in
+            guard case .text(let json)? = row.first(where: { $0.name == "media_json" })?.value else { return nil }
+            return json
+        }
+    }
+
+    /// A commentary's folders in this library, given what is installed: an
+    /// ID that shares its folder with another commentary here, as the volume
+    /// compares names, has none.
+    private func commentaryFolders(
+        among modules: [LampInstalledModule]
+    ) -> (String) -> LampBookMediaFiles.Folders {
+        let root = library.rootURL
+        let commentaries = modules.filter { $0.kind == .commentary }.map(\.id)
+        return {
+            LampBookMediaFiles.libraryFolders(
+                libraryRootURL: root, moduleID: $0, kind: .commentary, otherModulesOfKind: commentaries
+            )
+        }
     }
 
     private func installFile(from url: URL, to directory: URL, named path: String) throws {
@@ -469,7 +551,8 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 }
             default:
                 // Nothing else is merged: a read-only module is replaced
-                // wholesale, and media never changes at a path.
+                // wholesale, and media, a commentary's pictures among them,
+                // never changes at a path, so what arrived is what is held.
                 continue
             }
         }

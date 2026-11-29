@@ -22,7 +22,8 @@ import LampModuleKit
 /// backwards is a difference like any other.
 ///
 /// Cheap on purpose, because it is asked every few seconds: two directory
-/// stats, one file stat, and a walk of the decks, the skills and each
+/// stats, one file stat, a stat of the commentaries' picture folder and of
+/// each folder in it, and a walk of the decks, the skills and each
 /// workspace's own files. Nothing is opened, read or hashed.
 public enum LampSyncLocalWork {
     /// Directories whose *membership* is the change. A module is installed
@@ -33,8 +34,12 @@ public enum LampSyncLocalWork {
     /// The media folders are not among them. A book's pictures arrive with
     /// the book and a writing's attachments with the writing, so a change to
     /// either is already answered for — by this list, or by the personal
-    /// ledger.
+    /// ledger. A commentary's are read below.
     private static let membershipDirectories = ["Modules", "Databases"]
+
+    /// Where a commentary's pictures are kept, one folder per module
+    /// (`LampBookMediaFiles.libraryFolders`).
+    static let commentaryMediaDirectory = "Media/\(LampBookMediaFiles.Kind.commentary.folder)"
 
     /// Marks for everything this Mac publishes outside the ledgers, keyed by
     /// where it is. Each value is a modification time in milliseconds, and
@@ -57,6 +62,18 @@ public enum LampSyncLocalWork {
                 marks[name] = time
             }
         }
+
+        // A commentary's pictures, which this Mac publishes the first copies
+        // of: a picture put in a commentary's folder by hand is recorded
+        // nowhere else. By folder, as the modules are: a picture is written
+        // where it is absent and never again, so a folder's membership is
+        // the change, and its own date moves with it. The folder above too,
+        // for a commentary's folder made or removed.
+        let commentaryMedia = root.appendingPathComponent(commentaryMediaDirectory, isDirectory: true)
+        if let time = modified(commentaryMedia) {
+            marks[commentaryMediaDirectory] = time
+        }
+        marks.merge(folders(in: commentaryMedia, from: root, fileManager: fileManager)) { first, _ in first }
 
         // Modules removed here. Nothing else records them — a note, a writing
         // and a highlight set each leave a trace in the personal ledger as
@@ -153,6 +170,29 @@ public enum LampSyncLocalWork {
             guard let values = try? url.resourceValues(forKeys: [
                 .contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey,
             ]), values.isRegularFile == true, values.isSymbolicLink != true,
+                  let date = values.contentModificationDate,
+                  let key = key(for: url, from: root) else { continue }
+            marks[key] = Int64(date.timeIntervalSince1970 * 1_000)
+        }
+        return marks
+    }
+
+    /// The folders directly in a folder, each by its own date, keyed by its
+    /// path within the library. A link is skipped, as everywhere: nothing a
+    /// gather publishes is reached through one.
+    private static func folders(
+        in directory: URL,
+        from root: URL,
+        fileManager: FileManager
+    ) -> [String: Int64] {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isDirectoryKey, .isSymbolicLinkKey]
+        guard let contents = try? fileManager.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: keys, options: []
+        ) else { return [:] }
+        var marks: [String: Int64] = [:]
+        for url in contents {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isDirectory == true, values.isSymbolicLink != true,
                   let date = values.contentModificationDate,
                   let key = key(for: url, from: root) else { continue }
             marks[key] = Int64(date.timeIntervalSince1970 * 1_000)

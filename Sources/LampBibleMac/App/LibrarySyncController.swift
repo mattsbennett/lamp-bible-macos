@@ -1795,8 +1795,11 @@ extension LibrarySyncController {
             library: library, workspace: staging, fileManager: fileManager, learned: learned,
             highlightSetIDsByModule: setIDsByModule
         ) { path in
+            // Absent said as absent, so a fetch by name can tell a file not
+            // published yet from a failure: a commentary installs without a
+            // picture that is not there yet.
             guard let file = try await store.read(path: path) else {
-                throw LibrarySyncError.incompleteRemoteImport([path])
+                throw LampSyncMacPassLibrary.PassError.missingRemoteFile(path)
             }
             return file.data
         }
@@ -1970,7 +1973,7 @@ extension LibrarySyncController {
     ///
     /// Every kind the archive used to carry has a home here: the installed
     /// modules, the three editable collections, the files a writing embeds,
-    /// the pictures a book shows, the decks and their images, and the
+    /// the pictures a book or a commentary shows, the decks and their images, and the
     /// workspaces. A kind left out would simply stop syncing, quietly, so
     /// this is the list to check against the layout when one is added.
     private func gather(
@@ -2107,17 +2110,29 @@ extension LibrarySyncController {
         // Every module this Mac knows of another kind, not just those with a
         // file to publish: one whose file has gone is still read from its
         // database, and still keeps pictures under its ID.
-        let otherModules = try await library.installedModules()
-            .filter { $0.kind != .book }.map(\.id)
+        let modulesHere = try await library.installedModules()
         let pictures = LampSyncLocalFiles.bookMedia(
             books: Set(modules.filter { $0.module.kind == .book }.map(\.module.id)),
-            otherModules: Set(otherModules),
+            otherModules: Set(modulesHere.filter { $0.kind != .book }.map(\.id)),
             remotePaths: manifest.members.map(\.path),
             inLibraryAt: library.rootURL,
             fileManager: fileManager
         )
         candidates += pictures.candidates
         result.gaps += pictures.unplaceable
+
+        // A commentary's pictures, by the same gate: the commentaries with a
+        // file to publish, and any the manifest already names. This Mac
+        // publishes the first copies, from `Media/Commentaries/<module>`.
+        let commentaryPictures = LampSyncLocalFiles.commentaryMedia(
+            commentaries: Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id)),
+            commentariesHere: modulesHere.filter { $0.kind == .commentary }.map(\.id),
+            remotePaths: manifest.members.map(\.path),
+            inLibraryAt: library.rootURL,
+            fileManager: fileManager
+        )
+        candidates += commentaryPictures.candidates
+        result.gaps += commentaryPictures.unplaceable
 
         let decks = LampSyncLocalFiles.decks(
             inLibraryAt: library.rootURL, fileManager: fileManager
@@ -2678,7 +2693,6 @@ private enum LibrarySyncError: LocalizedError {
     case providerNotConfigured
     case folderNotConfigured
     case invalidWebDAVURL
-    case incompleteRemoteImport([String])
     /// The keychain refused to hold the WebDAV password.
     case passwordNotStored(OSStatus)
     /// A password may be stored and could not be read.
@@ -2721,8 +2735,6 @@ private enum LibrarySyncError: LocalizedError {
         case .invalidWebDAVURL: "Enter a valid HTTP or HTTPS WebDAV folder URL."
         case .archiveUnreadable:
             "Sync stopped before publishing because the remote library could not be read. Publishing now would have written over it as though it were not there. Nothing was changed; try again."
-        case .incompleteRemoteImport(let failures):
-            "Sync stopped before publishing because \(failures.count) remote item\(failures.count == 1 ? "" : "s") could not be imported: \(failures.prefix(3).joined(separator: "; "))"
         case .missingRemoteRevision(let path):
             "Sync stopped because the server did not provide an ETag for \(path)."
         case .weakBundleETag(let seen):
