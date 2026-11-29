@@ -94,9 +94,11 @@ struct CommentaryDocument: @unchecked Sendable {
     }
 
     /// What a verse is followed to (`target(for:)`): every passage, over the
-    /// verses its own drawn rows cover, and every folded row's path, over the
-    /// verses of the sections in its trail, from the first's start to the
-    /// furthest end. Kept apart from `anchors`, so the pane at a path is read
+    /// verses its own drawn rows cover, and every section folded into a
+    /// row's trail, over its own verses, its start to its end or its start
+    /// alone, at that row's path. One a section, not one a row over all its
+    /// sections: merged, headings at 2:2 and 2:5 folded into a path at 2:8
+    /// covered 2:3 and took it from a note over 2:1–4 (found by Codex). Kept apart from `anchors`, so the pane at a path is read
     /// as the passage whose heading is above it, and `anchorLocations` stays
     /// in order.
     let targets: [Target]
@@ -106,6 +108,15 @@ struct CommentaryDocument: @unchecked Sendable {
     /// Where the pane goes to show `target`: one of `targets`.
     func location(of target: Target) -> Int? {
         targets.firstIndex(of: target).map { targetLocations[$0] }
+    }
+
+    /// The passage the pane is read as once it shows `target`: the one whose
+    /// heading is at or above it, as `anchorIndex(containing:)` reads the
+    /// top edge. A section folded into a 2:5 path, followed from 2:3, is
+    /// shown as 2:5, and recorded as 2:3 a later layout read 2:5 as a move
+    /// of the pane's own and sent the reader there (found by Codex).
+    func passage(showing target: Target) -> Int? {
+        location(of: target).flatMap(anchorIndex(containing:)).map { anchors[$0].reference }
     }
 
     /// Where verse `reference` is followed to: of the targets covering it,
@@ -159,12 +170,15 @@ struct CommentaryDocument: @unchecked Sendable {
         var locations: [Int] = []
         var targets: [Target] = []
         var targetLocations: [Int] = []
-        // A folded row's path is reached over its trail's sections.
+        // A folded row's path is reached over each section in its trail.
         func reach(_ trail: [LampCommentaryUnit], at location: Int) {
-            guard let start = trail.map(\.startReference).min() else { return }
-            let end = trail.map { $0.endReference ?? $0.startReference }.max()
-            targets.append(Target(anchor: VerseAnchor(reference: start, endReference: end), isPassage: false))
-            targetLocations.append(location)
+            for section in trail {
+                targets.append(Target(
+                    anchor: VerseAnchor(reference: section.startReference, endReference: section.endReference),
+                    isPassage: false
+                ))
+                targetLocations.append(location)
+            }
         }
 
         writer.append(
@@ -906,7 +920,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard let reference = scrollLink.currentReaderAnchor ?? focusedReference,
                   let target = document.target(for: reference) else { return }
             scroll(to: target)
-            scrollLink.toolDidAdopt(target.anchor.reference)
+            scrollLink.toolDidAdopt(document.passage(showing: target) ?? target.anchor.reference)
         }
 
         func follow(_ reference: Int?) {
@@ -929,7 +943,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard isOnScreen, !isUserScrolling, let document,
                   let target = document.target(for: reference) else { return }
             scroll(to: target)
-            scrollLink?.toolDidAdopt(target.anchor.reference)
+            scrollLink?.toolDidAdopt(document.passage(showing: target) ?? target.anchor.reference)
         }
 
         // MARK: Scrolling

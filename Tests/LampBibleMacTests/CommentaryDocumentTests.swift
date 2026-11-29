@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LampBibleMacSupport
 import LampCore
 import Testing
@@ -459,6 +460,85 @@ struct CommentaryDocumentTests {
         // all, the first passage, not the path that starts with it.
         #expect(destination(of: 43_002_020, in: document) == document.anchorLocations[1])
         #expect(destination(of: 43_001_051, in: document) == document.anchorLocations[0])
+    }
+
+    /// Each section folded into a path is reached over its own verses, not
+    /// over one range from the first to the last: headings at 2:2 and 2:5
+    /// folded into a path at 2:8 leave 2:3 to a note over 2:1–4.
+    @Test func eachFoldedSectionIsReachedOverItsOwnVerses() throws {
+        let document = build("John 2", [
+            unit("n", start: 43_002_001, end: 43_002_004, order: 1, commentary: "On the third day there was a wedding."),
+            unit("a", start: 43_002_002, order: 2, hasChildren: true, title: "The wedding at Cana"),
+            unit("b", start: 43_002_005, order: 3, parent: "a", hasChildren: true, title: "The mother of Jesus"),
+            unit("h", start: 43_002_008, order: 4, parent: "b", title: "Text, Exposition, and Notes"),
+            unit("c", start: 43_002_008, order: 5, parent: "b", commentary: "Draw out now."),
+        ])
+        let string = document.text.string as NSString
+        #expect(outlinePaths(in: document) == ["The wedding at Cana  ›  The mother of Jesus  ›  Text, Exposition, and Notes"])
+        let path = string.paragraphRange(for: string.range(of: "The wedding at Cana")).location
+        #expect(destination(of: 43_002_003, in: document) == document.anchorLocations[0])
+        #expect(destination(of: 43_002_001, in: document) == document.anchorLocations[0])
+        #expect(destination(of: 43_002_002, in: document) == path)
+        #expect(destination(of: 43_002_005, in: document) == path)
+    }
+
+    /// Followed from 2:3 to a section folded into a path under 2:5, the pane
+    /// records 2:5, the passage it is read as there, both when it follows
+    /// the reader and when it opens at the reader's verse: recorded as 2:3, a
+    /// later layout's report of 2:5 went to the reader as a move of the pane.
+    @Test @MainActor func aFollowedPathIsRecordedAsThePassageShownThere() throws {
+        let long = String(repeating: "Jesus and his disciples were invited to the marriage. ", count: 200)
+        let document = build("John 2", [
+            unit("n", start: 43_002_001, order: 1, commentary: long),
+            unit("s", start: 43_002_003, end: 43_002_011, order: 2, hasChildren: true, title: "The wedding at Cana"),
+            unit("h", start: 43_002_005, order: 3, parent: "s", title: "Text, Exposition, and Notes"),
+            unit("c", start: 43_002_005, order: 4, parent: "s", commentary: "Whatsoever he saith unto you, do it. " + long),
+        ])
+        let target = try #require(document.target(for: 43_002_003))
+        #expect(document.passage(showing: target) == 43_002_005)
+
+        func pane(_ scrollLink: ReaderScrollLink) throws -> (CommentaryTextPane.Coordinator, NSWindow) {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+            let coordinator = CommentaryTextPane.Coordinator()
+            let scrollView = CommentaryScrollView(frame: try #require(window.contentView).bounds)
+            window.contentView?.addSubview(scrollView)
+            coordinator.attach(to: scrollView)
+            coordinator.scrollLink = scrollLink
+            coordinator.show(document)
+            scrollView.tile()
+            window.contentView?.layoutSubtreeIfNeeded()
+            return (coordinator, window)
+        }
+        func link() throws -> ReaderScrollLink {
+            let link = ReaderScrollLink(defaults: try #require(UserDefaults(suiteName: "CommentaryPaneTests-\(UUID().uuidString)")))
+            link.isLinked = true
+            return link
+        }
+
+        // Following the reader.
+        let following = try link()
+        let (follower, followerWindow) = try pane(following)
+        var sent: [Int] = []
+        let watch = following.toolAnchors.sink { sent.append($0) }
+        following.readerAnchors.send(43_002_003)
+        following.toolDidScroll(to: 43_002_005)
+        #expect(sent.isEmpty)
+        watch.cancel()
+        follower.detach()
+        _ = followerWindow
+
+        // Opening at the reader's verse.
+        let opening = try link()
+        opening.readerDidScroll(to: 43_002_003)
+        let (opener, openerWindow) = try pane(opening)
+        var opened: [Int] = []
+        let watchOpened = opening.toolAnchors.sink { opened.append($0) }
+        Thread.sleep(forTimeInterval: 0.35)
+        opening.toolDidScroll(to: 43_002_005)
+        #expect(opened.isEmpty)
+        watchOpened.cancel()
+        opener.detach()
+        _ = openerWindow
     }
 
     /// Scrolling the commentary leads the reader, so while a person scrolls
