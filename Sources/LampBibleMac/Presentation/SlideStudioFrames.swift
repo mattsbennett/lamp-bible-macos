@@ -1,5 +1,8 @@
 import AppKit
 import LampCore
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
 import Observation
 import SwiftUI
 
@@ -46,6 +49,22 @@ enum SlideStudioFrames {
         return probe.composedPlan?.home(of: block.id) ?? .undrawn
     }
 
+    /// The frame `blockID` is in, or will join once it has words: the one
+    /// its words having the keyboard make the frame worked on.
+    static func frame(of blockID: String, on slide: LampPresentationSlide) -> String? {
+        guard let block = slide.blocks.first(where: { $0.id == blockID }),
+              case .frame(let name) = home(of: block, on: slide) else { return nil }
+        return name
+    }
+
+    /// The frame being worked on, as the preview lights it and the
+    /// Arrangement section edits it: the one focus names where the slide
+    /// draws it, else the slide's first.
+    static func activeFrame(_ focused: String?, on slide: LampPresentationSlide) -> String? {
+        let names = frameNames(on: slide)
+        return focused.flatMap { names.contains($0) ? $0 : nil } ?? names.first
+    }
+
     /// `block` placed by `choice`.
     static func placed(_ block: LampPresentationBlock, _ choice: Choice) -> LampPresentationBlock {
         var block = block
@@ -85,7 +104,9 @@ enum SlideStudioFrames {
     /// `slide` with `edit` made to its drawn frame `name`. A number is held
     /// to core's range for it and rounded as the control steps; a choice
     /// that is the default is written as no key, and a backing left with
-    /// nothing in it is taken away, so the file says only what was asked.
+    /// nothing in it is taken away, so the file says only what was asked. A
+    /// fit is a plate's alone: set only on a plate, and taken away when the
+    /// backing becomes anything else.
     static func applying(_ edit: Edit, toFrame name: String, on slide: LampPresentationSlide) -> LampPresentationSlide {
         // The first frame of a name is the one drawn.
         guard var composition = slide.composition,
@@ -108,8 +129,15 @@ enum SlideStudioFrames {
             backing {
                 $0.form = form == .auto ? nil : form.rawValue
                 $0.unreadable.remove("form")
+                // Only a plate fills its frame; any other form lies around
+                // its words whatever its fit, so a fit left would be warned of.
+                if form != .plate {
+                    $0.fit = nil
+                    $0.unreadable.remove("fit")
+                }
             }
         case .fit(let fit):
+            guard frame.backing?.drawnForm == .plate else { return slide }
             backing {
                 $0.fit = fit == .text ? nil : fit.rawValue
                 $0.unreadable.remove("fit")
@@ -202,8 +230,15 @@ final class SlideStudioFrameFocus {
     var frameName: String?
 }
 
-private struct SlideStudioFocusedFrameKey: FocusedValueKey {
-    typealias Value = String
+/// The block whose words have the keyboard, and the frame it is in or
+/// will join (`SlideStudioFrames.frame(of:on:)`).
+private struct SlideStudioFocusedBlock: Equatable {
+    let blockID: String
+    let frame: String?
+}
+
+private struct SlideStudioFocusedBlockKey: FocusedValueKey {
+    typealias Value = SlideStudioFocusedBlock
 }
 
 private struct SlideStudioFramedSlideKey: EnvironmentKey {
@@ -211,10 +246,9 @@ private struct SlideStudioFramedSlideKey: EnvironmentKey {
 }
 
 extension FocusedValues {
-    /// The frame of the block whose words have the keyboard.
-    fileprivate var slideStudioFocusedFrame: String? {
-        get { self[SlideStudioFocusedFrameKey.self] }
-        set { self[SlideStudioFocusedFrameKey.self] = newValue }
+    fileprivate var slideStudioFocusedBlock: SlideStudioFocusedBlock? {
+        get { self[SlideStudioFocusedBlockKey.self] }
+        set { self[SlideStudioFocusedBlockKey.self] = newValue }
     }
 }
 
@@ -234,27 +268,28 @@ extension View {
     }
 
     /// Marks this view as the editor of `blockID` on `slide`: its Frame menu
-    /// reads the slide, and while its words have the keyboard their frame
-    /// is the one worked on.
+    /// reads the slide, and while its words have the keyboard the frame it
+    /// is in, or will join, is the one worked on.
     func slideStudioFramedBlock(_ blockID: String, on slide: LampPresentationSlide) -> some View {
-        let home = slide.composedPlan?.home(of: blockID)
-        let frame: String? = if case .frame(let name)? = home { name } else { nil }
-        return environment(\.slideStudioFramedSlide, slide)
-            .focusedValue(\.slideStudioFocusedFrame, frame)
+        environment(\.slideStudioFramedSlide, slide)
+            .focusedValue(
+                \.slideStudioFocusedBlock,
+                SlideStudioFocusedBlock(blockID: blockID, frame: SlideStudioFrames.frame(of: blockID, on: slide))
+            )
     }
 }
 
 private struct SlideStudioFrameFocusOwner: ViewModifier {
     @State private var focus = SlideStudioFrameFocus()
-    @FocusedValue(\.slideStudioFocusedFrame) private var focusedFrame
+    @FocusedValue(\.slideStudioFocusedBlock) private var focusedBlock
 
     func body(content: Content) -> some View {
         content
             .environment(focus)
-            .onChange(of: focusedFrame) { _, frame in
+            .onChange(of: focusedBlock) { _, block in
                 // Kept when the keyboard leaves the words, so the frame stays
                 // lit while its controls are worked.
-                if let frame { focus.frameName = frame }
+                if let frame = block?.frame { focus.frameName = frame }
             }
     }
 }
@@ -272,7 +307,7 @@ struct SlideStudioFrameOutlines: View {
     var body: some View {
         GeometryReader { proxy in
             if showsOutlines, let plan = slide.composedPlan {
-                let lit = focus?.frameName
+                let lit = SlideStudioFrames.activeFrame(focus?.frameName, on: slide)
                 ForEach(plan.frames) { placed in
                     if let rect = placed.frame.unitRect {
                         // The name outside the frame, clear of its words:
@@ -320,6 +355,7 @@ struct SlideStudioFrameOutlines: View {
 struct SlideStudioFrameMenu: View {
     @Binding var block: LampPresentationBlock
     @Environment(\.slideStudioFramedSlide) private var slide
+    @Environment(\.slideStudioEditHistory) private var history
     @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
 
     var body: some View {
@@ -329,8 +365,14 @@ struct SlideStudioFrameMenu: View {
                 Picker("Frame", selection: Binding(
                     get: { SlideStudioFrames.choice(of: block, on: slide) },
                     set: { choice in
-                        block = SlideStudioFrames.placed(block, choice)
-                        if case .frame(let name) = choice { focus?.frameName = name }
+                        SlideStudioUndo.write(
+                            SlideStudioFrames.placed(block, choice), to: $block,
+                            as: .choice, history: history
+                        )
+                        // Where the block now stands, on the slide as it is
+                        // now: with the block before, that is that block's.
+                        let placed = SlideStudioFrames.placing(block.id, choice, on: slide)
+                        if let frame = SlideStudioFrames.frame(of: block.id, on: placed) { focus?.frameName = frame }
                     }
                 )) {
                     ForEach(names, id: \.self) { name in
@@ -402,12 +444,12 @@ struct SlideStudioArrangement: View {
     let deckTheme: LampPresentationTheme
     @AppStorage(SlideStudioFrames.showsOutlinesKey) private var showsOutlines = true
     @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
+    @Environment(\.slideStudioEditHistory) private var history
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             let names = SlideStudioFrames.frameNames(on: slide)
-            if let first = names.first {
-                let shown = focus?.frameName.flatMap { names.contains($0) ? $0 : nil } ?? first
+            if let shown = SlideStudioFrames.activeFrame(focus?.frameName, on: slide) {
                 Toggle("Show frames on the slide", isOn: $showsOutlines)
                     .tint(Color.lampAccentMuted)
                     .help("Outline each frame on the slide above, with its name; never shown while presenting")
@@ -419,7 +461,6 @@ struct SlideStudioArrangement: View {
                         ForEach(names, id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden()
-                    .fixedSize()
                     .disabled(names.count == 1)
                 }
                 SlideStudioFrameControls(slide: $slide, frameName: shown, theme: slide.drawnTheme(over: deckTheme))
@@ -430,7 +471,7 @@ struct SlideStudioArrangement: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button("Remove Arrangement") {
-                slide = slide.removingArrangement()
+                SlideStudioUndo.write(slide.removingArrangement(), to: $slide, as: .choice, history: history)
             }
             .buttonStyle(.lampSecondary)
             .help("Lay the slide out by its layout again; nothing on it is deleted")
@@ -453,8 +494,17 @@ struct SlideStudioFrameControls: View {
         slide.composition?.frames.first { $0.trimmedName == frameName }
     }
 
-    private func apply(_ edit: SlideStudioFrames.Edit) {
-        slide = SlideStudioFrames.applying(edit, toFrame: frameName, on: slide)
+    @Environment(\.slideStudioEditHistory) private var history
+    /// The slider being dragged, as one gesture for Studio's undo.
+    @State private var drag: String?
+
+    /// Makes `edit` as one step of Studio's undo: a choice is its own, and
+    /// a drag or a colour well's run of changes is gathered by `as`.
+    private func apply(_ edit: SlideStudioFrames.Edit, as interaction: LampDeckEditHistory.Interaction = .choice) {
+        SlideStudioUndo.write(
+            SlideStudioFrames.applying(edit, toFrame: frameName, on: slide), to: $slide,
+            as: interaction, history: history
+        )
     }
 
     var body: some View {
@@ -462,8 +512,8 @@ struct SlideStudioFrameControls: View {
         let backing = frame.backing ?? .init()
         VStack(alignment: .leading, spacing: 10) {
             SlideStudioFrameRow("Ink") {
-                colorControl(frame.ink, lamp: "Lamp’s own", help: "The words’ colour, used where it reads") {
-                    apply(.ink($0))
+                colorControl(frame.ink, field: "ink", lamp: "Lamp’s own", help: "The words’ colour, used where it reads") {
+                    .ink($0)
                 }
             }
             SlideStudioFrameRow("Backing") {
@@ -475,26 +525,29 @@ struct SlideStudioFrameControls: View {
                 .controlSize(.small)
                 .help("Auto covers the picture only where the words need it; a shade always softens it; a plate is a panel")
             }
-            SlideStudioFrameRow("Fit") {
-                LampSegmentedPicker(
-                    "Fit",
-                    selection: Binding(get: { backing.drawnFit }, set: { apply(.fit($0)) }),
-                    items: Backing.Fit.allCases.map { .init(id: $0, title: Self.title($0)) }
-                )
-                .controlSize(.small)
-                .help("Whether the backing hugs the words or fills the frame")
+            // A plate's alone: any other backing lies around its words.
+            if backing.drawnForm == .plate {
+                SlideStudioFrameRow("Fit") {
+                    LampSegmentedPicker(
+                        "Fit",
+                        selection: Binding(get: { backing.drawnFit }, set: { apply(.fit($0)) }),
+                        items: Backing.Fit.allCases.map { .init(id: $0, title: Self.title($0)) }
+                    )
+                    .controlSize(.small)
+                    .help("Whether the plate hugs the words or fills the frame")
+                }
             }
             SlideStudioFrameRow("Padding") {
-                slider(backing.drawnPadding, in: Backing.paddings, shown: { "\(Int($0))" }) { apply(.padding($0)) }
+                slider(backing.drawnPadding, in: Backing.paddings, shown: { "\(Int($0))" }) { .padding($0) }
                     .help("Design units between the words and the backing’s edge")
             }
             SlideStudioFrameRow("Corners") {
-                slider(backing.drawnRadius, in: Backing.radii, shown: { "\(Int($0))" }) { apply(.radius($0)) }
+                slider(backing.drawnRadius, in: Backing.radii, shown: { "\(Int($0))" }) { .radius($0) }
                     .help("The backing’s corner radius, in design units")
             }
             SlideStudioFrameRow("Colour") {
-                colorControl(backing.color, lamp: "Lamp’s own", help: "The backing’s colour, used where the words read on it") {
-                    apply(.backingColor($0))
+                colorControl(backing.color, field: "color", lamp: "Lamp’s own", help: "The backing’s colour, used where the words read on it") {
+                    .backingColor($0)
                 }
             }
             SlideStudioFrameRow("Opacity") {
@@ -507,7 +560,7 @@ struct SlideStudioFrameControls: View {
                     .controlSize(.small)
                     if let floor = backing.drawnOpacity {
                         slider(floor, in: Backing.opacities, shown: { "\(Int(($0 * 100).rounded()))%" }) {
-                            apply(.floor($0))
+                            .floor($0)
                         }
                     } else {
                         Text(backing.drawnForm == .plate ? "Solid" : "As the words need")
@@ -532,7 +585,7 @@ struct SlideStudioFrameControls: View {
             }
             if let rule = frame.rule {
                 SlideStudioFrameRow("Weight") {
-                    slider(rule.drawnWeight, in: Rule.weights, shown: { "\(Int($0))" }) { apply(.ruleWeight($0)) }
+                    slider(rule.drawnWeight, in: Rule.weights, shown: { "\(Int($0))" }) { .ruleWeight($0) }
                         .help("The rule’s thickness, in design units")
                 }
             }
@@ -540,12 +593,21 @@ struct SlideStudioFrameControls: View {
     }
 
     /// Unstepped, so it draws no tick marks; the edit rounds what it sets.
+    /// A drag is one step of Studio's undo, however long it pauses; a step
+    /// from the keyboard is one of its own.
     private func slider(
         _ value: Double, in range: ClosedRange<Double>,
-        shown: @escaping (Double) -> String, set: @escaping (Double) -> Void
+        shown: @escaping (Double) -> String, edit: @escaping (Double) -> SlideStudioFrames.Edit
     ) -> some View {
         HStack(spacing: 8) {
-            Slider(value: Binding(get: { value }, set: set), in: range)
+            Slider(
+                value: Binding(
+                    get: { value },
+                    set: { apply(edit($0), as: drag.map { LampDeckEditHistory.Interaction.gesture($0) } ?? .choice) }
+                ),
+                in: range,
+                onEditingChanged: { drag = $0 ? UUID().uuidString : nil }
+            )
                 .controlSize(.small)
             Text(shown(value))
                 .font(.callout.monospacedDigit())
@@ -555,9 +617,11 @@ struct SlideStudioFrameControls: View {
     }
 
     /// A menu of Lamp's own and the theme's colours by name, and a well for
-    /// any other.
+    /// any other. A choice from the menu is a step of Studio's undo; the
+    /// well's run of changes, one.
     private func colorControl(
-        _ value: String?, lamp: String, help: String, set: @escaping (String?) -> Void
+        _ value: String?, field: String, lamp: String, help: String,
+        edit: @escaping (String?) -> SlideStudioFrames.Edit
     ) -> some View {
         let choice = SlideStudioFrames.colorChoice(value, theme: theme)
         return HStack(spacing: 8) {
@@ -566,9 +630,9 @@ struct SlideStudioFrameControls: View {
                     get: { choice },
                     set: { chosen in
                         switch chosen {
-                        case .lamp: set(nil)
-                        case .named(let name): set(name)
-                        case .other(let hex): set(hex)
+                        case .lamp: apply(edit(nil))
+                        case .named(let name): apply(edit(name))
+                        case .other(let hex): apply(edit(hex))
                         }
                     }
                 )) {
@@ -590,16 +654,16 @@ struct SlideStudioFrameControls: View {
                     Text(Self.title(choice, lamp: lamp))
                         .font(.callout)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
             .lampMenu()
             .controlSize(.small)
-            .fixedSize()
             ColorPicker(
                 "Other colour",
                 selection: Binding(
                     get: { Color(frameHex: theme.frameColor(value) ?? theme.foregroundColor) },
-                    set: { set($0.frameHex) }
+                    set: { apply(edit($0.frameHex), as: .control("well/\(frameName)/\(field)")) }
                 ),
                 supportsOpacity: false
             )

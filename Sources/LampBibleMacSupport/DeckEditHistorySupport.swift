@@ -12,8 +12,25 @@ import LampCore
 ///
 /// Edits are gathered into bursts. Typing a title would otherwise leave one
 /// step per character, and taking back a word would mean pressing undo as many
-/// times as the word is long.
+/// times as the word is long. A control that knows its own gesture says so
+/// first (`noteInteraction`), and is gathered by that instead of by time: a
+/// slider's drag is one step however long it pauses, and two choices made
+/// quickly are two.
 public final class LampDeckEditHistory {
+    /// What the next change comes from, as the control that makes it knows.
+    public enum Interaction: Hashable, Sendable {
+        /// One gesture, such as a slider's drag or a choice from a menu: every
+        /// change it makes is one step, whatever the pauses between them.
+        case gesture(String)
+        /// A control that reports no gesture, such as a colour well: its
+        /// changes join while each follows the last within `burstPause`.
+        case control(String)
+
+        /// A change made at once, such as a choice from a menu, a segment or
+        /// a checkbox: a step of its own, however soon it follows another.
+        public static var choice: Self { .gesture(UUID().uuidString) }
+    }
+
     /// How long a pause ends a burst. Long enough to join typing, short enough
     /// that a deliberate second change is its own step.
     public static let burstPause: TimeInterval = 1.2
@@ -27,8 +44,19 @@ public final class LampDeckEditHistory {
     /// The deck ID the burst belongs to. Changing deck always starts a new
     /// step, however quickly it follows the last edit.
     private var lastDeckID: String?
+    /// What the next change recorded comes from, where a control said.
+    private var nextInteraction: Interaction?
+    /// What the last change recorded came from; nil for typing and every
+    /// other edit that says nothing.
+    private var lastInteraction: Interaction?
 
     public init() {}
+
+    /// Says what the next change comes from: called by a control just before
+    /// it writes, and taken by the next `record`.
+    public func noteInteraction(_ interaction: Interaction) {
+        nextInteraction = interaction
+    }
 
     public var canUndo: Bool { !past.isEmpty }
     public var canRedo: Bool { !future.isEmpty }
@@ -42,14 +70,23 @@ public final class LampDeckEditHistory {
         _ previous: LampPresentationDeck,
         at time: Date = Date()
     ) {
+        let interaction = nextInteraction
+        nextInteraction = nil
         defer {
             lastRecordedAt = time
             lastDeckID = previous.id
+            lastInteraction = interaction
         }
         future.removeAll()
 
-        let continuesBurst = lastDeckID == previous.id
-            && lastRecordedAt.map { time.timeIntervalSince($0) < Self.burstPause } ?? false
+        let sameDeck = lastDeckID == previous.id
+        let soon = lastRecordedAt.map { time.timeIntervalSince($0) < Self.burstPause } ?? false
+        let continuesBurst = switch interaction {
+        case .gesture?: sameDeck && interaction == lastInteraction
+        case .control?: sameDeck && interaction == lastInteraction && soon
+        // Typing after a control's change is a step of its own, however soon.
+        case nil: sameDeck && lastInteraction == nil && soon
+        }
         guard !continuesBurst else { return }
 
         past.append(previous)
@@ -64,6 +101,7 @@ public final class LampDeckEditHistory {
         // is a new thought, not a continuation of what was undone.
         lastRecordedAt = nil
         lastDeckID = nil
+        lastInteraction = nil
         return previous
     }
 
@@ -73,6 +111,7 @@ public final class LampDeckEditHistory {
         past.append(current)
         lastRecordedAt = nil
         lastDeckID = nil
+        lastInteraction = nil
         return next
     }
 
@@ -83,5 +122,7 @@ public final class LampDeckEditHistory {
         future.removeAll()
         lastRecordedAt = nil
         lastDeckID = nil
+        nextInteraction = nil
+        lastInteraction = nil
     }
 }

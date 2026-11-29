@@ -842,6 +842,7 @@ struct SlideStudioView: View {
             validationBar
         }
         .slideStudioFrameFocus()
+        .environment(\.slideStudioEditHistory, history)
     }
 
     @ViewBuilder

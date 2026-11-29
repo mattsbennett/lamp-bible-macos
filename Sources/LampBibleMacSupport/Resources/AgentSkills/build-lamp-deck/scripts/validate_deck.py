@@ -888,12 +888,19 @@ BACKING_PADDINGS = (0, 64)
 BACKING_RADII = (0, 48)
 BACKING_OPACITIES = (0, 1)
 RULE_WEIGHTS = (1, 16)
+# Mirrors core's `hexHighlightNameMessage`: a frame naming such a highlight
+# gets the colour the name spells.
+HEX_HIGHLIGHT_NAME = (
+    "a highlight's name spelled as a colour is read as that colour wherever a frame names it, "
+    "never as this highlight; give it a word for a name"
+)
 FRAME_COLOURS = "name foreground, background, accent or one of the theme's highlights, or give #RRGGBB"
 
 
 def frame_color(theme: object, named: object):
     """The #RRGGBB a frame's ink or a backing's color names, or None.
-    Mirrors core's `LampPresentationTheme.frameColor`; a highlight's name
+    Mirrors core's `LampPresentationTheme.frameColor`: a hex spelling is the
+    colour it spells, never a highlight named so, and a highlight's name
     compares as Swift compares strings, canonically."""
     if not isinstance(named, str):
         return None
@@ -901,13 +908,15 @@ def frame_color(theme: object, named: object):
     keys = {"foreground": "foregroundColor", "background": "backgroundColor", "accent": "accentColor"}
     if named in keys:
         return theme.get(keys[named])
+    if HEX_COLOR.fullmatch(named):
+        return named
     highlights = theme.get("highlights")
     if isinstance(highlights, dict):
         wanted = unicodedata.normalize("NFC", named)
         for name, value in highlights.items():
             if isinstance(name, str) and unicodedata.normalize("NFC", name) == wanted:
                 return value
-    return named if HEX_COLOR.fullmatch(named) else None
+    return None
 
 
 def frames_overlap(a: dict, b: dict) -> bool:
@@ -1201,6 +1210,9 @@ def slide_theme_issues(theme: dict, ground: str, path: str) -> list[str]:
                         f"{path}.highlights.{name}: highlighted words contrast with this slide's background "
                         f"at only {ratio:.1f}:1; aim for 3.0:1 or more"
                     )
+            # A highlight Lamp reads at all: one whose colour is words.
+            if isinstance(value, str) and HEX_COLOR.fullmatch(name):
+                warnings.append(f"{path}.highlights.{name}: {HEX_HIGHLIGHT_NAME}")
     warnings.extend(type_value_issues(theme.get("type"), f"{path}.type"))
     return warnings
 
@@ -2438,6 +2450,8 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                             f"theme.highlights.{name}: highlighted words contrast with the "
                             f"background at only {ratio:.1f}:1; aim for 3.0:1 or more"
                         )
+                if isinstance(value, str) and HEX_COLOR.fullmatch(name):
+                    warnings.append(f"theme.highlights.{name}: {HEX_HIGHLIGHT_NAME}")
         # The deck's type (record 0066): nothing in it stops a deck opening.
         warnings.extend(type_value_issues(theme.get("type"), "theme.type"))
 

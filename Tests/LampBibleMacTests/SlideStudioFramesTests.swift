@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import SwiftUI
 import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
@@ -104,6 +105,16 @@ struct SlideStudioFramesTests {
             for edit in edits {
                 slides.append(("\(edit) to \(name)", SlideStudioFrames.applying(edit, toFrame: name, on: slide)))
             }
+            // A fit is a plate's: each, on a plate, and the plate then made
+            // something else.
+            let plated = SlideStudioFrames.applying(.form(.plate), toFrame: name, on: slide)
+            for fit in LampPresentationFrameBacking.Fit.allCases {
+                let fitted = SlideStudioFrames.applying(.fit(fit), toFrame: name, on: plated)
+                slides.append(("plate fit \(fit) to \(name)", fitted))
+                for form in LampPresentationFrameBacking.Form.allCases {
+                    slides.append(("plate fit \(fit) then \(form) to \(name)", SlideStudioFrames.applying(.form(form), toFrame: name, on: fitted)))
+                }
+            }
             let ruled = SlideStudioFrames.applying(.rule(.top), toFrame: name, on: slide)
             for weight in [LampPresentationFrameRule.weights.lowerBound, LampPresentationFrameRule.weights.upperBound, 40] {
                 slides.append(("weight \(weight) to \(name)", SlideStudioFrames.applying(.ruleWeight(weight), toFrame: name, on: ruled)))
@@ -156,7 +167,6 @@ struct SlideStudioFramesTests {
         let top = { (s: LampPresentationSlide) in s.composition!.frames[0] }
         #expect(top(SlideStudioFrames.applying(.ink("accent"), toFrame: "top", on: slide)).ink == "accent")
         #expect(top(SlideStudioFrames.applying(.form(.plate), toFrame: "top", on: slide)).backing?.form == "plate")
-        #expect(top(SlideStudioFrames.applying(.fit(.frame), toFrame: "top", on: slide)).backing?.fit == "frame")
         #expect(top(SlideStudioFrames.applying(.padding(99), toFrame: "top", on: slide)).backing?.padding
             == LampPresentationFrameBacking.paddings.upperBound)
         #expect(top(SlideStudioFrames.applying(.radius(-3), toFrame: "top", on: slide)).backing?.radius
@@ -173,6 +183,158 @@ struct SlideStudioFramesTests {
         #expect(top(SlideStudioFrames.applying(.rule(nil), toFrame: "top", on: ruled)).rule == nil)
         // The other frame is left as it was.
         #expect(SlideStudioFrames.applying(.ink("accent"), toFrame: "top", on: slide).composition!.frames[1] == slide.composition!.frames[1])
+    }
+
+    /// A fit is offered, and kept, only for a plate: any other backing lies
+    /// around its words whatever its fit, and both validators warn of one.
+    @Test func aFitIsAPlatesAlone() {
+        let top = { (s: LampPresentationSlide) in s.composition!.frames[0] }
+        // On Lamp's own backing, or a shade, a fit is not set at all.
+        #expect(SlideStudioFrames.applying(.fit(.frame), toFrame: "top", on: Self.slide) == Self.slide)
+        let shaded = SlideStudioFrames.applying(.form(.shade), toFrame: "top", on: Self.slide)
+        #expect(SlideStudioFrames.applying(.fit(.frame), toFrame: "top", on: shaded) == shaded)
+        // Made a plate, it takes one.
+        let plated = SlideStudioFrames.applying(.form(.plate), toFrame: "top", on: Self.slide)
+        let filled = SlideStudioFrames.applying(.fit(.frame), toFrame: "top", on: plated)
+        #expect(top(filled).backing?.fit == "frame")
+        #expect(top(SlideStudioFrames.applying(.form(.plate), toFrame: "top", on: filled)).backing?.fit == "frame")
+        // Made anything else, the fit goes with it, and nothing is warned of.
+        let reshaded = SlideStudioFrames.applying(.form(.shade), toFrame: "top", on: filled)
+        #expect(top(reshaded).backing == .init(form: "shade"))
+        #expect(LampPresentationDeckValidator.validate(Self.deck([reshaded])).isEmpty)
+        #expect(top(SlideStudioFrames.applying(.form(.auto), toFrame: "top", on: filled)).backing == nil)
+        // An agent's fit on a shade, which Studio is shown, goes the same way.
+        var agents = Self.slide
+        agents.composition!.frames[0].backing = .init(form: "shade", fit: "frame")
+        #expect(!LampPresentationDeckValidator.validate(Self.deck([agents])).isEmpty)
+        let cleared = SlideStudioFrames.applying(.form(.auto), toFrame: "top", on: agents)
+        #expect(LampPresentationDeckValidator.validate(Self.deck([cleared])).isEmpty)
+    }
+
+    // MARK: The frame worked on
+
+    /// The keyboard in a block's words works on the frame it is drawn in, or
+    /// will join: an empty block's too, and after a Frame menu choice, the
+    /// frame it stands in now.
+    @Test func theFrameWorkedOnIsTheBlocksEffectiveFrame() {
+        #expect(SlideStudioFrames.frame(of: "firstCitation", on: Self.slide) == "top")
+        #expect(SlideStudioFrames.frame(of: "citation", on: Self.slide) == "low")
+        var withEmpty = Self.slide
+        withEmpty.blocks.append(.init(id: "new", kind: .body, text: ""))
+        #expect(SlideStudioFrames.frame(of: "new", on: withEmpty) == "low")
+        let moved = SlideStudioFrames.placing("body", .withBlockBefore, on: Self.slide)
+        #expect(SlideStudioFrames.frame(of: "body", on: moved) == "top")
+        #expect(SlideStudioFrames.frame(of: "citation", on: moved) == "top")
+        #expect(SlideStudioFrames.frame(of: "not here", on: Self.slide) == nil)
+    }
+
+    /// The preview lights, and the Arrangement section edits, one frame,
+    /// found one way: the frame worked on where the slide draws it, else
+    /// the first, from the moment the slide opens.
+    @Test func thePreviewAndTheArrangementWorkOnOneFrame() {
+        #expect(SlideStudioFrames.activeFrame(nil, on: Self.slide) == "top")
+        #expect(SlideStudioFrames.activeFrame("low", on: Self.slide) == "low")
+        #expect(SlideStudioFrames.activeFrame("gone", on: Self.slide) == "top")
+        var one = Self.slide
+        one.composition!.frames.removeFirst()
+        #expect(SlideStudioFrames.activeFrame("top", on: one) == "low")
+        #expect(SlideStudioFrames.activeFrame(nil, on: LampPresentationSlide(layout: .titleAndBody)) == nil)
+    }
+
+    // MARK: Undo
+
+    /// One shared history, fed as Studio feeds it: the deck before each
+    /// change, as the change lands. A drag that pauses is one step, two quick
+    /// choices are two, typing after them is its own and gathers as typing
+    /// does, and a colour well's run of changes is one.
+    @Test func eachGestureIsOneUndoStep() {
+        let history = LampDeckEditHistory()
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        var deck = Self.deck([Self.slide])
+        let slide = Binding<LampPresentationSlide>(
+            get: { deck.slides[0] },
+            set: { edited in
+                let before = deck
+                deck.slides[0] = edited
+                history.record(before, at: now)
+            }
+        )
+        func edit(_ change: SlideStudioFrames.Edit, as interaction: LampDeckEditHistory.Interaction, after seconds: TimeInterval) {
+            now += seconds
+            SlideStudioUndo.write(
+                SlideStudioFrames.applying(change, toFrame: "top", on: slide.wrappedValue), to: slide,
+                as: interaction, history: history
+            )
+        }
+        let start = deck
+        // A drag, paused for five seconds halfway.
+        edit(.padding(30), as: .gesture("drag"), after: 0)
+        edit(.padding(40), as: .gesture("drag"), after: 5)
+        let dragged = deck
+        // Two choices a tenth of a second apart.
+        edit(.rule(.top), as: .choice, after: 0.1)
+        let ruled = deck
+        edit(.ink("accent"), as: .choice, after: 0.1)
+        let inked = deck
+        // Typing straight after, two keystrokes.
+        now += 0.1
+        slide.wrappedValue.blocks[0].text = "Grace!"
+        now += 0.1
+        slide.wrappedValue.blocks[0].text = "Grace!!"
+        let typed = deck
+        // A colour well's run, then the well again after a pause.
+        edit(.backingColor("#223344"), as: .control("well/top/color"), after: 0.1)
+        edit(.backingColor("#334455"), as: .control("well/top/color"), after: 0.3)
+        let welled = deck
+        edit(.backingColor("#445566"), as: .control("well/top/color"), after: 3)
+
+        #expect(history.undo(from: deck) == welled)
+        #expect(history.undo(from: welled) == typed)
+        #expect(history.undo(from: typed) == inked)
+        #expect(history.undo(from: inked) == ruled)
+        #expect(history.undo(from: ruled) == dragged)
+        #expect(history.undo(from: dragged) == start)
+        #expect(!history.canUndo)
+    }
+
+    /// A write that changes nothing says nothing, so it can't hand its
+    /// gesture to the typing after it.
+    @Test func aWriteThatChangesNothingLeavesTheHistoryAlone() {
+        let history = LampDeckEditHistory()
+        var deck = Self.deck([Self.slide])
+        let slide = Binding<LampPresentationSlide>(
+            get: { deck.slides[0] },
+            set: { edited in
+                let before = deck
+                deck.slides[0] = edited
+                history.record(before, at: Date(timeIntervalSince1970: 1_800_000_000))
+            }
+        )
+        SlideStudioUndo.write(slide.wrappedValue, to: slide, as: .choice, history: history)
+        #expect(!history.canUndo)
+    }
+
+    // MARK: A highlight named like a colour
+
+    /// A hex spelling is always the colour it spells: a highlight named so
+    /// is left out of the colour menu, never resolves in a frame, and both
+    /// validators warn of it, on the deck's theme and a slide's.
+    @Test func aHighlightNamedLikeAColourIsWarnedOfAndNeverOffered() throws {
+        var theme = Self.theme
+        theme.highlights = ["warm": "#F87171", "#999999": "#FFFFFF"]
+        #expect(theme.frameColorNames == ["foreground", "background", "accent", "warm"])
+        #expect(theme.frameColor("#999999") == "#999999")
+        #expect(SlideStudioFrames.colorChoice("#999999", theme: theme) == .other("#999999"))
+        var slide = SlideStudioFrames.applying(.ink("#999999"), toFrame: "low", on: Self.slide)
+        slide.theme = .init(highlights: ["#ABCDEF": "#FDE68A"])
+        var deck = Self.deck([slide])
+        deck.theme = theme
+        let swift = Set(LampPresentationDeckValidator.validate(deck).map(\.path))
+        #expect(swift == ["theme.highlights.#999999", "slides[0].theme.highlights.#ABCDEF"])
+        let python = try Self.python(JSONEncoder().encode(deck)).text
+        #expect(python.contains("WARNING theme.highlights.#999999:"), "\(python)")
+        #expect(python.contains("WARNING slides[0].theme.highlights.#ABCDEF:"), "\(python)")
+        #expect(python.components(separatedBy: "WARNING").count - 1 == 2, "\(python)")
     }
 
     /// A value Lamp couldn't read, set anew in Studio, is no longer warned
