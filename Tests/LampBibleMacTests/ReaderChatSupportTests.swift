@@ -294,33 +294,38 @@ struct ReaderChatSupportTests {
         #expect(!AgentChatCLIVersion.openCodeTakesPure(major: 3))
     }
 
-    @Test(arguments: [true, false])
-    func openCodeRunsOnAPrivateServerWhereItListsOne(reader: Bool) {
-        // A run on OpenCode's shared background service leaves the turn's
-        // work going after Stop; `--standalone` gives it a server of its
-        // own. Only where the CLI lists it: an unknown flag makes OpenCode
-        // print its usage instead of answering.
-        let mode: AgentChatMode = reader ? .reader(configuration) : .writing
+    @Test func openCodeWritesOnAPrivateServerWhereItListsOne() {
+        // A writing run on OpenCode's shared background service leaves the
+        // turn's work going after Stop; `--standalone` gives it a server of
+        // its own. Only where the CLI lists it: an unknown flag makes
+        // OpenCode print its usage instead of answering.
         let listed = AgentChatLaunchArguments.make(
-            provider: .openCode, prompt: "Read", sessionID: "ses_1", proposedSessionID: nil,
-            mode: mode, providerMajorVersion: 2, openCodeStandalone: true
+            provider: .openCode, prompt: "Write", sessionID: "ses_1", proposedSessionID: nil,
+            mode: .writing, providerMajorVersion: 2, openCodeStandalone: true
         )
         #expect(listed.filter { $0 == "--standalone" }.count == 1)
-        // A flag of `run`'s.
         #expect(listed.first == "run")
         #expect(value(after: "--session", in: listed) == "ses_1")
         let absent = AgentChatLaunchArguments.make(
-            provider: .openCode, prompt: "Read", sessionID: "ses_1", proposedSessionID: nil,
-            mode: mode, providerMajorVersion: 2, openCodeStandalone: false
+            provider: .openCode, prompt: "Write", sessionID: "ses_1", proposedSessionID: nil,
+            mode: .writing, providerMajorVersion: 2, openCodeStandalone: false
         )
         #expect(!absent.contains("--standalone"))
         // Otherwise the same run.
         #expect(listed.filter { $0 != "--standalone" } == absent)
+        // A reader turn stays on the warm shared service, where its Lamp
+        // tools are listed from its first request, listed or not.
+        for standalone in [true, false] {
+            #expect(!AgentChatLaunchArguments.make(
+                provider: .openCode, prompt: "Read", sessionID: "ses_1", proposedSessionID: nil,
+                mode: .reader(configuration), providerMajorVersion: 2, openCodeStandalone: standalone
+            ).contains("--standalone"))
+        }
         // Nothing else is sent it.
         for provider in [AgentChatWireProvider.claude, .codex] {
             #expect(!AgentChatLaunchArguments.make(
-                provider: provider, prompt: "Read", sessionID: nil, proposedSessionID: nil,
-                mode: mode, openCodeStandalone: true
+                provider: provider, prompt: "Write", sessionID: nil, proposedSessionID: nil,
+                openCodeStandalone: true
             ).contains("--standalone"))
         }
     }

@@ -602,12 +602,16 @@ public enum AgentChatLaunchArguments {
             return arguments
         case .openCode:
             var arguments = ["run", "--format", "json"]
-            // On a private server of the run's own rather than the shared
-            // background service, so stopping the run ends the turn's work:
-            // the service goes on with it after its client is ended. Only
-            // where `opencode run --help` lists the flag; elsewhere the run
-            // is as before, and Stop says what it may leave running.
-            if openCodeStandalone { arguments += ["--standalone"] }
+            // A writing turn on a private server of the run's own rather
+            // than the shared background service, so stopping the run ends
+            // the turn's work, which can change the writing. Only where
+            // `opencode run --help` lists the flag. Not a reader turn: a
+            // fresh server sends its first request before its MCP servers
+            // connect (2.0.32), and a reader's Lamp tools are listed in that
+            // request; on the warm shared service they are there. What a
+            // reader turn's tools do only reads, and Stop's interrupt ends
+            // it there too (`AgentCLIStopOrder`).
+            if openCodeStandalone, !mode.isReadOnly { arguments += ["--standalone"] }
             arguments += modelArguments
             if mode.isReadOnly {
                 // `--pure` went in version 2, and an unknown flag makes
