@@ -118,6 +118,12 @@ struct BookModulesView: View {
         return sections.first { $0.id == id }
     }
 
+    /// Sections whose number, titles or words hold the search. The words are
+    /// core's `LampBookSection.content`, which reads a figure by its stored
+    /// `content`; the reader draws a figure by its parts. They agree for a
+    /// book built on core since 8e69210, which stores the projection of the
+    /// parts there (decision 0068). A book with figures built before that
+    /// draws words this search does not find: none is bundled or served.
     private var filteredSections: [LampBookSection] {
         let query = sectionSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return sections }

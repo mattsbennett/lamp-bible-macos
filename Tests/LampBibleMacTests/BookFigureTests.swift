@@ -93,11 +93,37 @@ struct BookFigureTests {
     }
 
     /// Core's walk of a figure by its parts, flattened to the texts it reads,
-    /// kept to those that draw something.
+    /// kept to those core's projection keeps: core's own judgement of what
+    /// draws something, not the reader's, so the two are held to each other.
     static func coreTexts(of block: LampBookContentBlock) -> [LampBookAnnotatedText] {
         LampBookDrawnText.lines(of: block, figures: .asParts)
             .flatMap { $0.map(\.text) }
-            .compactMap(BookFigureParts.drawn)
+            .filter {
+                LampBookDrawnText.projection(
+                    of: [LampBookContentBlock(type: "paragraph", content: $0)], figures: .asParts
+                ) != LampBookAnnotatedText(text: "")
+            }
+    }
+
+    /// A figure whose title and a note hold only a page marker, beside a
+    /// caption and notes whose marker draws nothing: a page named by none,
+    /// one starting before the text, and a passage on no words.
+    static let pageMarkerFigureJSON = #"""
+    {
+      "type": "figure",
+      "title": {"text": "", "annotations": [{"type": "page", "start": 0, "end": 0, "data": {"pageNum": "12"}}]},
+      "caption": {"text": "", "annotations": [{"type": "page", "start": 0, "end": 0, "data": {}}]},
+      "children": [{"type": "paragraph", "content": {"text": "Body."}}],
+      "notes": [
+        {"text": "", "annotations": [{"type": "page", "start": 0, "end": 0, "data": {"pageNum": 13}}]},
+        {"text": "", "annotations": [{"type": "page", "start": -1, "end": 0, "data": {"pageNum": "14"}}]},
+        {"text": "", "annotations": [{"type": "scripture", "start": 0, "end": 0, "data": {"sv": 1001001, "ev": 1001001}}]}
+      ]
+    }
+    """#
+
+    static func pageMarkerFigure() throws -> LampBookContentBlock {
+        try JSONDecoder().decode(LampBookContentBlock.self, from: Data(pageMarkerFigureJSON.utf8))
     }
 
     /// One figure per kind of child, each alone with every head part, and
@@ -124,7 +150,7 @@ struct BookFigureTests {
     // MARK: Parts against core's walk
 
     @Test func aFiguresDrawnTextsAreCoresWalkOfItsParts() throws {
-        let figures = try Self.figuresOfEveryChildKind()
+        let figures = try Self.figuresOfEveryChildKind() + [Self.pageMarkerFigure()]
         #expect(Set(figures.flatMap(\.children).map(\.type)) == LampBookContentBlock.figureChildTypes)
         for figure in figures {
             let drawn = BookFigureParts.drawnTexts(of: figure).map(\.text)
@@ -162,6 +188,42 @@ struct BookFigureTests {
             "note",
             "legend:good-king",
         ])
+    }
+
+    /// A title or note holding only a page marker is drawn, as core's
+    /// projection keeps it; a marker that draws nothing is no part.
+    @Test @MainActor func aPartHoldingOnlyAPageMarkerIsDrawn() throws {
+        let figure = try Self.pageMarkerFigure()
+        let parts = BookFigureParts.parts(of: figure)
+        #expect(parts.count == 3)
+        guard parts.count == 3, case .title(let title) = parts[0], case .child = parts[1], case .note(let note) = parts[2]
+        else {
+            Issue.record("parts: \(parts)")
+            return
+        }
+        #expect(note.annotations.first?.data?.pageNumber == "13")
+
+        let document = BookSectionReaderDocument(
+            sectionID: "section-1",
+            moduleID: "kings-book",
+            contentJSON: "[" + Self.pageMarkerFigureJSON + "]",
+            footnotesJSON: nil,
+            mediaJSON: nil
+        )
+        let figureView = BookFigureView(
+            figure: try #require(document.decoded.blocks.first),
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+        #expect(Reflected(figureView.partView(.title(title))).texts == ["[p. 12]"])
+        #expect(Reflected(figureView.partView(.note(note))).texts == ["[p. 13]"])
+        #expect(document.isPrestyled(title) && document.isPrestyled(note))
     }
 
     /// Core keeps a figure out of a figure, on decoding and in code, so a
@@ -337,6 +399,78 @@ struct BookFigureTests {
             presentImage: { _, _ in }
         )
         #expect(try #require(outside.mediaBlockView()).captionText == "ALTWORD outline map")
+    }
+
+    /// A picture's caption holding a passage and a footnote marker, in a
+    /// figure and outside one, then a picture with none.
+    static let captionedSectionJSON = #"""
+    [
+      {"type": "figure", "title": "Kings", "children": [
+        {"type": "image", "mediaId": "map-1", "caption": {"text": "See 1 Kings 15.",
+          "annotations": [{"type": "scripture", "start": 4, "end": 14, "data": {"sv": 11015001, "ev": 11015024}}],
+          "footnote_refs": [{"id": "fn-map", "offset": 15}]}},
+        {"type": "image", "mediaId": "map-2"}
+      ]},
+      {"type": "image", "mediaId": "map-1", "caption": {"text": "See 1 Kings 15.",
+        "annotations": [{"type": "scripture", "start": 4, "end": 14, "data": {"sv": 11015001, "ev": 11015024}}],
+        "footnote_refs": [{"id": "fn-map", "offset": 15}]}}
+    ]
+    """#
+
+    /// The caption the section lists a footnote for shows its marker, and
+    /// its passage as a link, in a figure and out of one: drawn as plain
+    /// words, both were lost.
+    @Test @MainActor func aPicturesCaptionIsDrawnWithItsLinksAndMarkers() throws {
+        let document = BookSectionReaderDocument(
+            sectionID: "section-1",
+            moduleID: "kings-book",
+            contentJSON: Self.captionedSectionJSON,
+            footnotesJSON: #"[{"id": "fn-map", "content": "After Thiele."}]"#,
+            mediaJSON: Self.mediaJSON
+        )
+        #expect(document.referencedFootnotes.map(\.id) == ["fn-map"])
+        func blockView(_ block: LampBookContentBlock) -> BookContentBlockView {
+            BookContentBlockView(
+                block: block,
+                document: document,
+                moduleID: "kings-book",
+                libraryRootURL: FileManager.default.temporaryDirectory,
+                fontSize: 16,
+                lineSpacing: 5,
+                typeface: .serif,
+                selectFootnote: { _ in },
+                presentImage: { _, _ in }
+            )
+        }
+        let figure = try #require(document.decoded.blocks.first)
+        let figureView = BookFigureView(
+            figure: figure,
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("map-1.png")
+        let picture = NSImage(size: NSSize(width: 4, height: 4))
+        for view in [figureView.childView(at: 0), blockView(document.decoded.blocks[1])] {
+            let media = try #require(view.mediaBlockView())
+            let caption = try #require(media.caption)
+            let styled = document.attributedText(for: caption)
+            #expect(String(styled.characters) == "See 1 Kings 15.[1]")
+            #expect(styled.runs.compactMap { $0.link }.count == 2, "the passage and the marker")
+            #expect(document.isPrestyled(caption))
+            let image = media.imageView(url: url)
+            #expect(image.styledCaption?.attributedText == styled)
+            #expect(Reflected(image.loaded(picture)).texts == [String(styled.characters)])
+        }
+        // None of its own: nothing styled, and in a figure no alt text drawn.
+        let bare = try #require(figureView.childView(at: 1).mediaBlockView())
+        #expect(bare.styledCaption == nil)
+        #expect(bare.imageView(url: url).caption == "")
     }
 
     @Test func aFigureGivesItsChildrenItsLegend() throws {

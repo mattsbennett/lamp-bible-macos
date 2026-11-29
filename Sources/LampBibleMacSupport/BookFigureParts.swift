@@ -91,10 +91,19 @@ public enum BookFigureParts {
         [item.content] + item.children.flatMap(itemTexts)
     }
 
-    /// A text that draws something: words, or a footnote marker on nothing.
-    /// An empty title is no line in the figure.
+    /// A text that draws something: words, or a footnote or page marker on
+    /// nothing. An empty title is no line in the figure. Words or a footnote
+    /// reference say so at once; only an empty text with annotations is
+    /// asked of core's resolver, whose page-marker rule (a page named, at a
+    /// start not before the text) has one copy there. Judged by words and
+    /// footnote markers alone, a note holding only "[p. 12]" was dropped,
+    /// though core's projection of the figure keeps it.
     public static func drawn(_ text: LampBookAnnotatedText?) -> LampBookAnnotatedText? {
-        guard let text, !text.text.isEmpty || !text.footnoteReferences.isEmpty else { return nil }
+        guard let text else { return nil }
+        if !text.text.isEmpty || !text.footnoteReferences.isEmpty { return text }
+        guard !text.annotations.isEmpty,
+              !LampBookTextResolver.resolve(text, footnoteNumbers: [:]).characters.isEmpty
+        else { return nil }
         return text
     }
 

@@ -29,9 +29,31 @@ struct BookMediaBlockView: View {
         )
     }
 
-    /// The caption drawn, and the label of a recording or a missing file.
+    /// The caption's words: the label of a recording or a missing file, and
+    /// a picture's caption where it has none of its own to style.
     var captionText: String {
         caption?.text ?? (showsAltAsCaption ? media.alt : nil) ?? ""
+    }
+
+    /// A picture's own caption, styled as the section styles its texts: its
+    /// passage links and footnote markers drawn and opened, as the section's
+    /// footnote list already counts them. Nil where there is no caption to
+    /// draw, or only the alt text, which is plain words.
+    var styledCaption: AttributedString? {
+        BookFigureParts.drawn(caption).map(document.attributedText(for:))
+    }
+
+    /// A picture's view, its caption styled where it has one.
+    func imageView(url: URL) -> BookImageView {
+        BookImageView(
+            url: url,
+            alt: media.alt,
+            caption: captionText,
+            styledCaption: styledCaption.map {
+                BookInlineText(attributedText: $0, footnotes: document.footnotes, selectFootnote: selectFootnote)
+            },
+            presentImage: presentImage
+        )
     }
 
     @ViewBuilder
@@ -39,12 +61,7 @@ struct BookMediaBlockView: View {
         if let url {
             Group {
                 if media.type == "image" {
-                    BookImageView(
-                        url: url,
-                        alt: media.alt,
-                        caption: captionText,
-                        presentImage: presentImage
-                    )
+                    imageView(url: url)
                 } else if media.type == "audio" {
                     BookAudioView(
                         url: url,
@@ -94,33 +111,51 @@ struct BookMediaBlockView: View {
 struct BookImageView: View {
     let url: URL
     let alt: String?
+    /// The caption's words: the enlarged picture's title, the label while it
+    /// loads, and the caption drawn where `styledCaption` is nil.
     let caption: String
+    /// The caption drawn under the picture, links and markers live. Outside
+    /// the button that enlarges the picture, so a click on a link opens the
+    /// link.
+    var styledCaption: BookInlineText? = nil
     let presentImage: (NSImage, String) -> Void
 
     @State private var image: NSImage?
     @State private var didFail = false
 
+    /// The picture once read, with its caption.
+    func loaded(_ image: NSImage) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Button {
+                presentImage(image, caption)
+            } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 720, maxHeight: 560)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .accessibilityLabel(alt ?? caption)
+                    if styledCaption == nil, !caption.isEmpty {
+                        Text(caption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            if let styledCaption {
+                styledCaption
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if let image {
-                Button {
-                    presentImage(image, caption)
-                } label: {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 720, maxHeight: 560)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .accessibilityLabel(alt ?? caption)
-                        if !caption.isEmpty {
-                            Text(caption)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
+                loaded(image)
             } else if didFail {
                 BookUnavailableMediaView(
                     label: caption.isEmpty ? "Image" : caption,
