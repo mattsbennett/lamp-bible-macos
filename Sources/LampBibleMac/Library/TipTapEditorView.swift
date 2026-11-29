@@ -979,6 +979,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     private func applyPendingReveal() {
         guard isReady, hasLoadedContent, let pending = pendingReveal else { return }
         pendingReveal = nil
+        // The page's own focus means nothing to the keyboard while the
+        // window's first responder is elsewhere: the chat that was clicked.
+        if let webView { webView.window?.makeFirstResponder(webView) }
         let argument = Self.javascriptString(editorMarkdown(from: pending))
         evaluate("window.editorAPI.revealMarked ? window.editorAPI.revealMarked(\(argument)) : true")
     }
