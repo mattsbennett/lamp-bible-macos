@@ -636,6 +636,13 @@ extension LampSyncLocalFiles {
 /// - those whose pictures the manifest names;
 /// - the folders already in `Media/Commentaries`, by their raw names.
 ///
+/// And every commentary the pass itself installs (`add(commentary:)`): a
+/// pass also takes a module the server's listing shows and the manifest
+/// does not name yet, which no gather can see, and it installs every module
+/// before any picture (downloads go in path order, `Commentaries/` before
+/// `CommentaryMedia/`). So whatever commentary the pass brings, by any way
+/// the pass finds one, counts before a picture is placed.
+///
 /// So `study`, arriving in the same pass as `Study`'s pictures, keeps both
 /// out of the folder they would share; a commentary removed leaves its
 /// folder, and `study`'s left behind is never `Study`'s; and two IDs the
@@ -648,7 +655,7 @@ extension LampSyncLocalFiles {
 public final class CommentaryMediaPlacement: @unchecked Sendable {
     public let libraryRoot: URL
     /// Every commentary ID this pass knows of, by the folder it names.
-    private let spellingsByKey: [String: [String]]
+    private var spellingsByKey: [String: [String]]
     /// The folders in `Media/Commentaries`, by the folder each names.
     private let heldByKey: [String: [String]]
     private let fileManager: FileManager
@@ -696,6 +703,17 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
         _folds = folds
     }
 
+    /// A commentary this pass has installed, which counts from now on: an ID
+    /// whose folder it would share has none from here (`folders(for:)`).
+    public func add(commentary moduleID: String) {
+        let key = fold(moduleID)
+        lock.withLock {
+            guard !(spellingsByKey[key] ?? []).contains(where: { $0.utf8.elementsEqual(moduleID.utf8) }) else { return }
+            spellingsByKey[key, default: []].append(moduleID)
+            cached = [:]
+        }
+    }
+
     /// How many names this placement has folded, for a test to count its
     /// work by.
     public var folds: Int { countLock.withLock { _folds } }
@@ -713,8 +731,9 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     /// A commentary's folders here, or folders that read nowhere.
     public func folders(for moduleID: String) -> LampBookMediaFiles.Folders {
         if let folders = lock.withLock({ cached[moduleID] }) { return folders }
+        let key = fold(moduleID)
         let owned = Self.isPlainName(moduleID)
-            && (spellingsByKey[fold(moduleID)] ?? []).allSatisfy { $0.utf8.elementsEqual(moduleID.utf8) }
+            && lock.withLock({ spellingsByKey[key] ?? [] }).allSatisfy { $0.utf8.elementsEqual(moduleID.utf8) }
         let folders = owned
             ? LampBookMediaFiles.libraryFolders(
                 libraryRootURL: libraryRoot, moduleID: moduleID, kind: .commentary, otherModulesOfKind: []

@@ -200,7 +200,13 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             // A commentary's pictures are not fetched here by the names its
             // volumes give: each arrives as a manifest member, as a book's
             // do, so each is fetched once.
-            _ = try await library.install(from: try named(url, as: path))
+            let installed = try await library.install(from: try named(url, as: path))
+            // And counts for the folders its pictures, and others', go in,
+            // before any picture is placed: the pass installs modules first,
+            // and may install one the gather never saw, from the listing.
+            if installed.kind == .commentary {
+                commentaryMediaPlacement.add(commentary: installed.id)
+            }
             return nil
         case .deck:
             try installFile(from: url, to: deckStore.decksDirectoryURL, named: path)

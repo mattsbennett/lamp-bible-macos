@@ -362,6 +362,56 @@ struct LibrarySyncControllerPassTests {
         #expect(try Data(contentsOf: picture("two.png", of: second)) == Data("a chart".utf8))
     }
 
+    /// Codex's case: `R` installed here, and in one pass the server's
+    /// listing shows `r.lamp`, which no manifest names yet, while the
+    /// manifest names `R`'s picture. The pass installs `r` first and the
+    /// picture is then not put in the folder both name on this volume.
+    @Test func aCommentaryFoundByTheListingCountsForItsFolder() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        #expect(await second.controller.sync(library: second.library), "R arrives")
+        try await publishThePicture(from: first)
+        let other = try CommentaryFixture.lamp(
+            id: "r", pictures: ["one.png"], in: first.root.appendingPathComponent("fixtures-r", isDirectory: true)
+        )
+        first.server.put(try Data(contentsOf: other), at: "Commentaries/r.lamp")
+
+        _ = await second.controller.sync(library: second.library)
+
+        let held = try await second.library.installedModules().filter { $0.kind == .commentary }.map(\.id)
+        #expect(held.contains("r") && held.contains("R"), "\(held)")
+        #expect(!FileManager.default.fileExists(atPath: picture("one.png", of: second).path))
+        #expect(second.controller.statusMessage?.contains("CommentaryMedia/R/one.png") == true, "\(second.controller.statusMessage ?? "")")
+    }
+
+    /// A picture sent by a pass whose bundle write then failed, so that the
+    /// server holds it and the manifest does not name it: the publisher's
+    /// next pass finds the same bytes there and records it as written, and
+    /// another Mac then receives it. Needs core's settle fix (7.1), which
+    /// puts such a picture in the bundle's writes; without it the picture
+    /// is never named, and this fails.
+    @Test(.disabled("waiting on core's settle fix"))
+    func aPictureSentWithoutItsBundleIsNamedByTheNextPass() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        try FileManager.default.createDirectory(
+            at: picture("one.png", of: first).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("a map".utf8).write(to: picture("one.png", of: first))
+        struct Down: Error {}
+        let bundle = LampSyncFolderLayout.bundlePath
+        first.server.onRequest { request in
+            if request.method == .put, request.path == bundle { throw Down() }
+        }
+        _ = await first.controller.sync(library: first.library)
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") == Data("a map".utf8), "the picture went up")
+        first.server.onRequest(nil)
+        #expect(await first.controller.sync(library: first.library), "the pass that settles it")
+
+        #expect(await second.controller.sync(library: second.library))
+        #expect(try Data(contentsOf: picture("one.png", of: second)) == Data("a map".utf8))
+    }
+
     /// A picture whose fetch fails is the pass's failure for that picture
     /// alone: the commentary is installed and recorded, and the next pass
     /// brings the picture without fetching the commentary again.

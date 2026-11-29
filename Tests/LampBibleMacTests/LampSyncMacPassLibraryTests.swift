@@ -310,6 +310,32 @@ struct LampSyncMacPassLibraryTests {
         #expect(!FileManager.default.fileExists(atPath: databases.path), "the library listed its modules")
     }
 
+    /// A commentary the pass installs counts at once, however the pass found
+    /// it: `r`, taken from the server's listing in the same pass as `R`'s
+    /// picture, keeps that picture out of the folder both name here.
+    @Test func aCommentaryThePassInstallsCountsBeforeAPictureIsPlaced() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let placement = LampSyncMacPassLibrary.Placement()
+        placement.set(CommentaryMediaPlacement(
+            libraryRoot: root, commentariesHere: ["R"], remotePaths: ["CommentaryMedia/R/one.png"]
+        ))
+        let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, placement: placement) { _ in Data() }
+        // Not `incoming`: the pass keeps the modules it takes in `Incoming`,
+        // which a volume that folds case takes for the same name.
+        let incoming = workspace.appendingPathComponent("downloaded-picture")
+        try Data("R's map".utf8).write(to: incoming)
+
+        try await pass.install(
+            "Commentaries/r.lamp", from: try CommentaryFixture.lamp(id: "r", pictures: ["one.png"], in: workspace)
+        )
+        await #expect(throws: LampSyncMacPassLibrary.PassError.unsupported("CommentaryMedia/R/one.png")) {
+            try await pass.install("CommentaryMedia/R/one.png", from: incoming)
+        }
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Media/Commentaries/R/one.png").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Media/Commentaries/r/one.png").path))
+    }
+
     /// A removed commentary's folder is not another's of its spelling: a
     /// picture for `Study` is not put over `study`'s.
     @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {
