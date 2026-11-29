@@ -23,9 +23,9 @@ public enum BookFigurePart: Equatable, Sendable {
 public enum BookFigureParts {
     public static func parts(of figure: LampBookContentBlock) -> [BookFigurePart] {
         var parts: [BookFigurePart] = []
-        if let title = drawn(figure.title?.annotatedText) { parts.append(.title(title)) }
-        if let subtitle = drawn(figure.subtitle?.annotatedText) { parts.append(.subtitle(subtitle)) }
-        if let caption = drawn(figure.caption?.annotatedText) { parts.append(.caption(caption)) }
+        if let title = drawnPart(figure.title?.annotatedText) { parts.append(.title(title)) }
+        if let subtitle = drawnPart(figure.subtitle?.annotatedText) { parts.append(.subtitle(subtitle)) }
+        if let caption = drawnPart(figure.caption?.annotatedText) { parts.append(.caption(caption)) }
         // Core never lets a figure hold a figure, on decoding or in code
         // (`LampBookContentBlock.figureChildTypes`), so a child is drawn once
         // and nothing here recurses.
@@ -33,7 +33,7 @@ public enum BookFigureParts {
             parts.append(.child(index: index, block: child))
         }
         for note in figure.notes {
-            if let note = drawn(note) { parts.append(.note(note)) }
+            if let note = drawnPart(note) { parts.append(.note(note)) }
         }
         let keyed = keyedEntries(figure.legend)
         if !keyed.isEmpty { parts.append(.legend(keyed)) }
@@ -105,6 +105,37 @@ public enum BookFigureParts {
               !LampBookTextResolver.resolve(text, footnoteNumbers: [:]).characters.isEmpty
         else { return nil }
         return text
+    }
+
+    /// A figure's title, second line, caption or note that draws something:
+    /// a text that does (`drawn`), or one holding only a picture or
+    /// recording its `media` annotations place, which the figure draws under
+    /// it as prose draws its own. Judged by `drawn` alone, a caption holding
+    /// only a picture was dropped, though core's projection keeps it.
+    public static func drawnPart(_ text: LampBookAnnotatedText?) -> LampBookAnnotatedText? {
+        guard let text else { return nil }
+        if let drawn = drawn(text) { return drawn }
+        return mediaIDs(in: text).isEmpty ? nil : text
+    }
+
+    /// The media ids a figure part's `media` annotations name, each once, in
+    /// the order written: those core keeps when it projects the figure into
+    /// its stored `content` (`LampBookStoredContent`, with `mediaPoints`) —
+    /// a span on its words, or a point within them — so the figure shows
+    /// the pictures a reader drawing that content did, and no others.
+    public static func mediaIDs(in text: LampBookAnnotatedText) -> [String] {
+        let kept = LampBookDrawnText.projection(
+            of: [LampBookContentBlock(type: "paragraph", content: text)],
+            figures: .asParts,
+            keeping: { $0.type == "media" },
+            mediaPoints: true
+        )
+        var seen: Set<String> = []
+        return kept.annotations.compactMap { annotation in
+            guard annotation.type == "media", let id = annotation.data?.mediaID, seen.insert(id).inserted
+            else { return nil }
+            return id
+        }
     }
 
     /// The section's blocks as `LampBookSectionIndex` should read them, each

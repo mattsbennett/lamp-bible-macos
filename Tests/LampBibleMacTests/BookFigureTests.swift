@@ -93,16 +93,50 @@ struct BookFigureTests {
     }
 
     /// Core's walk of a figure by its parts, flattened to the texts it reads,
-    /// kept to those core's projection keeps: core's own judgement of what
-    /// draws something, not the reader's, so the two are held to each other.
+    /// kept to those core's projection keeps as it stores a book's figure
+    /// (`LampBookStoredContent`, media at a point and all): core's own
+    /// judgement of what draws something, not the reader's, so the two are
+    /// held to each other.
     static func coreTexts(of block: LampBookContentBlock) -> [LampBookAnnotatedText] {
         LampBookDrawnText.lines(of: block, figures: .asParts)
             .flatMap { $0.map(\.text) }
             .filter {
                 LampBookDrawnText.projection(
-                    of: [LampBookContentBlock(type: "paragraph", content: $0)], figures: .asParts
+                    of: [LampBookContentBlock(type: "paragraph", content: $0)], figures: .asParts, mediaPoints: true
                 ) != LampBookAnnotatedText(text: "")
             }
+    }
+
+    /// A figure whose caption holds only a picture, at a point, and whose
+    /// notes hold a recording on words, a picture the book does not have,
+    /// and a picture on no words of an empty note, which core leaves out.
+    static let mediaFigureJSON = #"""
+    {
+      "type": "figure",
+      "title": "Kings",
+      "caption": {"text": "", "annotations": [{"type": "media", "start": 0, "end": 0, "data": {"mediaId": "map-1"}}]},
+      "children": [{"type": "paragraph", "content": {"text": "Body."}}],
+      "notes": [
+        {"text": "Hear the reading.", "annotations": [
+          {"type": "media", "start": 0, "end": 4, "data": {"mediaId": "reading"}},
+          {"type": "media", "start": 5, "end": 8, "data": {"mediaId": "reading"}}
+        ]},
+        {"text": "", "annotations": [{"type": "media", "start": 0, "end": 0, "data": {"mediaId": "not-in-the-book"}}]},
+        {"text": "", "annotations": [{"type": "media", "start": 0, "end": 3, "data": {"mediaId": "map-2"}}]}
+      ]
+    }
+    """#
+
+    static let mediaFigureMediaJSON = #"""
+    [
+      {"id": "map-1", "type": "image", "filename": "map-1.png", "mimeType": "image/png", "alt": "ALTWORD map"},
+      {"id": "map-2", "type": "image", "filename": "map-2.png", "mimeType": "image/png"},
+      {"id": "reading", "type": "audio", "filename": "reading.m4a", "mimeType": "audio/mp4"}
+    ]
+    """#
+
+    static func mediaFigure() throws -> LampBookContentBlock {
+        try JSONDecoder().decode(LampBookContentBlock.self, from: Data(mediaFigureJSON.utf8))
     }
 
     /// A figure whose title and a note hold only a page marker, beside a
@@ -150,7 +184,7 @@ struct BookFigureTests {
     // MARK: Parts against core's walk
 
     @Test func aFiguresDrawnTextsAreCoresWalkOfItsParts() throws {
-        let figures = try Self.figuresOfEveryChildKind() + [Self.pageMarkerFigure()]
+        let figures = try Self.figuresOfEveryChildKind() + [Self.pageMarkerFigure(), Self.mediaFigure()]
         #expect(Set(figures.flatMap(\.children).map(\.type)) == LampBookContentBlock.figureChildTypes)
         for figure in figures {
             let drawn = BookFigureParts.drawnTexts(of: figure).map(\.text)
@@ -224,6 +258,58 @@ struct BookFigureTests {
         #expect(Reflected(figureView.partView(.title(title))).texts == ["[p. 12]"])
         #expect(Reflected(figureView.partView(.note(note))).texts == ["[p. 13]"])
         #expect(document.isPrestyled(title) && document.isPrestyled(note))
+    }
+
+    /// A caption or note holding a picture or recording draws it under its
+    /// words, as prose does and as the figure's stored content kept it, and
+    /// one holding only a picture is a part; a picture on no words of an
+    /// empty note, which core's projection leaves out, is none. No alt text
+    /// is a caption in a figure.
+    @Test @MainActor func aPartsPicturesAndRecordingsAreDrawnUnderIt() throws {
+        let figure = try Self.mediaFigure()
+        let parts = BookFigureParts.parts(of: figure)
+        guard parts.count == 5, case .title = parts[0], case .caption(let caption) = parts[1],
+              case .child = parts[2], case .note(let reading) = parts[3], case .note(let missing) = parts[4]
+        else {
+            Issue.record("parts: \(parts)")
+            return
+        }
+        #expect(BookFigureParts.mediaIDs(in: caption) == ["map-1"])
+        #expect(BookFigureParts.mediaIDs(in: reading) == ["reading"], "each once")
+        #expect(BookFigureParts.mediaIDs(in: missing) == ["not-in-the-book"])
+
+        // Core's stored content holds the same pictures, in the same order.
+        let stored = LampBookDrawnText.projection(of: [figure], figures: .asParts, mediaPoints: true)
+        let storedIDs = stored.annotations.filter { $0.type == "media" }.compactMap { $0.data?.mediaID }
+        #expect(storedIDs == ["map-1", "reading", "reading", "not-in-the-book"])
+
+        let document = BookSectionReaderDocument(
+            sectionID: "section-1",
+            moduleID: "kings-book",
+            contentJSON: "[" + Self.mediaFigureJSON + "]",
+            footnotesJSON: nil,
+            mediaJSON: Self.mediaFigureMediaJSON
+        )
+        let figureView = BookFigureView(
+            figure: try #require(document.decoded.blocks.first),
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+        let drawnCaption = Reflected(figureView.partView(.caption(caption)))
+        #expect(drawnCaption.media == [["map-1"]])
+        #expect(drawnCaption.altAsCaption == [false])
+        #expect(Reflected(figureView.partView(.note(reading))).media == [["reading"]])
+        // One the book lacks is drawn as prose draws it: nothing.
+        #expect(Reflected(figureView.partView(.note(missing))).media == [[]])
+        // The title holds none, and draws its words.
+        let title = Reflected(figureView.partView(parts[0]))
+        #expect(title.texts == ["Kings"] && title.media == [[]])
     }
 
     /// Core keeps a figure out of a figure, on decoding and in code, so a
@@ -307,6 +393,10 @@ struct BookFigureTests {
         var figureViews: [BookFigureView] = []
         var blockViews: [BookContentBlockView] = []
         var legendKeys: [[LampBookLegendEntry]] = []
+        /// Each prose view's media ids, and whether it shows alt text as a
+        /// caption.
+        var media: [[String]] = []
+        var altAsCaption: [Bool] = []
 
         init(_ value: Any) {
             walk(value, depth: 0)
@@ -317,6 +407,11 @@ struct BookFigureTests {
             switch value {
             case let text as BookInlineText:
                 texts.append(String(text.attributedText.characters))
+                return
+            case let prose as BookProseView:
+                texts.append(String(prose.document.attributedText(for: prose.content).characters))
+                media.append(prose.media.map(\.id))
+                altAsCaption.append(prose.showsAltAsCaption)
                 return
             case let figure as BookFigureView:
                 figureViews.append(figure)

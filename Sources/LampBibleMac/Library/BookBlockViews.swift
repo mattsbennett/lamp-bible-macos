@@ -124,29 +124,16 @@ struct BookContentBlockView: View {
     @ViewBuilder
     private func prose(_ content: BookReaderAnnotatedText?) -> some View {
         if let content {
-            VStack(alignment: .leading, spacing: 12) {
-                BookInlineText(
-                    attributedText: document.attributedText(for: content),
-                    footnotes: document.footnotes,
-                    selectFootnote: selectFootnote
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                ForEach(inlineMedia(in: content)) { media in
-                    BookMediaBlockView(
-                        media: media,
-                        caption: nil,
-                        alignment: nil,
-                        showWaveform: true,
-                        autoplay: false,
-                        moduleID: moduleID,
-                        libraryRootURL: libraryRootURL,
-                        document: document,
-                        selectFootnote: selectFootnote,
-                        presentImage: presentImage,
-                        showsAltAsCaption: showsAltAsCaption
-                    )
-                }
-            }
+            BookProseView(
+                content: content,
+                media: inlineMedia(in: content),
+                document: document,
+                moduleID: moduleID,
+                libraryRootURL: libraryRootURL,
+                selectFootnote: selectFootnote,
+                presentImage: presentImage,
+                showsAltAsCaption: showsAltAsCaption
+            )
         }
     }
 
@@ -248,6 +235,47 @@ struct BookListItemView: View {
                     showsAltAsCaption: showsAltAsCaption
                 )
                 .padding(.leading, 24)
+            }
+        }
+    }
+}
+
+/// A text, then each picture or recording its `media` annotations place:
+/// how the reader draws prose, and a figure's title, caption and notes.
+struct BookProseView: View {
+    let content: BookReaderAnnotatedText
+    let media: [BookReaderMedia]
+    let document: BookSectionReaderDocument
+    let moduleID: String
+    let libraryRootURL: URL
+    let selectFootnote: (BookReaderFootnote) -> Void
+    let presentImage: (NSImage, String) -> Void
+    /// Off in a figure, where a picture's alt text is its accessibility
+    /// label only.
+    var showsAltAsCaption: Bool = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            BookInlineText(
+                attributedText: document.attributedText(for: content),
+                footnotes: document.footnotes,
+                selectFootnote: selectFootnote
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(media) { media in
+                BookMediaBlockView(
+                    media: media,
+                    caption: nil,
+                    alignment: nil,
+                    showWaveform: true,
+                    autoplay: false,
+                    moduleID: moduleID,
+                    libraryRootURL: libraryRootURL,
+                    document: document,
+                    selectFootnote: selectFootnote,
+                    presentImage: presentImage,
+                    showsAltAsCaption: showsAltAsCaption
+                )
             }
         }
     }

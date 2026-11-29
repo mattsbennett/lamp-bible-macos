@@ -84,13 +84,22 @@ struct BookFigureView: View {
         )
     }
 
-    private func inline(_ text: BookReaderAnnotatedText) -> some View {
-        BookInlineText(
-            attributedText: document.attributedText(for: text),
-            footnotes: document.footnotes,
-            selectFootnote: selectFootnote
+    /// A part's text drawn as prose is, with the pictures and recordings its
+    /// `media` annotations place under it: drawn as words alone, a caption's
+    /// or note's picture was lost. The media are those core keeps in the
+    /// figure's projection (`BookFigureParts.mediaIDs`); as in a figure's
+    /// children, no alt text is drawn as a caption.
+    private func inline(_ text: BookReaderAnnotatedText) -> BookProseView {
+        BookProseView(
+            content: text,
+            media: BookFigureParts.mediaIDs(in: text).compactMap { document.mediaByID[$0] },
+            document: document,
+            moduleID: moduleID,
+            libraryRootURL: libraryRootURL,
+            selectFootnote: selectFootnote,
+            presentImage: presentImage,
+            showsAltAsCaption: false
         )
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The heading lines sit close, the body a block's gap from them, and the
