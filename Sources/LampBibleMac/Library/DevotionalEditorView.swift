@@ -1383,7 +1383,7 @@ struct DevotionalEditorView: View {
             // before the read (`LampPendingWrites.leave`).
             LampPendingWrites.shared.register(pendingWritesID) {
                 LampPendingWrites.shared.leave(
-                    saveReported: flushPendingSaves,
+                    saveReported: saveReportedOnTheWayOut,
                     whenPageTextIsIn: { afterPageText($0) },
                     saveWhatArrived: saveWhatArrived
                 )
@@ -1398,7 +1398,7 @@ struct DevotionalEditorView: View {
             // on a page that stalls. What the page's last read brings is
             // saved once it is in, and the hold is given up after that save.
             LampPendingWrites.shared.leave(
-                saveReported: flushPendingSaves,
+                saveReported: saveReportedOnTheWayOut,
                 whenPageTextIsIn: { afterPageText($0) },
                 saveWhatArrived: {
                     await saveWhatArrived()
@@ -5553,6 +5553,19 @@ struct DevotionalEditorView: View {
         }
         await fileConflictedEditsInHistory()
         retryOwedRecords()
+    }
+
+    /// The way out's first step: what is reported is saved at once, and a
+    /// conflicted file's unsaved text begins going into its history at once,
+    /// counted so quitting waits on it, rather than after the page's text,
+    /// which a stalled page can hold up past quitting's five seconds.
+    private func saveReportedOnTheWayOut() {
+        flushPendingSaves()
+        LampPendingWrites.shared.begin()
+        Task {
+            await fileConflictedEditsInHistory()
+            LampPendingWrites.shared.end()
+        }
     }
 
     /// The writer's unsaved text in a file changed on disk, filed in that
