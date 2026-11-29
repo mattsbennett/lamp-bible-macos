@@ -373,7 +373,7 @@ struct LampSyncLocalFilesTests {
         // A book's of the same ID is not the commentary's.
         try write("the book's", at: "Media/Books/esvsb/cover.png", in: library)
 
-        let found = LampSyncLocalFiles.commentaryMedia(
+        let found = gatheredCommentaryMedia(
             commentaries: ["esvsb"],
             commentariesHere: ["esvsb"],
             remotePaths: ["CommentaryMedia/nic-romans/other.png", "BookMedia/gone/old.png"],
@@ -395,7 +395,7 @@ struct LampSyncLocalFilesTests {
         defer { try? FileManager.default.removeItem(at: library) }
         try write("whose?", at: "Media/Commentaries/study/map.png", in: library)
 
-        let found = LampSyncLocalFiles.commentaryMedia(
+        let found = gatheredCommentaryMedia(
             commentaries: ["study", "Study"], commentariesHere: ["study", "Study"],
             remotePaths: [], inLibraryAt: library
         )
@@ -412,7 +412,7 @@ struct LampSyncLocalFilesTests {
         try write("mine", at: "Media/Commentaries/R/map.png/notes.txt", in: library)
         try write("a chart", at: "Media/Commentaries/R/chart.png", in: library)
 
-        let found = LampSyncLocalFiles.commentaryMedia(
+        let found = gatheredCommentaryMedia(
             commentaries: [], commentariesHere: [],
             remotePaths: ["CommentaryMedia/R/map.png"], inLibraryAt: library
         )
@@ -431,18 +431,53 @@ struct LampSyncLocalFilesTests {
         defer { try? FileManager.default.removeItem(at: library) }
         try write("study's", at: "Media/Commentaries/study/map.png", in: library)
 
-        let other = LampSyncLocalFiles.commentaryMedia(
+        let other = gatheredCommentaryMedia(
             commentaries: ["Study"], commentariesHere: ["Study"],
             remotePaths: ["CommentaryMedia/Study/map.png"], inLibraryAt: library
         )
         #expect(other.candidates.isEmpty)
         #expect(other.refused.map(\.path) == ["CommentaryMedia/Study/map.png"])
 
-        let back = LampSyncLocalFiles.commentaryMedia(
+        let back = gatheredCommentaryMedia(
             commentaries: ["study"], commentariesHere: ["study"], remotePaths: [], inLibraryAt: library
         )
         #expect(back.candidates.map(\.path) == ["CommentaryMedia/study/map.png"])
         #expect(back.refused.isEmpty)
+    }
+
+    /// Two IDs the server names alone, `X` and `x`, name one folder here:
+    /// neither has it, and their pictures are refused rather than fetched.
+    @Test func twoCommentariesTheServerNamesInOneFolderHaveNone() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let paths = ["CommentaryMedia/X/a.png", "CommentaryMedia/x/b.png"]
+        let placement = CommentaryMediaPlacement(libraryRoot: library, commentariesHere: [], remotePaths: paths)
+
+        #expect(placement.folders(for: "X").read.isEmpty)
+        #expect(placement.folders(for: "x").read.isEmpty)
+        #expect(placement.destination(forRemotePath: "CommentaryMedia/X/a.png") == nil)
+        let found = LampSyncLocalFiles.commentaryMedia(commentaries: [], remotePaths: paths, placement: placement)
+        #expect(found.refused.map(\.path) == paths)
+    }
+
+    /// An ID that is not one plain name has no folder, since it has no
+    /// spelling of its own on disk, and its pictures are refused with why.
+    @Test func aCommentaryWhoseIDIsNotAPlainNameHasNoFolder() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let paths = ["CommentaryMedia/caf\u{E9}/a.png", "CommentaryMedia/two%20words/b.png"]
+        let placement = CommentaryMediaPlacement(
+            libraryRoot: library, commentariesHere: ["caf\u{E9}"], remotePaths: paths
+        )
+
+        #expect(placement.folders(for: "caf\u{E9}").read.isEmpty)
+        #expect(placement.folders(for: "esvsb").read.isEmpty == false, "a plain one has")
+        let found = LampSyncLocalFiles.commentaryMedia(
+            commentaries: ["caf\u{E9}"], remotePaths: paths, placement: placement
+        )
+        #expect(Set(found.refused.map(\.path)) == Set(paths.filter { LampSyncFolderLayout.kind(of: $0) == .commentaryMedia }))
+        #expect(found.refused.allSatisfy { $0.reason.contains("Media/Commentaries/") })
+        #expect(!paths.filter { LampSyncFolderLayout.kind(of: $0) == .commentaryMedia }.isEmpty)
     }
 
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
@@ -587,7 +622,7 @@ struct LampSyncLocalFilesTests {
             + LampSyncLocalFiles.bookMedia(
                 forBookModuleIDs: ["atonement"], inLibraryAt: library
             ).candidates
-            + LampSyncLocalFiles.commentaryMedia(
+            + gatheredCommentaryMedia(
                 commentaries: ["installed-commentary"], commentariesHere: ["installed-commentary"],
                 remotePaths: [], inLibraryAt: library
             ).candidates
@@ -611,4 +646,17 @@ struct LampSyncLocalFilesTests {
             )
         }
     }
+}
+
+/// The gather's call, with the placement it builds first.
+private func gatheredCommentaryMedia(
+    commentaries: Set<String>, commentariesHere: [String], remotePaths: [String], inLibraryAt library: URL
+) -> (candidates: [LampSyncLocalFiles.Candidate], unplaceable: [LampSyncLocalFiles.Unreadable],
+      refused: [LampSyncLocalFiles.Unreadable]) {
+    LampSyncLocalFiles.commentaryMedia(
+        commentaries: commentaries, remotePaths: remotePaths,
+        placement: CommentaryMediaPlacement(
+            libraryRoot: library, commentariesHere: commentariesHere, remotePaths: remotePaths
+        )
+    )
 }

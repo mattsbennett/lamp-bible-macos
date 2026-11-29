@@ -2128,11 +2128,20 @@ extension LibrarySyncController {
         // A commentary's pictures, by the same gate: the commentaries with a
         // file to publish, and any the manifest already names. This Mac
         // publishes the first copies, from `Media/Commentaries/<module>`.
-        let commentaryPictures = LampSyncLocalFiles.commentaryMedia(
-            commentaries: Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id)),
+        // Where each commentary's pictures go, decided once for the pass
+        // from what is read here, so installing a picture asks the library
+        // nothing (`CommentaryMediaPlacement`).
+        let placement = CommentaryMediaPlacement(
+            libraryRoot: library.rootURL,
             commentariesHere: modulesHere.filter { $0.kind == .commentary }.map(\.id),
             remotePaths: manifest.members.map(\.path),
-            inLibraryAt: library.rootURL,
+            fileManager: fileManager
+        )
+        passLibrary.placement.set(placement)
+        let commentaryPictures = LampSyncLocalFiles.commentaryMedia(
+            commentaries: Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id)),
+            remotePaths: manifest.members.map(\.path),
+            placement: placement,
             fileManager: fileManager
         )
         candidates += commentaryPictures.candidates

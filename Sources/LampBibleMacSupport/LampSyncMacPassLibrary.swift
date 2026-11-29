@@ -80,6 +80,31 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         }
     }
 
+    /// Where this pass puts each commentary's pictures, built by the gather
+    /// from what it read (`CommentaryMediaPlacement`), so placing a picture
+    /// asks the library nothing.
+    public final class Placement: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _placement: CommentaryMediaPlacement?
+
+        public init() {}
+
+        public func set(_ placement: CommentaryMediaPlacement) {
+            lock.withLock { _placement = placement }
+        }
+
+        /// The gather's, or one made here once from the folders on disk and
+        /// the manifest, for a pass library used without a gather.
+        func current(orMake make: () -> CommentaryMediaPlacement) -> CommentaryMediaPlacement {
+            lock.withLock {
+                if let placement = _placement { return placement }
+                let made = make()
+                _placement = made
+                return made
+            }
+        }
+    }
+
     /// What a pass learns from the files it installs, for the caller to keep.
     ///
     /// A reference because installing happens inside the pass, which holds
@@ -108,6 +133,8 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     private let highlightSetIDsByModule: [String: String]
     private let readRemote: (String) async throws -> Data
     private let serverMembers: ServerMembers
+    /// Set by the gather; see `Placement`.
+    public let placement: Placement
     private let beforePlacingAPicture: ((URL) -> Void)?
 
     /// `workspace` is a scratch directory for this pass; `readRemote` fetches
@@ -119,10 +146,12 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         learned: Learned = Learned(),
         highlightSetIDsByModule: [String: String] = [:],
         serverMembers: ServerMembers = ServerMembers(),
+        placement: Placement = Placement(),
         beforePlacingAPicture: ((URL) -> Void)? = nil,
         readRemote: @escaping (String) async throws -> Data
     ) {
         self.serverMembers = serverMembers
+        self.placement = placement
         self.beforePlacingAPicture = beforePlacingAPicture
         self.highlightSetIDsByModule = highlightSetIDsByModule
         self.library = library
@@ -354,10 +383,8 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// folder core gives a commentary in a library (`libraryFolders`), which
     /// only commentaries write to.
     private func installCommentaryMedia(from url: URL, remotePath: String) async throws {
-        guard let destination = LampBookMediaFiles.installURL(
-            forCommentaryRemotePath: remotePath,
-            folders: commentaryFolders(among: try await library.installedModules())
-        ) else { throw PassError.unsupported(remotePath) }
+        guard let destination = commentaryMediaPlacement.destination(forRemotePath: remotePath)
+        else { throw PassError.unsupported(remotePath) }
         try placeIfAbsent(url, at: destination, remotePath: remotePath)
     }
 
@@ -425,14 +452,14 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// Nothing is fetched over what is already in a picture's place,
     /// `downloadMissing`'s rule: a folder there keeps its files.
     private func downloadCommentaryMedia(of moduleID: String) async throws {
-        let members = Dictionary(grouping: serverMembers.paths, by: Self.folded)
+        let members = Dictionary(grouping: serverMembers.paths, by: CommentaryMediaPlacement.folded)
         let items = LampBookMediaFiles.referencedMedia(
             ofCommentary: moduleID,
             mediaJSON: try await commentaryMediaJSON(of: moduleID),
-            in: commentaryFolders(among: try await library.installedModules())(moduleID),
+            in: commentaryMediaPlacement.folders(for: moduleID),
             fileManager: fileManager
         ).filter { item in
-            (members[Self.folded(item.remotePath)] ?? []).allSatisfy { $0 == item.remotePath }
+            (members[CommentaryMediaPlacement.folded(item.remotePath)] ?? []).allSatisfy { $0 == item.remotePath }
         }
         var firstFailure: Error?
         for item in items {
@@ -464,22 +491,15 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         }
     }
 
-    /// A commentary's folders in this library, given what is installed and
-    /// the folders already there (`LampSyncLocalFiles.commentaryFolders`).
-    private func commentaryFolders(
-        among modules: [LampInstalledModule]
-    ) -> (String) -> LampBookMediaFiles.Folders {
-        LampSyncLocalFiles.commentaryFolders(
-            inLibraryAt: library.rootURL,
-            commentariesHere: modules.filter { $0.kind == .commentary }.map(\.id),
-            fileManager: fileManager
-        )
-    }
-
-    /// A path as the pass compares two spellings of one
-    /// (`LampSyncBundlePass`'s own rule, which core keeps private).
-    static func folded(_ path: String) -> String {
-        path.precomposedStringWithCanonicalMapping.lowercased()
+    /// The gather's placement, or one made from the folders on disk and the
+    /// manifest's members where no gather set one.
+    private var commentaryMediaPlacement: CommentaryMediaPlacement {
+        placement.current {
+            CommentaryMediaPlacement(
+                libraryRoot: library.rootURL, commentariesHere: [], remotePaths: serverMembers.paths,
+                fileManager: fileManager
+            )
+        }
     }
 
     private func installFile(from url: URL, to directory: URL, named path: String) throws {

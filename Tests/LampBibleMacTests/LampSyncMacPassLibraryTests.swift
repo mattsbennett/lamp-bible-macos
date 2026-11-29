@@ -314,6 +314,30 @@ struct LampSyncMacPassLibraryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["one.png"])
     }
 
+    /// A study Bible's pictures install without asking the library anything:
+    /// the placement the gather built answers for every one. The library
+    /// makes its `Databases` folder the first time it lists its modules, so
+    /// a library never asked has none.
+    @Test func manyPicturesInstallWithoutListingTheModules() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let incoming = workspace.appendingPathComponent("incoming")
+        try Data("a plate".utf8).write(to: incoming)
+        let databases = root.appendingPathComponent("Databases", isDirectory: true)
+        try #require(!FileManager.default.fileExists(atPath: databases.path))
+        let paths = (1...314).map { "CommentaryMedia/esvsb/plate-\($0).png" }
+        let placement = LampSyncMacPassLibrary.Placement()
+        placement.set(CommentaryMediaPlacement(libraryRoot: root, commentariesHere: ["esvsb"], remotePaths: paths))
+        let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, placement: placement) { _ in Data() }
+
+        for path in paths { try await pass.install(path, from: incoming) }
+
+        #expect(try FileManager.default.contentsOfDirectory(
+            atPath: root.appendingPathComponent("Media/Commentaries/esvsb").path
+        ).count == 314)
+        #expect(!FileManager.default.fileExists(atPath: databases.path), "the library listed its modules")
+    }
+
     /// A removed commentary's folder is not another's of its spelling: a
     /// picture for `Study` is not put over `study`'s.
     @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {
