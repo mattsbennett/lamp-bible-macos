@@ -1,5 +1,5 @@
 import Foundation
-import LampBibleMacSupport
+@testable import LampBibleMacSupport
 import Testing
 @testable import LampBibleMac
 
@@ -249,6 +249,60 @@ struct AgentChatFullAccessTurnTests {
         #expect(AgentChatTranscriptStore.load(providerID: provider, in: workspace).conversationID == there.conversationID)
         #expect(model.conversationID == there.conversationID)
         #expect(model.unsentPrompt == "Build the deck")
+    }
+
+    /// Sync writing another conversation while the turn is prepared (here,
+    /// during the provider's version check) stops it before it starts: the
+    /// last look before launch compares the conversation on disk with the one
+    /// the turn was sent in, by its identity.
+    @Test func aReplacementWrittenWhileTheTurnIsPreparedStopsItBeforeLaunch() async throws {
+        let workspace = try writingWorkspace()
+        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
+        let fake = try fakeCodex(in: root(of: workspace), versionDelay: 1.5)
+        let model = try chat(in: workspace, running: fake.script)
+        let oldKey = try #require(model.chatGrantKey)
+        let sending = send(model)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(model.isRunning)
+        // Written as sync writes it, with no word to the chat.
+        let there = AgentChatTranscript(
+            conversationID: UUID(), startedAt: Date().addingTimeInterval(3_600),
+            messages: [.init(role: .user, text: "A new chat", date: Date().addingTimeInterval(3_600))]
+        )
+        try AgentChatTranscriptStore.save(there, providerID: AIProviderCLI.codex.rawValue, in: workspace)
+        _ = await sending.value
+        #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
+        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
+        #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
+    }
+
+    /// Sync replacing the chat while a reply sent with full access runs, and
+    /// no pane is open, stops the reply: sync tells the chat.
+    @Test func aReplacementBySyncMidReplyStopsTheTurnWithNoPane() async throws {
+        let workspace = try writingWorkspace()
+        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
+        let fake = try fakeCodex(in: root(of: workspace), works: true)
+        let model = try chat(in: workspace, running: fake.script)
+        let oldKey = try #require(model.chatGrantKey)
+        let sending = send(model)
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        // Another Mac's newer conversation, arriving through sync's import.
+        let staged = root(of: workspace).appendingPathComponent("Incoming", isDirectory: true)
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
+        let there = AgentChatTranscript(
+            conversationID: UUID(), startedAt: Date().addingTimeInterval(3_600),
+            messages: [.init(role: .user, text: "A new chat", date: Date().addingTimeInterval(3_600))]
+        )
+        try AgentChatTranscriptStore.encode(there).write(to: staged.appendingPathComponent("native-chat-codex.json"))
+        try LampWorkspaceSync.importConversations(from: staged, into: workspace, fileManager: .default)
+        for _ in 0..<200 where model.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!model.isRunning)
+        #expect(read(fake.launched).contains(#""method":"turn/interrupt""#))
+        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
+        #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
+        if model.isRunning { model.cancel() }
+        _ = await sending.value
     }
 
     /// The mark is what Lamp asked for, saved with the question in the

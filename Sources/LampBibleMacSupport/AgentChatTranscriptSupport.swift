@@ -405,6 +405,20 @@ public struct AgentChatTranscript: Codable, Equatable, Sendable {
 
 public enum AgentChatTranscriptStore {
     public static let filenamePrefix = "native-chat-"
+
+    /// Posted when sync writes a chat's transcript holding another
+    /// conversation than the one there before: another Mac's New Chat, or
+    /// its conversation winning the merge. `userInfo`: `workspace` (the
+    /// folder's path, resolved), `provider` (the transcript's provider ID)
+    /// and `conversation` (the new conversation's id). A chat running with
+    /// full access for the conversation replaced stops (`decisions/NNNN`).
+    public static let replacedBySync = Notification.Name("LampAgentChatTranscriptReplacedBySync")
+
+    /// The provider ID a transcript's file name carries.
+    public static func providerID(ofTranscriptFilename name: String) -> String? {
+        guard isTranscriptFilename(name) else { return nil }
+        return String(name.dropFirst(filenamePrefix.count).dropLast(".json".count))
+    }
     private static let metadataDirectoryName = ".lamp"
 
     public static func url(providerID: String, in workspace: URL) -> URL {

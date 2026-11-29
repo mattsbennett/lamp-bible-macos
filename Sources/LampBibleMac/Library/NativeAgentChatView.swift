@@ -3263,6 +3263,37 @@ final class NativeAgentChatModel: ObservableObject {
         self.mode = mode
         // Found now, while the person types, rather than after Send.
         AgentCLIProcessRunner.warmUp(executableNamed: provider.executable)
+        // Sync replacing this chat ends its full access, however far a turn
+        // sent with it has got, with or without a pane.
+        syncReplacements = NotificationCenter.default
+            .publisher(for: AgentChatTranscriptStore.replacedBySync)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                MainActor.assumeIsolated { self?.noticeReplacedBySync(note) }
+            }
+    }
+
+    private var syncReplacements: AnyCancellable?
+
+    /// Another conversation now stands where this chat's did, written by
+    /// sync (`AgentChatTranscriptStore.replacedBySync`).
+    private func noticeReplacedBySync(_ note: Notification) {
+        guard let info = note.userInfo,
+              info["workspace"] as? String == workspace.resolvingSymlinksInPath().standardizedFileURL.path,
+              info["provider"] as? String == provider.rawValue,
+              let now = (info["conversation"] as? String).flatMap(UUID.init(uuidString:))
+        else { return }
+        endFullAccessForReplacement(now)
+    }
+
+    /// A conversation replaced from outside, by sync: its full access ends,
+    /// and a turn sent with it is stopped, saying why. Not a turn sent for
+    /// the conversation that now stands.
+    private func endFullAccessForReplacement(_ now: UUID) {
+        if now != conversationID, let chatGrantKey { AgentChatFullAccess.shared.set(false, for: chatGrantKey) }
+        guard isRunning, runningTurnAccess == .full, let key = runningTurnKey, now != runningTurnConversation else { return }
+        AgentChatFullAccess.shared.set(false, for: key)
+        stopForLamp(because: "Another Mac’s copy of this chat replaced it, so Lamp stopped the reply it had sent with full access.")
     }
 
     func load() {
@@ -3440,6 +3471,7 @@ final class NativeAgentChatModel: ObservableObject {
         // The last turn's access is over.
         runningTurnAccess = .standard
         runningTurnKey = nil
+        runningTurnConversation = nil
         lastTurnOutcome = nil
         isRunning = true
         // Counted for a Terminal launch checking this writing; see
@@ -3475,6 +3507,7 @@ final class NativeAgentChatModel: ObservableObject {
         )
         runningTurnAccess = access
         runningTurnKey = access == .full ? chatGrantKey : nil
+        runningTurnConversation = access == .full ? conversationID : nil
         // This conversation's allowed commands, whoever started the turn.
         runner.useChatGrants(chatGrantKey)
 
@@ -3526,6 +3559,7 @@ final class NativeAgentChatModel: ObservableObject {
             endedTurn = nil
             runningTurnAccess = .standard
             runningTurnKey = nil
+            runningTurnConversation = nil
             isRunning = false
             if messageID == nil { unsentPrompt = prompt }
             errorMessage = "\(provider.shortName) wasn’t started with full access: \(reason) Send it again."
@@ -3683,8 +3717,10 @@ final class NativeAgentChatModel: ObservableObject {
     /// The access the running turn was sent with, decided once at `send`;
     /// standard between turns.
     @Published private(set) var runningTurnAccess = AgentChatAccess.standard
-    /// The grant the running turn was sent with full access under.
+    /// The grant the running turn was sent with full access under, and the
+    /// conversation it was sent in.
     private var runningTurnKey: String?
+    private var runningTurnConversation: UUID?
 
     /// What the strip above the composer says; `settingOn` is the setting
     /// as the pane last read it.
@@ -3969,6 +4005,15 @@ final class NativeAgentChatModel: ObservableObject {
             }
         }
         defer { writingSettingsFile.map(AgentChatInstructionFiles.remove) }
+        // The last look before launch, with nothing awaited from here to it:
+        // a turn sent with full access goes only into the conversation it
+        // was sent in, by its identity. One sync has replaced on disk while
+        // the turn was prepared (its probes, its instructions written) stops
+        // it before it starts, as a replacement told by sync does.
+        if access == .full,
+           let onDisk = AgentChatTranscriptStore.load(providerID: provider.rawValue, in: workspace).conversationID {
+            endFullAccessForReplacement(onDisk)
+        }
         let result: AgentCLIProcessResult
         if wire == .codex, !mode.isReadOnly {
             // In order, on the main thread: each list replaces the last.
@@ -4233,6 +4278,7 @@ final class NativeAgentChatModel: ObservableObject {
         isRunning = false
         runningTurnAccess = .standard
         runningTurnKey = nil
+        runningTurnConversation = nil
         streamTask?.cancel()
         streamTask = nil
         activity = nil
