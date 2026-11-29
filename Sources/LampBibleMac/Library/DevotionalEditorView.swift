@@ -1117,6 +1117,9 @@ struct DevotionalEditorView: View {
             guard !Task.isCancelled, let tipTapCoordinator else { return }
             if showingAgentWorkspace {
                 tipTapCoordinator.getSelectedText { text in
+                    // Only the latest read: one from before a switch of
+                    // document would hand the assistant the last one's words.
+                    guard readID == pending.id else { return }
                     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if visualSelectedText != text { visualSelectedText = text }
                 }
