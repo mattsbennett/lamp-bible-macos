@@ -5,7 +5,7 @@ import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
 
-/// A slide's look in Slide Studio (core record MMMM): Deck's, Inverted or
+/// A slide's look in Slide Studio (core record 0077): Deck's, Inverted or
 /// Custom, and type by role. Every edit is written in one change, is clean in
 /// both deck validators, opens on a phone that knows no slide theme or type,
 /// and writes only what core draws as written.

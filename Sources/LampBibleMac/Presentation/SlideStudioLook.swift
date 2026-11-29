@@ -4,7 +4,7 @@ import LampBibleMacSupport
 #endif
 import SwiftUI
 
-// A slide's look in Slide Studio (core record MMMM): type by role, for the
+// A slide's look in Slide Studio (core record 0077): type by role, for the
 // deck, a slide's own theme and (later) a frame; and Deck's, Inverted or
 // Custom for a slide's theme.
 
