@@ -47,7 +47,9 @@ public struct WritingChatDocuments: Equatable, Sendable {
             // `..` read on its own could step back out of a symbolic link in
             // the workspace to somewhere else entirely.
             guard !target.path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else { return nil }
-            let path = URL(fileURLWithPath: target.path).standardizedFileURL.path
+            // Said to be a file, so nothing on disk is asked: a reply is drawn
+            // with this, and a stalled mount would hold the window.
+            let path = URL(fileURLWithPath: target.path, isDirectory: false).standardizedFileURL.path
             guard path.hasPrefix(workspacePath + "/") else { return nil }
             relative = String(path.dropFirst(workspacePath.count + 1))
         } else {

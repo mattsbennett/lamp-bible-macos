@@ -957,18 +957,17 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     // MARK: - Showing a place
 
-    /// A place to show, as `revealMarked` takes it, until the page holds the
-    /// text it was found in: asked just after a tab switch, the page is
-    /// still loading the document, and a place found in one text is never
-    /// looked for in another.
-    private var pendingReveal: (marked: String, loadsLeft: Int)?
+    /// A place to show, as `revealMarked` takes it, until the page has loaded
+    /// its text. Tried once: refused, the page holds another text, and a
+    /// place found in one text is never looked for in a later one.
+    private var pendingReveal: String?
 
     /// Shows a place in the page: the writing's Markdown with a marker at
     /// each edge of it (`LampWritingReview.markedMarkdown(_:ranges:)`). The
     /// caret goes to its start and the place flashes; nothing in the text or
     /// its undo changes. A chat link to the writing leads here.
     func reveal(_ marked: String) {
-        pendingReveal = (marked, 2)
+        pendingReveal = marked
         applyPendingReveal()
     }
 
@@ -979,18 +978,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     private func applyPendingReveal() {
         guard isReady, hasLoadedContent, let pending = pendingReveal else { return }
-        let argument = Self.javascriptString(editorMarkdown(from: pending.marked))
-        evaluate("window.editorAPI.revealMarked ? window.editorAPI.revealMarked(\(argument)) : true") { [weak self] shown in
-            guard let self else { return }
-            // Refused where the page still holds another text: kept for the
-            // next load, which is the document it was asked for, and then
-            // let go of.
-            if shown as? Bool == false, pending.loadsLeft > 1, self.pendingReveal?.marked == pending.marked {
-                self.pendingReveal = (pending.marked, pending.loadsLeft - 1)
-            } else if self.pendingReveal?.marked == pending.marked {
-                self.pendingReveal = nil
-            }
-        }
+        pendingReveal = nil
+        let argument = Self.javascriptString(editorMarkdown(from: pending))
+        evaluate("window.editorAPI.revealMarked ? window.editorAPI.revealMarked(\(argument)) : true")
     }
 
     // MARK: - Review marks
