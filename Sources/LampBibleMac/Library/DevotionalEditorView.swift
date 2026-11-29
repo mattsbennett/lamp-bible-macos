@@ -1794,7 +1794,22 @@ struct DevotionalEditorView: View {
         // still waiting on the page's text does not then choose where the
         // editor lands.
         if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
-        afterPageText { closeUntouchedWorkspaceDocument(id) }
+        afterPageText { closeOnceThePageHasAnswered(id) }
+    }
+
+    /// Text going to the page, from the host or a file taken from disk,
+    /// makes a read made meanwhile out of date, and its answer is dropped:
+    /// typing it held reaches the document only once that text's answer is
+    /// in. So the close waits for it before asking whether anything was
+    /// typed.
+    private func closeOnceThePageHasAnswered(_ id: String) {
+        guard holdsPage(for: id), let coordinator = tipTapCoordinator, coordinator.awaitingReadBack else {
+            closeUntouchedWorkspaceDocument(id)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            afterPageText { closeOnceThePageHasAnswered(id) }
+        }
     }
 
     private func closeUntouchedWorkspaceDocument(_ id: String) {
@@ -5515,6 +5530,13 @@ struct DevotionalEditorView: View {
             for _ in 0..<3 {
                 guard isDirty, hasSavableContent, newerCopy == nil, await saveAndWait() else { break }
             }
+            // A save that found a newer stored copy as it landed tries to keep
+            // the edits as a copy; one that failed is tried once more.
+            if let newer = newerCopy, keepingFailed != nil { keepEdits(over: newer) }
+        }
+        // And companion text that came in while the writing was saving.
+        if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
+            saveDirtyWorkspaceDocuments()
         }
         retryOwedRecords()
     }

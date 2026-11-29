@@ -101,7 +101,9 @@ final class WritingFindController {
     private var replaceTarget: (any WritingReplaceTarget)? { target as? any WritingReplaceTarget }
 
     func show(replacing: Bool) {
-        if replacing, canReplace { isReplacing = true }
+        // Asked for while the surface is still loading: Replace is chosen,
+        // and stays if what attaches can replace (`attach`).
+        if replacing, canReplace || target == nil { isReplacing = true }
         if !isVisible {
             isVisible = true
             search()

@@ -38,6 +38,16 @@ struct WritingFindControllerTests {
 
     /// Replace stays chosen while there is no surface, as there is none
     /// while the next tab's page loads, and nothing can be replaced then.
+    /// Find and Replace asked for while the next tab is still loading opens
+    /// in Replace once its surface attaches, as asked.
+    @Test func replaceAskedForWhileLoadingIsChosenOnceTheSurfaceAttaches() {
+        let find = WritingFindController()
+        find.attach(nil)
+        find.show(replacing: true)
+        find.attach(Surface())
+        #expect(find.isReplacing)
+    }
+
     @Test func replaceModeOutlastsAMissingSurface() {
         let find = WritingFindController()
         let first = Surface()

@@ -1010,7 +1010,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     /// Text has gone to the page and its read-back hasn't come: reports are
     /// about the text before it, and are not taken.
-    private var awaitingReadBack = false
+    private(set) var awaitingReadBack = false
 
     /// The last text this page and its document agreed on: delivered, or
     /// given to the page. Not changed by a restore the page made, which the
