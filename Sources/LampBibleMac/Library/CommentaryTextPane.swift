@@ -81,10 +81,26 @@ struct CommentaryDocument: @unchecked Sendable {
     let key: Key
     /// Immutable once built; only ever read.
     let text: NSAttributedString
-    /// One per passage, in the order they appear.
+    /// One per passage, in the order they appear: what the top of the pane
+    /// is read as (`anchorIndex(containing:)`).
     let anchors: [VerseAnchor]
     /// Where each anchor's heading begins, in UTF-16 offsets into `text`.
     let anchorLocations: [Int]
+    /// What a verse is followed to: each passage, and each section folded
+    /// into a later verse's path whose own verse has no passage. A section
+    /// over John 2:3–11 folded into its sub-heading at 2:5 is reached from
+    /// 2:3 at that path; without it, 2:3 went to the passage before, an
+    /// unrelated note at 2:1 (found by Codex). Kept apart from `anchors`, so
+    /// the pane at that path is still read as 2:5, whose heading is above
+    /// it, and `anchorLocations` stays in order.
+    let targets: [VerseAnchor]
+    /// Where each target is, in UTF-16 offsets into `text`.
+    let targetLocations: [Int]
+
+    /// Where the pane goes to show `target`: one of `targets`.
+    func location(of target: VerseAnchor) -> Int? {
+        targets.firstIndex(of: target).map { targetLocations[$0] }
+    }
 
     /// Groups by the passage commented on, in reading order, each drawn as
     /// a heading and its rows, with rules between units. The rows are
@@ -95,10 +111,20 @@ struct CommentaryDocument: @unchecked Sendable {
     /// row under it (`InterimCommentaryOpenings`).
     static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
+        let ends = CommentaryGroup.passageEnds(of: pages)
         let groups = CommentaryGroup.groups(of: pages)
+        let passages = Set(groups.map(\.id))
         var writer = CommentaryTextWriter(style: style)
         var anchors: [VerseAnchor] = []
         var locations: [Int] = []
+        var folded: [(target: VerseAnchor, location: Int)] = []
+        // A folded section's verse is reached at the first path naming it.
+        func reach(_ trail: [LampCommentaryUnit], at location: Int) {
+            for unit in trail where !passages.contains(unit.startReference)
+                && !folded.contains(where: { $0.target.reference == unit.startReference }) {
+                folded.append((VerseAnchor(reference: unit.startReference, endReference: ends[unit.startReference]), location))
+            }
+        }
 
         writer.append(
             NSAttributedString(string: title, attributes: writer.attributes(font: .systemFont(ofSize: 15, weight: .bold), spaced: false)),
@@ -116,12 +142,12 @@ struct CommentaryDocument: @unchecked Sendable {
                 let row = drawn.row
                 let path = drawn.opening + row.titles
                 if let title = row.unit.outlineTitle {
-                    writer.append(writer.outlinePath(path + [title]), spacingBefore: 14)
+                    reach(row.trail, at: writer.append(writer.outlinePath(path + [title]), spacingBefore: 14))
                 } else {
                     // `rows(of:)` folds only title-only units, so a row with
                     // text has no trail, only the sections it opens with.
                     if !path.isEmpty {
-                        writer.append(writer.outlinePath(path), spacingBefore: 14)
+                        reach(row.trail, at: writer.append(writer.outlinePath(path), spacingBefore: 14))
                     }
                     writer.appendUnit(row.unit, spacingBefore: 14)
                     // A rule between two pieces of comment, but not under an
@@ -136,7 +162,9 @@ struct CommentaryDocument: @unchecked Sendable {
             key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages), style: style),
             text: writer.output,
             anchors: anchors,
-            anchorLocations: locations
+            anchorLocations: locations,
+            targets: anchors + folded.map(\.target),
+            targetLocations: locations + folded.map(\.location)
         )
     }
 
@@ -240,11 +268,7 @@ struct CommentaryGroup: Identifiable {
     /// still makes the 2:1 passage 2:1–11 (found by Codex). A verse whose
     /// units all fold away has no group.
     static func groups(of pages: [LampCommentaryPage]) -> [CommentaryGroup] {
-        var ends: [Int: Int] = [:]
-        for unit in pages.lazy.flatMap(\.units) {
-            guard let end = unit.endReference else { continue }
-            ends[unit.startReference] = max(ends[unit.startReference] ?? end, end)
-        }
+        let ends = passageEnds(of: pages)
         var rows: [(row: Row, module: (name: String, id: String), position: Int)] = []
         for page in pages {
             guard let unit = page.units.first else { continue }
@@ -273,6 +297,17 @@ struct CommentaryGroup: Identifiable {
                 )
             }
             .sorted { $0.id < $1.id }
+    }
+
+    /// Where the passage at each verse ends: the furthest end of the pages'
+    /// units starting there, folded away or not.
+    static func passageEnds(of pages: [LampCommentaryPage]) -> [Int: Int] {
+        var ends: [Int: Int] = [:]
+        for unit in pages.lazy.flatMap(\.units) {
+            guard let end = unit.endReference else { continue }
+            ends[unit.startReference] = max(ends[unit.startReference] ?? end, end)
+        }
+        return ends
     }
 
     /// A page's units in the order the pane draws them: by book, verse,
@@ -823,7 +858,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard isOnScreen, let scrollLink, let document else { return }
             scrollLink.prepareForStudyPaneChange()
             guard let reference = scrollLink.currentReaderAnchor ?? focusedReference,
-                  let anchor = VerseAnchorResolver.anchor(for: reference, in: document.anchors) else { return }
+                  let anchor = VerseAnchorResolver.anchor(for: reference, in: document.targets) else { return }
             scroll(to: anchor)
             scrollLink.toolDidAdopt(anchor.reference)
         }
@@ -837,7 +872,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard reference != focusedReference else { return }
             focusedReference = reference
             guard isOnScreen, let reference, let document,
-                  let anchor = VerseAnchorResolver.anchor(for: reference, in: document.anchors) else { return }
+                  let anchor = VerseAnchorResolver.anchor(for: reference, in: document.targets) else { return }
             scrollLink?.reset()
             scroll(to: anchor)
         }
@@ -846,7 +881,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             // Not while a person is scrolling the pane: it is the one leading,
             // and following the reader then pulled it back mid-gesture.
             guard isOnScreen, !isUserScrolling, let document,
-                  let anchor = VerseAnchorResolver.anchor(for: reference, in: document.anchors) else { return }
+                  let anchor = VerseAnchorResolver.anchor(for: reference, in: document.targets) else { return }
             scroll(to: anchor)
             scrollLink?.toolDidAdopt(anchor.reference)
         }
@@ -867,8 +902,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         private func place(_ anchor: VerseAnchor) {
             guard let document, let textView, let scrollView,
                   let layoutManager = textView.textLayoutManager,
-                  let index = document.anchors.firstIndex(of: anchor) else { return }
-            let offset = document.anchorLocations[index]
+                  let offset = document.location(of: anchor) else { return }
             guard let location = layoutManager.location(layoutManager.documentRange.location, offsetBy: offset) else { return }
             layoutManager.ensureLayout(for: NSTextRange(location: location))
             guard let fragment = layoutManager.textLayoutFragment(for: location),

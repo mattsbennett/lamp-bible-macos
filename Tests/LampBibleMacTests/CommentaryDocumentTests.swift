@@ -382,6 +382,53 @@ struct CommentaryDocumentTests {
         coordinator.detach()
     }
 
+    /// A section folded into a later verse's path is still reached from its
+    /// own verse: a section over John 2:3–11 drawn at its 2:5 sub-heading,
+    /// with nothing else at 2:3, is where selecting 2:3 or 2:4 goes, not the
+    /// unrelated 2:1 note before it. The pane there still reads as 2:5, the
+    /// passage whose heading is above the path.
+    @Test @MainActor func aFoldedSectionIsReachedFromItsOwnVerse() throws {
+        let long = String(repeating: "Jesus and his disciples were invited to the marriage. ", count: 200)
+        let document = build("John 2", [
+            unit("n", start: 43_002_001, order: 1, commentary: long),
+            unit("s", start: 43_002_003, end: 43_002_011, order: 2, hasChildren: true, title: "The wedding at Cana"),
+            unit("h", start: 43_002_005, order: 3, parent: "s", title: "Text, Exposition, and Notes"),
+            unit("c", start: 43_002_005, order: 4, parent: "s", commentary: "Whatsoever he saith unto you, do it. " + long),
+        ])
+        let string = document.text.string as NSString
+        let path = string.paragraphRange(for: string.range(of: "The wedding at Cana")).location
+        #expect(outlinePaths(in: document) == ["The wedding at Cana  ›  Text, Exposition, and Notes"])
+        // No passage of its own is drawn for 2:3.
+        #expect(document.anchors.map(\.reference) == [43_002_001, 43_002_005])
+        for verse in [43_002_003, 43_002_004] {
+            let target = try #require(VerseAnchorResolver.anchor(for: verse, in: document.targets))
+            #expect(target == VerseAnchor(reference: 43_002_003, endReference: 43_002_011))
+            #expect(document.location(of: target) == path)
+        }
+        // Read at the path, the pane is at 2:5.
+        let index = try #require(document.anchorIndex(containing: path))
+        #expect(document.anchors[index].reference == 43_002_005)
+
+        // Through the pane: selecting 2:3 scrolls the path to the top.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+        let coordinator = CommentaryTextPane.Coordinator()
+        let scrollView = CommentaryScrollView(frame: try #require(window.contentView).bounds)
+        window.contentView?.addSubview(scrollView)
+        coordinator.attach(to: scrollView)
+        coordinator.show(document)
+        scrollView.tile()
+        window.contentView?.layoutSubtreeIfNeeded()
+        coordinator.follow(43_002_001)
+        coordinator.follow(43_002_003)
+        let textView = try #require(scrollView.documentView as? NSTextView)
+        let layoutManager = try #require(textView.textLayoutManager)
+        let top = scrollView.contentView.bounds.minY - textView.textContainerOrigin.y + 10
+        let fragment = try #require(layoutManager.textLayoutFragment(for: CGPoint(x: 1, y: top)))
+        let offset = layoutManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
+        #expect(string.paragraphRange(for: NSRange(location: offset, length: 0)).location == path)
+        coordinator.detach()
+    }
+
     /// Scrolling the commentary leads the reader, so while a person scrolls
     /// it the reader's report of where it now is must not pull the pane back
     /// to a passage's start. Once the scroll is over, the reader leads again.
