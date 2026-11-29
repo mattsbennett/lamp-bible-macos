@@ -610,6 +610,32 @@ struct SlideStudioFramesTests {
         #expect(LampContrastText.shortfall(2.3) == "2.3" && LampContrastText.shortfall(4.5) == "4.5")
     }
 
+    /// render_deck's numbers agree with its notes: #F9FAFB on #747474 is
+    /// about 4.475:1, reported as 4.4 in the frame's `contrast` and in the
+    /// note beside it, not 4.5 in one and 4.4 in the other.
+    @Test @MainActor func renderDecksNumbersAgreeWithItsNotes() async throws {
+        let json: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D", "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc8", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "backgroundColor": "#747474",
+                "composition": ["frames": [["name": "f", "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.3, "ink": "foreground"]]],
+                "blocks": [["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "title", "text": "Grace", "frame": "f"]],
+            ]],
+        ]
+        let drawn = try await LampDeckTools.render(
+            deckJSON: JSONSerialization.data(withJSONObject: json), manuscript: nil, libraryRoot: nil,
+            slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let slide = try #require((report["slides"] as? [[String: Any]])?.first)
+        let contrast = try #require((slide["frames"] as? [[String: Any]])?.first?["contrast"] as? Double)
+        #expect(contrast == 4.4)
+        let notes = try #require(slide["notes"] as? [String])
+        #expect(notes.contains { $0.contains("reaches only 4.4:1") }, "\(notes)")
+    }
+
     /// Each verdict is said under its own control.
     @Test func eachVerdictHasItsLine() {
         typealias V = LampPresentationFrameVerdict

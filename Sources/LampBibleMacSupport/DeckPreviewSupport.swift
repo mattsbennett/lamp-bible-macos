@@ -439,7 +439,7 @@ enum LampDeckPreview {
                         highlights: $0.highlights.isEmpty ? nil : $0.highlights,
                         scrim: $0.scrim,
                         scrimOpacity: $0.scrimOpacity,
-                        contrast: ($0.contrast * 10).rounded() / 10
+                        contrast: LampContrastText.tenths($0.contrast)
                     )
                 },
                 frames: slide.composedPlan == nil || frameTreatments.isEmpty ? nil : frameTreatments.map {
@@ -450,7 +450,7 @@ enum LampDeckPreview {
                         scrim: $0.scrim,
                         cover: ($0.cover * 100).rounded() / 100,
                         backing: $0.form.rawValue,
-                        contrast: ($0.contrast.isFinite ? ($0.contrast * 10).rounded() / 10 : 21),
+                        contrast: $0.contrast.isFinite ? LampContrastText.tenths($0.contrast) : 21,
                         askedInk: $0.askedInk,
                         inheritedInk: $0.inheritedInk,
                         overruled: $0.wasOverruled,
