@@ -70,6 +70,11 @@ struct SlideStudioCompositionTests {
         var unplayable = side
         unplayable.video = "Assets/old.webm"
         #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [unplayable, Self.words])) == .background)
+        // Nor one whose clip Lamp can't play beside a loop it could: Lamp
+        // plays a picture's loop only where it has no clip.
+        var stuck = sideLoop
+        stuck.clip = .init(source: "https://example.com/not-a-clip")
+        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [stuck, Self.words])) == .background)
     }
 
     /// A picture added where the slide already draws one takes its place,
