@@ -835,6 +835,9 @@ struct DevotionalEditorView: View {
     /// Set as the way out begins (`saveReportedOnTheWayOut`): the page's text
     /// is being taken, and nothing after should wait on the page for it again.
     @State private var isLeaving = false
+    /// Another editor has this writing: this one is going, and loads nothing
+    /// (`OpenWritingEditorRegistration`).
+    @State private var isTurnedAway = false
     /// This editor's part of its pages' keys (`pageKey`).
     @State private var pageScope = UUID().uuidString
     /// Moved by every navigation — a tab chosen, a chat link followed — so a
@@ -1236,7 +1239,7 @@ struct DevotionalEditorView: View {
                     )
                 }
                 ZStack {
-                    if showingAgentWorkspace {
+                    if showingAgentWorkspace, !isTurnedAway {
                         DevotionalAgentWorkspaceView(
                             libraryRootURL: model.library.rootURL,
                             bundledModulesArchiveURL: Bundle.main.url(
@@ -1343,17 +1346,31 @@ struct DevotionalEditorView: View {
         .navigationTitle(title.isEmpty ? "New Writing" : title)
         .toolbar { editorToolbar }
         // One editor per writing: asked for while another editor has it, this
-        // one goes, before anything is typed into it, and that one is brought
-        // forward.
-        .modifier(OpenWritingEditorRegistration(writingID: identifier) {
+        // one goes, before anything is loaded or typed into it, and that one
+        // is brought forward, with its assistant if this was asked to show
+        // it. Claimed by the request's id as the editor appears, before it
+        // loads, so a turned-away editor never mounts an assistant that would
+        // write the workspace.
+        .modifier(OpenWritingEditorRegistration(writingID: request.devotionalID ?? identifier) { id in
+            isTurnedAway = true
+            if request.opensAgentPane {
+                NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)
+            }
             DispatchQueue.main.async { done?.action() }
         })
         .task(id: request) {
+            guard !isTurnedAway else { return }
             editorMode = .visual
             load()
         }
-        .task(id: identifier) { await monitorLinkedPresentationDecks() }
-        .task(id: identifier) { await monitorWorkspaceDocuments() }
+        .task(id: identifier) {
+            guard !isTurnedAway else { return }
+            await monitorLinkedPresentationDecks()
+        }
+        .task(id: identifier) {
+            guard !isTurnedAway else { return }
+            await monitorWorkspaceDocuments()
+        }
         // Autosave starts after any authored field has content. A newly opened,
         // untouched editor still never leaves an empty devotional behind.
         .task(id: AutosaveTrigger(fields: editedFields, canSave: hasSavableContent && newerCopy == nil)) {

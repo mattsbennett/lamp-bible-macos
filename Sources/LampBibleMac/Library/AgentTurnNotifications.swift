@@ -328,7 +328,8 @@ enum OpenWritingEditors {
 /// or, where another editor already has the writing, calls `turnedAway`.
 struct OpenWritingEditorRegistration: ViewModifier {
     let writingID: String
-    var turnedAway: () -> Void = {}
+    /// Called with the writing's id when another editor has it.
+    var turnedAway: (String) -> Void = { _ in }
     @State private var visibility = PaneVisibility()
     @State private var token = UUID()
 
@@ -346,7 +347,7 @@ struct OpenWritingEditorRegistration: ViewModifier {
     }
 
     private func claim(_ id: String) {
-        if !OpenWritingEditors.claim(visibility, writingID: id, token: token) { turnedAway() }
+        if !OpenWritingEditors.claim(visibility, writingID: id, token: token) { turnedAway(id) }
     }
 }
 
