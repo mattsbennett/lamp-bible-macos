@@ -16,6 +16,8 @@ struct CommentaryDocumentTests {
         start: Int,
         end: Int? = nil,
         order: Int,
+        parent: String? = nil,
+        hasChildren: Bool = false,
         title: String? = nil,
         commentary: String? = nil,
         footnotes: String? = nil,
@@ -24,9 +26,32 @@ struct CommentaryDocumentTests {
         LampCommentaryUnit(
             unitID: id, moduleID: "NIC", moduleName: "NIC", bookNumber: 45, chapterNumber: 8,
             startReference: start, endReference: end, unitType: "block", level: 2,
-            title: title, commentary: commentary, footnotes: footnotes,
-            scriptureLinks: links, orderIndex: order
+            parentID: parent, title: title, commentary: commentary, footnotes: footnotes,
+            scriptureLinks: links, orderIndex: order, hasChildren: hasChildren
         )
+    }
+
+    private func ancestor(_ id: String, parent: String? = nil, order: Int, title: String) -> LampCommentaryAncestor {
+        LampCommentaryAncestor(unitID: id, moduleID: "NIC", bookNumber: 45, parentID: parent, title: title, level: 1, orderIndex: order)
+    }
+
+    /// One module's page of a chapter, drawn.
+    private func build(
+        _ title: String, _ units: [LampCommentaryUnit], ancestors: [LampCommentaryAncestor] = []
+    ) -> CommentaryDocument {
+        CommentaryDocument.build(title: title, pages: [LampCommentaryPage(units: units, ancestors: ancestors)], style: style)
+    }
+
+    /// The outline paths drawn, in order, each as its text.
+    private func outlinePaths(in document: CommentaryDocument) -> [String] {
+        let string = document.text.string as NSString
+        var paths: [String] = []
+        document.text.enumerateAttribute(.lampCommentaryIcon, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+            guard (value as? CommentaryIcon)?.symbolName == "list.bullet.indent" else { return }
+            let text = String(string.substring(with: range).unicodeScalars.filter { $0 != LampBidiNumbers.leftToRightMark })
+            paths.append(text.trimmingCharacters(in: .newlines))
+        }
+        return paths
     }
 
     @Test func eachPassageIsFoundWhereItsHeadingBegins() {
@@ -35,7 +60,7 @@ struct CommentaryDocumentTests {
             unit("a", start: 45_008_001, end: 45_008_004, order: 1, title: "Opening discussion"),
             unit("b", start: 45_008_001, end: 45_008_004, order: 2, commentary: "No condemnation."),
         ]
-        let document = CommentaryDocument.build(title: "Romans 8", units: units, style: style)
+        let document = build("Romans 8", units)
         let string = document.text.string as NSString
 
         #expect(document.anchors.map(\.reference) == [45_008_001, 45_008_005])
@@ -62,10 +87,10 @@ struct CommentaryDocumentTests {
         let inText = LampScriptureLink(text: "Rom 8:3", startReference: 45_008_003, endReference: nil)
         let again = LampScriptureLink(text: "gal 5:17", startReference: 48_005_017, endReference: nil)
         let nowhere = LampScriptureLink(text: "Gen 1:1", startReference: 1_001_001, endReference: nil)
-        let document = CommentaryDocument.build(title: "Romans 8", units: [
+        let document = build("Romans 8", [
             unit("a", start: 45_008_001, order: 1,
                  commentary: "See Rom 8:3, and Gal 5:17.", links: [inText, again, nowhere]),
-        ], style: style)
+        ])
         let string = document.text.string as NSString
 
         let first = string.range(of: "Rom 8:3")
@@ -83,9 +108,9 @@ struct CommentaryDocumentTests {
     /// Commentary quoting Hebrew at a paragraph's start would otherwise take
     /// a right-to-left base direction and turn its references round.
     @Test func everyParagraphIsLeftToRight() {
-        let document = CommentaryDocument.build(title: "Psalms 22", units: [
+        let document = build("Psalms 22", [
             unit("a", start: 19_022_001, order: 1, commentary: "אֵלִי (Ps 22:1)\nMy God."),
-        ], style: style)
+        ])
         var directions = Set<NSWritingDirection>()
         document.text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: document.text.length)) { value, _, _ in
             if let paragraph = value as? NSParagraphStyle { directions.insert(paragraph.baseWritingDirection) }
@@ -93,14 +118,95 @@ struct CommentaryDocumentTests {
         #expect(directions == [.leftToRight])
     }
 
+    /// Two headings side by side at one verse are two sections, so two
+    /// paths: folded into one, as the pane did, the first read as the
+    /// second's parent.
+    @Test func siblingHeadingsAreTwoPaths() {
+        let document = build("Romans 8", [
+            unit("a", start: 45_008_001, order: 1, title: "Opening discussion"),
+            unit("b", start: 45_008_001, order: 2, title: "Text, Exposition, and Notes"),
+            unit("c", start: 45_008_001, order: 3, commentary: "No condemnation."),
+        ])
+        #expect(outlinePaths(in: document) == ["Opening discussion", "Text, Exposition, and Notes"])
+    }
+
+    /// A section with nothing of its own to say is its first sub-heading's
+    /// path, not a line of its own.
+    @Test func aSectionFoldsIntoItsSubheadingsPath() {
+        let document = build("Romans 6", [
+            unit("p", start: 45_006_001, end: 45_006_014, order: 1, hasChildren: true, title: "B. Freedom from sin"),
+            unit("h", start: 45_006_001, order: 2, parent: "p", title: "Text, Exposition, and Notes"),
+            unit("c", start: 45_006_001, order: 3, parent: "p", commentary: "What shall we say then?"),
+        ])
+        #expect(outlinePaths(in: document) == ["B. Freedom from sin  ›  Text, Exposition, and Notes"])
+        let string = document.text.string as NSString
+        #expect(string.range(of: "Text, Exposition, and Notes").location < string.range(of: "What shall we say then?").location)
+    }
+
+    /// A chapter that opens inside a section the page does not hold names it
+    /// once, over its first row and before that row's own trail, outermost
+    /// first. A later row under the same section is not told it again.
+    @Test func sectionsAboveThePageLeadItsFirstRowOnly() {
+        let above = [
+            ancestor("I", order: 1, title: "II. Life in the Spirit"),
+            ancestor("A", parent: "I", order: 2, title: "A. Dead to sin"),
+        ]
+        let document = build("Romans 6", [
+            unit("p", start: 45_006_001, end: 45_006_014, order: 10, parent: "A", hasChildren: true, title: "B. Freedom from sin"),
+            unit("h", start: 45_006_001, order: 11, parent: "p", title: "Text, Exposition, and Notes"),
+            unit("c", start: 45_006_001, order: 12, parent: "p", commentary: "What shall we say then?"),
+            unit("d", start: 45_006_005, order: 13, parent: "p", commentary: "United with him."),
+            unit("q", start: 45_006_015, end: 45_006_023, order: 20, parent: "A", hasChildren: true, title: "C. Slaves of righteousness"),
+            unit("e", start: 45_006_015, order: 21, parent: "q", commentary: "What then?"),
+        ], ancestors: above)
+        #expect(outlinePaths(in: document) == [
+            "II. Life in the Spirit  ›  A. Dead to sin  ›  B. Freedom from sin  ›  Text, Exposition, and Notes",
+            "C. Slaves of righteousness",
+        ])
+        let string = document.text.string as NSString
+        #expect(string.components(separatedBy: "A. Dead to sin").count == 2)
+        #expect(string.range(of: "A. Dead to sin").location < string.range(of: "What shall we say then?").location)
+        #expect(string.range(of: "A. Dead to sin").location > document.anchorLocations[0])
+    }
+
+    /// A page whose first row's sections are all its own units draws no
+    /// sections above it, though the page has ancestors for a later row: the
+    /// first row's are drawn where they are, in its trail.
+    @Test func noSectionsAboveAFirstRowWhoseSectionsAreOnThePage() {
+        let document = build("Romans 6", [
+            unit("p", start: 45_006_001, end: 45_006_014, order: 10, hasChildren: true, title: "B. Freedom from sin"),
+            unit("h", start: 45_006_001, order: 11, parent: "p", title: "Text, Exposition, and Notes"),
+            unit("c", start: 45_006_001, order: 12, parent: "p", commentary: "What shall we say then?"),
+            unit("q", start: 45_006_015, order: 20, parent: "A", hasChildren: true, title: "C. Slaves of righteousness"),
+            unit("e", start: 45_006_015, order: 21, parent: "q", commentary: "What then?"),
+        ], ancestors: [ancestor("A", order: 2, title: "A. Dead to sin")])
+        #expect(outlinePaths(in: document) == [
+            "B. Freedom from sin  ›  Text, Exposition, and Notes",
+            "C. Slaves of righteousness",
+        ])
+        #expect((document.text.string as NSString).range(of: "A. Dead to sin").location == NSNotFound)
+    }
+
+    /// A row with text draws as the unit, under the sections the page opens
+    /// inside: a path of their titles, then the unit's own title as before.
+    @Test func aFirstRowWithTextHasTheSectionsAboveItAsAPath() {
+        let document = build("Romans 6", [
+            unit("c", start: 45_006_001, order: 12, parent: "A", title: "Grace abounding", commentary: "What shall we say then?"),
+        ], ancestors: [ancestor("A", order: 2, title: "A. Dead to sin")])
+        #expect(outlinePaths(in: document) == ["A. Dead to sin"])
+        let string = document.text.string as NSString
+        #expect(string.range(of: "A. Dead to sin").location < string.range(of: "Grace abounding").location)
+        #expect(document.text.attribute(.lampCommentaryIcon, at: string.range(of: "Grace abounding").location, effectiveRange: nil) == nil)
+    }
+
     /// An outline path is cut short to one line; its full path is its
     /// tooltip, which a TextKit 2 view does not show by itself.
     @Test @MainActor func anOutlinePathShowsItsFullPathOnHover() throws {
-        let document = CommentaryDocument.build(title: "Matthew 1", units: [
-            unit("a", start: 40_001_001, order: 1, title: "Opening discussion"),
-            unit("b", start: 40_001_001, order: 2, title: "Text, Exposition, and Notes"),
+        let document = build("Matthew 1", [
+            unit("a", start: 40_001_001, order: 1, hasChildren: true, title: "Opening discussion"),
+            unit("b", start: 40_001_001, order: 2, parent: "a", title: "Text, Exposition, and Notes"),
             unit("c", start: 40_001_001, order: 3, commentary: "The prominent repetition of the title."),
-        ], style: style)
+        ])
         let textView = CommentaryTextView(usingTextLayoutManager: true)
         textView.frame = NSRect(x: 0, y: 0, width: 360, height: 600)
         textView.textContainerInset = NSSize(width: 16, height: 16)
@@ -145,9 +251,9 @@ struct CommentaryDocumentTests {
     /// scroll view, once the room under the last passage, laid a view over
     /// it all that took every click.
     @Test @MainActor func clicksOverTheTextReachTheTextView() throws {
-        let document = CommentaryDocument.build(title: "Romans 8", units: [
+        let document = build("Romans 8", [
             unit("a", start: 45_008_001, order: 1, commentary: String(repeating: "No condemnation in Christ Jesus. ", count: 200)),
-        ], style: style)
+        ])
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
         let coordinator = CommentaryTextPane.Coordinator()
         let scrollView = CommentaryScrollView(frame: try #require(window.contentView).bounds)
@@ -175,7 +281,15 @@ struct CommentaryDocumentTests {
                                         startReference: 45_008_001, endReference: nil, unitType: "block", level: 1, title: "T", orderIndex: 1)
         let level2 = LampCommentaryUnit(unitID: "a", moduleID: "NIC", moduleName: "NIC", bookNumber: 45, chapterNumber: 8,
                                         startReference: 45_008_001, endReference: nil, unitType: "block", level: 2, title: "T", orderIndex: 1)
-        #expect(CommentaryDocument.contentFingerprint(of: [level1]) != CommentaryDocument.contentFingerprint(of: [level2]))
+        #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level1])])
+            != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level2])]))
+        // So are the sections above a page, which name the one it opens in.
+        let above = [ancestor("P", order: 0, title: "A. Dead to sin")]
+        let renamed = [ancestor("P", order: 0, title: "A. Alive to God")]
+        #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level1])])
+            != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level1], ancestors: above)]))
+        #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level1], ancestors: above)])
+            != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level1], ancestors: renamed)]))
         // The pane's own scroller keeps the system's style, so an overlay
         // scroller takes no width from the text.
         #expect(scrollView.verticalScroller is CommentaryScroller)
@@ -189,10 +303,10 @@ struct CommentaryDocumentTests {
     /// to a passage's start. Once the scroll is over, the reader leads again.
     @Test @MainActor func aPaneBeingScrolledIsNotPulledBackByTheReader() throws {
         let long = String(repeating: "Paul now contrasts the situation he has just described. ", count: 300)
-        let document = CommentaryDocument.build(title: "Romans 8", units: [
+        let document = build("Romans 8", [
             unit("a", start: 45_008_001, order: 1, commentary: long),
             unit("b", start: 45_008_010, order: 2, commentary: long),
-        ], style: style)
+        ])
         let defaults = try #require(UserDefaults(suiteName: "CommentaryPaneTests-\(UUID().uuidString)"))
         let scrollLink = ReaderScrollLink(defaults: defaults)
         scrollLink.isLinked = true

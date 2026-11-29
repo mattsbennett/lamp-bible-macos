@@ -2935,20 +2935,22 @@ private struct CommentaryInspectorView: View {
     /// another tab's and drop what was written in it.
     @EnvironmentObject private var reader: ReaderWorkspace
     @Environment(StudyPaneState.self) private var studyPane
-    /// The request `units` answers, when it was put up from the recent ones.
+    /// The request `pages` answers, when it was put up from the recent ones.
     @State private var shownRequest: CommentaryRequest?
     @AppStorage("studyInspector.commentaryModuleID") private var preferredModuleID = ""
     @AppStorage("commentary.fontSize") private var fontSize = LampTextScale.commentaryText.defaultValue
     @AppStorage("commentary.lineSpacing") private var lineSpacing = LampTextScale.commentaryLineSpacing.defaultValue
     @AppStorage("commentary.typeface") private var typeface = ProseTypeface.commentaryDefault
     @AppStorage("commentary.previewContextAmount") private var previewContextAmount = ScripturePreviewContextAmount.oneVerse
-    @State private var units: [LampCommentaryUnit] = []
-    /// The chapter `units` are for, named when they were read: the reader's
+    /// The chapter's page of each commentary asked for: its units, and the
+    /// units above them it lacks, which name the section it opens inside.
+    @State private var pages: [LampCommentaryPage] = []
+    /// The chapter `pages` are for, named when they were read: the reader's
     /// own moves on a moment before its units do.
     @State private var unitsTitle = ""
-    /// What `units` say, fingerprinted when they were read, so a commentary
-    /// reinstalled with the same units but new words is not drawn from the
-    /// cache.
+    /// What `pages` say, fingerprinted when they were read, so a commentary
+    /// reinstalled with the same units but new words, or under another
+    /// section, is not drawn from the cache.
     @State private var unitsContent = 0
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -3024,11 +3026,11 @@ private struct CommentaryInspectorView: View {
         // A tab chosen again shows its chapter's commentary in this update,
         // from the recent ones, rather than the last tab's until it is read.
         .onChange(of: request, initial: true) { _, request in
-            guard let recent = studyPane.recents.value(for: request, as: [LampCommentaryUnit].self) else {
+            guard let recent = studyPane.recents.value(for: request, as: [LampCommentaryPage].self) else {
                 shownRequest = nil
                 return
             }
-            units = recent
+            pages = recent
             unitsTitle = contextDescription
             unitsContent = CommentaryDocument.contentFingerprint(of: recent)
             errorMessage = nil
@@ -3039,7 +3041,7 @@ private struct CommentaryInspectorView: View {
             guard let book = request.bookNumber,
                   let chapter = request.chapterNumber,
                   let moduleID = request.moduleID else {
-                units = []
+                pages = []
                 return
             }
             // Already up from the recent ones: a chapter's commentary cannot
@@ -3049,18 +3051,18 @@ private struct CommentaryInspectorView: View {
             errorMessage = nil
             let title = contextDescription
             do {
-                let read = try await model.library.commentary(
+                let read = try await model.library.commentaryPages(
                     bookNumber: book,
                     chapterNumber: chapter,
                     moduleIDs: [moduleID]
                 )
-                units = read
+                pages = read
                 unitsTitle = title
                 unitsContent = CommentaryDocument.contentFingerprint(of: read)
                 studyPane.recents.keep(read, for: request)
             } catch {
                 errorMessage = error.localizedDescription
-                units = []
+                pages = []
             }
             isLoading = false
         }
@@ -3071,9 +3073,9 @@ private struct CommentaryInspectorView: View {
                 document = kept
                 return
             }
-            let units = units
+            let pages = pages
             let built = await Task.detached(priority: .userInitiated) {
-                CommentaryDocument.build(title: key.title, units: units, style: key.style)
+                CommentaryDocument.build(title: key.title, pages: pages, style: key.style)
             }.value
             // Kept even when the chapter moved on meanwhile, so coming back
             // to it finds it built; shown only if it is still the one up.
@@ -3082,7 +3084,10 @@ private struct CommentaryInspectorView: View {
         }
     }
 
-    /// What the drawn chapter is made from: its units, as shown, and the type.
+    /// The units of `pages`, in their order.
+    private var units: [LampCommentaryUnit] { pages.flatMap(\.units) }
+
+    /// What the drawn chapter is made from: its pages, as shown, and the type.
     private var documentKey: CommentaryDocument.Key {
         CommentaryDocument.Key(
             title: unitsTitle,

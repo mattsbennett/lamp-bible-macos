@@ -30,32 +30,49 @@ struct CommentaryDocument: @unchecked Sendable {
     struct Key: Hashable, Sendable {
         let title: String
         let unitIDs: [String]
-        /// `contentFingerprint(of:)` of the units.
+        /// `contentFingerprint(of:)` of the pages.
         let content: Int
         let style: CommentaryTextStyle
     }
 
-    /// Everything about the units that is drawn, hashed: their order, heading
-    /// levels, words and references. The same units with other words, as a
-    /// reinstalled commentary has, are another document.
-    static func contentFingerprint(of units: [LampCommentaryUnit]) -> Int {
+    /// Everything about the pages that is drawn, hashed: the units' order,
+    /// heading levels, words, references and places in the outline, and the
+    /// sections above each page, which name the section a chapter opens
+    /// inside. The same units with other words, as a reinstalled commentary
+    /// has, or under another section, are another document.
+    static func contentFingerprint(of pages: [LampCommentaryPage]) -> Int {
         var hasher = Hasher()
-        for unit in units {
-            hasher.combine(unit.id)
-            hasher.combine(unit.moduleName)
-            hasher.combine(unit.orderIndex)
-            hasher.combine(unit.level)
-            hasher.combine(unit.title)
-            hasher.combine(unit.introduction)
-            hasher.combine(unit.translation)
-            hasher.combine(unit.commentary)
-            hasher.combine(unit.footnotes)
-            hasher.combine(unit.startReference)
-            hasher.combine(unit.endReference)
-            for link in unit.scriptureLinks {
-                hasher.combine(link.text)
-                hasher.combine(link.startReference)
-                hasher.combine(link.endReference)
+        for page in pages {
+            hasher.combine(page.units.count)
+            for unit in page.units {
+                hasher.combine(unit.id)
+                hasher.combine(unit.moduleName)
+                hasher.combine(unit.orderIndex)
+                hasher.combine(unit.level)
+                hasher.combine(unit.parentID)
+                hasher.combine(unit.hasChildren)
+                hasher.combine(unit.hasBlocks)
+                hasher.combine(unit.title)
+                hasher.combine(unit.introduction)
+                hasher.combine(unit.translation)
+                hasher.combine(unit.commentary)
+                hasher.combine(unit.footnotes)
+                hasher.combine(unit.startReference)
+                hasher.combine(unit.endReference)
+                for link in unit.scriptureLinks {
+                    hasher.combine(link.text)
+                    hasher.combine(link.startReference)
+                    hasher.combine(link.endReference)
+                }
+            }
+            hasher.combine(page.ancestors.count)
+            for ancestor in page.ancestors {
+                hasher.combine(ancestor.id)
+                hasher.combine(ancestor.bookNumber)
+                hasher.combine(ancestor.parentID)
+                hasher.combine(ancestor.title)
+                hasher.combine(ancestor.level)
+                hasher.combine(ancestor.orderIndex)
             }
         }
         return hasher.finalize()
@@ -70,12 +87,24 @@ struct CommentaryDocument: @unchecked Sendable {
     let anchorLocations: [Int]
 
     /// Groups by the passage commented on, in reading order, each drawn as
-    /// a heading, its outline paths and its units, with rules between units.
-    static func build(title: String, units: [LampCommentaryUnit], style: CommentaryTextStyle) -> CommentaryDocument {
+    /// a heading and its rows, with rules between units. The rows are
+    /// core's (`LampCommentaryOutline.rows(of:)`), a module's at a time: a
+    /// title-only row is an outline path, its trail's titles and its own,
+    /// and a row with text is the unit. A module's first row also names the
+    /// sections its page opens inside, which the page does not hold.
+    static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
+        let units = pages.flatMap(\.units)
+        var outlines: [String: (page: LampCommentaryPage, outline: LampCommentaryOutline)] = [:]
+        for page in pages {
+            guard let moduleID = page.units.first?.moduleID else { continue }
+            outlines[moduleID] = (page, LampCommentaryOutline(page))
+        }
         let groups = CommentaryGroup.groups(of: units)
         var writer = CommentaryTextWriter(style: style)
         var anchors: [VerseAnchor] = []
         var locations: [Int] = []
+        // The modules whose first row has been drawn.
+        var opened = Set<String>()
 
         writer.append(
             NSAttributedString(string: title, attributes: writer.attributes(font: .systemFont(ofSize: 15, weight: .bold), spaced: false)),
@@ -88,27 +117,56 @@ struct CommentaryDocument: @unchecked Sendable {
             anchors.append(group.anchor)
             // The heading's hairline: 6pt under it, 14pt over what follows.
             writer.ruleBeforeNext(gapAbove: 6, gapBelow: 14)
-            let pieces = CommentaryPiece.pieces(of: group.units)
-            for (pieceIndex, piece) in pieces.enumerated() {
-                switch piece {
-                case .outline(_, let titles):
-                    writer.append(writer.outlinePath(titles), spacingBefore: 14)
-                case .unit(let unit):
-                    writer.appendUnit(unit, spacingBefore: 14)
-                    // A rule between two pieces of comment, but not before an
+            let rows = group.modules.flatMap { units in
+                (outlines[units[0].moduleID]?.outline ?? LampCommentaryOutline()).rows(of: units)
+            }
+            for (rowIndex, row) in rows.enumerated() {
+                var path = row.titles
+                if opened.insert(row.unit.moduleID).inserted, let source = outlines[row.unit.moduleID] {
+                    path = sections(opening: source.page, above: row.unit, in: source.outline) + path
+                }
+                if let title = row.unit.outlineTitle {
+                    writer.append(writer.outlinePath(path + [title]), spacingBefore: 14)
+                } else {
+                    // `rows(of:)` folds only title-only units, so a row with
+                    // text has no trail but the sections a page opens inside.
+                    if !path.isEmpty {
+                        writer.append(writer.outlinePath(path), spacingBefore: 14)
+                    }
+                    writer.appendUnit(row.unit, spacingBefore: 14)
+                    // A rule between two pieces of comment, but not under an
                     // outline path, which leads into the comment after it.
-                    if pieceIndex < pieces.count - 1 {
+                    if rowIndex < rows.count - 1 {
                         writer.ruleBeforeNext(gapAbove: 16, gapBelow: 16)
                     }
                 }
             }
         }
         return CommentaryDocument(
-            key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: units), style: style),
+            key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages), style: style),
             text: writer.output,
             anchors: anchors,
             anchorLocations: locations
         )
+    }
+
+    /// The sections `page` opens inside, outermost first: the titles above
+    /// `unit`, its first row, that come from the units above the page that
+    /// it lacks. Those from the page's own units are drawn where the units
+    /// are, as rows or in a row's trail, so they are left out.
+    ///
+    /// `sections(above:)` walks up the page's units and then its ancestors;
+    /// read over the page's units alone, it stops where the walk leaves the
+    /// page, so the titles it gives are the innermost of the whole walk and
+    /// the rest are the ancestors'. Told apart that way rather than by title,
+    /// as a pericope's "Text, Exposition, and Notes" is in each pericope.
+    static func sections(
+        opening page: LampCommentaryPage, above unit: LampCommentaryUnit, in outline: LampCommentaryOutline
+    ) -> [String] {
+        guard !page.ancestors.isEmpty else { return [] }
+        let all = outline.sections(above: unit)
+        let onPage = LampCommentaryOutline(LampCommentaryPage(units: page.units)).sections(above: unit)
+        return Array(all.dropLast(onPage.count))
     }
 
     /// The passage whose comment `offset` falls in: the last to begin at or
@@ -137,6 +195,20 @@ struct CommentaryGroup: Identifiable {
         VerseAnchor(reference: id, endReference: endReference)
     }
 
+    /// `units` a module at a time, in their order: a module's rows are read
+    /// from its own outline.
+    var modules: [[LampCommentaryUnit]] {
+        var runs: [[LampCommentaryUnit]] = []
+        for unit in units {
+            if runs.last?.first?.moduleID == unit.moduleID {
+                runs[runs.count - 1].append(unit)
+            } else {
+                runs.append([unit])
+            }
+        }
+        return runs
+    }
+
     /// Grouped by the passage a unit comments on rather than by module, so that a
     /// verse the reader is sitting on is one place in this panel even when three
     /// commentaries have something to say about it.
@@ -151,8 +223,10 @@ struct CommentaryGroup: Identifiable {
                         from: startReference,
                         to: endReference ?? startReference
                     ),
+                    // By module ID after its name, so two modules of one name
+                    // are each one run.
                     units: units.sorted {
-                        ($0.moduleName, $0.orderIndex) < ($1.moduleName, $1.orderIndex)
+                        ($0.moduleName, $0.moduleID, $0.orderIndex) < ($1.moduleName, $1.moduleID, $1.orderIndex)
                     }
                 )
             }
@@ -160,50 +234,15 @@ struct CommentaryGroup: Identifiable {
     }
 }
 
-/// A group's comment as it is drawn: each run of headings with nothing under
-/// them folded into one outline path, then the units that have something to
-/// say.
-enum CommentaryPiece: Identifiable {
-    case outline(id: String, titles: [String])
-    case unit(LampCommentaryUnit)
-
-    var id: String {
-        switch self {
-        case .outline(let id, _): "outline:\(id)"
-        case .unit(let unit): "unit:\(unit.id)"
-        }
-    }
-
-    static func pieces(of units: [LampCommentaryUnit]) -> [CommentaryPiece] {
-        var pieces: [CommentaryPiece] = []
-        var titles: [String] = []
-        var firstID: String?
-        func flush() {
-            if let firstID, !titles.isEmpty {
-                pieces.append(.outline(id: firstID, titles: titles))
-            }
-            titles = []
-            firstID = nil
-        }
-        for unit in units {
-            if !unit.hasBody, let title = unit.title {
-                if firstID == nil { firstID = "\(unit.id)" }
-                titles.append(title)
-            } else {
-                flush()
-                pieces.append(.unit(unit))
-            }
-        }
-        flush()
-        return pieces
-    }
-}
-
 extension LampCommentaryUnit {
-    /// Whether the unit has any prose, rather than only a title: an outline
-    /// heading ("Text, Exposition, and Notes") over the units that follow.
-    var hasBody: Bool {
-        [introduction, translation, commentary, footnotes].contains { $0?.isEmpty == false }
+    /// The unit's title, where it has nothing else to say by core's count of
+    /// a body (`LampCommentaryOutline.hasText`): drawn as an outline path,
+    /// not as a unit.
+    var outlineTitle: String? {
+        guard !LampCommentaryOutline.hasText(self),
+              let title = title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty else { return nil }
+        return title
     }
 
     /// Notes that are the whole of what the unit says, which some
@@ -213,6 +252,7 @@ extension LampCommentaryUnit {
         [introduction, translation, commentary].allSatisfy { $0?.isEmpty != false }
     }
 }
+
 
 extension NSAttributedString.Key {
     /// A hairline drawn above a paragraph, as a `Divider` was between two
@@ -406,12 +446,13 @@ private struct CommentaryTextWriter {
             spacing = 10
         }
         if let title = unit.title {
-            let font = unit.hasBody
+            let hasText = LampCommentaryOutline.hasText(unit)
+            let font = hasText
                 ? proseFont(size: fontSize + (unit.level <= 1 ? 3 : 1), weight: unit.level <= 1 ? .bold : .semibold)
                 : NSFont.systemFont(ofSize: max(fontSize - 2, 11), weight: .medium)
             add(NSAttributedString(
                 string: LampBidiNumbers.holdingLeftToRight(title),
-                attributes: attributes(font: font, color: unit.hasBody ? .labelColor : .lampSecondaryText)
+                attributes: attributes(font: font, color: hasText ? .labelColor : .lampSecondaryText)
             ))
         }
         let links = unit.scriptureLinks
