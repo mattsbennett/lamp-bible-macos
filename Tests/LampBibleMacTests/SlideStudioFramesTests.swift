@@ -297,6 +297,36 @@ struct SlideStudioFramesTests {
         #expect(!history.canUndo)
     }
 
+    /// A colour well's run is one slide's: the same field of a frame of the
+    /// same name, changed on two slides close together, is two steps.
+    @Test func aColourWellsRunIsOneSlides() {
+        var second = Self.slide
+        second.id = "second"
+        let history = LampDeckEditHistory()
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        var deck = Self.deck([Self.slide, second])
+        func binding(_ index: Int) -> Binding<LampPresentationSlide> {
+            Binding(get: { deck.slides[index] }, set: { edited in
+                let before = deck
+                deck.slides[index] = edited
+                history.record(before, at: now)
+            })
+        }
+        let start = deck
+        for (index, colour) in [(0, "#223344"), (1, "#334455")] {
+            let slide = binding(index)
+            now += 0.2
+            SlideStudioUndo.write(
+                SlideStudioFrames.applying(.backingColor(colour), toFrame: "top", on: slide.wrappedValue), to: slide,
+                as: SlideStudioFrames.well("color", ofFrame: "top", on: slide.wrappedValue.id), history: history
+            )
+        }
+        let firstOnly = history.undo(from: deck)
+        #expect(firstOnly?.slides[0].composition?.frames[0].backing?.color == "#223344")
+        #expect(firstOnly?.slides[1].composition?.frames[0].backing == nil)
+        #expect(history.undo(from: firstOnly ?? deck) == start)
+    }
+
     /// A write that changes nothing says nothing, so it can't hand its
     /// gesture to the typing after it.
     @Test func aWriteThatChangesNothingLeavesTheHistoryAlone() {

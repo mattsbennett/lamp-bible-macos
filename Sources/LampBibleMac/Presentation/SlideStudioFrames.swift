@@ -191,6 +191,13 @@ enum SlideStudioFrames {
         return min(max(rounded, range.lowerBound), range.upperBound)
     }
 
+    /// A colour well's run of changes, as Studio's undo gathers it: one
+    /// field of one frame on one slide, so two slides' frames of a name,
+    /// changed close together, are two steps.
+    static func well(_ field: String, ofFrame name: String, on slideID: String) -> LampDeckEditHistory.Interaction {
+        .control("well/\(slideID)/\(name)/\(field)")
+    }
+
     /// A colour a frame names, as its menu shows it.
     enum ColorChoice: Hashable {
         /// None named: Lamp chooses.
@@ -663,7 +670,7 @@ struct SlideStudioFrameControls: View {
                 "Other colour",
                 selection: Binding(
                     get: { Color(frameHex: theme.frameColor(value) ?? theme.foregroundColor) },
-                    set: { apply(edit($0.frameHex), as: .control("well/\(frameName)/\(field)")) }
+                    set: { apply(edit($0.frameHex), as: SlideStudioFrames.well(field, ofFrame: frameName, on: slide.id)) }
                 ),
                 supportsOpacity: false
             )
