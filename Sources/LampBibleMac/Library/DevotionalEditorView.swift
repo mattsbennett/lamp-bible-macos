@@ -4801,12 +4801,9 @@ struct DevotionalEditorView: View {
             // the page go meanwhile, so the document may not look dirty yet.
             // The conflict is flagged either way, before any save can write
             // the typing over the file's text unasked.
-            // Typed into the same words the file now holds: nothing to choose
-            // between, so no conflict to hold back the next save.
             guard !replaced,
                   let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
-                  workspaceDocuments[index].persistedText == text,
-                  workspaceDocuments[index].text != text
+                  workspaceDocuments[index].persistedText == text
             else { return }
             workspaceDocuments[index].externalText = text
         }
@@ -5678,7 +5675,10 @@ struct DevotionalEditorView: View {
                     // chosen, so the check made as the writings change stands
                     // back rather than start a second copy of the same edits.
                     if let stored = model.devotionals.first(where: { $0.id == identifier }) {
-                        await readPage()
+                        // Not on the way out, whose page text is taken already
+                        // (`isLeaving`): a stalled page would hold the copy
+                        // past quitting's five seconds.
+                        if !isLeaving { await readPage() }
                         if !isDirty || editedFields == fields(of: stored) {
                             // Nothing typed since, or typed what arrived.
                             takeIn(stored)
