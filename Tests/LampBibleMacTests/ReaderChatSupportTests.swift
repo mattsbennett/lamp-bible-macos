@@ -735,12 +735,12 @@ struct ReaderChatSupportTests {
         #expect(workspace == ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: root, chatID: chatID))
         #expect(workspace != ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: root, chatID: UUID()))
         #expect(workspace.path.contains("/AgentWorkspaces/Reader/"))
-        try ReaderChatWorkspaceStore.prepare(workspace: workspace, configuration: configuration)
+        try ReaderChatWorkspaceStore.prepare(workspace: workspace, configuration: configuration, openCodeMajorVersion: 1)
         let transcript = workspace.appendingPathComponent(".lamp/native-chat-codex.json")
         try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
         let original = Data("saved conversation".utf8)
         try original.write(to: transcript)
-        try ReaderChatWorkspaceStore.prepare(workspace: workspace, configuration: configuration)
+        try ReaderChatWorkspaceStore.prepare(workspace: workspace, configuration: configuration, openCodeMajorVersion: 1)
         #expect(try Data(contentsOf: transcript) == original)
         #expect(!FileManager.default.fileExists(atPath: workspace.appendingPathComponent("draft.md").path))
 
@@ -751,6 +751,72 @@ struct ReaderChatSupportTests {
         #expect(permissions == ["*": "deny", "lamp_*": "allow"])
         let instructions = try String(contentsOf: workspace.appendingPathComponent("AGENTS.md"), encoding: .utf8)
         #expect(instructions.contains("read-only conversation"))
+    }
+
+    /// OpenCode 2 reads V2's shape: Lamp's server with Code Mode off, so its
+    /// tools are listed by name, and an agent allowed those alone. In V1's
+    /// shape OpenCode 2 put the tools behind `execute`, which the agent's
+    /// deny of everything denied, and a reader chat had none. Version 1
+    /// keeps V1's.
+    @Test(arguments: [2, 3, nil] as [Int?])
+    func aReaderChatsOpenCodeSettingsAreVersionTwosShape(major: Int?) throws {
+        let json = configuration.answering(provider: "openCode")
+            .readOnlyOpenCodeJSON(instructions: "Read only.", openCodeMajorVersion: major)
+        let object = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let mcp = try #require(object["mcp"] as? [String: Any])
+        #expect(mcp["lamp"] == nil)
+        let servers = try #require(mcp["servers"] as? [String: [String: Any]])
+        #expect(Set(servers.keys) == ["lamp"])
+        let lamp = try #require(servers["lamp"])
+        #expect(lamp["type"] as? String == "local")
+        #expect(lamp["codemode"] as? Bool == false)
+        let command = try #require(lamp["command"] as? [String])
+        #expect(command.first == configuration.helperExecutableURL.path)
+        #expect(object["agent"] == nil)
+        let agents = try #require(object["agents"] as? [String: [String: Any]])
+        let reader = try #require(agents["lamp-reader"])
+        #expect(reader["system"] as? String == "Read only.")
+        #expect(reader["mode"] as? String == "primary")
+        #expect(reader["prompt"] == nil && reader["permission"] == nil)
+        let rules = try #require(reader["permissions"] as? [[String: String]])
+        // Read-only: the last matching rule wins, so everything is denied
+        // first and nothing is allowed after it but Lamp's own tools.
+        #expect(rules.first == ["action": "*", "resource": "*", "effect": "deny"])
+        #expect(rules.dropFirst().allSatisfy { $0["effect"] == "allow" && ($0["action"] ?? "").hasPrefix("lamp_") })
+        #expect(rules.contains(["action": "lamp_*", "resource": "*", "effect": "allow"]))
+    }
+
+    @Test func versionOneKeepsItsOwnShapeAndATurnWritesTheOneItFinds() throws {
+        let json = configuration.answering(provider: "openCode")
+            .readOnlyOpenCodeJSON(instructions: "Read only.", openCodeMajorVersion: 1)
+        let object = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let mcp = try #require(object["mcp"] as? [String: Any])
+        #expect(mcp["servers"] == nil)
+        #expect((mcp["lamp"] as? [String: Any])?["type"] as? String == "local")
+        #expect(object["agents"] == nil)
+        let agents = try #require(object["agent"] as? [String: [String: Any]])
+        #expect(agents["lamp-reader"]?["permission"] as? [String: String] == ["*": "deny", "lamp_*": "allow"])
+        #expect(agents["lamp-reader"]?["prompt"] as? String == "Read only.")
+
+        // Prepared for one version, then made again by a turn that found
+        // the other, written only where it differs.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reader-opencode-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = root.appendingPathComponent("chat", isDirectory: true)
+        try ReaderChatWorkspaceStore.prepare(workspace: workspace, configuration: configuration, openCodeMajorVersion: 1)
+        let file = workspace.appendingPathComponent("opencode.json")
+        #expect(try String(contentsOf: file, encoding: .utf8).contains("\"agent\""))
+        try ReaderChatWorkspaceStore.writeOpenCodeConfiguration(
+            workspace: workspace, configuration: configuration, openCodeMajorVersion: 2
+        )
+        let two = try String(contentsOf: file, encoding: .utf8)
+        #expect(two.contains("\"servers\"") && two.contains("\"agents\""))
+        #expect(!(try configuration.writeReaderOpenCodeConfiguration(
+            to: workspace,
+            instructions: ReaderChatContext.instructionsNaming(skills: ReaderChatWorkspaceStore.installedSkillNames(in: workspace)),
+            openCodeMajorVersion: 2
+        )))
     }
 
     /// Delivery/composition, not a test of model decisions about sources; those

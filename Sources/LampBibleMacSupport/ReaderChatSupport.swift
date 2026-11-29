@@ -676,7 +676,8 @@ public enum ReaderChatWorkspaceStore {
         workspace: URL,
         configuration: LampAgentMCPConfiguration,
         bundledSkillsCatalog: URL? = nil,
-        choices: LampSkillChoices = .current()
+        choices: LampSkillChoices = .current(),
+        openCodeMajorVersion: Int? = AgentChatCLIVersion.openCodeMajorSeen
     ) throws {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         // Only the skills a read-only chat can carry out in full. The deck skill
@@ -698,6 +699,21 @@ public enum ReaderChatWorkspaceStore {
                 to: workspace.appendingPathComponent(filename), atomically: true, encoding: .utf8
             )
         }
-        try configuration.writeProviderConfigurations(to: workspace, readerInstructions: instructions)
+        try configuration.writeProviderConfigurations(
+            to: workspace, readerInstructions: instructions, openCodeMajorVersion: openCodeMajorVersion
+        )
+    }
+
+    /// A reader chat's `opencode.json` made again for the OpenCode a turn
+    /// found installed, just before the turn: V1's and V2's shapes differ,
+    /// and a version 1 given V2's would not find the `lamp-reader` agent.
+    public static func writeOpenCodeConfiguration(
+        workspace: URL, configuration: LampAgentMCPConfiguration, openCodeMajorVersion: Int?
+    ) throws {
+        try configuration.writeReaderOpenCodeConfiguration(
+            to: workspace,
+            instructions: ReaderChatContext.instructionsNaming(skills: installedSkillNames(in: workspace)),
+            openCodeMajorVersion: openCodeMajorVersion
+        )
     }
 }

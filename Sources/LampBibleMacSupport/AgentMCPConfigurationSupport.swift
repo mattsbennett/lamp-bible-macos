@@ -149,8 +149,11 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
     }
 
     /// `readerInstructions` makes the set a reader chat's: read-only, with
-    /// OpenCode's agent told what the chat's own instruction files say.
-    public func writeProviderConfigurations(to workspace: URL, readerInstructions: String? = nil) throws {
+    /// OpenCode's agent told what the chat's own instruction files say, in
+    /// the shape `openCodeMajorVersion` reads (`readOnlyOpenCodeJSON`).
+    public func writeProviderConfigurations(
+        to workspace: URL, readerInstructions: String? = nil, openCodeMajorVersion: Int? = nil
+    ) throws {
         let fileManager = FileManager.default
         let codexDirectory = workspace.appendingPathComponent(".codex", isDirectory: true)
         try fileManager.createDirectory(at: codexDirectory, withIntermediateDirectories: true)
@@ -166,11 +169,26 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
             encoding: .utf8
         )
         let openCode = answering(provider: AgentChatWireProvider.openCode.rawValue)
-        try (readerInstructions.map(openCode.readOnlyOpenCodeJSON) ?? openCode.openCodeJSON).write(
+        try (readerInstructions.map { openCode.readOnlyOpenCodeJSON(instructions: $0, openCodeMajorVersion: openCodeMajorVersion) }
+            ?? openCode.openCodeJSON).write(
             to: workspace.appendingPathComponent("opencode.json"),
             atomically: true,
             encoding: .utf8
         )
+    }
+
+    /// A reader chat's `opencode.json` alone, made for `openCodeMajorVersion`
+    /// and written only where it differs. Whether it was written.
+    @discardableResult
+    public func writeReaderOpenCodeConfiguration(
+        to workspace: URL, instructions: String, openCodeMajorVersion: Int?
+    ) throws -> Bool {
+        let url = workspace.appendingPathComponent("opencode.json")
+        let content = answering(provider: AgentChatWireProvider.openCode.rawValue)
+            .readOnlyOpenCodeJSON(instructions: instructions, openCodeMajorVersion: openCodeMajorVersion)
+        if (try? String(contentsOf: url, encoding: .utf8)) == content { return false }
+        try content.write(to: url, atomically: true, encoding: .utf8)
+        return true
     }
 
     /// Ten minutes for a call: a workspace's tools include making an
@@ -235,7 +253,43 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         Self.prettyJSON(openCodeConfiguration)
     }
 
-    public func readOnlyOpenCodeJSON(instructions: String) -> String {
+    /// A reader chat's OpenCode settings: Lamp's server, and an agent that
+    /// may use its tools and nothing else.
+    ///
+    /// For version 2 and later (and an unknown version, read as the
+    /// current one), V2's documented shape: the server under `mcp.servers`
+    /// with `codemode` off, and the agent under `agents` with `system` and a
+    /// `permissions` list, where the last matching rule wins. In V1's shape
+    /// OpenCode 2.0.32 still starts the server, but in Code Mode, whose tools
+    /// are reached only through `execute`; the agent's deny of everything
+    /// denies that too, and a reader chat had no Lamp tools at all. With
+    /// `codemode` off its tools are listed by name (`lamp_<tool>`), and they
+    /// are all the agent is offered: no `execute`, whose code may `fetch`,
+    /// and no shell, edit or web tools (tried 2026-11-29 against a fake
+    /// model, with the person's own settings allowing everything).
+    public func readOnlyOpenCodeJSON(instructions: String, openCodeMajorVersion: Int? = nil) -> String {
+        guard (openCodeMajorVersion ?? 2) < 2 else {
+            return Self.prettyJSON([
+                "$schema": "https://opencode.ai/config.json",
+                "mcp": [
+                    "servers": [
+                        "lamp": [
+                            "type": "local",
+                            "command": [helperExecutableURL.path] + arguments,
+                            "codemode": false,
+                        ] as [String: Any],
+                    ],
+                ],
+                "agents": [
+                    "lamp-reader": [
+                        "description": "Discuss scripture using read-only Lamp module tools",
+                        "mode": "primary",
+                        "system": instructions,
+                        "permissions": Self.readerPermissions,
+                    ] as [String: Any],
+                ],
+            ])
+        }
         var configuration = openCodeConfiguration
         configuration["agent"] = [
             "lamp-reader": [
@@ -247,6 +301,13 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
         ]
         return Self.prettyJSON(configuration)
     }
+
+    /// Everything denied, then Lamp's own tools allowed; in order, since the
+    /// last matching rule wins.
+    static let readerPermissions: [[String: String]] = [
+        ["action": "*", "resource": "*", "effect": "deny"],
+        ["action": "lamp_*", "resource": "*", "effect": "allow"],
+    ]
 
     private var openCodeConfiguration: [String: Any] {
         [

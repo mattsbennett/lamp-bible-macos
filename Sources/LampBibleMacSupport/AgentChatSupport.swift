@@ -416,6 +416,24 @@ public enum AgentChatCLIVersion {
     /// a CLI that has dropped it breaks every chat, while omitting it on one
     /// that still has it costs nothing: the read-only restriction is carried
     /// by the `lamp-reader` agent's own permissions, not by this flag.
+    /// The OpenCode major version a chat last found installed, for reader
+    /// chats' settings, which are written before a turn asks; nil until
+    /// one has, which is read as the current release.
+    public static var openCodeMajorSeen: Int? {
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        return seen
+    }
+
+    public static func noteOpenCodeMajor(_ major: Int?) {
+        seenLock.lock()
+        seen = major
+        seenLock.unlock()
+    }
+
+    private nonisolated(unsafe) static var seen: Int?
+    private static let seenLock = NSLock()
+
     public static func openCodeTakesPure(major: Int?) -> Bool {
         guard let major else { return false }
         return major < 2

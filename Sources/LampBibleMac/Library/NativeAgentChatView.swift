@@ -4043,6 +4043,29 @@ final class NativeAgentChatModel: ObservableObject {
             }
         }
         defer { writingInstructionsFile.map(AgentChatInstructionFiles.remove) }
+        // A reader chat's OpenCode settings in the shape the installed
+        // OpenCode reads, which the workspace's preparation could only guess
+        // before this turn asked its version. Without them the turn would
+        // start without the read-only agent, so it stops and says why.
+        if wire == .openCode, case .reader(let configuration) = mode {
+            AgentChatCLIVersion.noteOpenCodeMajor(providerMajorVersion)
+            do {
+                try ReaderChatWorkspaceStore.writeOpenCodeConfiguration(
+                    workspace: workspace, configuration: configuration, openCodeMajorVersion: providerMajorVersion
+                )
+            } catch {
+                lines.finish()
+                await absorbing.value
+                return RunOutcome(
+                    result: AgentCLIProcessResult(
+                        exitCode: -1, output: "",
+                        launchError: "Lamp could not write this chat's OpenCode settings, so it did not start OpenCode: \(error.localizedDescription)"
+                    ),
+                    proposedSessionID: proposedSessionID,
+                    resumedSessionID: resumedSessionID
+                )
+            }
+        }
         // The hook and the rules kept for this writing, in a file of Lamp's,
         // which `--settings` takes as well as JSON.
         // Without it Claude would start with neither Lamp's approval hook nor
