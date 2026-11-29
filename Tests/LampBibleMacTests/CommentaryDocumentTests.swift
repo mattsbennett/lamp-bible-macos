@@ -57,9 +57,10 @@ struct CommentaryDocumentTests {
 
     @Test func eachPassageIsFoundWhereItsHeadingBegins() {
         let units = [
-            unit("c", start: 45_008_005, order: 3, commentary: "Flesh and Spirit."),
+            // In the order a page lists them, its printed order.
             unit("a", start: 45_008_001, end: 45_008_004, order: 1, title: "Opening discussion"),
             unit("b", start: 45_008_001, end: 45_008_004, order: 2, commentary: "No condemnation."),
+            unit("c", start: 45_008_005, order: 3, commentary: "Flesh and Spirit."),
         ]
         let document = build("Romans 8", units)
         let string = document.text.string as NSString
@@ -160,11 +161,11 @@ struct CommentaryDocumentTests {
         #expect(string.range(of: "B. Freedom from sin").location > document.anchorLocations[0])
     }
 
-    /// A passage keeps the range of every unit starting at its verse, a
-    /// section folded into a later verse's sub-heading among them: the 2:1
-    /// passage under a section over 2:1–11 is 2:1–11, though the section is
-    /// drawn at 2:3.
-    @Test func aPassageKeepsTheRangeOfASectionFoldedIntoALaterVerse() {
+    /// A passage runs to the furthest end of the units drawn in it, a section
+    /// folded into its sub-heading among them: a section over 2:1–11 drawn at
+    /// its 2:3 sub-heading makes that passage 2:3–11, and the 2:1 note before
+    /// it is 2:1 alone, as it holds nothing past 2:1.
+    @Test func aPassageRunsToTheEndOfASectionFoldedIntoIt() {
         let document = build("John 2", [
             unit("n", start: 43_002_001, order: 1, commentary: "On the third day there was a wedding."),
             unit("s", start: 43_002_001, end: 43_002_011, order: 2, hasChildren: true, title: "The wedding at Cana"),
@@ -173,23 +174,27 @@ struct CommentaryDocumentTests {
         ])
         #expect(outlinePaths(in: document) == ["The wedding at Cana  ›  Text, Exposition, and Notes"])
         #expect(document.anchors.map(\.reference) == [43_002_001, 43_002_003])
-        #expect(document.anchors.first?.endReference == 43_002_011)
+        #expect(document.anchors.map(\.endReference) == [43_002_001, 43_002_011])
         let string = document.text.string as NSString
-        let heading = string.substring(with: string.paragraphRange(for: NSRange(location: document.anchorLocations[0], length: 0)))
-        #expect(heading.trimmingCharacters(in: .newlines) == "JOHN 2:1–11")
+        let headings = document.anchorLocations.map {
+            string.substring(with: string.paragraphRange(for: NSRange(location: $0, length: 0))).trimmingCharacters(in: .newlines)
+        }
+        #expect(headings == ["JOHN 2:1", "JOHN 2:3–11"])
     }
 
-    /// A section a page lacks is named above the first row under it as the
-    /// pane draws them, in verse order, though the commentary prints a later
-    /// verse's note first (found by Codex).
-    @Test func aCarriedSectionIsNamedAboveItsFirstRowInVerseOrder() {
+    /// A section's notes are drawn in the order the commentary prints them,
+    /// together under its title: printed 2:9 then 2:1, they come in that
+    /// order, under one opening above the first, with headings 2:9 then 2:1.
+    @Test func aSectionsNotesAreDrawnInPrintedOrderUnderOneOpening() {
         let document = build("John 2", [
             unit("m", start: 43_002_009, order: 21, parent: "S", commentary: "The steward did not know whence it was."),
             unit("n", start: 43_002_001, order: 22, parent: "S", commentary: "On the third day there was a wedding."),
         ], ancestors: [ancestor("S", order: 20, title: "The wedding at Cana")])
         #expect(outlinePaths(in: document) == ["The wedding at Cana"])
+        #expect(document.anchors.map(\.reference) == [43_002_009, 43_002_001])
         let string = document.text.string as NSString
-        #expect(string.range(of: "The wedding at Cana").location < string.range(of: "On the third day").location)
+        #expect(string.range(of: "The wedding at Cana").location < string.range(of: "The steward did not know").location)
+        #expect(string.range(of: "The steward did not know").location < string.range(of: "On the third day").location)
     }
 
     /// A chapter that opens inside a section the page does not hold names it
@@ -258,18 +263,31 @@ struct CommentaryDocumentTests {
     /// A heading on the page never opens a row. Where a commentary's printed
     /// order is not its verse order, a heading filed at John 2:9 can come
     /// before the section a 2:1 note sits in, which an outline's headings
-    /// read as standing above that section; it is drawn at 2:9, once.
-    @Test func aHeadingOutOfVerseOrderNeverOpensARow() {
+    /// read as standing above that section. Drawn in printed order, it is a
+    /// 2:9 passage of its own, then the section's notes come together under
+    /// its title, 2:1 then 2:9: John 2:9 heads two passages. A verse that
+    /// heads two goes to the first, and the second still reads as 2:9.
+    @Test func aHeadingOutOfVerseOrderNeverOpensARow() throws {
         let document = build("John 2", [
             unit("h", start: 43_002_009, order: 5, title: "The steward tastes the water"),
             unit("n", start: 43_002_001, order: 21, parent: "S", commentary: "On the third day there was a wedding."),
             unit("m", start: 43_002_009, order: 22, parent: "S", commentary: "The steward did not know whence it was."),
         ], ancestors: [ancestor("S", order: 20, title: "The wedding at Cana")])
-        #expect(outlinePaths(in: document) == ["The wedding at Cana", "The steward tastes the water"])
+        #expect(outlinePaths(in: document) == ["The steward tastes the water", "The wedding at Cana"])
+        #expect(document.anchors.map(\.reference) == [43_002_009, 43_002_001, 43_002_009])
         let string = document.text.string as NSString
         #expect(string.components(separatedBy: "The steward tastes the water").count == 2)
-        #expect(string.range(of: "The wedding at Cana").location < string.range(of: "On the third day").location)
-        #expect(string.range(of: "The steward tastes the water").location > document.anchorLocations[1])
+        #expect(string.components(separatedBy: "The wedding at Cana").count == 2)
+        let section = string.range(of: "The wedding at Cana").location
+        #expect(section > document.anchorLocations[1])
+        #expect(section < string.range(of: "On the third day").location)
+        #expect(string.range(of: "On the third day").location < string.range(of: "The steward did not know").location)
+        #expect(string.range(of: "The steward tastes the water").location < document.anchorLocations[1])
+        // 2:9 heads two passages: followed, the first; read, the second is 2:9.
+        #expect(destination(of: 43_002_009, in: document) == document.anchorLocations[0])
+        let second = try #require(document.anchorIndex(containing: string.range(of: "The steward did not know").location))
+        #expect(document.anchors[second].reference == 43_002_009)
+        #expect(second == 2)
     }
 
     /// A row with text draws as the unit, under the sections the page opens
