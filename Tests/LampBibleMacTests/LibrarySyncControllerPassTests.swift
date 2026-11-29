@@ -341,31 +341,50 @@ struct LibrarySyncControllerPassTests {
         #expect(second.controller.statusMessage?.contains("CommentaryMedia/R/one.png") == true, "\(second.controller.statusMessage ?? "")")
     }
 
-    /// Any other failure fetching it fails the commentary's install: the
-    /// pass says so, and records nothing, so the next pass fetches the
-    /// module again. (There it finds the same bytes already here and settles
-    /// by them, without importing it again; the picture then comes as a
-    /// member once it is published.) A failure taken for "not there yet"
-    /// would have recorded the install, and the next pass would fetch
-    /// nothing.
-    @Test func aPictureThatFailsOtherwiseFailsTheCommentarysInstall() async throws {
+    /// A commentary's pictures come as manifest members, as a book's do:
+    /// a first sync fetches each exactly once, and none by the names the
+    /// commentary's volumes give.
+    @Test func aFirstSyncFetchesEachPictureOnce() async throws {
         let (first, second) = try await twoMacsWithACommentary()
         defer { first.tearDown(); second.tearDown() }
-        first.server.put(Data("a map".utf8), at: "CommentaryMedia/R/one.png")
+        try FileManager.default.createDirectory(
+            at: picture("two.png", of: first).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("a chart".utf8).write(to: picture("two.png", of: first))
+        try await publishThePicture(from: first)
+        #expect(first.server.data(at: "CommentaryMedia/R/two.png") == Data("a chart".utf8))
+
+        #expect(await second.controller.sync(library: second.library))
+
+        #expect(pictureFetches(second.server, "CommentaryMedia/R/one.png") == 1)
+        #expect(pictureFetches(second.server, "CommentaryMedia/R/two.png") == 1)
+        #expect(try Data(contentsOf: picture("one.png", of: second)) == Data("a map".utf8))
+        #expect(try Data(contentsOf: picture("two.png", of: second)) == Data("a chart".utf8))
+    }
+
+    /// A picture whose fetch fails is the pass's failure for that picture
+    /// alone: the commentary is installed and recorded, and the next pass
+    /// brings the picture without fetching the commentary again.
+    @Test func aPictureWhoseFetchFailsArrivesOnTheNextPass() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        try await publishThePicture(from: first)
         struct Unreachable: Error {}
         second.server.onRequest { request in
-            if request.method == .get, request.path == "CommentaryMedia/R/one.png" { throw Unreachable() }
+            if request.path == "CommentaryMedia/R/one.png", request.method == .get || request.method == .streamedGet {
+                throw Unreachable()
+            }
         }
 
         _ = await second.controller.sync(library: second.library)
-        #expect(second.controller.statusMessage?.contains("Commentaries/R.lamp") == true, "\(second.controller.statusMessage ?? "")")
-        let fetched = moduleFetches(second.server)
-        #expect(fetched == 1)
+        #expect(!FileManager.default.fileExists(atPath: picture("one.png", of: second).path))
+        #expect(try await second.library.installedModules().contains { $0.kind == .commentary && $0.id == "R" })
+        #expect(moduleFetches(second.server) == 1)
 
         second.server.onRequest(nil)
         #expect(await second.controller.sync(library: second.library))
-        #expect(moduleFetches(second.server) == fetched + 1, "the failed install was recorded as made")
-        #expect(second.controller.statusMessage?.contains("Commentaries/R.lamp") != true, "\(second.controller.statusMessage ?? "")")
+        #expect(try Data(contentsOf: picture("one.png", of: second)) == Data("a map".utf8))
+        #expect(moduleFetches(second.server) == 1, "the commentary was fetched again")
     }
 }
 

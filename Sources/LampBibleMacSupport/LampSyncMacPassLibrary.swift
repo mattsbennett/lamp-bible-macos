@@ -64,22 +64,6 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         }
     }
 
-    /// The paths the manifest names as members, for the pass's own
-    /// by-name fetches. Set by the caller once it has read the bundle, before
-    /// anything is installed.
-    public final class ServerMembers: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _paths: [String] = []
-
-        public init() {}
-
-        public var paths: [String] { lock.withLock { _paths } }
-
-        public func set(_ paths: [String]) {
-            lock.withLock { _paths = paths }
-        }
-    }
-
     /// Where this pass puts each commentary's pictures, built by the gather
     /// from what it read (`CommentaryMediaPlacement`), so placing a picture
     /// asks the library nothing.
@@ -93,8 +77,8 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             lock.withLock { _placement = placement }
         }
 
-        /// The gather's, or one made here once from the folders on disk and
-        /// the manifest, for a pass library used without a gather.
+        /// The gather's, or one made here once from the folders on disk, for
+        /// a pass library used without a gather.
         func current(orMake make: () -> CommentaryMediaPlacement) -> CommentaryMediaPlacement {
             lock.withLock {
                 if let placement = _placement { return placement }
@@ -132,7 +116,6 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// the set's own ID, and this is the only place that direction is known.
     private let highlightSetIDsByModule: [String: String]
     private let readRemote: (String) async throws -> Data
-    private let serverMembers: ServerMembers
     /// Set by the gather; see `Placement`.
     public let placement: Placement
     private let beforePlacingAPicture: ((URL) -> Void)?
@@ -145,12 +128,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         fileManager: FileManager = .default,
         learned: Learned = Learned(),
         highlightSetIDsByModule: [String: String] = [:],
-        serverMembers: ServerMembers = ServerMembers(),
         placement: Placement = Placement(),
         beforePlacingAPicture: ((URL) -> Void)? = nil,
         readRemote: @escaping (String) async throws -> Data
     ) {
-        self.serverMembers = serverMembers
         self.placement = placement
         self.beforePlacingAPicture = beforePlacingAPicture
         self.highlightSetIDsByModule = highlightSetIDsByModule
@@ -216,10 +197,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 remoteModuleID: Self.remoteWritingModuleID, filename: "\(Self.remoteWritingModuleID).lamp"
             )
         case .module:
-            let installed = try await library.install(from: try named(url, as: path))
-            if installed.kind == .commentary {
-                try await downloadCommentaryMedia(of: installed.id)
-            }
+            // A commentary's pictures are not fetched here by the names its
+            // volumes give: each arrives as a manifest member, as a book's
+            // do, so each is fetched once.
+            _ = try await library.install(from: try named(url, as: path))
             return nil
         case .deck:
             try installFile(from: url, to: deckStore.decksDirectoryURL, named: path)
@@ -429,77 +410,12 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         return true
     }
 
-    /// The pictures a commentary just installed names in its volumes'
-    /// `media_json`, fetched by name where they are not here already
-    /// (`LampBookMediaFiles.referencedMedia`). Each is a manifest member as
-    /// well, once a device has published it, so on a first sync one may be
-    /// fetched twice, once here and once as a member: accepted, as it is for
-    /// a book.
-    ///
-    /// One the server does not hold is not there yet, and the commentary is
-    /// installed without it: a later pass brings it as a member, once the
-    /// device that has it publishes it. Failing the install instead would
-    /// have the commentary fetched and imported again on every pass until
-    /// then. Any other failure still fails the install, after the rest have
-    /// been tried, and the pass reports it.
-    ///
-    /// Not where the manifest names the picture under another spelling, as
-    /// the pass compares spellings, folded. Two such members are refused by
-    /// the pass, neither taken (`decisions/0013`), and fetched here by the
-    /// spelling the commentary gives, one would land and the next pass take
-    /// the other over it, for ever. One such member comes as a member.
-    ///
-    /// Nothing is fetched over what is already in a picture's place,
-    /// `downloadMissing`'s rule: a folder there keeps its files.
-    private func downloadCommentaryMedia(of moduleID: String) async throws {
-        let members = Dictionary(grouping: serverMembers.paths, by: CommentaryMediaPlacement.folded)
-        let items = LampBookMediaFiles.referencedMedia(
-            ofCommentary: moduleID,
-            mediaJSON: try await commentaryMediaJSON(of: moduleID),
-            in: commentaryMediaPlacement.folders(for: moduleID),
-            fileManager: fileManager
-        ).filter { item in
-            (members[CommentaryMediaPlacement.folded(item.remotePath)] ?? []).allSatisfy { $0 == item.remotePath }
-                // Nor what the gather left alone, under any spelling.
-                && commentaryMediaPlacement.refusal(forRemotePath: item.remotePath) == nil
-        }
-        var firstFailure: Error?
-        for item in items {
-            do {
-                try await LampSyncReferencedMedia.downloadMissing([item], fileManager: fileManager) { path in
-                    try await readRemote(path)
-                }
-            } catch PassError.missingRemoteFile {
-                continue
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                if firstFailure == nil { firstFailure = error }
-            }
-        }
-        if let firstFailure { throw firstFailure }
-    }
-
-    /// Each volume's `media_json`, in the order the module's database keeps
-    /// them, nil for a volume that names none.
-    ///
-    /// Read through the library's record of the module, the one public read
-    /// of `commentary_books` there is.
-    private func commentaryMediaJSON(of moduleID: String) async throws -> [String?] {
-        guard let record = try await library.moduleRecord(kind: .commentary, id: moduleID) else { return [] }
-        return record.tables.filter { $0.name == "commentary_books" }.flatMap(\.rows).map { row in
-            guard case .text(let json)? = row.first(where: { $0.name == "media_json" })?.value else { return nil }
-            return json
-        }
-    }
-
-    /// The gather's placement, or one made from the folders on disk and the
-    /// manifest's members where no gather set one.
+    /// The gather's placement, or one made from the folders on disk where
+    /// no gather set one.
     private var commentaryMediaPlacement: CommentaryMediaPlacement {
         placement.current {
             CommentaryMediaPlacement(
-                libraryRoot: library.rootURL, commentariesHere: [], remotePaths: serverMembers.paths,
-                fileManager: fileManager
+                libraryRoot: library.rootURL, commentariesHere: [], remotePaths: [], fileManager: fileManager
             )
         }
     }

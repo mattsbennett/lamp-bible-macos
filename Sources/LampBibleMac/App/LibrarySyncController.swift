@@ -1791,18 +1791,12 @@ extension LibrarySyncController {
             highlightModuleIDs,
             existingSetIDs: try await library.highlightSets().map(\.id)
         )
-        // The manifest's members, for the pass library's fetches by name,
-        // which keep the pass's own rule for two spellings of one path.
-        let serverMembers = LampSyncMacPassLibrary.ServerMembers()
         let passLibrary = LampSyncMacPassLibrary(
             library: library, workspace: staging, fileManager: fileManager, learned: learned,
-            highlightSetIDsByModule: setIDsByModule, serverMembers: serverMembers
+            highlightSetIDsByModule: setIDsByModule
         ) { path in
-            // Absent said as absent, so a fetch by name can tell a file not
-            // published yet from a failure: a commentary installs without a
-            // picture that is not there yet.
             guard let file = try await store.read(path: path) else {
-                throw LampSyncMacPassLibrary.PassError.missingRemoteFile(path)
+                throw LibrarySyncError.incompleteRemoteImport([path])
             }
             return file.data
         }
@@ -1876,7 +1870,6 @@ extension LibrarySyncController {
             receiving: { snapshot in
                 let bundle = snapshot.bundle
                 manifest = bundle.manifest
-                serverMembers.set(bundle.manifest.members.map(\.path))
                 preparedFrom = bundle
                 plannedSettings = try settings.receive(bundle)
                 try await LampSyncBundleLedgers.apply(
@@ -2708,6 +2701,7 @@ private enum LibrarySyncError: LocalizedError {
     case providerNotConfigured
     case folderNotConfigured
     case invalidWebDAVURL
+    case incompleteRemoteImport([String])
     /// The keychain refused to hold the WebDAV password.
     case passwordNotStored(OSStatus)
     /// A password may be stored and could not be read.
@@ -2750,6 +2744,8 @@ private enum LibrarySyncError: LocalizedError {
         case .invalidWebDAVURL: "Enter a valid HTTP or HTTPS WebDAV folder URL."
         case .archiveUnreadable:
             "Sync stopped before publishing because the remote library could not be read. Publishing now would have written over it as though it were not there. Nothing was changed; try again."
+        case .incompleteRemoteImport(let failures):
+            "Sync stopped before publishing because \(failures.count) remote item\(failures.count == 1 ? "" : "s") could not be imported: \(failures.prefix(3).joined(separator: "; "))"
         case .missingRemoteRevision(let path):
             "Sync stopped because the server did not provide an ETag for \(path)."
         case .weakBundleETag(let seen):
