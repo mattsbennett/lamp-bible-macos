@@ -112,6 +112,42 @@ struct SlideStudioCompositionTests {
 }
 
 extension SlideStudioCompositionTests {
+    /// On an arranged slide whose frame holds the picture beside its words
+    /// (core record 0080), a new picture is placed by what core says it
+    /// draws: beside the words, where a still takes the held one's place
+    /// and keeps its frame, or behind; a movie never in the frame, which
+    /// draws a still, but in place of the picture behind.
+    @Test func aNewPictureOnAnArrangedSlideThatHoldsOneFollowsCore() throws {
+        let held = LampPresentationBlock(kind: .image, assetPath: "Assets/held.jpg", altText: "Held", frame: "picture")
+        let caption = LampPresentationBlock(kind: .caption, text: "Photo: someone")
+        var slide = LampPresentationSlide(layout: .titleAndBody, blocks: [Self.words, held, caption])
+        slide.composition = .init(frames: [
+            .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5),
+            .init(name: "picture", x: 0.55, y: 0.1, width: 0.4, height: 0.5),
+        ])
+        #expect(slide.composedPlan?.heldPicture?.id == held.id)
+        let picture = LampPresentationBlock(kind: .image)
+        #expect(!SlideStudioView.placesBehind(picture, on: slide))
+        // Beside is taken and nothing is behind: behind, so both are drawn.
+        #expect(SlideStudioView.placement(for: picture, on: slide) == .background)
+        // Both taken: beside, taking the held still's place.
+        var full = slide
+        let behind = LampPresentationBlock(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background)
+        full.blocks.append(behind)
+        #expect(SlideStudioView.placement(for: picture, on: full) == nil)
+        #expect(SlideStudioView.stillTaking(picture, on: full) == held.id)
+        #expect(SlideStudioView.credit(of: held.id, on: full) == "Photo: someone")
+        // A clip would stop the held picture being held, so it takes the
+        // picture behind's place instead.
+        var clip = picture
+        clip.clip = .init(source: "Assets/c.mp4")
+        let placed = SlideStudioView.placing(
+            clip, on: full, locate: { URL(fileURLWithPath: "/deck/\($0.assetPath ?? "")") }, exists: { _ in true }
+        )
+        #expect(placed.replaced == behind.id)
+        #expect(placed.slide.composedPlan?.heldPicture?.id == held.id)
+    }
+
     /// The caption a replaced picture leaves behind is found, so Studio can
     /// show it to the author: the composed slide's credit of the picture
     /// behind it, and a layout's caption under its picture.

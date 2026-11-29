@@ -810,72 +810,208 @@ def drawn_frames(frames: list) -> list[tuple[int, str]]:
     return drawn
 
 
+def rule_reach(frame: dict):
+    """How far a frame's rule and the ring it is judged over reach past its
+    words, in design units: twice the gap and the bar. Mirrors core's
+    `LampPresentationFrameRule.reach`; None where the frame has no rule."""
+    rule = frame.get("rule") if isinstance(frame, dict) else None
+    if not isinstance(rule, dict):
+        return None
+    weight = frame_number(rule, "weight")
+    weight = RULE_DEFAULT_WEIGHT if weight is None else min(max(weight, RULE_WEIGHTS[0]), RULE_WEIGHTS[1])
+    return 2 * RULE_GAP + weight
+
+
+def with_rule_reach(frame: dict) -> dict:
+    """The frame grown on every side by its rule's reach, across on the
+    1,200-unit grid and down on the 900. Mirrors core's `withRuleReach`."""
+    reach = rule_reach(frame)
+    x, y, width, height = (frame_number(frame, key) for key in ("x", "y", "width", "height"))
+    if reach is None or None in (x, y, width, height):
+        return frame
+    across, down = reach / 1200, reach / 900
+    return {"x": x - across, "y": y - down, "width": width + 2 * across, "height": height + 2 * down}
+
+
+def refusal_reason(refusal: tuple) -> str:
+    """Why a picture or chart a composed slide carries isn't drawn, and what
+    to do. Mirrors core's `LampPresentationComposedPlan.Refusal.reason`."""
+    kind, name = refusal
+    if kind == "unframed":
+        return "it names no frame. Give it a frame of its own to hold it beside the words, or move it to another slide"
+    if kind == "undrawn-frame":
+        return f"the slide draws no frame named '{name}'. Name a frame the slide draws, one of its own"
+    if kind == "words-in-frame":
+        return (
+            f"frame '{name}' would hold words other than the picture's caption. A frame holding a picture holds "
+            "only it and its caption; name another frame for the words, or give the picture a frame of its own"
+        )
+    if kind == "overlaps":
+        return f"its frame overlaps frame '{name}'. Keep a frame holding a picture clear of the others"
+    if kind == "within-rule-reach":
+        return (
+            f"frame '{name}''s rule can reach into its frame. Keep a frame holding a picture clear of a rule by "
+            f"the rule's weight and {2 * RULE_GAP} design units"
+        )
+    if kind == "moving":
+        return (
+            "a picture in a frame is drawn still, and this one plays a video or clip. Put it behind the slide "
+            "to play it, or take its video away"
+        )
+    if kind == "chart":
+        return (
+            "a frame holds a still picture, not yet a chart. Give the chart a slide of its own, or remove the "
+            "slide's composition"
+        )
+    if kind == "not-beside":
+        return (
+            "a frame holds only the picture or chart the slide's layout draws beside its words, and this is "
+            "not it. Move it to another slide"
+        )
+    return (
+        "a frame holds only the picture the slide's layout draws beside its words, and this layout draws none. "
+        "Choose a layout that does, such as title-and-body, or move it to another slide"
+    )
+
+
 def composed_plan(slide: dict, blocks: list):
     """Which frame each block is drawn in, or None where the slide has no
-    frame Lamp draws. Mirrors core's `LampPresentationSlide.composedPlan`."""
+    frame Lamp draws. Mirrors core's `LampPresentationSlide.composedPlan`,
+    a frame holding the picture the layout draws beside the words among it
+    (record 0080)."""
     if slide.get("composition") is None:
         return None
-    frames = drawn_frames(composition_frames(slide))
+    all_frames = composition_frames(slide)
+    frames = drawn_frames(all_frames)
     if not frames:
         return None
     names = [name for _, name in frames]
-    placed: dict[str, list[int]] = {name: [] for name in names}
     background = next((index for index, block in enumerate(blocks) if is_background(block)), None)
+    # The layout's picture or chart beside the words: the first that isn't
+    # behind the slide, on a layout with a place for one.
+    side = next(
+        (
+            index for index, block in enumerate(blocks)
+            if isinstance(block, dict) and block.get("kind") in ("image", "chart") and not is_background(block)
+        ),
+        None,
+    ) if slide.get("layout") in SIDE_PICTURE_LAYOUTS else None
     # A caption credits the picture its layout gives it to: where the layout
     # has a picture or chart beside the words, its first caption is that
     # one's, and goes with it. Mirrors core's `besideCaption`.
-    has_side = slide.get("layout") in SIDE_PICTURE_LAYOUTS and any(
-        isinstance(block, dict) and block.get("kind") in ("image", "chart") and not is_background(block)
-        for block in blocks
-    )
     beside_caption = next(
         (
             index for index, block in enumerate(blocks)
             if isinstance(block, dict) and block.get("kind") == "caption" and nonempty(block.get("text"))
         ),
         None,
-    ) if has_side else None
-    ignored: list[int] = []
-    strays: list[int] = []
-    credit = None
-    previous = None
-    for index, block in enumerate(blocks):
-        if not isinstance(block, dict) or block.get("kind") not in BLOCK_KINDS:
-            continue
-        if is_background(block):
-            if index != background:
+    ) if side is not None else None
+
+    def place(holding):
+        placed: dict[str, list[int]] = {name: [] for name in names}
+        ignored: list[int] = []
+        strays: list[int] = []
+        credit = None
+        caption = None
+        previous = None
+        # Words that join another frame never join the picture's.
+        others = [name for name in names if name != holding]
+        for index, block in enumerate(blocks):
+            if not isinstance(block, dict) or block.get("kind") not in BLOCK_KINDS:
+                continue
+            if is_background(block):
+                if index != background:
+                    ignored.append(index)
+                continue
+            kind = block.get("kind")
+            if kind not in FRAMED_KINDS:
+                if holding is None or index != side:
+                    ignored.append(index)
+                continue
+            if not nonempty(block.get("text")):
+                continue
+            raw = block.get("frame")
+            named = (frame_name_key(raw) or "") if isinstance(raw, str) else None
+            if holding is not None and index == beside_caption:
+                caption = index
+                if named is not None and named != holding and named in placed:
+                    placed[named].append(index)
+                    previous = named
+                else:
+                    if named is not None and named not in placed:
+                        strays.append(index)
+                    placed[holding].append(index)
+                continue
+            if named is not None and named in placed:
+                if named == holding:
+                    return None
+                placed[named].append(index)
+                previous = named
+                continue
+            if named is None and index == beside_caption:
                 ignored.append(index)
-            continue
-        kind = block.get("kind")
-        if kind not in FRAMED_KINDS:
-            ignored.append(index)
-            continue
-        if not nonempty(block.get("text")):
+                continue
+            if named is None and kind == "caption" and background is not None and side is None and credit is None:
+                credit = index
+                continue
+            if named is not None:
+                strays.append(index)
+            home = previous or (others[0] if others else None)
+            if home is None:
+                return None
+            placed[home].append(index)
+            previous = home
+        return placed, ignored, strays, credit, caption
+
+    # The frame that holds the picture beside the words, where one may, and
+    # why each picture or chart that isn't held is not.
+    refusals: dict[int, tuple] = {}
+    holding = None
+    for index, block in enumerate(blocks):
+        if not isinstance(block, dict) or block.get("kind") not in ("image", "chart") or is_background(block):
             continue
         raw = block.get("frame")
-        named = (frame_name_key(raw) or "") if isinstance(raw, str) else None
-        if named is not None and named in placed:
-            placed[named].append(index)
-            previous = named
-            continue
-        if named is None and index == beside_caption:
-            ignored.append(index)
-            continue
-        if named is None and kind == "caption" and background is not None and not has_side and credit is None:
-            credit = index
-            continue
-        if named is not None:
-            strays.append(index)
-        home = previous or names[0]
-        placed[home].append(index)
-        previous = home
+        named = frame_name_key(raw) if isinstance(raw, str) else None
+        if block.get("kind") == "chart":
+            refusals[index] = ("chart", None)
+        elif index != side:
+            refusals[index] = ("no-side-slot" if side is None else "not-beside", None)
+        elif named is None:
+            refusals[index] = ("unframed", None)
+        elif named not in names:
+            refusals[index] = ("undrawn-frame", named)
+        else:
+            frame = next(all_frames[i] for i, name in frames if name == named)
+            rest = [(i, name) for i, name in frames if name != named]
+            overlapping = next((name for i, name in rest if frames_overlap(frame, all_frames[i])), None)
+            reaching = next((name for i, name in rest if frames_overlap(frame, with_rule_reach(all_frames[i]))), None)
+            if block.get("video") is not None or block.get("clip") is not None:
+                refusals[index] = ("moving", None)
+            elif overlapping is not None:
+                refusals[index] = ("overlaps", overlapping)
+            elif reaching is not None:
+                refusals[index] = ("within-rule-reach", reaching)
+            else:
+                holding = named
+    placing = place(holding)
+    if placing is None and holding is not None:
+        refusals[side] = ("words-in-frame", holding)
+    held = holding if placing is not None else None
+    if placing is None:
+        placing = place(None)
+    placed, ignored, strays, credit, caption = placing
+    picture = side if held is not None else None
     return {
         "frames": [(index, name, placed[name]) for index, name in frames],
+        "held": next(((index, name, side) for index, name in frames if name == held), None),
+        "picture_caption": caption,
         "ignored": ignored,
+        "refusals": {index: refusal for index, refusal in refusals.items() if index in ignored},
         "strays": strays,
         "background": background,
-        "drawn": {index for _, _, members in [(i, n, placed[n]) for i, n in frames] for index in members}
-        | ({credit} if credit is not None else set()),
+        "drawn": {index for name in names for index in placed[name]}
+        | ({credit} if credit is not None else set())
+        | ({picture} if picture is not None else set()),
     }
 
 
@@ -888,6 +1024,10 @@ BACKING_PADDINGS = (0, 64)
 BACKING_RADII = (0, 48)
 BACKING_OPACITIES = (0, 1)
 RULE_WEIGHTS = (1, 16)
+RULE_DEFAULT_WEIGHT = 6
+# The room between a frame's words and its rule, in design units. Mirrors
+# core's `LampPresentationFrameRule.gap`.
+RULE_GAP = 16
 # Mirrors core's `hexHighlightNameMessage`: a frame naming such a highlight
 # gets the colour the name spells.
 HEX_HIGHLIGHT_NAME = (
@@ -921,7 +1061,7 @@ def frame_color(theme: object, named: object):
 
 def frames_overlap(a: dict, b: dict) -> bool:
     """Whether two frames share any area; frames that only touch don't.
-    Mirrors core's `overlap`."""
+    Mirrors core's `LampPresentationFrame.overlaps`."""
     ax, ay, aw, ah = (frame_number(a, key) for key in ("x", "y", "width", "height"))
     bx, by, bw, bh = (frame_number(b, key) for key in ("x", "y", "width", "height"))
     if None in (ax, ay, aw, ah, bx, by, bw, bh):
@@ -1356,9 +1496,9 @@ def attribution(slide: dict, blocks: list, composed) -> list[tuple[list[int], in
 def layout_reading(slide: dict, blocks: list, composed) -> tuple[str, object, list[tuple[int, str]]]:
     """Mirrors core's `LampPresentationSlide.attribution` for an arranged
     slide (record 0070): the stored order, less what the arrangement leaves
-    out, a caption in a frame read as words; read as title and body, a
-    heading after the first as a subtitle, where the layout would drop
-    framed words."""
+    out, a caption in a frame read as words but a held picture's (record
+    0080); read as title and body, a heading after the first as a subtitle,
+    where the layout would drop framed words."""
     members = {index for _, _, framed in composed["frames"] for index in framed}
     drawn = set(composed["drawn"])
     credits = drawn - members
@@ -1366,7 +1506,10 @@ def layout_reading(slide: dict, blocks: list, composed) -> tuple[str, object, li
     kinds = {}
     for index in order:
         kind = blocks[index].get("kind")
-        kinds[index] = "body" if kind == "caption" and index not in credits else kind
+        # The caption of a picture a frame holds stays its caption (record
+        # 0080), as the credit of the one behind does.
+        kept = index in credits or index == composed["picture_caption"]
+        kinds[index] = "body" if kind == "caption" and not kept else kind
     layout = slide.get("layout", "")
     variant = slide.get("variant")
     variant = variant if isinstance(variant, str) and VARIANTS.get(variant) is not None and layout in VARIANTS[variant] else None
@@ -1645,8 +1788,9 @@ def composition_issues(
             f"{base}: this composition has no frame Lamp can draw, so the slide is drawn by its layout"
         )
     else:
+        held = composed["held"][0] if composed["held"] is not None else None
         for index, _, members in composed["frames"]:
-            if not members:
+            if not members and index != held:
                 warnings.append(f"{base}.frames[{index}]: no block is drawn in this frame")
     return errors, warnings
 
@@ -2613,12 +2757,24 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             errors.extend(composition_errors)
             warnings.extend(composition_warnings)
         if composed is not None:
+            # With why, for a picture or chart (record 0080). Mirrors core's
+            # `undrawnMessage(for:)`.
+            draws = (
+                "a composed slide draws words in its frames, one picture behind them, and the picture its "
+                "layout draws beside the words where a frame holds it"
+            )
             for index in composed["ignored"]:
-                warnings.append(
-                    f"{path}.blocks[{index}]: a composed slide draws words in its frames and one picture "
-                    f"behind them; this {blocks[index].get('kind')} is not drawn. Move it to another "
-                    "slide, or remove the slide's composition"
-                )
+                refusal = composed["refusals"].get(index)
+                if refusal is not None:
+                    warnings.append(
+                        f"{path}.blocks[{index}]: {draws}. This {blocks[index].get('kind')} is not drawn: "
+                        f"{refusal_reason(refusal)}"
+                    )
+                else:
+                    warnings.append(
+                        f"{path}.blocks[{index}]: {draws}; this {blocks[index].get('kind')} is not drawn. Move it "
+                        "to another slide, or remove the slide's composition"
+                    )
         # One video plays on a slide: the picture behind it's, else the first
         # that has one, of those Lamp can play. Mirrors core.
         # A composed slide draws, and so plays, only the picture behind it.
@@ -2751,8 +2907,18 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                         f"{block_path}.frame: this block's frame isn't a name Lamp can read, so Lamp reads the "
                         "block as naming no frame"
                     )
-                elif kind not in FRAMED_KINDS or is_background(block):
-                    warnings.append(f"{block_path}.frame: only words are placed in a frame; this {kind} block's frame is not read")
+                elif is_background(block):
+                    warnings.append(
+                        f"{block_path}.frame: a picture behind the slide fills it, so its frame is not read; a "
+                        "frame holds words, and the picture the layout draws beside them"
+                    )
+                elif kind not in FRAMED_KINDS:
+                    # A picture or chart a frame doesn't hold is said not to
+                    # be drawn, with why, at the block itself (record 0080).
+                    if composed is None:
+                        warnings.append(
+                            f"{block_path}.frame: this slide has no frame Lamp draws, so the block is drawn by its layout"
+                        )
                 elif composed is None:
                     warnings.append(f"{block_path}.frame: this slide has no frame Lamp draws, so the block is drawn by its layout")
                 elif block_index in composed["strays"]:

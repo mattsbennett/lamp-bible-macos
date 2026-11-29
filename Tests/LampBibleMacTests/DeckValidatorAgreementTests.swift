@@ -876,6 +876,9 @@ struct DeckValidatorAgreementTests {
         // citation for passages in two frames, and two quotations whose
         // only citation has no words.
         DeckValidatorAgreementTests.attributionDeck,
+        // A frame holding the picture its layout draws beside the words
+        // (record 0080), and each reason one can't.
+        DeckValidatorAgreementTests.heldPictureDeck,
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -892,6 +895,66 @@ struct DeckValidatorAgreementTests {
             fromPython == fromSwift,
             "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())"
         )
+    }
+
+    /// A held picture, and a slide for each reason a frame can't hold one:
+    /// words in its frame, a frame overlapping it or within a rule's reach,
+    /// a video or clip, a chart, a second picture, a frame not drawn, no
+    /// frame, a layout with no place beside the words; a picture behind the
+    /// slide naming a frame; a frame holding only a picture, and one left
+    /// empty when its picture isn't held.
+    static var heldPictureDeck: LampPresentationDeck {
+        let words = LampPresentationFrame(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.35)
+        let picture = LampPresentationFrame(name: "picture", x: 0.55, y: 0.1, width: 0.35, height: 0.35)
+        let still = LampPresentationBlock(kind: .image, assetPath: "Assets/p.jpg", altText: "P", frame: "picture")
+        func slide(
+            _ layout: LampPresentationSlideLayout = .titleAndBody, picture side: LampPresentationBlock = still,
+            frames: [LampPresentationFrame] = [words, picture], extra: [LampPresentationBlock] = [],
+            caption: String? = "picture"
+        ) -> LampPresentationSlide {
+            var blocks: [LampPresentationBlock] = [
+                .init(kind: .title, text: "Heading", frame: "words"),
+                .init(kind: .body, text: "Words."),
+                side,
+            ] + extra
+            if let caption { blocks.append(.init(kind: .caption, text: "Photo: someone", frame: caption)) }
+            return LampPresentationSlide(layout: layout, blocks: blocks, composition: .init(frames: frames))
+        }
+        var video = still
+        video.video = "Assets/p.mp4"
+        var clip = still
+        clip.clip = .init(source: "Assets/p.mp4")
+        var undrawn = still
+        undrawn.frame = "elsewhere"
+        var unframed = still
+        unframed.frame = nil
+        var behind = still
+        behind.placement = .background
+        return LampPresentationDeck(title: "Held pictures", slides: [
+            slide(),
+            slide(caption: nil),
+            slide(caption: "words"),
+            slide(extra: [.init(kind: .body, text: "More words.", frame: "picture")]),
+            slide(frames: [picture]),
+            slide(frames: [words, picture, .init(name: "over", x: 0.6, y: 0.3, width: 0.3, height: 0.3)]),
+            slide(frames: [
+                .init(name: "words", x: 0.17, y: 0.1, width: 0.35, height: 0.35, rule: .init(weight: 16)), picture,
+            ]),
+            slide(frames: [
+                .init(name: "words", x: 0.15, y: 0.1, width: 0.35, height: 0.35, rule: .init(weight: 16)), picture,
+            ]),
+            slide(picture: video),
+            slide(picture: clip),
+            slide(picture: .init(kind: .chart, frame: "picture")),
+            slide(extra: [.init(kind: .image, assetPath: "Assets/q.jpg", altText: "Q", frame: "picture")]),
+            slide(picture: undrawn),
+            slide(picture: unframed),
+            slide(.title),
+            slide(.twoColumn),
+            slide(.blank),
+            slide(.image),
+            slide(picture: behind),
+        ])
     }
 
     static var attributionDeck: LampPresentationDeck {

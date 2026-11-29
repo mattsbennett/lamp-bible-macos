@@ -400,11 +400,11 @@ enum LampDeckPreview {
                 )
             }
             // What the drawing left out: a composed slide's own, else its
-            // layout's (record 0058).
+            // layout's (record 0058); a picture or chart with core's reason
+            // why no frame holds it (record 0080).
             if let composed {
                 for ignored in composed.ignored {
-                    notes.append("A composed slide draws words in its frames and one picture behind "
-                        + "them, so this slide's \(ignored.kind.rawValue) content is not drawn.")
+                    notes.append(composed.undrawnMessage(for: ignored))
                 }
                 for name in overflowing {
                     notes.append("The words in frame '\(name)' don't fit it even at the smallest size, "
@@ -420,9 +420,10 @@ enum LampDeckPreview {
             // placeholder, or shown still, so a problem of this slide's, not
             // only a line in the deck's warnings.
             let present = { (path: String) in resolve(.init(kind: .image, assetPath: path)) != nil }
-            // A composed slide draws only the picture behind it; one it leaves
-            // out is said to be left out, not drawn as a placeholder.
-            let pictures = composed.map { $0.background.map { [$0] } ?? [] } ?? slide.blocks
+            // A composed slide draws the picture behind it and the one a
+            // frame holds (record 0080); one it leaves out is said to be left
+            // out, not drawn as a placeholder.
+            let pictures = composed.map { [$0.background, $0.heldPicture].compactMap { $0 } } ?? slide.blocks
             for block in pictures where block.kind == .image {
                 if let assetPath = block.assetPath, LampPresentationDeckValidator.isSafeAssetPath(assetPath),
                    !present(assetPath) {

@@ -691,13 +691,56 @@ struct DeckToolTests {
         #expect(edge["clipped"] as? Bool == false)
         let edgeNotes = try #require(edge["notes"] as? [String])
         #expect(!edgeNotes.contains { $0.contains("cut off") || $0.contains("placeholder") }, "\(edgeNotes)")
-        #expect(edgeNotes.contains { $0.contains("image content is not drawn") }, "\(edgeNotes)")
+        // Said with core's reason (record 0080): it names no frame.
+        #expect(edgeNotes.contains {
+            $0.contains("This image is not drawn: \(LampPresentationComposedPlan.Refusal.unframed.reason)")
+        }, "\(edgeNotes)")
         let composed = try await notes(plain: false)
         #expect(composed.contains { $0.contains("frame 'small'") }, "\(composed)")
         #expect(!composed.contains { $0.contains("frame 'roomy'") })
         #expect(!composed.contains { $0.contains("does not draw") }, "\(composed)")
         let plain = try await notes(plain: true)
         #expect(plain.contains { $0.contains("does not draw") }, "\(plain)")
+    }
+
+    /// A picture a frame holds (record 0080) is drawn, so its missing file
+    /// is a placeholder of this slide's, as a layout's is; one no frame can
+    /// hold is said not to be drawn, with core's reason; and drawn plain,
+    /// the layout draws the same picture.
+    @Test func renderDeckReportsAHeldPictureAsDrawn() async throws {
+        let frames = LampPresentationComposition(frames: [
+            .init(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.6),
+            .init(name: "picture", x: 0.55, y: 0.1, width: 0.35, height: 0.6),
+        ])
+        var moving = LampPresentationBlock(kind: .image, assetPath: "Assets/moving.jpg", altText: "M", frame: "picture")
+        moving.video = "Assets/moving.mp4"
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Grace", frame: "words"),
+                .init(kind: .image, assetPath: "Assets/held.jpg", altText: "H", frame: "picture"),
+                .init(kind: .caption, text: "Photo: someone"),
+            ], composition: frames),
+            .init(layout: .titleAndBody, blocks: [.init(kind: .title, text: "Grace", frame: "words"), moving], composition: frames),
+        ])
+        let json = try JSONEncoder().encode(deck)
+        func notes(plain: Bool) async throws -> [[String]] {
+            let drawn = try await LampDeckTools.render(
+                deckJSON: json, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, plain: plain
+            )
+            let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+            let slides = try #require(report["slides"] as? [[String: Any]])
+            return slides.map { ($0["notes"] as? [String]) ?? [] }
+        }
+        let composed = try await notes(plain: false)
+        #expect(composed[0].contains("No file at 'Assets/held.jpg', so a placeholder was drawn in its place."), "\(composed[0])")
+        #expect(!composed[0].contains { $0.contains("is not drawn") }, "\(composed[0])")
+        #expect(composed[1].contains {
+            $0.contains("This image is not drawn: \(LampPresentationComposedPlan.Refusal.moving.reason)")
+        }, "\(composed[1])")
+        #expect(!composed[1].contains { $0.contains("placeholder") }, "\(composed[1])")
+        let plain = try await notes(plain: true)
+        #expect(plain[0].contains("No file at 'Assets/held.jpg', so a placeholder was drawn in its place."), "\(plain[0])")
+        #expect(!plain[0].contains { $0.contains("not drawn") || $0.contains("does not draw") }, "\(plain[0])")
     }
 
     /// Each of a composed slide's frames is reported with its ink and

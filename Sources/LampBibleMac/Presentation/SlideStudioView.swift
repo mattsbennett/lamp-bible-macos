@@ -2780,8 +2780,8 @@ private struct LampSlideBlockEditor: View {
                         if !isShown {
                             Text(!besideWords && block.placement != .background
                                 ? (isArranged
-                                    ? "An arranged slide shows a picture only behind its words, so this one is not shown. "
-                                        + "Choose Behind the slide, or remove the arrangement."
+                                    ? "An arranged slide shows a picture beside its words only where one of its frames "
+                                        + "holds it, so this one is not shown. Choose Behind the slide, or remove the arrangement."
                                     : "A \(layoutName) slide shows a picture only behind it, so this one is not shown yet.")
                                 : "This slide already shows another picture there, so this one is not shown.")
                                 .font(.caption)
