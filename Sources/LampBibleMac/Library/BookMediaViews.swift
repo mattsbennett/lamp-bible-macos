@@ -19,8 +19,7 @@ struct BookMediaBlockView: View {
     let selectFootnote: (BookReaderFootnote) -> Void
     let presentImage: (NSImage, String) -> Void
     /// Whether a picture with no caption shows its alt text as one. When it
-    /// does not, the alt text is the accessibility label only. Every caller
-    /// leaves it on today.
+    /// does not, as in a figure, the alt text is the accessibility label only.
     var showsAltAsCaption: Bool = true
 
     private var url: URL? {
@@ -30,7 +29,8 @@ struct BookMediaBlockView: View {
         )
     }
 
-    private var captionText: String {
+    /// The caption drawn, and the label of a recording or a missing file.
+    var captionText: String {
         caption?.text ?? (showsAltAsCaption ? media.alt : nil) ?? ""
     }
 

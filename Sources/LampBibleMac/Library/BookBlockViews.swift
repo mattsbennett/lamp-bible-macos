@@ -16,6 +16,12 @@ struct BookContentBlockView: View {
     let typeface: ProseTypeface
     let selectFootnote: (BookReaderFootnote) -> Void
     let presentImage: (NSImage, String) -> Void
+    /// Set for a figure's child: the figure's legend, for a table with none
+    /// of its own, which keys its labels by it.
+    var inheritedLegend: [LampBookLegendEntry] = []
+    /// Off for a figure's child: in a figure a picture's alt text is its
+    /// accessibility label only, never a caption.
+    var showsAltAsCaption: Bool = true
 
     private func inlineMedia(in content: BookReaderAnnotatedText) -> [BookReaderMedia] {
         var seen: Set<String> = []
@@ -65,7 +71,8 @@ struct BookContentBlockView: View {
                         moduleID: moduleID,
                         libraryRootURL: libraryRootURL,
                         selectFootnote: selectFootnote,
-                        presentImage: presentImage
+                        presentImage: presentImage,
+                        showsAltAsCaption: showsAltAsCaption
                     )
                 }
             }
@@ -77,24 +84,27 @@ struct BookContentBlockView: View {
                 fontSize: fontSize,
                 lineSpacing: lineSpacing,
                 typeface: typeface,
-                selectFootnote: selectFootnote
+                selectFootnote: selectFootnote,
+                inheritedLegend: inheritedLegend
+            )
+        case "figure":
+            // By its parts, never its stored content: see `BookFigureParts`.
+            BookFigureView(
+                figure: block,
+                document: document,
+                moduleID: moduleID,
+                libraryRootURL: libraryRootURL,
+                fontSize: fontSize,
+                lineSpacing: lineSpacing,
+                typeface: typeface,
+                selectFootnote: selectFootnote,
+                presentImage: presentImage
             )
         case "thematic-break":
             Divider().padding(.vertical, 8)
         case "image", "audio":
-            if let mediaID = block.mediaID, let media = document.mediaByID[mediaID] {
-                BookMediaBlockView(
-                    media: media,
-                    caption: block.caption?.annotatedText,
-                    alignment: block.alignment,
-                    showWaveform: block.showWaveform,
-                    autoplay: block.autoplay,
-                    moduleID: moduleID,
-                    libraryRootURL: libraryRootURL,
-                    document: document,
-                    selectFootnote: selectFootnote,
-                    presentImage: presentImage
-                )
+            if let mediaBlock = mediaBlockView() {
+                mediaBlock
             } else {
                 BookUnavailableMediaView(
                     label: block.caption?.annotatedText.text
@@ -131,11 +141,31 @@ struct BookContentBlockView: View {
                         libraryRootURL: libraryRootURL,
                         document: document,
                         selectFootnote: selectFootnote,
-                        presentImage: presentImage
+                        presentImage: presentImage,
+                        showsAltAsCaption: showsAltAsCaption
                     )
                 }
             }
         }
+    }
+
+    /// A picture or recording block's media view, its file found in the
+    /// book's media by `mediaId`; nil when the book has no such item.
+    func mediaBlockView() -> BookMediaBlockView? {
+        guard let mediaID = block.mediaID, let media = document.mediaByID[mediaID] else { return nil }
+        return BookMediaBlockView(
+            media: media,
+            caption: block.caption?.annotatedText,
+            alignment: block.alignment,
+            showWaveform: block.showWaveform,
+            autoplay: block.autoplay,
+            moduleID: moduleID,
+            libraryRootURL: libraryRootURL,
+            document: document,
+            selectFootnote: selectFootnote,
+            presentImage: presentImage,
+            showsAltAsCaption: showsAltAsCaption
+        )
     }
 
     private var headingSize: Double {
@@ -159,6 +189,8 @@ struct BookListItemView: View {
     let libraryRootURL: URL
     let selectFootnote: (BookReaderFootnote) -> Void
     let presentImage: (NSImage, String) -> Void
+    /// Off in a figure, as for its blocks (`BookContentBlockView`).
+    var showsAltAsCaption: Bool = true
 
     private var inlineMedia: [BookReaderMedia] {
         var seen: Set<String> = []
@@ -195,7 +227,8 @@ struct BookListItemView: View {
                     libraryRootURL: libraryRootURL,
                     document: document,
                     selectFootnote: selectFootnote,
-                    presentImage: presentImage
+                    presentImage: presentImage,
+                    showsAltAsCaption: showsAltAsCaption
                 )
                 .padding(.leading, 28)
             }
@@ -210,7 +243,8 @@ struct BookListItemView: View {
                     moduleID: moduleID,
                     libraryRootURL: libraryRootURL,
                     selectFootnote: selectFootnote,
-                    presentImage: presentImage
+                    presentImage: presentImage,
+                    showsAltAsCaption: showsAltAsCaption
                 )
                 .padding(.leading, 24)
             }

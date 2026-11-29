@@ -14,7 +14,9 @@ struct BookSectionReaderDocument: Sendable {
     let decoded: BookReaderDecodedBlocks
     let footnotes: [BookReaderFootnote]
     let referencedFootnotes: [BookReaderFootnote]
-    /// The section's headings, citations and cited footnotes, in reading order.
+    /// The section's headings, citations and cited footnotes, in reading order,
+    /// a figure's read from its parts. A heading inside a figure is not one of
+    /// the section's headings.
     let index: LampBookSectionIndex
     let mediaByID: [String: BookReaderMedia]
     private let attributedTextByContent: [BookReaderAnnotatedText: AttributedString]
@@ -42,7 +44,13 @@ struct BookSectionReaderDocument: Sendable {
         }
         self.mediaByID = mediaByID
 
-        let index = LampBookSectionIndex(blocks: decoded.blocks)
+        // A figure is drawn by its parts, so it is indexed by them: its
+        // footnotes cited, and its texts styled here off the main thread, are
+        // the ones its title, caption, children and notes show, never its
+        // stored content's. Interim: core's index reads a figure as its
+        // content, and this stands each figure in by its parts until core's
+        // own index reads them (`BookFigureParts.sectionIndexBlocks`).
+        let index = LampBookSectionIndex(blocks: BookFigureParts.sectionIndexBlocks(decoded.blocks))
         self.index = index
         let cited = Set(index.footnoteIDs)
         referencedFootnotes = footnotes.filter { cited.contains($0.id) }
@@ -58,6 +66,12 @@ struct BookSectionReaderDocument: Sendable {
             )
         }
         self.attributedTextByContent = attributedTextByContent
+    }
+
+    /// Whether a text was styled with the section, rather than on the main
+    /// thread when first drawn.
+    func isPrestyled(_ content: BookReaderAnnotatedText) -> Bool {
+        attributedTextByContent[content] != nil
     }
 
     func attributedText(for content: BookReaderAnnotatedText) -> AttributedString {
