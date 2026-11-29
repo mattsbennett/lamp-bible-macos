@@ -363,8 +363,8 @@ public enum LampVideoPreparation {
 
     /// The greys the video at `url` shows (record 0072): frames sampled at
     /// a fixed rate, or every frame where `everyFrame`, from its first to
-    /// its last, each read back from the file as it decodes and read whole
-    /// as Lamp reads a picture behind words (`LampPresentationToneMeter`),
+    /// its last, each read back from the file as it decodes, at its own
+    /// size, every pixel (`LampPresentationToneMeter`),
     /// and the range widened a grey step. `bytes` is the file's size, said
     /// with it; read from the file where not given. Nil where no frame can
     /// be read.
@@ -380,15 +380,26 @@ public enum LampVideoPreparation {
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        generator.maximumSize = CGSize(width: 960, height: 960)
+        // At the size it was made: a smaller copy averages away a small
+        // patch lighter or darker than the rest, which a slide showing a
+        // part of the picture, or a projector, shows whole.
         let seconds = try await asset.load(.duration).seconds
-        let last = try await finalFrameTimes(of: asset)?.last.seconds ?? max(0, seconds - 0.001)
+        let track = try await shownPictures(of: asset)
+        // Where the pictures start on the video's own line: a track can
+        // begin after an empty stretch, and the frames' own times count
+        // from the first.
+        var first = 0.0
+        if let track, let shown = try await track.load(.segments).first(where: { !$0.isEmpty }) {
+            let start = shown.timeMapping.target.start.seconds
+            if start.isFinite, start > 0 { first = start }
+        }
+        let last = try await finalFrameTimes(of: asset).map { first + $0.last.seconds } ?? max(0, seconds - 0.001)
         var rate = rangeSamplesPerSecond
-        if everyFrame, let track = try await shownPictures(of: asset) {
+        if everyFrame, let track {
             let nominal = Double(try await track.load(.nominalFrameRate))
             if nominal.isFinite, nominal > 0 { rate = nominal }
         }
-        var times = stride(from: 0.0, to: last, by: 1 / rate).map { $0 }
+        var times = stride(from: first, to: last, by: 1 / rate).map { $0 }
         times.append(last)
         var meter = LampPresentationToneMeter()
         for time in times {

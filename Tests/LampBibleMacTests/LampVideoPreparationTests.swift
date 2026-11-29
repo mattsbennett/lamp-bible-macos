@@ -22,11 +22,13 @@ struct LampVideoPreparationTests {
     }
 
     /// Writes a small H.264 video (ProRes 4444, part see-through, where
-    /// `seeThrough`) of `frames` frames, each filled with `colour(i)`, or with
-    /// a checkerboard moving a square a frame where `pattern`.
+    /// `seeThrough`) of `frames` frames, each filled with `colour(i)` but for
+    /// a white square at `whiteSpot`, or with a checkerboard moving a square
+    /// a frame where `pattern`.
     private func makeVideo(
         at url: URL, width: Int = 160, height: Int = 90, fps: Int = 12, frames: Int = 12,
         pattern: Bool = false, seeThrough: Bool = false, times: [CMTime]? = nil, end: CMTime? = nil,
+        whiteSpot: (x: Int, y: Int, size: Int)? = nil,
         colour: (Int) -> (UInt8, UInt8, UInt8) = { _ in (255, 0, 0) }
     ) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: seeThrough ? .mov : .mp4)
@@ -65,6 +67,9 @@ struct LampVideoPreparationTests {
                     if pattern {
                         let on: UInt8 = ((x + index * 8) / 8 + y / 8) % 2 == 0 ? 230 : 25
                         p[1] = on; p[2] = on; p[3] = 255 - on
+                    } else if let whiteSpot, (whiteSpot.x..<whiteSpot.x + whiteSpot.size).contains(x),
+                              (whiteSpot.y..<whiteSpot.y + whiteSpot.size).contains(y) {
+                        p[1] = 255; p[2] = 255; p[3] = 255
                     } else {
                         p[1] = r; p[2] = g; p[3] = b
                     }
@@ -553,6 +558,63 @@ struct LampVideoPreparationTests {
         for everyFrame in [false, true] {
             let greys = try #require(try await LampVideoPreparation.videoRange(of: output, everyFrame: everyFrame)?.greys)
             #expect(greys.lowerBound > 0.3 && greys.upperBound < 0.7, "\(greys), every frame \(everyFrame)")
+        }
+    }
+
+    /// A 1080p video's small light patch, which a copy half the size
+    /// averages away, is held by its range: frames are read at their size.
+    @Test func aRangeIsReadAtTheVideosOwnSize() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("spot.mp4")
+        try await makeVideo(at: url, width: 1920, height: 1080, frames: 2, whiteSpot: (x: 1001, y: 501, size: 2)) { _ in (110, 110, 110) }
+        // The lightest pixel as the file decodes, at full size.
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let frame = try await generator.image(at: .zero).image
+        #expect(frame.width == 1920)
+        let rep = NSBitmapImageRep(cgImage: frame)
+        var lightest = 0.0
+        for y in 495..<510 {
+            for x in 995..<1010 {
+                if let colour = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                    lightest = max(lightest, LampPresentationVideoRange.grey(ofLuminance: LampPresentationColor(
+                        red: colour.redComponent, green: colour.greenComponent, blue: colour.blueComponent
+                    ).luminance))
+                }
+            }
+        }
+        #expect(lightest > 0.75, "the spot decoded at \(lightest)")
+        let greys = try #require(try await LampVideoPreparation.videoRange(of: url)?.greys)
+        #expect(greys.upperBound >= lightest, "\(greys) against a spot of \(lightest)")
+    }
+
+    /// A movie whose pictures start a second in, after an empty stretch,
+    /// dark then light: the range is read from where they are, to the last.
+    @Test func aRangeIsReadWhereADelayedTracksPicturesAre() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await makeVideo(at: root.appendingPathComponent("plain.mp4"), frames: 12) { $0 < 6 ? (64, 64, 64) : (200, 200, 200) }
+        let output = root.appendingPathComponent("late.mov")
+        let movie = AVMutableMovie()
+        movie.defaultMediaDataStorage = AVMediaDataStorage(url: output)
+        let source = AVURLAsset(url: root.appendingPathComponent("plain.mp4"))
+        let track = try #require(try await source.loadTracks(withMediaType: .video).first)
+        let added = try #require(movie.addMutableTrack(withMediaType: .video, copySettingsFrom: track, options: nil))
+        try added.insertTimeRange(
+            CMTimeRange(start: .zero, duration: try await source.load(.duration)), of: track, at: .zero, copySampleData: true
+        )
+        added.insertEmptyTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)))
+        try movie.writeHeader(to: output, fileType: .mov, options: .addMovieHeaderToDestination)
+        let late = AVURLAsset(url: output)
+        let starts = try await late.loadTracks(withMediaType: .video).first?.load(.segments).first { !$0.isEmpty }?
+            .timeMapping.target.start.seconds
+        #expect(starts.map { abs($0 - 1) < 0.01 } == true, "pictures start at \(String(describing: starts))")
+        for everyFrame in [false, true] {
+            let greys = try #require(try await LampVideoPreparation.videoRange(of: output, everyFrame: everyFrame)?.greys)
+            // The light frames are read, and nothing of the empty stretch.
+            #expect(greys.upperBound > 0.75 && greys.lowerBound > 0.15, "\(greys), every frame \(everyFrame)")
         }
     }
 
