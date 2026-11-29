@@ -3515,6 +3515,35 @@ final class NativeAgentChatModel: ObservableObject {
             isSender: false,
             date: Date()
         ))
+        /// A full-access turn taken back whole, and said; the message is the
+        /// person's to send again, from the field or the queue, and kept on
+        /// the chat too for a pane made again if this one has gone.
+        func takeBack(_ reason: String) {
+            messages.removeAll { $0.id == userMessage.id || $0.id == loadingID }
+            events.removeAll { $0.turn == userMessage.id }
+            loadingMessageID = nil
+            currentTurn = nil
+            endedTurn = nil
+            runningTurnAccess = .standard
+            runningTurnKey = nil
+            isRunning = false
+            if messageID == nil { unsentPrompt = prompt }
+            errorMessage = "\(provider.shortName) wasn’t started with full access: \(reason) Send it again."
+        }
+        // The grant is this conversation's, by its identity: one sync has
+        // replaced on disk since the reload above refuses the turn before
+        // anything is written, whatever a merge would make of the two. The
+        // grant ends with it, and the chat shows the replacement.
+        if access == .full, let key = runningTurnKey {
+            let onDisk = AgentChatTranscriptStore.load(providerID: provider.rawValue, in: workspace)
+            if let replacement = onDisk.conversationID, replacement != conversationID {
+                endFullAccess(for: key)
+                takeBack("this chat was replaced by another Mac’s copy as the message was sent.")
+                show(onDisk)
+                knownModificationDate = transcriptModificationDate()
+                return false
+            }
+        }
         // Only once the question is **safely** written down does it stop
         // waiting. The save reports failure rather than throwing, so
         // completing regardless could take a message off the queue that a
@@ -3529,22 +3558,12 @@ final class NativeAgentChatModel: ObservableObject {
             && saved.contains { $0.id == userMessage.id && $0.kind == AgentChatTranscript.Event.said }
             && saved.contains { $0.turn == userMessage.id && $0.kind == AgentChatTranscript.Event.fullAccess }
         if let messageID, written, recorded { completeQueued(messageID) }
-        // Taken back whole, and said; the message is the person's to send
-        // again, from the field or the queue. A standard turn goes on as ever.
         if !recorded {
-            messages.removeAll { $0.id == userMessage.id || $0.id == loadingID }
-            events.removeAll { $0.turn == userMessage.id }
-            loadingMessageID = nil
-            currentTurn = nil
-            endedTurn = nil
-            runningTurnAccess = .standard
-            runningTurnKey = nil
-            isRunning = false
             if written {
-                errorMessage = "\(provider.shortName) wasn’t started with full access: this chat was replaced by another Mac’s copy as the message was saved. Send it again."
+                takeBack("this chat was replaced by another Mac’s copy as the message was saved.")
             } else {
                 let why = errorMessage.map { " (\($0))" } ?? ""
-                errorMessage = "\(provider.shortName) wasn’t started with full access: Lamp couldn’t save this message to the chat first\(why). Send it again."
+                takeBack("Lamp couldn’t save this message to the chat first\(why).")
             }
             return false
         }

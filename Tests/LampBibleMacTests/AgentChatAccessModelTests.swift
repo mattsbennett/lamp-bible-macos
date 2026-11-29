@@ -213,6 +213,44 @@ struct AgentChatFullAccessTurnTests {
         #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
     }
 
+    /// A replacement that looks older than this chat with its new question,
+    /// and so would lose the merge and be overwritten, still refuses the
+    /// turn: the grant is the conversation's by its identity, checked before
+    /// anything is written. The replacement stays on disk, and is shown.
+    @Test func aReplacementThatWouldLoseTheMergeStillRefusesFullAccess() async throws {
+        let workspace = try writingWorkspace()
+        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
+        let fake = try fakeCodex(in: root(of: workspace))
+        let provider = AIProviderCLI.codex.rawValue
+        let here = AgentChatTranscript(
+            conversationID: UUID(), startedAt: Date(timeIntervalSince1970: 1_000),
+            messages: [.init(role: .user, text: "Outline it", date: Date(timeIntervalSince1970: 1_000)),
+                       .init(role: .assistant, text: "Here.", date: Date(timeIntervalSince1970: 1_001))]
+        )
+        try AgentChatTranscriptStore.save(here, providerID: provider, in: workspace)
+        let file = AgentChatTranscriptStore.url(providerID: provider, in: workspace)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        let model = try chat(in: workspace, running: fake.script)
+        let oldKey = try #require(model.chatGrantKey)
+        // Older than anything here: the old chat with its new question would
+        // win a merge.
+        let there = AgentChatTranscript(
+            conversationID: UUID(), startedAt: Date(timeIntervalSince1970: 500),
+            messages: [.init(role: .user, text: "An old chat", date: Date(timeIntervalSince1970: 500))]
+        )
+        try AgentChatTranscriptStore.save(there, providerID: provider, in: workspace)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+
+        #expect(await send(model).value == false)
+        #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
+        #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
+        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
+        #expect(AgentChatTranscriptStore.load(providerID: provider, in: workspace).conversationID == there.conversationID)
+        #expect(model.conversationID == there.conversationID)
+        #expect(model.unsentPrompt == "Build the deck")
+    }
+
     /// The mark is what Lamp asked for, saved with the question in the
     /// turn's first save: on disk before the provider starts.
     @Test func theMarkIsSavedWithTheQuestionBeforeTheTurnStarts() async throws {
@@ -248,6 +286,8 @@ struct AgentChatFullAccessTurnTests {
         #expect(model.errorMessage?.contains("full access") == true, "\(String(describing: model.errorMessage))")
         #expect(!model.messages.contains { $0.text == "Build the deck" })
         #expect(model.events.isEmpty)
+        // Kept on the chat, for a pane opened again if this one has gone.
+        #expect(model.unsentPrompt == "Build the deck")
         model.turnOffFullAccess()
     }
 }
