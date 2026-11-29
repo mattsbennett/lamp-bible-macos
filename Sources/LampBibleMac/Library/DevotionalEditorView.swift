@@ -1794,7 +1794,7 @@ struct DevotionalEditorView: View {
         // still waiting on the page's text does not then choose where the
         // editor lands.
         if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
-        afterPageText { closeOnceThePageHasAnswered(id) }
+        afterPageText { closeOnceThePageHasAnswered(id, triesLeft: 40) }
     }
 
     /// Text going to the page, from the host or a file taken from disk,
@@ -1802,13 +1802,16 @@ struct DevotionalEditorView: View {
     /// typing it held reaches the document only once that text's answer is
     /// in. So the close waits for it before asking whether anything was
     /// typed.
-    private func closeOnceThePageHasAnswered(_ id: String) {
+    /// A page that never answers leaves the tab open after about two seconds,
+    /// to be closed again, rather than closing it unread.
+    private func closeOnceThePageHasAnswered(_ id: String, triesLeft: Int) {
         guard holdsPage(for: id), let coordinator = tipTapCoordinator, coordinator.awaitingReadBack else {
             closeUntouchedWorkspaceDocument(id)
             return
         }
+        guard triesLeft > 0 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            afterPageText { closeOnceThePageHasAnswered(id) }
+            afterPageText { closeOnceThePageHasAnswered(id, triesLeft: triesLeft - 1) }
         }
     }
 
@@ -5531,14 +5534,40 @@ struct DevotionalEditorView: View {
                 guard isDirty, hasSavableContent, newerCopy == nil, await saveAndWait() else { break }
             }
             // A save that found a newer stored copy as it landed tries to keep
-            // the edits as a copy; one that failed is tried once more.
+            // the edits as a copy; one that failed is tried once more, and
+            // waited for, since keeping reads the page and may bring text.
             if let newer = newerCopy, keepingFailed != nil { keepEdits(over: newer) }
+            for _ in 0..<1_200 where isKeepingEdits {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
         }
         // And companion text that came in while the writing was saving.
         if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
             saveDirtyWorkspaceDocuments()
         }
+        await fileConflictedEditsInHistory()
         retryOwedRecords()
+    }
+
+    /// The writer's unsaved text in a file changed on disk, filed in that
+    /// file's history as theirs, on the way out. Such a file is not saved over
+    /// the disk's version unasked, and with the editor gone nobody is left to
+    /// choose: without this, words typed just before a conflict came in, such
+    /// as the moment Done was pressed, would be in no file and no history. As
+    /// a file the agent removed files them (`acceptExternalWorkspaceDocument`).
+    private func fileConflictedEditsInHistory() async {
+        let conflicted = workspaceDocuments.filter {
+            $0.hasExternalConflict && $0.text != $0.persistedText && supportsRevisionHistory($0.url)
+        }
+        for document in conflicted {
+            try? await DevotionalAgentRevisionHistory.shared.record(
+                kind: .userEdit,
+                documentPath: document.id,
+                before: document.persistedText,
+                after: document.text,
+                in: workspaceURL
+            )
+        }
     }
 
     /// A keep of the writer's edits as a copy is running: a newer copy is
