@@ -419,12 +419,15 @@ struct ReadingPlanSummaryTests {
     }
 
     /// Sunday first, in `LampWeekday.allCases` order, not the order the rest
-    /// days happen to be in.
+    /// days happen to be in. The list is joined as the machine's locale joins
+    /// one (a comma before "and" in the US, none in Canada), so the expected
+    /// line is joined the same way: what this holds is the order.
     @Test func severalDaysAreListedSundayFirst() {
-        #expect(
-            form(restDays: [.sunday]).readingWeek
-                == "on Mondays, Tuesdays, Wednesdays, Thursdays, Fridays, and Saturdays"
-        )
+        let days = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"]
+        #expect(form(restDays: [.sunday]).readingWeek == "on " + ListFormatter.localizedString(byJoining: days))
+        // Rest days given in another order list the rest in the week's.
+        #expect(form(restDays: [.wednesday, .monday]).readingWeek
+            == "on " + ListFormatter.localizedString(byJoining: ["Sundays", "Tuesdays", "Thursdays", "Fridays", "Saturdays"]))
     }
 
     // MARK: - What each track reads
