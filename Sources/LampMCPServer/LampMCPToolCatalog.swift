@@ -433,7 +433,8 @@ public enum LampMCPToolCatalog {
             again after every render. Returns frames from across the loop to look at, \
             videoRange, the greys the video shows, to write on the image block \
             beside its video: Lamp sets the words to read over the greys in it, \
-            so a dim video needs less cover, and once the file is another size \
+            so on an untinted background a narrower range needs less cover (a \
+            duotone or muted tint sets the range aside), and once the file is another size \
             warns and sets them to read over any grey again. Only the size is \
             checked, so render again for a fresh range whenever the file is \
             replaced; and drewWith: webgpu, webgl, webgl+webgpu, or null for a page that \

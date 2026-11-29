@@ -92,6 +92,8 @@ struct LampMCPServerTests {
         #expect(description.contains("read over the greys in it"))
         #expect(description.contains("over any grey again"))
         #expect(description.contains("Only the size is"))
+        #expect(description.contains("on an untinted background a narrower range needs less cover"))
+        #expect(!description.contains("dim video needs less cover"))
         #expect(!description.contains("only as far as"))
     }
 

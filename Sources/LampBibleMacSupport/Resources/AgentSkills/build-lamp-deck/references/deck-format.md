@@ -836,9 +836,12 @@ same `tint`, drifting if it drifts.
   warns.
 - Choose quiet footage whose colours stay near the still's: water, clouds,
   candlelight. Lamp doesn't read a video's frames as it plays, so the words
-  over one are set to read over every grey it may show: those its measured
-  `videoRange` holds, or, with none, any grey at all, which covers more of the
-  picture behind them than the still alone would need.
+  over one are set to read over the greys its measured `videoRange` holds,
+  or, with none, any grey at all, which covers more of the picture behind
+  them than the still alone would need. `render_animation` measures every
+  frame; `prepare_video` and Slide Studio's Choose Video sample two a second,
+  so a flash briefer than that can fall outside the range. Check footage with
+  brief flashes in playback, or leave it without a range.
 
 ### What a video shows: `videoRange`
 
