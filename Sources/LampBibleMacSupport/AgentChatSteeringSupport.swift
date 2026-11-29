@@ -39,9 +39,18 @@ public enum AgentChatSteering {
         }
     }
 
+    /// Whether a provider's Stop ends its turn, which Stop and Send needs: the
+    /// next message must not reach a session still at work. Not OpenCode's:
+    /// Lamp's Stop ends `opencode run`, a client of OpenCode's shared service,
+    /// which can go on with the turn. Its waiting messages wait for the reply
+    /// to end, as they always have.
+    public static func stopEndsTheTurn(_ provider: AgentChatWireProvider) -> Bool {
+        provider != .openCode
+    }
+
     /// Whether a waiting message may be stopped and sent now.
-    public static func isOffered(_ conditions: Conditions) -> Bool {
-        conditions.running && !conditions.stopping && !conditions.quitting && conditions.aiFeaturesOn
+    public static func isOffered(provider: AgentChatWireProvider, _ conditions: Conditions) -> Bool {
+        stopEndsTheTurn(provider) && conditions.running && !conditions.stopping && !conditions.quitting && conditions.aiFeaturesOn
             && !conditions.heldByTerminal && conditions.sameConversation && !conditions.anotherBeingSent
     }
 }

@@ -3145,7 +3145,7 @@ final class NativeAgentChatModel: ObservableObject {
     /// Both have to be over, and the observers are the panes: each
     /// registers on appearing and goes on disappearing.
     private func letGoIfFinishedWith() {
-        guard releaseRequested, !isRunning, turnObservers.isEmpty, !sendingFollowUp else { return }
+        guard releaseRequested, !isRunning, turnObservers.isEmpty else { return }
         KeptAgentChats.drop(self)
     }
 
@@ -4321,17 +4321,6 @@ final class NativeAgentChatModel: ObservableObject {
         }
         // A reply arriving was the other thing a pending release waited
         // for, and this is where it stops arriving.
-        // What Stop and Send asked for goes now the reply has ended: a pane
-        // showing the chat sends it as it sends any waiting message, with the
-        // reader's place, as its running state changes; with none, the chat
-        // sends it itself, so it is not left waiting for a pane to open.
-        if let followUp = followUpAfterStop {
-            followUpAfterStop = nil
-            if queueObservers.isEmpty {
-                sendingFollowUp = true
-                Task { await self.sendFollowUp(followUp) }
-            }
-        }
         defer { letGoIfFinishedWith() }
         // The turn is over. What happens before the next question is the
         // app's business, not the conversation's.
@@ -4604,7 +4593,7 @@ final class NativeAgentChatModel: ObservableObject {
     /// Whether a waiting message may be sent now by stopping the reply
     /// (`AgentChatSteering`).
     func offersStopAndSend(for message: AgentChatQueue.Message) -> Bool {
-        AgentChatSteering.isOffered(AgentChatSteering.Conditions(
+        AgentChatSteering.isOffered(provider: provider.wireProvider, AgentChatSteering.Conditions(
             running: isRunning, stopping: cancelRequested, quitting: KeptAgentChats.isQuitting,
             aiFeaturesOn: isAIFeaturesOn(), heldByTerminal: AgentTerminalHolds.shared.isHeld(in: workspace),
             sameConversation: stillBelongs(message), anotherBeingSent: reservedQueued != nil
@@ -4619,40 +4608,7 @@ final class NativeAgentChatModel: ObservableObject {
         guard let message = queued.first(where: { $0.id == id }), offersStopAndSend(for: message) else { return }
         changeQueue { $0.sendFirst(id) }
         releaseQueue()
-        followUpAfterStop = id
         cancel()
-    }
-
-    /// The message Stop and Send asked for, to go when the stopped reply
-    /// has ended.
-    private var followUpAfterStop: UUID?
-    /// Sending it with no pane open; the chat is not let go meanwhile.
-    private var sendingFollowUp = false
-
-    /// Sends Stop and Send's message with no pane to do it: its words as
-    /// they are, without a pane's place (a writing's selection, the passage
-    /// read), which only a pane has. Not when the queue is held (a usage
-    /// limit stopped the reply as well), at quit, or under a Terminal hold:
-    /// it waits for the person then, as any waiting message does.
-    private func sendFollowUp(_ id: UUID) async {
-        defer {
-            sendingFollowUp = false
-            letGoIfFinishedWith()
-        }
-        guard !isRunning, !queueHeld, !KeptAgentChats.isQuitting, !AgentTerminalHolds.shared.isHeld(in: workspace),
-              queued.first?.id == id, let next = reserveNextQueued(), next.id == id
-        else { return }
-        // An OpenCode writing turn runs only on settings checked for it.
-        if provider == .openCode, isWritingChat, case .refused = await WritingChatTurns.checkOpenCode(in: workspace) {
-            releaseQueued(id)
-            holdQueue()
-            return
-        }
-        let taken = await send(next.text, contextualPrompt: next.text, messageID: next.id, inConversation: conversationID)
-        if !taken {
-            releaseQueued(id)
-            if errorMessage != nil { holdQueue() }
-        }
     }
 
     /// The next message waiting, **reserved rather than removed**.

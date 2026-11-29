@@ -10,7 +10,7 @@ struct AgentChatSteeringTests {
             running: true, stopping: false, quitting: false, aiFeaturesOn: true, heldByTerminal: false,
             sameConversation: true, anotherBeingSent: false
         )
-        #expect(AgentChatSteering.isOffered(open))
+        #expect(AgentChatSteering.isOffered(provider: .codex, open))
         #expect(AgentChatSteering.label == "Stop and Send")
         let closing: [WritableKeyPath<AgentChatSteering.Conditions, Bool>: Bool] = [
             \.running: false, \.stopping: true, \.quitting: true, \.aiFeaturesOn: false,
@@ -19,7 +19,21 @@ struct AgentChatSteeringTests {
         for (path, value) in closing {
             var shut = open
             shut[keyPath: path] = value
-            #expect(!AgentChatSteering.isOffered(shut), "\(path)")
+            #expect(!AgentChatSteering.isOffered(provider: .codex, shut), "\(path)")
+        }
+    }
+
+    /// Not for OpenCode, whose Stop ends only `opencode run` while its shared
+    /// service can go on with the turn: the message would reach a session
+    /// still at work. Its waiting messages wait, as they always have.
+    @Test func notOfferedForOpenCode() {
+        let open = AgentChatSteering.Conditions(
+            running: true, stopping: false, quitting: false, aiFeaturesOn: true, heldByTerminal: false,
+            sameConversation: true, anotherBeingSent: false
+        )
+        #expect(!AgentChatSteering.isOffered(provider: .openCode, open))
+        for provider in [AgentChatWireProvider.claude, .codex, .antigravity] {
+            #expect(AgentChatSteering.isOffered(provider: provider, open), "\(provider)")
         }
     }
 
@@ -38,12 +52,13 @@ struct AgentChatSteeringTests {
 
 /// Stop and Send against a fake Codex app-server, with no pane open: the
 /// reply is interrupted, as Stop interrupts it, nothing is written into the
-/// running turn, and the chosen message goes as the next turn when the reply
-/// has ended, sent by the chat itself.
+/// running turn, and the chosen message waits at the front of the queue, not
+/// lost and not sent without a pane, until the chat is next opened, which
+/// sends it first.
 @MainActor
 @Suite(.serialized)
 struct AgentChatStopAndSendTests {
-    @Test func stopAndSendWritesNothingToTheRunningTurnAndSendsTheMessageNext() async throws {
+    @Test func stopAndSendWithNoPaneLeavesTheMessageFirstForWhenTheChatOpens() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("stop-send-\(UUID().uuidString)", isDirectory: true)
         let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -72,6 +87,7 @@ struct AgentChatStopAndSendTests {
         ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+        let providerID = AIProviderCLI.codex.rawValue
 
         let model = NativeAgentChatModel(provider: .codex, workspace: workspace, mode: .writing)
         model.load()
@@ -87,22 +103,28 @@ struct AgentChatStopAndSendTests {
         let message = try #require(model.queued.first { $0.id == chosen })
         #expect(model.offersStopAndSend(for: message))
         model.stopAndSend(chosen)
-        #expect(model.queued.map(\.id) == [chosen, earlier])
         #expect(await sending.value)
         // Interrupted, as Stop interrupts; nothing else went to that turn.
         #expect(read(first).contains(#""method":"turn/interrupt""#))
         #expect(!read(first).contains("turn/steer"))
         #expect(!read(first).contains("Use the blue theme"))
         #expect(read(first).components(separatedBy: #""method":"turn/start""#).count == 2)
-        // And with no pane open, the chat sends the chosen message next.
-        for _ in 0..<200 where !read(next).contains("Use the blue theme") || model.isRunning {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        // With no pane, nothing more is sent: the message waits first, kept
+        // on disk, and nothing was said inside the stopped turn.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!FileManager.default.fileExists(atPath: next.path))
+        #expect(model.queued.map(\.id) == [chosen, earlier])
+        #expect(AgentChatQueueStore.load(providerID: providerID, in: workspace).messages.map(\.id) == [chosen, earlier])
+        #expect(model.events.filter { $0.kind == AgentChatTranscript.Event.said && $0.role == .user }.map(\.text) == ["Build the deck"])
+        // The chat opened again (a pane, or the next launch) sends it first,
+        // as a pane's drain does.
+        let reopened = NativeAgentChatModel(provider: .codex, workspace: workspace, mode: .writing)
+        reopened.load()
+        reopened.executableForTesting = script.path
+        let reserved = try #require(reopened.reserveNextQueued())
+        #expect(reserved.id == chosen)
+        #expect(await reopened.send(reserved.text, contextualPrompt: reserved.text, messageID: reserved.id, inConversation: reopened.conversationID))
         #expect(read(next).contains("Use the blue theme"))
-        #expect(model.queued.map(\.id) == [earlier])
-        // Each question its own turn: none said inside another.
-        let questions = model.events.filter { $0.kind == AgentChatTranscript.Event.said && $0.role == .user }
-        #expect(questions.map(\.text) == ["Build the deck", "Use the blue theme"])
-        #expect(Set(questions.map(\.turn)).count == 2)
+        #expect(reopened.queued.map(\.id) == [earlier])
     }
 }
