@@ -5508,8 +5508,13 @@ struct DevotionalEditorView: View {
         }
         if let newer = newerCopy {
             if keepingFailed != nil { keepEdits(over: newer) }
-        } else if isDirty, hasSavableContent {
-            _ = await saveAndWait()
+        } else {
+            // Again while the writing is still dirty after a save that landed:
+            // a report can come in while the save is writing, and no autosave
+            // follows on the way out to take it.
+            for _ in 0..<3 {
+                guard isDirty, hasSavableContent, newerCopy == nil, await saveAndWait() else { break }
+            }
         }
         retryOwedRecords()
     }

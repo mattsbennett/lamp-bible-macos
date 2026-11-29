@@ -54,6 +54,31 @@ extension TipTapReviewMarksPageTests {
         #expect(coordinator.lastKnownMarkdown == box.held)
     }
 
+    /// Untouched, with its last read given up on: the page is compared with
+    /// its text as loaded, so the file's text goes in rather than a conflict
+    /// nobody needs, whose holding back of saves could lose what is typed
+    /// next.
+    @Test func anUntouchedPageWhoseReadWasGivenUpOnTakesTheText() async throws {
+        let reads = PageReleaseReads.shared
+        let patience = reads.patience
+        defer { reads.patience = patience }
+        let (coordinator, webView, box) = try await readEditor()
+        defer { coordinator.detach() }
+        // A read given up on before its answer, as a stalled page's is.
+        reads.patience = 0
+        var answered = false
+        coordinator.flush { answered = true }
+        try await waitUntil("the read is given up on") { answered }
+        reads.patience = patience
+        try await Task.sleep(for: .milliseconds(100))
+        box.held = Self.fromDisk
+        let replaced = try await replace(coordinator, Self.fromDisk)
+        #expect(replaced)
+        let onPage = await evaluate(webView, "window.editorAPI.getContent()") as? String
+        #expect(onPage?.contains("as the assistant left it") == true, "\(onPage ?? "nil")")
+        #expect(box.deliveries.isEmpty, "\(box.deliveries)")
+    }
+
     /// Untouched since its read: the text goes in, and nothing comes back
     /// to the document.
     @Test func aPageAsItWasReadTakesTheText() async throws {

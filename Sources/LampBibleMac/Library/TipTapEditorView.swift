@@ -1047,6 +1047,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + PageReleaseReads.shared.patience, execute: proceed)
         let generation = loadGeneration
+        // Only this read's answer is the page's last read: one given up on
+        // leaves none, rather than an older one standing in for it.
+        pageTextAtLastRead = nil
         evaluate("window.editorAPI.getContent()") { result in
             if waiting, let editorMarkdown = result as? String, generation == self.loadGeneration {
                 self.pageTextAtLastRead = editorMarkdown
@@ -1091,7 +1094,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         let generation = loadGeneration
         let asked = page
         awaitingReadBack = true
-        let expected = pageTextAtLastRead.map(Self.javascriptString) ?? "null"
+        // With no read to go by, a page nothing was typed into still holds
+        // its text as loaded; one with edits is taken to have changed.
+        let baseline = pageTextAtLastRead ?? (hasEdits ? nil : markdownAsLoaded)
+        let expected = baseline.map(Self.javascriptString) ?? "null"
         let content = Self.javascriptString(editorMarkdown(from: markdown))
         evaluate("""
             (() => {
