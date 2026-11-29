@@ -4045,10 +4045,13 @@ final class NativeAgentChatModel: ObservableObject {
         // before this turn asked its version. Without them the turn would
         // start without the read-only agent, so it stops and says why.
         if wire == .openCode, case .reader(let configuration) = mode {
-            AgentChatCLIVersion.noteOpenCodeMajor(providerMajorVersion)
+            AgentChatCLIVersion.noteOpenCodeMajor(providerMajorVersion, executable: executable)
             do {
                 try ReaderChatWorkspaceStore.writeOpenCodeConfiguration(
-                    workspace: workspace, configuration: configuration, openCodeMajorVersion: providerMajorVersion
+                    workspace: workspace, configuration: configuration,
+                    openCodeMajorVersion: AgentChatCLIVersion.openCodeReaderSettingsMajor(
+                        probed: providerMajorVersion, executable: executable
+                    )
                 )
             } catch {
                 lines.finish()

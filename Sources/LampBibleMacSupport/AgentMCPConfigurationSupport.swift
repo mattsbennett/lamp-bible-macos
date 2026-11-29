@@ -256,8 +256,7 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
     /// A reader chat's OpenCode settings: Lamp's server, and an agent that
     /// may use its tools and nothing else.
     ///
-    /// For version 2 and later (and an unknown version, read as the
-    /// current one), V2's documented shape: the server under `mcp.servers`
+    /// For version 2 and later, V2's documented shape: the server under `mcp.servers`
     /// with `codemode` off, and the agent under `agents` with `system` and a
     /// `permissions` list, where the last matching rule wins. In V1's shape
     /// OpenCode 2.0.32 still starts the server, but in Code Mode, whose tools
@@ -266,9 +265,11 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
     /// `codemode` off its tools are listed by name (`lamp_<tool>`), and they
     /// are all the agent is offered: no `execute`, whose code may `fetch`,
     /// and no shell, edit or web tools (tried 2026-11-29 against a fake
-    /// model, with the person's own settings allowing everything).
+    /// model, with the person's own settings allowing everything). An
+    /// unknown version gets V1's, which OpenCode 2 still runs, without the
+    /// tools; V2's would fail OpenCode 1's validation outright.
     public func readOnlyOpenCodeJSON(instructions: String, openCodeMajorVersion: Int? = nil) -> String {
-        guard (openCodeMajorVersion ?? 2) < 2 else {
+        guard (openCodeMajorVersion ?? 1) < 2 else {
             return Self.prettyJSON([
                 "$schema": "https://opencode.ai/config.json",
                 "mcp": [

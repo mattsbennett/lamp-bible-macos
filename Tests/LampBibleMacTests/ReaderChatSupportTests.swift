@@ -740,8 +740,8 @@ struct ReaderChatSupportTests {
     /// shape OpenCode 2 put the tools behind `execute`, which the agent's
     /// deny of everything denied, and a reader chat had none. Version 1
     /// keeps V1's.
-    @Test(arguments: [2, 3, nil] as [Int?])
-    func aReaderChatsOpenCodeSettingsAreVersionTwosShape(major: Int?) throws {
+    @Test(arguments: [2, 3])
+    func aReaderChatsOpenCodeSettingsAreVersionTwosShape(major: Int) throws {
         let json = configuration.answering(provider: "openCode")
             .readOnlyOpenCodeJSON(instructions: "Read only.", openCodeMajorVersion: major)
         let object = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
@@ -768,9 +768,12 @@ struct ReaderChatSupportTests {
         #expect(rules.contains(["action": "lamp_*", "resource": "*", "effect": "allow"]))
     }
 
-    @Test func versionOneKeepsItsOwnShapeAndATurnWritesTheOneItFinds() throws {
+    @Test(arguments: [1, nil] as [Int?])
+    func versionOneKeepsItsOwnShapeAndATurnWritesTheOneItFinds(major: Int?) throws {
+        // An unknown version too: V2's shape would fail OpenCode 1's
+        // validation, while V1's runs on OpenCode 2, without the tools.
         let json = configuration.answering(provider: "openCode")
-            .readOnlyOpenCodeJSON(instructions: "Read only.", openCodeMajorVersion: 1)
+            .readOnlyOpenCodeJSON(instructions: "Read only.", openCodeMajorVersion: major)
         let object = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         let mcp = try #require(object["mcp"] as? [String: Any])
         #expect(mcp["servers"] == nil)
@@ -799,6 +802,23 @@ struct ReaderChatSupportTests {
             instructions: ReaderChatContext.instructionsNaming(skills: ReaderChatWorkspaceStore.installedSkillNames(in: workspace)),
             openCodeMajorVersion: 2
         )))
+    }
+
+    @Test func aReaderTurnWritesForTheVersionLastReadWhenItCantReadOne() {
+        let executable = "opencode-\(UUID().uuidString)"
+        // Nothing read from it yet: version 1's settings.
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: executable) == 1)
+        // What this turn read wins.
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: 2, executable: executable) == 2)
+        // A version read is kept for the turn that can't read one...
+        AgentChatCLIVersion.noteOpenCodeMajor(2, executable: executable)
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: executable) == 2)
+        // ...and not lost to one that couldn't...
+        AgentChatCLIVersion.noteOpenCodeMajor(nil, executable: executable)
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: executable) == 2)
+        // ...but is that executable's alone.
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: executable + "-other") == 1)
+        #expect(AgentChatCLIVersion.openCodeMajorSeen != nil)
     }
 
     /// Delivery/composition, not a test of model decisions about sources; those

@@ -411,29 +411,44 @@ public enum AgentChatCLIVersion {
         return nil
     }
 
+    /// The OpenCode major version a turn last read from an executable, for
+    /// reader chats' settings, which are written before a turn asks; nil
+    /// until one has. Only a version read: one that couldn't be is not kept.
+    public static var openCodeMajorSeen: Int? {
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        return lastSeen
+    }
+
+    public static func noteOpenCodeMajor(_ major: Int?, executable: String) {
+        guard let major else { return }
+        seenLock.lock()
+        seen[executable] = major
+        lastSeen = major
+        seenLock.unlock()
+    }
+
+    /// The version a reader chat's OpenCode settings are written for: the
+    /// one this turn read, else the last one read from that executable,
+    /// else 1. Not the current release, as for a flag: V1's settings on
+    /// OpenCode 2 run with no Lamp tools, as before V2's shape, while V2's on
+    /// OpenCode 1 fail its validation and the chat with them.
+    public static func openCodeReaderSettingsMajor(probed: Int?, executable: String) -> Int {
+        if let probed { return probed }
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        return seen[executable] ?? 1
+    }
+
+    private nonisolated(unsafe) static var seen: [String: Int] = [:]
+    private nonisolated(unsafe) static var lastSeen: Int?
+    private static let seenLock = NSLock()
+
     /// Whether this OpenCode takes `--pure`. Version 1 did; 2 does not, and an
     /// unknown version is read as the current one, because passing the flag to
     /// a CLI that has dropped it breaks every chat, while omitting it on one
     /// that still has it costs nothing: the read-only restriction is carried
     /// by the `lamp-reader` agent's own permissions, not by this flag.
-    /// The OpenCode major version a chat last found installed, for reader
-    /// chats' settings, which are written before a turn asks; nil until
-    /// one has, which is read as the current release.
-    public static var openCodeMajorSeen: Int? {
-        seenLock.lock()
-        defer { seenLock.unlock() }
-        return seen
-    }
-
-    public static func noteOpenCodeMajor(_ major: Int?) {
-        seenLock.lock()
-        seen = major
-        seenLock.unlock()
-    }
-
-    private nonisolated(unsafe) static var seen: Int?
-    private static let seenLock = NSLock()
-
     public static func openCodeTakesPure(major: Int?) -> Bool {
         guard let major else { return false }
         return major < 2
