@@ -1,0 +1,336 @@
+import AppKit
+import AVFoundation
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
+import LampCore
+import LampModuleKit
+import SwiftUI
+
+struct BookMediaBlockView: View {
+    let media: BookReaderMedia
+    let caption: BookReaderAnnotatedText?
+    let alignment: String?
+    let showWaveform: Bool
+    let autoplay: Bool
+    let moduleID: String
+    let libraryRootURL: URL
+    let document: BookSectionReaderDocument
+    let selectFootnote: (BookReaderFootnote) -> Void
+    let presentImage: (NSImage, String) -> Void
+
+    private var url: URL? {
+        LampBookMediaFiles.url(
+            for: media.filename,
+            in: LampBookMediaFiles.libraryFolders(libraryRootURL: libraryRootURL, moduleID: moduleID)
+        )
+    }
+
+    private var captionText: String { caption?.text ?? media.alt ?? "" }
+
+    @ViewBuilder
+    var body: some View {
+        if let url {
+            Group {
+                if media.type == "image" {
+                    BookImageView(
+                        url: url,
+                        alt: media.alt,
+                        caption: captionText,
+                        presentImage: presentImage
+                    )
+                } else if media.type == "audio" {
+                    BookAudioView(
+                        url: url,
+                        media: media,
+                        label: captionText,
+                        showWaveform: showWaveform,
+                        autoplay: autoplay
+                    )
+                } else {
+                    BookUnavailableMediaView(
+                        label: captionText.isEmpty ? "Media" : captionText,
+                        systemImage: "questionmark.square.dashed",
+                        detail: "This version of Lamp does not recognize media type \(media.type)."
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
+
+            if let caption, !caption.text.isEmpty, media.type == "audio" {
+                BookInlineText(
+                    attributedText: document.attributedText(for: caption),
+                    footnotes: document.footnotes,
+                    selectFootnote: selectFootnote
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: frameAlignment)
+            }
+        } else {
+            BookUnavailableMediaView(
+                label: captionText.isEmpty ? media.filename : captionText,
+                systemImage: media.type == "image" ? "photo" : "waveform",
+                detail: "The referenced file \(media.filename) is not available on this Mac."
+            )
+        }
+    }
+
+    private var frameAlignment: Alignment {
+        switch alignment {
+        case "right": .trailing
+        case "center": .center
+        default: .leading
+        }
+    }
+}
+
+struct BookImageView: View {
+    let url: URL
+    let alt: String?
+    let caption: String
+    let presentImage: (NSImage, String) -> Void
+
+    @State private var image: NSImage?
+    @State private var didFail = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Button {
+                    presentImage(image, caption)
+                } label: {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 720, maxHeight: 560)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .accessibilityLabel(alt ?? caption)
+                        if !caption.isEmpty {
+                            Text(caption)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            } else if didFail {
+                BookUnavailableMediaView(
+                    label: caption.isEmpty ? "Image" : caption,
+                    systemImage: "photo",
+                    detail: "The image could not be opened."
+                )
+            } else {
+                ProgressView(caption.isEmpty ? "Loading image…" : "Loading \(caption)…")
+                    .controlSize(.small)
+            }
+        }
+        .task(id: url) {
+            image = nil
+            didFail = false
+            let data = try? await Task.detached(priority: .utility) {
+                try Data(contentsOf: url, options: [.mappedIfSafe])
+            }.value
+            guard !Task.isCancelled else { return }
+            image = data.flatMap(NSImage.init(data:))
+            didFail = image == nil
+        }
+    }
+}
+
+struct BookAudioView: View {
+    let url: URL
+    let media: BookReaderMedia
+    let label: String
+    let showWaveform: Bool
+    let autoplay: Bool
+    @StateObject private var player = BookAudioPlayer()
+    @State private var showsTranscript = false
+
+    private var duration: Double { max(player.duration, media.duration ?? 0) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Button(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill") {
+                    player.toggle(url: url, expectedDuration: media.duration)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.lampProminent)
+                .controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label.isEmpty ? "Audio" : label).font(.headline)
+                    Text(media.filename).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(formatTime(player.currentTime)) / \(formatTime(duration))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            if showWaveform, !media.waveform.isEmpty {
+                BookWaveformView(
+                    samples: media.waveform,
+                    progress: duration > 0 ? player.currentTime / duration : 0
+                )
+                .frame(height: 34)
+            }
+
+            Slider(
+                value: Binding(
+                    get: { player.currentTime },
+                    set: { player.seek(to: $0) }
+                ),
+                in: 0...max(duration, 1)
+            )
+            .disabled(duration <= 0)
+
+            if let transcription = media.transcription, !transcription.isEmpty {
+                DisclosureGroup("Transcript", isExpanded: $showsTranscript) {
+                    Text(transcription)
+                        .font(.callout)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .padding(.top, 6)
+                }
+                .disclosureGroupStyle(LampDisclosureStyle())
+            }
+        }
+        .padding(14)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+        .task(id: url) {
+            player.prepare(url: url, expectedDuration: media.duration)
+            if autoplay { player.play() }
+        }
+        .onDisappear { player.stop() }
+    }
+
+    private func formatTime(_ value: Double) -> String {
+        guard value.isFinite, value >= 0 else { return "0:00" }
+        let seconds = Int(value.rounded(.down))
+        return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
+@MainActor
+final class BookAudioPlayer: ObservableObject {
+    @Published private(set) var isPlaying = false
+    @Published private(set) var currentTime = 0.0
+    @Published private(set) var duration = 0.0
+
+    private var player: AVPlayer?
+    private var loadedURL: URL?
+    private var timeObserver: Any?
+
+    func prepare(url: URL, expectedDuration: Double?) {
+        guard loadedURL != url else { return }
+        removeObserver()
+        loadedURL = url
+        currentTime = 0
+        duration = expectedDuration ?? 0
+        let player = AVPlayer(url: url)
+        self.player = player
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self, weak player] time in
+            Task { @MainActor in
+                guard let self else { return }
+                let seconds = time.seconds
+                if seconds.isFinite { self.currentTime = max(seconds, 0) }
+                if let itemDuration = player?.currentItem?.duration.seconds,
+                   itemDuration.isFinite, itemDuration > 0 {
+                    self.duration = itemDuration
+                }
+                if self.duration > 0, self.currentTime >= self.duration - 0.1 {
+                    self.isPlaying = false
+                }
+            }
+        }
+    }
+
+    func toggle(url: URL, expectedDuration: Double?) {
+        prepare(url: url, expectedDuration: expectedDuration)
+        isPlaying ? pause() : play()
+    }
+
+    func play() {
+        if duration > 0, currentTime >= duration - 0.1 {
+            seek(to: 0)
+        }
+        player?.play()
+        isPlaying = true
+    }
+
+    func pause() {
+        player?.pause()
+        isPlaying = false
+    }
+
+    func seek(to seconds: Double) {
+        let target = min(max(seconds, 0), max(duration, seconds))
+        player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        currentTime = target
+    }
+
+    func stop() {
+        pause()
+        player?.seek(to: .zero)
+        currentTime = 0
+    }
+
+    private func removeObserver() {
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+    }
+}
+
+struct BookWaveformView: View {
+    let samples: [Double]
+    let progress: Double
+
+    var body: some View {
+        Canvas { context, size in
+            guard !samples.isEmpty, size.width > 0, size.height > 0 else { return }
+            let barWidth = size.width / CGFloat(samples.count)
+            let completed = min(max(progress, 0), 1) * Double(samples.count)
+            for (index, sample) in samples.enumerated() {
+                let height = max(2, size.height * CGFloat(min(max(sample, 0), 1)))
+                let rect = CGRect(
+                    x: CGFloat(index) * barWidth,
+                    y: (size.height - height) / 2,
+                    width: max(barWidth - 1, 1),
+                    height: height
+                )
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: 1),
+                    with: .color(Double(index) < completed ? .accentColor : .secondary.opacity(0.35))
+                )
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct BookUnavailableMediaView: View {
+    let label: String
+    let systemImage: String
+    let detail: String?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: systemImage).font(.title3)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).font(.headline)
+                if let detail { Text(detail).font(.caption) }
+            }
+        }
+        .foregroundStyle(.secondary)
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 9))
+    }
+}
