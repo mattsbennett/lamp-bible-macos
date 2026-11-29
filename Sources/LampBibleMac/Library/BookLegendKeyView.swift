@@ -31,7 +31,9 @@ struct BookLegendKeyView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+            // A group named Key that keeps each entry's title its own
+            // element: combined, the label stood in for every title.
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("Key")
         }
     }

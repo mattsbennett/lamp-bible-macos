@@ -244,25 +244,25 @@ public struct BookTableLegend: Equatable, Sendable {
         return 1 - 0.75 * Double(step) / Double(stepCount - 1)
     }
 
-    /// The ground a step is drawn on, as a colour laid over the table at an
-    /// opacity, so the words on it keep their colour and their contrast.
-    /// In light appearance the accent fades toward the page. In dark it is
-    /// lightened toward white instead, as the word analysis's shades are:
-    /// faded on a dark ground the accent turns to maroons too alike to tell
-    /// apart.
+    /// The ground a step is drawn on: the accent laid over the table at an
+    /// opacity that falls with the step's strength, so the words on it keep
+    /// their colour, and the steps fade toward the page in both appearances.
+    ///
+    /// What bounds the shades is a link on them. A cell's words can hold
+    /// verse references and footnote markers in the link blue, which keeps
+    /// 4.5:1 on every step only while the ground stays light in light
+    /// appearance and dark in dark, so the steps share a narrow band of
+    /// lightness at the page's end. The word analysis lightens its dark
+    /// shades toward white instead; here that would lift them out of the
+    /// band, and fading spreads the steps further apart inside it than
+    /// lifting does (`BookTableGeometryTests`).
     public func ground(of step: Int, accent: LampRGB, isDark: Bool) -> (color: LampRGB, opacity: Double) {
-        let strength = strength(of: step)
-        guard isDark else { return (accent, Self.strongestOpacity * strength) }
-        let toWhite = (1 - strength) * 0.55
-        func lift(_ value: Double) -> Double { value + (1 - value) * toWhite }
-        return (
-            LampRGB(red: lift(accent.red), green: lift(accent.green), blue: lift(accent.blue)),
-            Self.strongestOpacity
-        )
+        (accent, (isDark ? Self.strongestDarkOpacity : Self.strongestLightOpacity) * strength(of: step))
     }
 
-    /// Strong enough to tell four steps apart, faint enough that text on
-    /// every step keeps 7:1: black on white in light appearance, white on
-    /// the raised dark surface in dark (`BookTableGeometryTests`).
-    static let strongestOpacity = 0.4
+    /// As strong as the first step can be with a link on it still at 4.5:1
+    /// on the table's ground: over white in light appearance, and over the
+    /// raised dark surface or the text background in dark.
+    static let strongestLightOpacity = 0.14
+    static let strongestDarkOpacity = 0.26
 }

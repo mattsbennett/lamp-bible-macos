@@ -209,42 +209,75 @@ struct BookTableGeometryTests {
         #expect(legend.step(of: Self.cell("x", 0, label: "unknown"), in: row) == nil)
     }
 
-    private static func luminance(_ value: Double) -> Double {
-        value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+    /// CIE lightness from WCAG relative luminance: equal steps of it look
+    /// equally far apart, which a contrast ratio does not.
+    private static func lightness(_ color: LampRGB) -> Double {
+        let y = color.luminance
+        return y > 0.008_856 ? 116 * cbrt(y) - 16 : 903.3 * y
     }
 
-    private static func luminance(_ color: LampRGB) -> Double {
-        0.2126 * luminance(color.red) + 0.7152 * luminance(color.green) + 0.0722 * luminance(color.blue)
-    }
+    /// The words on a cell are the label colour, black or white at 85%, so
+    /// they are measured as drawn, laid over the cell.
+    private static let labelOpacity = 0.847
 
-    private static func over(_ top: LampRGB, _ opacity: Double, _ ground: LampRGB) -> LampRGB {
-        LampRGB(
-            red: top.red * opacity + ground.red * (1 - opacity),
-            green: top.green * opacity + ground.green * (1 - opacity),
-            blue: top.blue * opacity + ground.blue * (1 - opacity)
-        )
-    }
+    /// Every ground a step can be drawn on: the step laid over the table's
+    /// own faint ground (`Color.primary` at 2.5%) on the page. The page is
+    /// the palette tests' white and raised dark surface, and in dark the
+    /// text background too, a step lighter.
+    private static let pages: [(page: LampRGB, isDark: Bool)] = [
+        (LampRGB(0xFFFFFF), false), (LampRGB(0x1C1C1E), true), (LampRGB(0x1E1E1E), true),
+    ]
 
-    @Test func everyStepIsLighterThanTheLastAndKeepsItsTextLegible() {
-        let legend = BookTableLegend(own: [
-            LampBookLegendEntry(label: "a", title: "A"), LampBookLegendEntry(label: "b", title: "B"),
-            LampBookLegendEntry(label: "c", title: "C"), LampBookLegendEntry(label: "d", title: "D"),
-        ])
+    private static func grounds(_ legend: BookTableLegend, on page: LampRGB, isDark: Bool) -> (table: LampRGB, steps: [LampRGB]) {
         let accent = LampColorRole.accent.color
-        let white = LampRGB(0xFFFFFF)
-        let darkSurface = LampRGB(0x1C1C1E)
-        var lastLight = 0.0, lastDark = 0.0
-        for step in 0..<legend.stepCount {
-            let light = legend.ground(of: step, accent: accent.light, isDark: false)
-            let lightGround = Self.luminance(Self.over(light.color, light.opacity, white))
-            let dark = legend.ground(of: step, accent: accent.dark, isDark: true)
-            let darkGround = Self.luminance(Self.over(dark.color, dark.opacity, darkSurface))
-            #expect(lightGround > lastLight, "step \(step) in light")
-            #expect(darkGround > lastDark, "step \(step) in dark")
-            lastLight = lightGround
-            lastDark = darkGround
-            #expect((lightGround + 0.05) / 0.05 >= 7, "black on step \(step)")
-            #expect(1.05 / (darkGround + 0.05) >= 7, "white on step \(step)")
+        let table = page.under(LampRGB(isDark ? 0xFFFFFF : 0x000000), opacity: 0.025 * labelOpacity)
+        let steps = (0..<legend.stepCount).map { step in
+            let ground = legend.ground(of: step, accent: isDark ? accent.dark : accent.light, isDark: isDark)
+            return table.under(ground.color, opacity: ground.opacity)
+        }
+        return (table, steps)
+    }
+
+    private static func legend(steps: Int) -> BookTableLegend {
+        BookTableLegend(own: (0..<steps).map { LampBookLegendEntry(label: "\($0)", title: "Step \($0)") })
+    }
+
+    /// A cell's words can hold verse references and footnote markers, drawn
+    /// in the link blue, which core's colour rules hold to 4.5:1; its other
+    /// words keep 7:1. Both on every step of every legend.
+    @Test func linksAndWordsOnEveryStepKeepTheirContrast() {
+        let link = LampColorRole.link.color
+        for count in 1...4 {
+            let legend = Self.legend(steps: count)
+            for (page, isDark) in Self.pages {
+                let words = LampRGB(isDark ? 0xFFFFFF : 0x000000)
+                for (step, ground) in Self.grounds(legend, on: page, isDark: isDark).steps.enumerated() {
+                    let where_ = "step \(step) of \(count) on \(page.hex)"
+                    #expect(LampRGB.contrast(isDark ? link.dark : link.light, ground) >= 4.5, "link, \(where_)")
+                    let text = ground.under(words, opacity: Self.labelOpacity)
+                    #expect(LampRGB.contrast(text, ground) >= 7, "words, \(where_)")
+                }
+            }
+        }
+    }
+
+    /// The steps can still be told apart by lightness alone: each fainter
+    /// than the last by as much as before the links held them to a narrow
+    /// band in dark appearance (2.5 of CIE lightness, the word analysis's
+    /// lifted shades), and as much as that band leaves in light, where the
+    /// four steps and the page share about eight. The faintest stands off
+    /// the table's own ground as far.
+    @Test func everyStepIsFainterThanTheLastByAsMuchAsTheBandAllows() {
+        let legend = Self.legend(steps: 4)
+        for (page, isDark) in Self.pages {
+            let grounds = Self.grounds(legend, on: page, isDark: isDark)
+            let apart = isDark ? 2.5 : 1.8
+            let lightness = (grounds.steps + [grounds.table]).map(Self.lightness)
+            for step in 0..<legend.stepCount {
+                // Fainter is lighter in light appearance, darker in dark.
+                let gap = isDark ? lightness[step] - lightness[step + 1] : lightness[step + 1] - lightness[step]
+                #expect(gap >= apart, "step \(step) on \(page.hex): \(gap)")
+            }
         }
     }
 }

@@ -52,7 +52,10 @@ struct BookTableBlockView: View {
         .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 1) }
-        .accessibilityElement(children: .combine)
+        // A group named Table that keeps each cell its own element, with
+        // its legend title as its value: combined, the label stood in for
+        // every cell's words.
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Table")
     }
 
@@ -106,6 +109,7 @@ struct BookTableBlockView: View {
                 width: width,
                 rowIndex: slot.row,
                 shade: shade,
+                tableHasShades: legend.stepCount > 0,
                 fontSize: fontSize,
                 lineSpacing: lineSpacing,
                 typeface: typeface,
@@ -141,6 +145,9 @@ struct BookTableCellView: View {
     let rowIndex: Int
     /// The shade of the legend label the cell or its row carries.
     var shade: BookLegendShade?
+    /// Whether the table's legend shades any of it, so that a tint of the
+    /// accent in it stands for a label alone.
+    var tableHasShades = false
     let fontSize: Double
     let lineSpacing: Double
     let typeface: ProseTypeface
@@ -205,7 +212,10 @@ struct BookTableCellView: View {
             return shade.color
         }
         if cell.isHeader {
-            return Color.accentColor.opacity(0.14)
+            // In a shaded table a header in the accent's tint would read as
+            // a label: at 14% it is the first step's own shade in light
+            // appearance, and between two steps in dark.
+            return tableHasShades ? Color.primary.opacity(0.07) : Color.accentColor.opacity(0.14)
         }
         return rowIndex.isMultiple(of: 2)
             ? Color.primary.opacity(0.035)
