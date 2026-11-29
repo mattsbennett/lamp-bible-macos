@@ -850,8 +850,11 @@ is a file:
 - Lamp keeps it with the video and checks it: a range out of order or past 0
   to 1, one on a block that plays no file Lamp plays (not a picture, no
   playable `video`, or a streamed clip), and a stale `bytes` are each warned
-  of. It does not yet narrow the cover
-  over a video, so the words are still set to read over any colour.
+  of.
+- Lamp sets the words over a video to read over the greys in its range, as
+  the picture's tint draws them, so a dim video needs less cover than one
+  that may show anything; with no range, or one whose file has changed, they
+  are set to read over every grey.
 - Measure again after changing the video; Slide Studio's Remove Video and
   Remove Clip take the range away with it.
 
