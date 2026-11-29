@@ -618,6 +618,60 @@ public enum AgentTerminalResumeFailure {
     }
 }
 
+/// Stopping a writing's chats so its Terminal can open, when the person asks
+/// for that at Launch.
+///
+/// A Terminal doesn't open while a chat is at work in its writing: the chat
+/// could change the writing's settings between Lamp's check of them and the
+/// Terminal reading them. So Launch asks, and on the person's word stops the
+/// chats there and waits for them to end before it checks.
+public enum AgentTerminalChatStop {
+    /// The chats to stop for a Terminal opening on `workspace`: those running
+    /// there and in no other writing. A writing is told by its standardized
+    /// path, as kept chats are keyed and as the launch's wait reads them, so
+    /// what is stopped is exactly what the launch waits on.
+    public static func toStop<Chat>(
+        _ chats: [Chat],
+        in workspace: URL,
+        workspace place: (Chat) -> URL,
+        isRunning: (Chat) -> Bool
+    ) -> [Chat] {
+        let key = workspace.standardizedFileURL.path
+        return chats.filter { isRunning($0) && place($0).standardizedFileURL.path == key }
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        /// Nothing is at work in the writing any more.
+        case stopped
+        /// Something still was when the time ran out.
+        case stillBusy
+    }
+
+    /// How long a launch waits for the chats it stopped to end.
+    public static let wait: TimeInterval = 10
+
+    /// Stops what is at work until nothing is, or `seconds` pass.
+    ///
+    /// `stop` is called on every step, not once: a turn still being prepared
+    /// when the person answered is running only later, and is stopped then.
+    @MainActor
+    public static func stop(
+        within seconds: TimeInterval = wait,
+        isBusy: () -> Bool,
+        stop: () -> Void,
+        now: () -> Date = Date.init,
+        pause: () async -> Void = { try? await Task.sleep(for: .milliseconds(50)) }
+    ) async -> Outcome {
+        let deadline = now().addingTimeInterval(seconds)
+        while isBusy() {
+            guard now() < deadline else { return .stillBusy }
+            stop()
+            await pause()
+        }
+        return .stopped
+    }
+}
+
 public extension AgentTerminalCaptureStore {
     /// Lets go of a session that can't be resumed, keeping the conversation, so
     /// the next launch carries it on from a recap.

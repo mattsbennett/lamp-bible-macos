@@ -1561,6 +1561,15 @@ struct DevotionalAgentWorkspaceView: View {
     /// have no Terminal to end it.
     @State private var paneLifetime = PaneLifetime()
     @State private var terminalCommand = ""
+    /// Why Launch didn't open the Terminal, said in the Terminal's own place:
+    /// `errorMessage` is drawn inside the setup, below its sections, where a
+    /// person who clicked Launch wasn't looking.
+    @State private var launchMessage: String?
+    /// The provider whose Launch found a chat at work in the writing, while
+    /// the person is asked whether to stop it (`AgentTerminalChatStop`).
+    @State private var launchFoundChatAtWork: AIProviderCLI?
+    /// Set while the chats the person agreed to stop are ending.
+    @State private var stoppingChatsForLaunch = false
     @State private var terminalCapture = TerminalCaptureState()
     /// Whether this pane is seen, so a Terminal turn ending unwatched can
     /// say so (`AgentTurnNotifications`). Registered by writing, since any
@@ -1734,13 +1743,30 @@ struct DevotionalAgentWorkspaceView: View {
                 do {
                     try AgentTerminalLaunchCheck.approve(check.findings, for: workspaceURL)
                 } catch {
-                    errorMessage = "Lamp couldn’t keep your answer, so it didn’t open the Terminal: \(error.localizedDescription)"
+                    launchMessage = "Lamp couldn’t keep your answer, so it didn’t open the Terminal: \(error.localizedDescription)"
                     return
                 }
                 // Checked again before it opens: what changed while this was
                 // up is asked about afresh.
                 Task { await launch(check.provider, checked: true) }
             }
+        }
+        // A Launch that found a chat at work in the writing: asked, rather
+        // than refused where nobody was looking (`stopChatsThenLaunch`).
+        .alert(
+            "A chat is replying in this writing",
+            isPresented: Binding(
+                get: { launchFoundChatAtWork != nil },
+                set: { if !$0 { launchFoundChatAtWork = nil } }
+            ),
+            presenting: launchFoundChatAtWork
+        ) { provider in
+            Button("Stop Chat and Open Terminal") {
+                Task { await stopChatsThenLaunch(provider) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { provider in
+            Text("Lamp stops it, and holds any messages waiting to be sent, before \(provider.shortName) opens in the Terminal. A chat still at work could change this writing’s settings after Lamp has checked them.")
         }
         .onChange(of: errorMessage) { _, message in
             if message != nil { showsSetup = true }
@@ -1976,7 +2002,7 @@ struct DevotionalAgentWorkspaceView: View {
             }
             .buttonStyle(.lampProminent)
             .controlSize(.small)
-            .disabled(workspaceURL == nil)
+            .disabled(workspaceURL == nil || stoppingChatsForLaunch)
         }
 
         Spacer()
@@ -2402,8 +2428,26 @@ struct DevotionalAgentWorkspaceView: View {
                 }
                 .buttonStyle(.lampProminent)
                 .controlSize(.small)
-                .disabled(workspaceURL == nil)
+                .disabled(workspaceURL == nil || stoppingChatsForLaunch)
                 .padding(.top, 4)
+                // Under the button that was clicked, where the person is
+                // looking, rather than in the setup.
+                if stoppingChatsForLaunch {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Stopping the chat in this writing…")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                } else if let launchMessage {
+                    Label(launchMessage, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: 330)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -3419,13 +3463,16 @@ struct DevotionalAgentWorkspaceView: View {
         // No Terminal session for Antigravity; see `sessionMode`.
         guard provider != .antigravity else { return }
         guard let workspaceURL else { return }
+        // A new Launch, so what the last one said no longer stands.
+        if attempt == 0 { launchMessage = nil }
         // What the writing's own settings would run on opening that Lamp did
         // not put there, put to the person first; see
         // `AgentTerminalLaunchCheck`.
         // Not while an agent is at work in the writing: one could change the
-        // settings between the check and the Terminal reading them.
+        // settings between the check and the Terminal reading them. The
+        // person is asked whether to stop it (`stopChatsThenLaunch`).
         if KeptAgentChats.isBusy(in: workspaceURL) {
-            errorMessage = "A chat is replying in this writing. Open the Terminal when it has finished, so what it reads is what Lamp checked."
+            launchFoundChatAtWork = provider
             return
         }
         // Turns begun so far: one begun before the hand-over means checking
@@ -3442,7 +3489,7 @@ struct DevotionalAgentWorkspaceView: View {
             do {
                 try await DevotionalAgentWorkspaceStore.restoreProviderFiles(in: workspaceURL, configuration: lampServer)
             } catch {
-                errorMessage = "Lamp didn’t open the Terminal: \(error.localizedDescription)"
+                launchMessage = "Lamp didn’t open the Terminal: \(error.localizedDescription)"
                 return
             }
         }
@@ -3452,7 +3499,7 @@ struct DevotionalAgentWorkspaceView: View {
         let findings = scanned.findings
         // What couldn't be looked at can't be approved.
         if let unchecked = findings.first(where: \.isIncomplete) {
-            errorMessage = "Lamp didn’t open the Terminal: it couldn’t check all of this writing’s settings (\(unchecked.detail))."
+            launchMessage = "Lamp didn’t open the Terminal: it couldn’t check all of this writing’s settings (\(unchecked.detail))."
             return
         }
         AgentTerminalLaunchCheck.keepApprovals(onlyFor: findings, for: workspaceURL)
@@ -3469,7 +3516,7 @@ struct DevotionalAgentWorkspaceView: View {
         // phone, means checking again.
         if KeptAgentChats.isBusy(in: workspaceURL) || KeptAgentChats.turnsBegun(in: workspaceURL) != turnsAtCheck {
             guard attempt < 2 else {
-                errorMessage = "A chat in this writing kept starting while Lamp checked its settings. Open the Terminal when it has finished."
+                launchMessage = "A chat in this writing kept starting while Lamp checked its settings. Open the Terminal when it has finished."
                 return
             }
             await launch(provider, checked: checked, attempt: attempt + 1)
@@ -3479,7 +3526,7 @@ struct DevotionalAgentWorkspaceView: View {
         do {
             terminalCommand = try prepareTerminalLaunch(of: provider, in: workspaceURL)
         } catch {
-            errorMessage = "Couldn’t prepare the Terminal session: \(error.localizedDescription)"
+            launchMessage = "Couldn’t prepare the Terminal session: \(error.localizedDescription)"
             return
         }
         // The hold begins here, with nothing awaited since the last check, so
@@ -3499,6 +3546,37 @@ struct DevotionalAgentWorkspaceView: View {
         // Opened with what was checked: its restrictions, as the scan read
         // them, are the reference for the next check.
         AgentTerminalLaunchCheck.recordRestrictions(scanned.restrictions, for: workspaceURL)
+    }
+
+    /// The person's answer to a Launch that found a chat at work: every chat
+    /// in this writing, and no other writing's, stopped as Stop stops it, so
+    /// a writing turn still ends through the collection of what it wrote.
+    /// Then the launch goes on through every check it makes, once nothing is
+    /// at work: a chat still running could change the writing's settings
+    /// between Lamp's check and the Terminal reading them.
+    private func stopChatsThenLaunch(_ provider: AIProviderCLI) async {
+        guard let workspaceURL, !stoppingChatsForLaunch else { return }
+        stoppingChatsForLaunch = true
+        defer { stoppingChatsForLaunch = false }
+        launchMessage = nil
+        let outcome = await AgentTerminalChatStop.stop(
+            isBusy: { KeptAgentChats.isBusy(in: workspaceURL) },
+            stop: {
+                // Held before each stop, so what was waiting doesn't start
+                // the moment a run ends; it waits for the person's Send.
+                KeptAgentChats.holdQueues(in: workspaceURL)
+                AgentTerminalChatStop.toStop(
+                    KeptAgentChats.kept, in: workspaceURL,
+                    workspace: { $0.workspaceURL }, isRunning: { $0.isRunning }
+                ).forEach { $0.cancel() }
+            }
+        )
+        guard outcome == .stopped else {
+            launchMessage = "The chat in this writing hasn’t stopped yet, so Lamp didn’t open the Terminal. Try Launch again in a moment."
+            return
+        }
+        guard !paneLifetime.isGone else { return }
+        await launch(provider)
     }
 
     /// Plans a Terminal session that carries on the workspace's conversation —
@@ -3629,7 +3707,7 @@ struct DevotionalAgentWorkspaceView: View {
         do {
             try AgentTerminalCaptureStore.forgetSession(resumed, providerID: provider.rawValue, in: workspaceURL)
         } catch {
-            errorMessage = "Couldn’t start over from a recap: \(error.localizedDescription)"
+            launchMessage = "Couldn’t start over from a recap: \(error.localizedDescription)"
             return
         }
         Task { await launch(provider) }
@@ -3639,8 +3717,14 @@ struct DevotionalAgentWorkspaceView: View {
     @ViewBuilder
     private var terminalCaptureStatus: some View {
         let status = terminalCapture.status()
-        if status != nil || terminalCapture.continuityNotice != nil {
+        if status != nil || terminalCapture.continuityNotice != nil || launchMessage != nil {
             VStack(alignment: .leading, spacing: 3) {
+                // A Restart that didn't happen, over the session still running.
+                if let launchMessage {
+                    Label(launchMessage, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
                 if let notice = terminalCapture.continuityNotice {
                     Label(notice, systemImage: "arrow.triangle.branch")
                         .foregroundStyle(.secondary)

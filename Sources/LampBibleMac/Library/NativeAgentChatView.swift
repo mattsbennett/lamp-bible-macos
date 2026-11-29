@@ -2637,6 +2637,11 @@ enum KeptAgentChats {
         turnsInHand[workspace.standardizedFileURL.path] != nil || isRunning(in: workspace)
     }
 
+    /// Every kept chat, for a host choosing which to stop
+    /// (`AgentTerminalChatStop`).
+    @MainActor
+    static var kept: [NativeAgentChatModel] { Array(models.values) }
+
     static func model(
         provider: AIProviderCLI,
         workspace: URL,
