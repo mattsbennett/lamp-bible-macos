@@ -45,8 +45,9 @@ struct CommentaryDocument: @unchecked Sendable {
         contentFingerprint(of: pages, links: scriptureLinks(of: pages))
     }
 
-    /// Each unit's references, read once: core 6.2b works them out from the
-    /// stored columns on every read of `scriptureLinks`.
+    /// Each unit's references, read once a build: core works them out from
+    /// the stored columns on a first read of `scriptureLinks` and keeps them,
+    /// but one read a unit is all the pane needs.
     static func scriptureLinks(of pages: [LampCommentaryPage]) -> [String: [LampScriptureLink]] {
         var links: [String: [LampScriptureLink]] = [:]
         for unit in pages.lazy.flatMap(\.units) { links[unit.id] = unit.scriptureLinks }
@@ -66,7 +67,8 @@ struct CommentaryDocument: @unchecked Sendable {
                 hasher.combine(unit.level)
                 hasher.combine(unit.parentID)
                 hasher.combine(unit.hasChildren)
-                hasher.combine(unit.hasBlocks)
+                // The stored blocks, not `hasBlocks`, which decodes them.
+                hasher.combine(unit.blocksJSON)
                 hasher.combine(unit.title)
                 hasher.combine(unit.introduction)
                 hasher.combine(unit.translation)
@@ -180,8 +182,8 @@ struct CommentaryDocument: @unchecked Sendable {
     /// (`LampCommentaryOutline.rows(of:)`): a title-only row is an outline
     /// path, its trail's titles and its own, and a row with text is the
     /// unit. A row also opens with the sections above it that its page does
-    /// not hold, each named once, at the first row under it
-    /// (`InterimCommentaryOpenings`).
+    /// not hold, each named once, at the first row drawn under it
+    /// (`Row.opening`), drawn before its trail.
     static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
         let links = scriptureLinks(of: pages)
@@ -213,15 +215,14 @@ struct CommentaryDocument: @unchecked Sendable {
             locations.append(heading)
             anchors.append(group.anchor)
             // Over its own rows' verses, not those of sections folded away.
-            let ownEnd = group.rows.compactMap(\.row.unit.endReference).max()
+            let ownEnd = group.rows.compactMap(\.unit.endReference).max()
             targets.append(Target(anchor: VerseAnchor(reference: group.reference, endReference: ownEnd), isPassage: true))
             targetLocations.append(heading)
             // The heading's hairline: 6pt under it, 14pt over what follows.
             writer.ruleBeforeNext(gapAbove: 6, gapBelow: 14)
             let rows = group.rows
-            for (rowIndex, drawn) in rows.enumerated() {
-                let row = drawn.row
-                let path = drawn.opening + row.titles
+            for (rowIndex, row) in rows.enumerated() {
+                let path = row.opening + row.titles
                 if let title = row.unit.outlineTitle {
                     reach(row.trail, at: writer.append(writer.outlinePath(path + [title]), spacingBefore: 14))
                 } else {
@@ -264,69 +265,13 @@ struct CommentaryDocument: @unchecked Sendable {
     }
 }
 
-/// The sections above a page's rows that the page does not hold, each named
-/// once: interim, until core 6.2b's `LampCommentaryOutline.Row.opening`
-/// gives them and this goes.
-///
-/// A row opens with the titles of its ancestors by `parent_id`, walked
-/// through the page's units and then `page.ancestors`, that are not units
-/// of the page and that no earlier row of the page opened with, asked in
-/// the order the rows are drawn, printed order, as core's `rows(of:)` is,
-/// outermost first; it draws them before its own trail. Compared by unit id:
-/// a commentary repeats titles, and two units of one title are two sections.
-/// No heading is asked for: `sections(above:)` also names the heading before
-/// each level, and in a commentary whose printed order is not its verse
-/// order that put a later verse's heading above an earlier note (found by
-/// Codex). One a module, since a page is one module's.
-struct InterimCommentaryOpenings {
-    /// Each unit's and ancestor's parent, by unit id.
-    private let parents: [String: String]
-    /// The ancestors the page does not hold, and their titles, if any.
-    private let carried: [String: String?]
-    private var opened = Set<String>()
-
-    init(_ page: LampCommentaryPage) {
-        var parents: [String: String] = [:]
-        var carried: [String: String?] = [:]
-        let onPage = Set(page.units.map(\.unitID))
-        for unit in page.units { parents[unit.unitID] = unit.parentID }
-        for ancestor in page.ancestors where !onPage.contains(ancestor.unitID) {
-            parents[ancestor.unitID] = ancestor.parentID
-            let title = ancestor.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-            carried[ancestor.unitID] = title?.isEmpty == false ? title : nil
-        }
-        self.parents = parents
-        self.carried = carried
-    }
-
-    /// The titles `unit`'s row opens with, outermost first, marked as given.
-    mutating func opening(of unit: LampCommentaryUnit) -> [String] {
-        var titles: [String] = []
-        var visited: Set<String> = [unit.unitID]
-        var parentID = unit.parentID
-        while let id = parentID, visited.insert(id).inserted {
-            if let title = carried[id], opened.insert(id).inserted, let title {
-                titles.append(title)
-            }
-            parentID = parents[id]
-        }
-        return titles.reversed()
-    }
-}
-
 /// A run of one page's rows at one verse, under one passage heading.
 struct CommentaryGroup {
-    /// A row of a page as drawn: core's row, and the sections it opens with.
-    struct Row {
-        let row: LampCommentaryOutline.Row
-        let opening: [String]
-    }
-
     /// The verse the run's rows start at.
     let reference: Int
     let endReference: Int?
     let title: String
-    let rows: [Row]
+    let rows: [LampCommentaryOutline.Row]
 
     var anchor: VerseAnchor {
         VerseAnchor(reference: reference, endReference: endReference)
@@ -357,11 +302,10 @@ struct CommentaryGroup {
             .map(\.0)
         var groups: [CommentaryGroup] = []
         for page in pages {
-            var openings = InterimCommentaryOpenings(page)
-            var run: [Row] = []
+            var run: [LampCommentaryOutline.Row] = []
             func close() {
-                guard let reference = run.first?.row.unit.startReference else { return }
-                let end = run.flatMap { [$0.row.unit] + $0.row.trail }
+                guard let reference = run.first?.unit.startReference else { return }
+                let end = run.flatMap { [$0.unit] + $0.trail }
                     .map { $0.endReference ?? $0.startReference }
                     .max()
                     .flatMap { $0 > reference ? $0 : nil }
@@ -374,8 +318,8 @@ struct CommentaryGroup {
                 run = []
             }
             for row in LampCommentaryOutline(page).rows(of: page.units) {
-                if let last = run.last, last.row.unit.startReference != row.unit.startReference { close() }
-                run.append(Row(row: row, opening: openings.opening(of: row.unit)))
+                if let last = run.last, last.unit.startReference != row.unit.startReference { close() }
+                run.append(row)
             }
             close()
         }

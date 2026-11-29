@@ -386,6 +386,12 @@ struct CommentaryDocumentTests {
                                         startReference: 45_008_001, endReference: nil, unitType: "block", level: 2, title: "T", orderIndex: 1)
         #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level1])])
             != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level2])]))
+        // So are its stored blocks, compared as stored rather than decoded.
+        let blocks = LampCommentaryUnit(unitID: "a", moduleID: "NIC", moduleName: "NIC", bookNumber: 45, chapterNumber: 8,
+                                        startReference: 45_008_001, endReference: nil, unitType: "block", level: 1, title: "T", orderIndex: 1,
+                                        blocksJSON: #"[{"type":"paragraph","text":"Grace"}]"#)
+        #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [level1])])
+            != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [blocks])]))
         // So are the sections above a page, which name the one it opens in.
         let above = [ancestor("P", order: 0, title: "A. Dead to sin")]
         let renamed = [ancestor("P", order: 0, title: "A. Alive to God")]
