@@ -10,10 +10,13 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct TipTapReviewMarksPageTests {
-    private let text = "Alpha beta gamma.\n\nDelta epsilon zeta."
+    let text = "Alpha beta gamma.\n\nDelta epsilon zeta."
 
-    /// A coordinator on a fresh page holding `text`, ready.
-    private func editor() async throws -> (TipTapEditorCoordinator, WKWebView) {
+    /// A coordinator on a fresh page holding `markdown` (`text` unless
+    /// said), ready. Shared with the page-text tests, in this suite so the
+    /// pages never run side by side.
+    func editor(_ markdown: String? = nil) async throws -> (TipTapEditorCoordinator, WKWebView) {
+        let text = markdown ?? self.text
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
         let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
@@ -21,19 +24,19 @@ struct TipTapReviewMarksPageTests {
         coordinator.attach(page)
         try await waitUntil("the page is ready") { page.isReady }
         coordinator.setContent(text)
-        try await waitUntil("the text is on the page") {
-            await self.evaluate(page.webView, "window.editorAPI.getContent()") as? String == text
-        }
+        // Loaded, and read back: what the page made of it is known, so a
+        // restyling is told from an edit.
+        try await waitUntil("the text is on the page") { coordinator.hasLoadedContent }
         return (coordinator, page.webView)
     }
 
-    private func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
+    func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
         await withCheckedContinuation { continuation in
             webView.evaluateJavaScript(script) { result, _ in continuation.resume(returning: result) }
         }
     }
 
-    private func waitUntil(
+    func waitUntil(
         _ what: String, seconds: Double = 30, _ condition: @MainActor () async -> Bool
     ) async throws {
         let deadline = Date().addingTimeInterval(seconds)

@@ -3652,58 +3652,35 @@ struct DevotionalEditorView: View {
 
     private func switchEditorMode(to newMode: DevotionalEditorMode) {
         guard activeDocumentSupportsVisual, newMode != editorMode else { return }
-        collectVisualEditorText()
-        editorMode = newMode
-        // Another surface: what the page had selected is not selected, and
-        // a count still on its way is from before.
-        selectedWordCount = nil
-        readVisualSelectionSoon()
+        // The Markdown view shows the text once the page's is in, so nothing
+        // typed there can be overwritten by the page's last words arriving.
+        collectVisualEditorText {
+            guard newMode != editorMode else { return }
+            editorMode = newMode
+            // Another surface: what the page had selected is not selected, and
+            // a count still on its way is from before.
+            selectedWordCount = nil
+            readVisualSelectionSoon()
+        }
     }
 
     /// Brings the visual editor's latest text into the document it is editing,
     /// before leaving it for the Markdown editor or another document. The editor
-    /// reports what is typed only after a pause, so it has to be asked.
+    /// reports what is typed only after a pause, so it has to be asked. The
+    /// text goes where the page's reports go, its own document's binding
+    /// (`TipTapEditorCoordinator.flush`); nothing here takes or compares it.
     /// `then` runs once the page's text is in, or at once if no page is
     /// being edited.
     private func collectVisualEditorText(then: (() -> Void)? = nil) {
         // Only a page made for the document selected: one still held from
-        // the last would put that document's text into this one.
+        // the last is that document's, and has nothing for this one.
         guard isEditingVisually, let coordinator = tipTapCoordinator,
               tipTapCoordinatorDocumentID == .some(selectedWorkspaceDocumentID)
         else {
             then?()
             return
         }
-        let textBefore = activeTextBinding.wrappedValue
-        // Only an edit is taken, so a document that was only looked at isn't
-        // rewritten in the editor's style — or stripped of what it can't show.
-        guard let documentID = selectedWorkspaceDocumentID else {
-            coordinator.getEditedContent { latestMarkdown in
-                DispatchQueue.main.async {
-                    defer { then?() }
-                    // Do not overwrite an edit made immediately after switching
-                    // into the Markdown surface.
-                    if let latestMarkdown, content == textBefore {
-                        // The writer's own edits, read back off the page as
-                        // the surface changes. Not a replacement of the
-                        // writing, so a restore in flight is not disturbed.
-                        content = latestMarkdown
-                    }
-                }
-            }
-            return
-        }
-        coordinator.getEditedContent { latestMarkdown in
-            DispatchQueue.main.async {
-                defer { then?() }
-                guard let latestMarkdown,
-                      let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }),
-                      workspaceDocuments[index].text == textBefore
-                else { return }
-                workspaceDocuments[index].text = latestMarkdown
-                workspaceDocuments[index].errorMessage = nil
-            }
-        }
+        coordinator.flush { then?() }
     }
 
     /// One group of the format bar. The group's name is spoken rather than
@@ -4839,25 +4816,15 @@ struct DevotionalEditorView: View {
         }
     }
 
-    /// Takes the visual page's text into the editor now, rather than after
-    /// the page's own pause.
-    ///
-    /// Only while the writing has no companion files open: one page shows
-    /// whichever document is in front, swapping between them, so while any
-    /// are open a read cannot be sure whose text it has, and a companion
-    /// file's text must not become the writing's. Only what was typed: a page that only spelled the Markdown
-    /// its own way (`*` lists as `-`) reports nothing, so an untouched
-    /// writing is not made to look edited.
+    /// Takes the visual page's text into its document now, rather than after
+    /// the page's own pause: the writing's, or the companion file in front,
+    /// whichever the page shows. Only what was typed: a page that only spelled
+    /// the Markdown its own way (`*` lists as `-`) delivers nothing, so an
+    /// untouched writing is not made to look edited.
     private func readPage() async {
-        guard editorMode == .visual, workspaceDocuments.isEmpty,
-              let coordinator = tipTapCoordinator else { return }
-        let markdown = await withCheckedContinuation { continuation in
-            coordinator.getEditedContent { continuation.resume(returning: $0) }
+        await withCheckedContinuation { continuation in
+            collectVisualEditorText { continuation.resume() }
         }
-        guard let markdown, editorMode == .visual, workspaceDocuments.isEmpty,
-              tipTapCoordinator === coordinator, markdown != content
-        else { return }
-        content = markdown
     }
 
     /// A stored copy's fields as `editedFields` would hold them once shown.

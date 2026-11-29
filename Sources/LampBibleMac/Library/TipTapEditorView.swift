@@ -227,13 +227,13 @@ struct TipTapEditorView: NSViewRepresentable {
         return String(format: "#%02X%02X%02X", red, green, blue)
     }
 
+    /// Where the page's text goes: the binding this page was made with, in
+    /// the same turn the coordinator learns it, so the two never disagree
+    /// (`TipTapEditorCoordinator.deliver`). Only ever called from WebKit's
+    /// answers, never inside a view update.
     private var bindingUpdater: (String) -> Void {
         let binding = $markdownContent
-        return { markdown in
-            DispatchQueue.main.async {
-                binding.wrappedValue = markdown
-            }
-        }
+        return { markdown in binding.wrappedValue = markdown }
     }
 
     /// WKWebView grants local-file access relative to the loaded document. Cache
@@ -288,7 +288,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// page, so before this nothing is read from the page — content comes from
     /// Swift's own copy instead, and a change the page reports is not this
     /// editor's.
-    private var hasLoadedContent = false
+    private(set) var hasLoadedContent = false
     /// The first text after taking a page starts a fresh undo history, so
     /// nothing of the page's last document can be undone back into.
     private var needsFreshHistory = true
@@ -656,15 +656,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             // Before this editor's own text is on the page, a change is the last
             // document's, never an edit to this one.
             guard hasLoadedContent, let editorMarkdown = body["markdown"] as? String else { return }
-            let markdown = portableMarkdown(from: editorMarkdown)
-            // Soon after it is given text, the editor reports its own restyling
-            // of it — list markers, escapes, spacing — as a change. Until
-            // something is edited, that isn't one, and taking it would rewrite
-            // a document that was only opened.
-            if !hasEdits, markdown == markdownAsLoaded { return }
-            hasEdits = true
-            lastKnownMarkdown = markdown
-            onContentChanged?(markdown)
+            deliver(portableMarkdown(from: editorMarkdown))
 
         case "selectionChanged":
             onSelectionChanged?(TipTapSelectionState(
@@ -850,33 +842,42 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
     }
 
-    /// The editor's text if it has been edited since it was last given text,
-    /// or nil if not. The editor writes Markdown in its own style, so its text
-    /// differing from what it was given doesn't by itself mean an edit; this
-    /// lets a document that was only looked at stay exactly as it was written.
-    func getEditedContent(completion: @escaping (String?) -> Void) {
+    // MARK: - The page's text
+
+    /// The one way the page's text reaches the host: a report, or a read's
+    /// answer. The host never takes page text any other way, nor compares
+    /// it with what it holds; what it holds is what came down here
+    /// (`lamp-bible-core/Documentation/PageTextHandOffPlan.md`).
+    ///
+    /// Soon after it is given text, the editor reports its own restyling of
+    /// it — list markers, escapes, spacing — as a change. Until something is
+    /// edited, that isn't one, and taking it would rewrite a document that
+    /// was only opened.
+    private func deliver(_ markdown: String) {
+        if !hasEdits, markdown == markdownAsLoaded { return }
+        hasEdits = true
+        guard markdown != lastKnownMarkdown else { return }
+        lastKnownMarkdown = markdown
+        onContentChanged?(markdown)
+    }
+
+    /// Brings the page's latest text to the host, then runs `then`. The page
+    /// reports typing only after a pause, so anything that leaves it or uses
+    /// its text asks first. Answered always: the page is held until it
+    /// answers, and with no page loaded `then` runs at once. A read answered
+    /// after newer text went to the page is about the text before it, and is
+    /// not delivered.
+    func flush(then: @escaping () -> Void) {
         guard webView != nil, isReady, hasLoadedContent else {
-            completion(hasEdits ? lastKnownMarkdown : nil)
+            then()
             return
         }
-        evaluate("window.editorAPI.getContent()") { [weak self] result in
-            guard let self else {
-                completion(nil)
-                return
+        let generation = loadGeneration
+        evaluate("window.editorAPI.getContent()") { result in
+            if let editorMarkdown = result as? String, generation == self.loadGeneration {
+                self.deliver(self.portableMarkdown(from: editorMarkdown))
             }
-            guard let editorMarkdown = result as? String else {
-                completion(self.hasEdits ? self.lastKnownMarkdown : nil)
-                return
-            }
-            let markdown = self.portableMarkdown(from: editorMarkdown)
-            if !self.hasEdits, markdown == self.markdownAsLoaded {
-                completion(nil)
-                return
-            }
-            // Typed since the editor last reported, which it does after a pause.
-            self.hasEdits = true
-            self.lastKnownMarkdown = markdown
-            completion(markdown)
+            then()
         }
     }
 
