@@ -358,7 +358,8 @@ each block the `frame` it is drawn in.
   the previous citation, whatever frames they stand in, as a Lamp that draws
   the layout pairs them; on a two-column slide with headings, back to the
   previous citation or its column's heading, and a column runs from its
-  heading to the next. So keep each citation directly after the passage it
+  heading to the next; on two columns with no headings, only the prose block
+  just before it, which is a column of its own. So keep each citation directly after the passage it
   credits in the blocks list, in the same frame, and each heading directly
   before its own passages. Lamp warns where a citation credits passages in
   two frames, where a passage is followed in its frame by a citation that

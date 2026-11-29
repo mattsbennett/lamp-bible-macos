@@ -858,6 +858,14 @@ struct DeckValidatorAgreementTests {
                 .init(kind: .quotation, text: "Second", frame: "a"),
                 .init(kind: .citation, text: "Source", frame: "a"),
             ], composition: two),
+            // An unheaded frame's body stored after another frame's heading
+            // and passage, which takes it into its column.
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .subtitle, text: "Luke", frame: "b"),
+                .init(kind: .quotation, text: "Blessed are you who are poor", frame: "b"),
+                .init(kind: .citation, text: "Luke 6:20", frame: "b"),
+                .init(kind: .body, text: "An unheaded column", frame: "a"),
+            ], composition: two),
             // Each passage's citation in the other's frame.
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .quotation, text: "First", frame: "a"),

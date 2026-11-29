@@ -1374,11 +1374,18 @@ def attribution_warnings(slide: dict, blocks: list, composed, path: str) -> list
     groups = layout_groups(layout, variant, items)
     columns = column_reading(items) if layout == "two-column" else []
     headed = any(heading is not None for heading, _ in columns)
-    closes = (
-        "a citation credits the passages before it in its column, back to the previous citation or the "
-        "column's heading"
-        if headed else "a citation credits every passage before it, back to the previous citation"
-    )
+    if headed:
+        closes = (
+            "a citation credits the passages before it in its column, back to the previous citation or the "
+            "column's heading"
+        )
+    elif layout == "two-column":
+        closes = (
+            "on two columns with no headings, a citation credits only the prose block just before it, which "
+            "is a column of its own"
+        )
+    else:
+        closes = "a citation credits every passage before it, back to the previous citation"
     inherited = (
         "Name the frame of any block that has none before moving it, since it takes the frame of the block "
         "before it"
@@ -1430,10 +1437,15 @@ def attribution_warnings(slide: dict, blocks: list, composed, path: str) -> list
         heading_frames = {frame_of.get(heading) for heading, _ in columns if heading is not None} - {None}
         for heading, column_groups in columns:
             heading_frame = frame_of.get(heading) if heading is not None else None
+            column = [index for passages, _ in column_groups for index in passages]
+            beside_heading = any(frame_of.get(index) == heading_frame for index in column)
             for passages, _ in column_groups:
                 for index in passages:
                     frame = frame_of.get(index)
-                    if frame is not None and frame in heading_frames and frame != heading_frame:
+                    if (
+                        frame is not None and heading_frame is not None and frame != heading_frame
+                        and (frame in heading_frames or beside_heading)
+                    ):
                         warnings.append(
                             f"{path}.blocks[{index}]: this passage falls under another frame's heading: a "
                             "column runs from its heading to the next, in the blocks' order. Put each heading "

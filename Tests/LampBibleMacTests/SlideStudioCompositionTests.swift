@@ -154,6 +154,29 @@ struct DeckPreviewFrameSizeTests {
 /// arranged: wherever it goes, the slide it makes draws the new picture,
 /// plays its movie and stops no movie that was playing but the one it
 /// replaces.
+/// A caption drawn in a frame it only inherits stays words there when the
+/// first movie goes behind an arranged slide, rather than becoming the
+/// movie's credit at the foot (Codex).
+struct SlideStudioFramedCaptionTests {
+    @Test func aFramedCaptionStaysInItsFrameWhenAMovieGoesBehind() throws {
+        let slide = LampPresentationSlide(layout: .image, blocks: [
+            .init(id: "t", kind: .title, text: "Heading", frame: "f"),
+            .init(id: "cap", kind: .caption, text: "Words under the heading"),
+        ], composition: .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.6, height: 0.6)]))
+        #expect(slide.composedPlan?.blocks(in: "f").map(\.id) == ["t", "cap"])
+        let movie = LampPresentationBlock(
+            id: "movie", kind: .image, assetPath: "Assets/still.jpg", altText: "Sea", video: "Assets/sea.mp4"
+        )
+        let placing = SlideStudioView.placing(movie, on: slide, locate: { _ in nil }, exists: { _ in false })
+        let placed = try #require(placing.slide.blocks.first { $0.id == "movie" })
+        #expect(placed.placement == .background)
+        let plan = try #require(placing.slide.composedPlan)
+        #expect(plan.credit == nil)
+        #expect(plan.blocks(in: "f").map(\.id) == ["t", "cap"])
+        #expect(placing.slide.blocks.first { $0.id == "cap" }?.frame == "f")
+    }
+}
+
 struct SlideStudioMoviePlacementTests {
     enum Kind: CaseIterable, Sendable {
         case none, still, loop, fileClip, streamedClip, unplayableClip, unplayableLoop, chart

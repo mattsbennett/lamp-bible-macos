@@ -2251,7 +2251,10 @@ struct SlideStudioView: View {
         func added(_ placement: LampPresentationImagePlacement?) -> Placing {
             var placed = picture
             placed.placement = placement
-            var result = slide
+            // A caption drawn in a frame it only inherits would become the
+            // new picture's credit, at the slide's foot, once a picture lies
+            // behind: pinned to its frame first, it stays words there.
+            var result = placement == .background ? Self.pinningFramedCaptions(on: slide) : slide
             result.blocks.append(placed)
             return Placing(slide: result, pictureID: placed.id, replaced: nil)
         }
@@ -2295,6 +2298,23 @@ struct SlideStudioView: View {
             return true
         }
         return ways.first(where: works) ?? ways.first(where: draws) ?? added(nil)
+    }
+
+    /// `slide` with every caption its arrangement draws in a frame naming
+    /// that frame, so a picture added behind it can't take one for its
+    /// credit. A slide not arranged is returned as it is.
+    static func pinningFramedCaptions(on slide: LampPresentationSlide) -> LampPresentationSlide {
+        guard let composed = slide.composedPlan else { return slide }
+        var result = slide
+        for placed in composed.frames {
+            for block in placed.blocks where block.kind == .caption {
+                guard let index = result.blocks.firstIndex(where: { $0.id == block.id }),
+                      result.blocks[index].frame?.trimmingCharacters(in: .whitespacesAndNewlines) != placed.id
+                else { continue }
+                result.blocks[index].frame = placed.id
+            }
+        }
+        return result
     }
 
     /// The still picture a new `picture` replaces, where `slide` already
