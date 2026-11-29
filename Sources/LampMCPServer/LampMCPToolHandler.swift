@@ -327,6 +327,14 @@ public actor LampMCPToolHandler {
         case "render_deck":
             return try await renderDeck(arguments)
 
+        case "survey_backdrop":
+            guard let slide = arguments["slide"]?.intValue else { throw LampMCPToolError.missingArgument("slide") }
+            let json = try deckJSON(arguments)
+            let library = libraryRootURL, workspace = workspaceURL
+            return try result(try await LampDeckTools.surveyBackdrop(
+                deckJSON: json, slideNumber: slide, libraryRoot: library, workspace: workspace
+            ))
+
         case "render_animation":
             return try await renderAnimation(arguments)
 

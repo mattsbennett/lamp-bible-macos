@@ -873,4 +873,101 @@ struct DeckToolTests {
                 + "foregroundColor #F2E6C9, which doesn't read here, so Lamp used #111827.",
         ])
     }
+
+    // MARK: - survey_backdrop
+
+    /// A workspace holding a picture wider than a slide, black then white.
+    private func surveyWorkspace() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        let image = NSImage(size: NSSize(width: 2_400, height: 900), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSRect(x: 0, y: 0, width: 1_200, height: 900).fill()
+            NSColor.white.setFill()
+            NSRect(x: 1_200, y: 0, width: 1_200, height: 900).fill()
+            _ = rect
+            return true
+        }
+        let rep = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        try #require(rep.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("Assets/picture.png"))
+        return root
+    }
+
+    private func surveyDeck(focus: LampPresentationFocus? = nil, tint: LampPresentationImageTint? = nil,
+                            accent: String? = nil, drift: Bool = false, picture: Bool = true) -> LampPresentationDeck {
+        var image = LampPresentationBlock(id: "picture", kind: .image, assetPath: "Assets/picture.png", altText: "A picture", placement: .background)
+        image.focus = focus
+        image.tint = tint
+        if drift { image.motion = .drift }
+        var slide = LampPresentationSlide(layout: .title, blocks: (picture ? [image] : []) + [.init(kind: .title, text: "Grace")])
+        if let accent { slide.theme = .init(accentColor: accent) }
+        return LampPresentationDeck(title: "D", slides: [.init(layout: .title, blocks: [.init(kind: .title, text: "First")]), slide])
+    }
+
+    /// `survey_backdrop` reports what the canvas that draws the slide
+    /// surveys, whatever its focus, tint, slide theme and drift.
+    @MainActor
+    @Test func surveyBackdropReportsTheCanvassOwnSurvey() throws {
+        let workspace = try surveyWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let decks = [
+            surveyDeck(),
+            surveyDeck(focus: .init(x: 0, y: 0.5)),
+            surveyDeck(tint: .duotone),
+            surveyDeck(tint: .duotone, accent: "#2F80ED"),
+            surveyDeck(focus: .init(x: 0.3, y: 0.5), drift: true),
+        ]
+        var seen: [[LampDeckTools.BackdropSurveyReport.Ink]] = []
+        for deck in decks {
+            let report = try LampDeckTools.surveyBackdrop(
+                deckJSON: try JSONEncoder().encode(deck), slideNumber: 2, libraryRoot: nil, workspace: workspace
+            )
+            let canvas = try LampPresentationSlideCanvas(
+                slide: deck.slides[1], style: .init(deck: deck),
+                assetURL: { $0.isBackground ? workspace.appendingPathComponent("Assets/picture.png") : nil }
+            ).survey()
+            #expect(report.slide == 2 && report.picture == "Assets/picture.png")
+            #expect(report.columns == canvas.survey.columns && report.rows == canvas.survey.rows)
+            #expect(report.inks.map(\.ink) == canvas.survey.inks.map(\.ink))
+            #expect(report.inks.map { $0.cover.flatMap { $0 } } == canvas.survey.inks.map(\.cover))
+            #expect(report.inks.map { $0.clear.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) } }
+                == canvas.survey.inks.map(\.clear))
+            #expect((report.moving != nil) == canvas.drifts)
+            seen.append(report.inks)
+        }
+        // Each changes what is reported.
+        #expect(Set(seen.indices.flatMap { a in seen.indices.filter { $0 > a && seen[$0] == seen[a] } }).isEmpty)
+        #expect(!(seen[0].first?.clear.isEmpty ?? true))
+    }
+
+    @MainActor
+    @Test func surveyBackdropRefusesASlideWithoutAPictureOrItsFile() throws {
+        let workspace = try surveyWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let words = try JSONEncoder().encode(surveyDeck(picture: false))
+        #expect(throws: LampPresentationBackdropSurveyError.noPictureBehind) {
+            try LampDeckTools.surveyBackdrop(deckJSON: words, slideNumber: 2, libraryRoot: nil, workspace: workspace)
+        }
+        let picture = try JSONEncoder().encode(surveyDeck())
+        #expect(throws: LampPresentationBackdropSurveyError.noFile("Assets/picture.png")) {
+            try LampDeckTools.surveyBackdrop(deckJSON: picture, slideNumber: 2, libraryRoot: nil, workspace: nil)
+        }
+        #expect(throws: LampDeckTools.ToolError.noSuchSlide(3, 2)) {
+            try LampDeckTools.surveyBackdrop(deckJSON: picture, slideNumber: 3, libraryRoot: nil, workspace: workspace)
+        }
+    }
+
+    /// The tool reads the picture only through the canvas, so it can't read
+    /// it differently from a render.
+    @Test func theDeckToolsNameNoSampler() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("Sources/LampBibleMacSupport/DeckToolSupport.swift"),
+            encoding: .utf8
+        )
+        #expect(source.contains(".survey()"))
+        for name in ["Sampler", "AssetImageCache", "survey(theme", "LampPresentationBackdrop("] {
+            #expect(!source.contains(name), "\(name)")
+        }
+    }
 }

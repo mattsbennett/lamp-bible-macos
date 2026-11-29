@@ -428,6 +428,16 @@ each block the `frame` it is drawn in.
     where it stands.
   - There is no backing of none and no outline or shadow: Lamp can't measure
     those against the picture, and readability is not optional.
+- **Find where the picture is quiet with `survey_backdrop`.** Put the picture
+  behind the slide, then survey the slide: Lamp cuts it into cells (16 by 9
+  widescreen, 12 by 9 at 4:3) and, for each of the theme's two inks, says the
+  most cover words in that ink anywhere in each cell need (`cover`, 0 to 1)
+  and up to three rects where they need none (`clear`, fractions of the slide
+  like a frame's). It reads the picture as a render does: its crop, tint,
+  drift, the slide's theme, and a video's greys. Write a frame inside one
+  ink's `clear` rect, give it that `ink`, and confirm with `render_deck`;
+  outside one, the most cover of the cells a frame touches is the most an
+  `auto` backing will need there.
 - **Choose the layout as if there were no composition.** A version of Lamp
   that does not know composition draws the slide by its layout, and so does a
   slide whose frames Lamp can't draw. Pick the layout, and the order of the

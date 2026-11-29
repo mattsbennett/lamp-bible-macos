@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import LampPresentationUI
 
 /// Checking, deriving and drawing a deck, for callers that have the deck's text
 /// rather than a folder to put it in.
@@ -18,11 +19,14 @@ import LampCore
 public enum LampDeckTools {
     public enum ToolError: Error, LocalizedError, Equatable {
         case undecodableDeck(String)
+        case noSuchSlide(Int, Int)
 
         public var errorDescription: String? {
             switch self {
             case .undecodableDeck(let detail):
                 "The deck is not readable as a Lamp deck: \(detail)"
+            case .noSuchSlide(let number, let count):
+                "There is no slide \(number): the deck has \(count), numbered from 1."
             }
         }
     }
@@ -377,6 +381,111 @@ public enum LampDeckTools {
                 width: width
             )
         )
+    }
+
+    // MARK: - Survey
+
+    /// Where words need no cover over a slide's picture, in each of its
+    /// theme's two inks (record PPPP), as `survey_backdrop` reports it.
+    public struct BackdropSurveyReport: Codable, Sendable, Equatable {
+        public struct Rect: Codable, Sendable, Equatable {
+            public var x: Double
+            public var y: Double
+            public var width: Double
+            public var height: Double
+        }
+
+        public struct Ink: Codable, Sendable, Equatable {
+            public var ink: String
+            public var scrim: String
+            /// A row of cells at a time, from the top: the most cover words
+            /// in this ink anywhere in the cell need, from 0 to 1.
+            public var cover: [[Double]]
+            /// Up to three rects of cells needing no cover, largest first.
+            public var clear: [Rect]
+        }
+
+        public var slide: Int
+        public var picture: String
+        public var columns: Int
+        public var rows: Int
+        /// What moves, judged at every moment it may show; nil for a still.
+        public var moving: String?
+        public var inks: [Ink]
+        public var note: String
+    }
+
+    /// Surveys the picture behind slide `slideNumber` of the deck, as the
+    /// canvas that draws it reads it (`LampPresentationSlideCanvas.survey()`):
+    /// with `workspace`, the files it names are brought beside it first, as
+    /// `render` brings them.
+    @MainActor
+    public static func surveyBackdrop(
+        deckJSON: Data,
+        slideNumber: Int,
+        libraryRoot: URL?,
+        workspace: URL? = nil
+    ) throws -> BackdropSurveyReport {
+        let deck: LampPresentationDeck
+        do { deck = try LampPresentationDeckStore.decodeUnvalidated(deckJSON) } catch {
+            throw ToolError.undecodableDeck(error.localizedDescription)
+        }
+        guard deck.slides.indices.contains(slideNumber - 1) else {
+            throw ToolError.noSuchSlide(slideNumber, deck.slides.count)
+        }
+        return try inScratchDirectory { scratch in
+            let deckFolder = scratch.appendingPathComponent("deck", isDirectory: true)
+            try FileManager.default.createDirectory(at: deckFolder, withIntermediateDirectories: true)
+            if let workspace {
+                let named = LampWorkspaceFiles.paths(in: deck)
+                LampWorkspaceFiles.bringIn(pictures: named.pictures, movies: named.movies, from: workspace, into: deckFolder)
+            }
+            let library = libraryRoot.map { LampPresentationDeckStore(rootURL: $0) }
+            let resolve: (LampPresentationBlock) -> URL? = { block in
+                guard let path = block.assetPath, LampPresentationDeckValidator.isSafeAssetPath(path) else { return nil }
+                let beside = deckFolder.appendingPathComponent(path)
+                if FileManager.default.fileExists(atPath: beside.path) { return beside }
+                guard let inLibrary = library?.assetURL(forAssetPath: path),
+                      FileManager.default.fileExists(atPath: inLibrary.path) else { return nil }
+                return inLibrary
+            }
+            let surveyed = try LampPresentationSlideCanvas(
+                slide: deck.slides[slideNumber - 1], style: .init(deck: deck), assetURL: resolve
+            ).survey()
+            let survey = surveyed.survey
+            let moving: String? = {
+                let video: String? = switch surveyed.tones {
+                case nil: nil
+                case .any?: "a video, judged against every grey: it carries no videoRange, or its file has changed since"
+                case .range(let greys)?: "a video, judged against the greys of its videoRange, \(greys.lowerBound) to \(greys.upperBound)"
+                }
+                let parts = [surveyed.drifts ? "a drift, judged at each step" : nil, video].compactMap { $0 }
+                return parts.isEmpty ? nil : parts.joined(separator: "; ")
+            }()
+            return BackdropSurveyReport(
+                slide: slideNumber,
+                picture: surveyed.picture,
+                columns: survey.columns,
+                rows: survey.rows,
+                moving: moving,
+                inks: survey.inks.map { ink in
+                    .init(
+                        ink: ink.ink,
+                        scrim: ink.scrim,
+                        cover: (0..<survey.rows).map { row in Array(ink.cover[(row * survey.columns)..<((row + 1) * survey.columns)]) },
+                        clear: ink.clear.map { .init(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
+                    )
+                },
+                note: """
+                The slide is cut into \(survey.columns) by \(survey.rows) cells. For each ink, cover is the most \
+                that words in it anywhere in a cell need laid behind them, from 0 to 1, a row at a time from the \
+                top; clear lists rects, as fractions of the slide from its top left, where they need none at \
+                all. Put a frame's words inside one ink's clear rect and give the frame that ink, then confirm \
+                with render_deck. Outside clear, the most cover of the cells a frame touches is the most an auto \
+                backing will need there.
+                """
+            )
+        }
     }
 
     // MARK: - Places
