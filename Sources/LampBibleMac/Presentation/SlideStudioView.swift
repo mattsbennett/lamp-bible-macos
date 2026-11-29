@@ -2218,10 +2218,16 @@ struct SlideStudioView: View {
     ) -> LampPresentationImagePlacement? {
         if placesBehind(picture, on: slide) { return .background }
         // An image slide's picture is the slide, not a picture beside its
-        // words: a new one takes its place there. And a video or clip takes
-        // the place of the one beside the words, since a slide plays one,
-        // behind first.
-        if slide.layout == .image || picture.video != nil || picture.clip != nil { return nil }
+        // words: a new one takes its place there.
+        if slide.layout == .image { return nil }
+        // A slide plays one looping video and one clip, the one behind first:
+        // a new one takes the place of one of its own kind beside the words,
+        // which would otherwise go unplayed. Of another kind, or beside a
+        // chart, it goes behind where that is free, as a still does.
+        if let beside = slide.pictureBeside, beside.kind == .image,
+           (picture.clip != nil && beside.clip != nil) || (picture.video != nil && beside.video != nil) {
+            return nil
+        }
         var beside = picture
         beside.placement = nil
         return !slide.wouldDraw(beside) && slide.pictureBehind == nil ? .background : nil

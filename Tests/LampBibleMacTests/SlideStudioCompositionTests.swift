@@ -43,11 +43,20 @@ struct SlideStudioCompositionTests {
         // place rather than going behind it.
         let imageSlide = LampPresentationSlide(layout: .image, blocks: [side])
         #expect(SlideStudioView.placement(for: picture, on: imageSlide) == nil)
-        // A clip takes the place of the one beside the words, since a slide
-        // plays one, the one behind first.
+        // A clip takes the place of a clip beside the words, since a slide
+        // plays one, the one behind first; beside a still or a chart, or
+        // beside a looping video, it goes behind where that is free.
         var clip = picture
         clip.clip = .init(source: "Assets/c.mp4")
-        #expect(SlideStudioView.placement(for: clip, on: slide) == nil)
+        var sideClip = side
+        sideClip.clip = .init(source: "Assets/s.mp4")
+        #expect(SlideStudioView.placement(for: clip, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideClip, Self.words])) == nil)
+        #expect(SlideStudioView.placement(for: clip, on: slide) == .background)
+        let chart = LampPresentationSlide(layout: .titleAndBody, blocks: [.init(kind: .chart), Self.words])
+        #expect(SlideStudioView.placement(for: clip, on: chart) == .background)
+        var loop = picture
+        loop.video = "Assets/l.mp4"
+        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideClip, Self.words])) == .background)
     }
 
     /// A picture added where the slide already draws one takes its place,
