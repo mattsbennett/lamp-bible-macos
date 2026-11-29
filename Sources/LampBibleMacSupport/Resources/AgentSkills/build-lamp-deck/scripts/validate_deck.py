@@ -1181,7 +1181,7 @@ def slide_theme_issues(theme: dict, ground: str, path: str) -> list[str]:
             value = highlights[name]
             if not isinstance(value, str):
                 warnings.append(f"{path}.highlights.{name}: {colour}")
-            elif not name.strip():
+            elif not name.strip(SWIFT_WHITESPACE):
                 warnings.append(f"{path}.highlights: a highlight needs a name for emphasis to give; this one is left out")
             elif HEX_COLOR.fullmatch(value) is None:
                 warnings.append(f"{path}.highlights.{name}: {colour}")
@@ -1224,7 +1224,8 @@ def drawn_theme(theme: object, slide: dict) -> dict:
     if isinstance(highlights, dict):
         drawn = {
             name: value for name, value in highlights.items()
-            if name.strip() and isinstance(value, str) and HEX_COLOR.fullmatch(value) is not None
+            # Blank as Swift trims, a zero-width space included.
+            if name.strip(SWIFT_WHITESPACE) and isinstance(value, str) and HEX_COLOR.fullmatch(value) is not None
         }
         if drawn:
             base = merged.get("highlights")

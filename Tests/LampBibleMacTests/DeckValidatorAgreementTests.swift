@@ -831,7 +831,11 @@ struct DeckValidatorAgreementTests {
             ], composition: .init(frames: [
                 .init(name: "g", x: 0.1, y: 0.1, width: 0.6, height: 0.6, ink: "glow",
                       backing: .init(form: "plate", color: "shadow")),
-            ]), theme: .init(highlights: ["glow": "#F9FAFB", "shadow": "#0B0F19", "caf\u{00E9}": "#60A5FA"])),
+            ]), theme: .init(highlights: [
+                "glow": "#F9FAFB", "shadow": "#0B0F19", "caf\u{00E9}": "#60A5FA",
+                // A name of only a zero-width space is blank to Swift.
+                "\u{200B}": "#60A5FA",
+            ])),
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .title, text: "Heading", frame: "f"),
                 .init(kind: .citation, text: "John 1:1"),
