@@ -2209,10 +2209,11 @@ struct SlideStudioView: View {
         !slide.drawsPictureBeside
     }
 
-    /// Where a new picture goes on `slide`: behind it where it draws none
-    /// beside the words, and where the place beside them is taken but none
-    /// is behind, so the new one is drawn and the one there kept; else
-    /// beside.
+    /// Where a new still picture goes on `slide`: behind it where it draws
+    /// none beside the words, and where the place beside them is taken but
+    /// none is behind, so the new one is drawn and the one there kept; else
+    /// beside. A movie is placed by what the slide would play instead
+    /// (`placing(_:on:locate:exists:)`).
     static func placement(
         for picture: LampPresentationBlock, on slide: LampPresentationSlide
     ) -> LampPresentationImagePlacement? {
@@ -2220,22 +2221,72 @@ struct SlideStudioView: View {
         // An image slide's picture is the slide, not a picture beside its
         // words: a new one takes its place there.
         if slide.layout == .image { return nil }
-        // A picture plays its clip if it has one, else its looping video. A
-        // new movie takes the place of one beside the words that plays the
-        // same kind, which would otherwise go unplayed. Of another kind, or
-        // beside a chart, it goes behind where that is free, as a still does.
-        if let beside = slide.pictureBeside, beside.kind == .image {
-            // As the canvas plays them: a clip it can reach; a loop in a
-            // format it plays, only on a picture with no clip at all.
-            let playsClip = beside.clip.map { $0.origin != .unplayable } == true
-            let playsLoop = beside.clip == nil && beside.video.map(LampPresentationVideo.isPlayable) == true
-            if (picture.clip != nil && playsClip) || (picture.clip == nil && picture.video != nil && playsLoop) {
-                return nil
-            }
-        }
         var beside = picture
         beside.placement = nil
         return !slide.wouldDraw(beside) && slide.pictureBehind == nil ? .background : nil
+    }
+
+    /// A new picture put on a slide: the slide it makes, the picture's id
+    /// there, and the picture whose place it took, if it took one.
+    struct Placing: Equatable {
+        var slide: LampPresentationSlide
+        var pictureID: String
+        var replaced: String?
+    }
+
+    /// Where a new movie goes on `slide`, judged by the slide each way would
+    /// make rather than by the pictures there (record 0069): behind the
+    /// slide, beside its words, then in place of the picture beside them or
+    /// behind, the first whose slide draws the new picture, plays its movie
+    /// and stops no movie that was playing but the one it replaces. What
+    /// plays is core's `playback`, which the canvas plays by. On an image
+    /// slide, whose picture is the slide, it is never put behind. Where
+    /// nothing passes, the first way that draws it, else beside.
+    static func placing(
+        _ picture: LampPresentationBlock,
+        on slide: LampPresentationSlide,
+        locate: (LampPresentationBlock) -> URL?,
+        exists: (URL) -> Bool
+    ) -> Placing {
+        func added(_ placement: LampPresentationImagePlacement?) -> Placing {
+            var placed = picture
+            placed.placement = placement
+            var result = slide
+            result.blocks.append(placed)
+            return Placing(slide: result, pictureID: placed.id, replaced: nil)
+        }
+        func replacing(_ shown: LampPresentationBlock?) -> Placing? {
+            guard let shown, shown.kind == .image,
+                  let index = slide.blocks.firstIndex(where: { $0.id == shown.id }) else { return nil }
+            // The movie becomes that picture's, which keeps how it is
+            // cropped, tinted and moved; new media, so its own description.
+            var existing = slide.blocks[index]
+            existing.assetPath = picture.assetPath
+            existing.video = picture.video
+            existing.clip = picture.clip
+            existing.altText = picture.altText
+            var result = slide
+            result.blocks[index] = existing
+            return Placing(slide: result, pictureID: existing.id, replaced: existing.id)
+        }
+        var ways = slide.layout == .image ? [] : [added(.background)]
+        ways.append(added(nil))
+        ways += [replacing(slide.pictureBeside), replacing(slide.pictureBehind)].compactMap { $0 }
+
+        let before = slide.playback(locate: locate, exists: exists)
+        func draws(_ way: Placing) -> Bool {
+            way.slide.blocks.first { $0.id == way.pictureID }.map { way.slide.draws($0) } ?? false
+        }
+        func works(_ way: Placing) -> Bool {
+            guard draws(way) else { return false }
+            let after = way.slide.playback(locate: locate, exists: exists)
+            if picture.clip != nil, after.clip?.blockID != way.pictureID { return false }
+            if picture.clip == nil, picture.video != nil, after.loop?.blockID != way.pictureID { return false }
+            if let clip = before.clip, clip.blockID != way.pictureID, after.clip?.blockID != clip.blockID { return false }
+            if let loop = before.loop, loop.blockID != way.pictureID, after.loop?.blockID != loop.blockID { return false }
+            return true
+        }
+        return ways.first(where: works) ?? ways.first(where: draws) ?? added(nil)
     }
 
     /// The still picture a new `picture` replaces, where `slide` already
@@ -2292,31 +2343,15 @@ struct SlideStudioView: View {
         if let index = deck?.slides[slideIndex].blocks.firstIndex(where: { $0.id == block.id }) {
             deck?.slides[slideIndex].blocks[index] = block
         } else if let slide = deck?.slides[slideIndex] {
-            // A new picture goes beside the words where the slide draws one
-            // there, and behind the slide where it would not: a title slide
-            // frames no picture, and one added to it would never be seen.
-            var placed = block
-            placed.placement = Self.placement(for: placed, on: slide)
-            // Where the slide already draws a picture in that place, beside
-            // the words or behind them, the video becomes that picture's,
-            // keeping how it is cropped, tinted and moved: a second picture
-            // there is never drawn.
-            if !Self.drawn(placed, on: slide),
-               let shown = placed.placement == .background ? slide.pictureBehind : slide.pictureBeside,
-               shown.kind == .image,
-               let index = slide.blocks.firstIndex(where: { $0.id == shown.id }) {
-                var existing = slide.blocks[index]
-                existing.assetPath = placed.assetPath
-                existing.video = placed.video
-                existing.clip = placed.clip
-                // New media, so its own description: the old one describes
-                // what is no longer there.
-                existing.altText = placed.altText
-                deck?.slides[slideIndex].blocks[index] = existing
-                Self.askToCheckCredit(of: existing.id, on: slide)
-                return
-            }
-            deck?.slides[slideIndex].blocks.append(placed)
+            // Where the new movie is drawn and plays, and stops none that
+            // played, judged by the slide it makes (record 0069).
+            let placing = Self.placing(
+                block, on: slide,
+                locate: { store.assetURL(for: $0) },
+                exists: { FileManager.default.fileExists(atPath: $0.path) }
+            )
+            deck?.slides[slideIndex].blocks = placing.slide.blocks
+            if let replaced = placing.replaced { Self.askToCheckCredit(of: replaced, on: slide) }
         }
     }
 

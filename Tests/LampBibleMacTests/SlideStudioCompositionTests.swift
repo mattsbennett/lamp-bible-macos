@@ -43,38 +43,52 @@ struct SlideStudioCompositionTests {
         // place rather than going behind it.
         let imageSlide = LampPresentationSlide(layout: .image, blocks: [side])
         #expect(SlideStudioView.placement(for: picture, on: imageSlide) == nil)
-        // A clip takes the place of a clip beside the words, since a slide
-        // plays one, the one behind first; beside a still or a chart, or
-        // beside a looping video, it goes behind where that is free.
+        // A movie is placed by the slide it makes (record 0069). A clip
+        // takes the place of a clip beside the words, since a slide plays
+        // one, the one behind first; beside a still or a chart, or beside a
+        // looping video, it goes behind where that is free.
         var clip = picture
         clip.clip = .init(source: "Assets/c.mp4")
         var sideClip = side
         sideClip.clip = .init(source: "Assets/s.mp4")
-        #expect(SlideStudioView.placement(for: clip, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideClip, Self.words])) == nil)
-        #expect(SlideStudioView.placement(for: clip, on: slide) == .background)
-        let chart = LampPresentationSlide(layout: .titleAndBody, blocks: [.init(kind: .chart), Self.words])
-        #expect(SlideStudioView.placement(for: clip, on: chart) == .background)
+        #expect(Self.placing(clip, on: [sideClip, Self.words]).replaced == sideClip.id)
+        #expect(Self.placing(clip, on: slide.blocks).placement == .background)
+        #expect(Self.placing(clip, on: [.init(kind: .chart), Self.words]).placement == .background)
         var loop = picture
         loop.video = "Assets/l.mp4"
-        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideClip, Self.words])) == .background)
+        #expect(Self.placing(loop, on: [sideClip, Self.words]).placement == .background)
         // A picture beside the words carrying a clip and a loop plays the
         // clip, so a new loop doesn't take its place.
         var both = sideClip
         both.video = "Assets/sl.mp4"
-        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [both, Self.words])) == .background)
+        #expect(Self.placing(loop, on: [both, Self.words]).placement == .background)
         var sideLoop = side
         sideLoop.video = "Assets/sl.mp4"
-        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideLoop, Self.words])) == nil)
+        #expect(Self.placing(loop, on: [sideLoop, Self.words]).replaced == sideLoop.id)
         // One whose movie Lamp can't play shows its still, which a new loop
         // doesn't take the place of.
         var unplayable = side
         unplayable.video = "Assets/old.webm"
-        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [unplayable, Self.words])) == .background)
+        #expect(Self.placing(loop, on: [unplayable, Self.words]).placement == .background)
         // Nor one whose clip Lamp can't play beside a loop it could: Lamp
         // plays a picture's loop only where it has no clip.
         var stuck = sideLoop
         stuck.clip = .init(source: "https://example.com/not-a-clip")
-        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [stuck, Self.words])) == .background)
+        #expect(Self.placing(loop, on: [stuck, Self.words]).placement == .background)
+    }
+
+    /// Where `picture`, a new movie, goes on a title-and-body slide of
+    /// `blocks`, every file there: the new picture's placement, or the
+    /// picture whose place it took.
+    private static func placing(
+        _ picture: LampPresentationBlock, on blocks: [LampPresentationBlock]
+    ) -> (placement: LampPresentationImagePlacement?, replaced: String?) {
+        let placed = SlideStudioView.placing(
+            picture, on: LampPresentationSlide(layout: .titleAndBody, blocks: blocks),
+            locate: { URL(fileURLWithPath: "/deck/\($0.assetPath ?? "")") }, exists: { _ in true }
+        )
+        let block = placed.slide.blocks.first { $0.id == placed.pictureID }
+        return (placed.replaced == nil ? block?.placement : nil, placed.replaced)
     }
 
     /// A picture added where the slide already draws one takes its place,
@@ -134,3 +148,96 @@ struct DeckPreviewFrameSizeTests {
         #expect(LampDeckPreview.readingSize(of: Self.placed([.citation, .caption]), at: 21) == nil)
     }
 }
+
+/// Where Studio puts a new movie (record 0069), over every picture behind
+/// a slide and beside its words, each movie's file here or not, laid out and
+/// arranged: wherever it goes, the slide it makes draws the new picture,
+/// plays its movie and stops no movie that was playing but the one it
+/// replaces.
+struct SlideStudioMoviePlacementTests {
+    enum Kind: CaseIterable, Sendable {
+        case none, still, loop, fileClip, streamedClip, unplayableClip, unplayableLoop, chart
+    }
+
+    struct Case: Sendable, CustomStringConvertible {
+        var behind: Kind
+        var beside: Kind
+        var behindHere: Bool
+        var besideHere: Bool
+        var arranged: Bool
+        var newClip: Bool
+        var description: String {
+            "new \(newClip ? "clip" : "loop") on behind \(behind)\(behindHere ? "" : " (missing)"), "
+                + "beside \(beside)\(besideHere ? "" : " (missing)")\(arranged ? ", arranged" : "")"
+        }
+    }
+
+    static func block(_ kind: Kind, slot: String) -> LampPresentationBlock? {
+        var picture = LampPresentationBlock(
+            id: slot, kind: .image, assetPath: "Assets/\(slot).jpg", altText: slot,
+            placement: slot == "behind" ? .background : nil
+        )
+        switch kind {
+        case .none: return nil
+        case .still: break
+        case .loop: picture.video = "Assets/\(slot)-loop.mp4"
+        case .fileClip: picture.clip = .init(source: "Assets/\(slot)-clip.mp4")
+        case .streamedClip: picture.clip = .init(source: "https://youtu.be/dQw4w9WgXcQ")
+        case .unplayableClip: picture.clip = .init(source: "https://example.com/not-a-clip")
+        case .unplayableLoop: picture.video = "Assets/\(slot)-loop.webm"
+        case .chart: return LampPresentationBlock(id: slot, kind: .chart)
+        }
+        return picture
+    }
+
+    static let cases: [Case] = Kind.allCases.filter { $0 != .chart }.flatMap { behind in
+        Kind.allCases.flatMap { beside in
+            [true, false].flatMap { behindHere in
+                [true, false].flatMap { besideHere in
+                    [false, true].flatMap { arranged in
+                        [true, false].map {
+                            Case(behind: behind, beside: beside, behindHere: behindHere, besideHere: besideHere,
+                                 arranged: arranged, newClip: $0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(arguments: cases)
+    func aNewMovieIsDrawnPlaysAndStopsNoOther(_ c: Case) throws {
+        var blocks = [Self.block(c.behind, slot: "behind"), Self.block(c.beside, slot: "beside")].compactMap { $0 }
+        blocks.append(.init(id: "words", kind: .body, text: "Words", frame: c.arranged ? "f" : nil))
+        let slide = LampPresentationSlide(
+            layout: .titleAndBody, blocks: blocks,
+            composition: c.arranged ? .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.5)]) : nil
+        )
+        var movie = LampPresentationBlock(id: "new", kind: .image, assetPath: "Assets/new.jpg", altText: "New")
+        if c.newClip { movie.clip = .init(source: "Assets/new-clip.mp4") } else { movie.video = "Assets/new-loop.mp4" }
+        let locate = { (block: LampPresentationBlock) in URL(fileURLWithPath: "/deck/\(block.assetPath ?? "")") }
+        let exists = { (url: URL) -> Bool in
+            let name = url.lastPathComponent
+            if name.hasPrefix("behind-") { return c.behindHere }
+            if name.hasPrefix("beside-") { return c.besideHere }
+            return true
+        }
+        let placed = SlideStudioView.placing(movie, on: slide, locate: locate, exists: exists)
+        let picture = try #require(placed.slide.blocks.first { $0.id == placed.pictureID }, "\(c)")
+        #expect(placed.slide.draws(picture), "\(c)")
+        let before = slide.playback(locate: locate, exists: exists)
+        let after = placed.slide.playback(locate: locate, exists: exists)
+        if c.newClip {
+            #expect(after.clip?.blockID == placed.pictureID, "\(c)")
+        } else {
+            #expect(after.loop?.blockID == placed.pictureID, "\(c)")
+        }
+        if let clip = before.clip, clip.blockID != placed.pictureID {
+            #expect(after.clip?.blockID == clip.blockID, "\(c)")
+        }
+        if let loop = before.loop, loop.blockID != placed.pictureID {
+            #expect(after.loop?.blockID == loop.blockID, "\(c)")
+        }
+    }
+}
+
