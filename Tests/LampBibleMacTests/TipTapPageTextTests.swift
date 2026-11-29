@@ -15,6 +15,28 @@ extension TipTapReviewMarksPageTests {
         _ = await evaluate(webView, "window.editorAPI.insertHorizontalRule(); true")
     }
 
+    /// Makes the page's next read answer `ms` late, by a busy wait inside it,
+    /// and with `lateMark` added, so that answer can be told from the page's
+    /// own report of the same typing: a read given up on after less than
+    /// that is given up on before its answer, however loaded the machine. A
+    /// timer racing a fast answer was not.
+    func slowNextRead(_ webView: WKWebView, ms: Int = 400) async {
+        _ = await evaluate(webView, """
+            (() => {
+              const read = window.editorAPI.getContent;
+              window.editorAPI.getContent = function () {
+                window.editorAPI.getContent = read;
+                const until = Date.now() + \(ms);
+                while (Date.now() < until) {}
+                return read() + \(String(reflecting: "\n\n" + Self.lateMark));
+              };
+              return true;
+            })()
+            """)
+    }
+
+    static let lateMark = "Answered late."
+
     private func flushed(_ coordinator: TipTapEditorCoordinator) async throws {
         var answered = false
         coordinator.flush { answered = true }
@@ -136,7 +158,7 @@ extension TipTapReviewMarksPageTests {
         try await waitUntil("the text is on the page") { coordinator.hasLoadedContent }
         let box = Box(markdown)
         coordinator.documentKey = "doc-\(UUID().uuidString)"
-        coordinator.onContentChanged = { box.held = $0; box.deliveries += 1 }
+        coordinator.onContentChanged = { box.held = $0; box.deliveries += 1; box.delivered.append($0) }
         coordinator.currentText = { box.held }
         return (coordinator, page.webView, box)
     }
@@ -193,7 +215,7 @@ extension TipTapReviewMarksPageTests {
         let (coordinator, webView) = try await editor(markdown)
         let box = Box(markdown ?? text)
         coordinator.documentKey = key
-        coordinator.onContentChanged = { box.held = $0; box.deliveries += 1 }
+        coordinator.onContentChanged = { box.held = $0; box.deliveries += 1; box.delivered.append($0) }
         coordinator.currentText = { box.held }
         return (coordinator, webView, box)
     }
@@ -201,6 +223,8 @@ extension TipTapReviewMarksPageTests {
     final class Box {
         var held: String
         var deliveries = 0
+        /// Every text delivered, in order: a later one can cover an earlier.
+        var delivered: [String] = []
         init(_ held: String) { self.held = held }
     }
 
@@ -404,11 +428,12 @@ extension TipTapReviewMarksPageTests {
         let key = "doc-\(UUID().uuidString)"
         let (coordinator, webView, box) = try await keyedEditor(key)
         await typeInPage(webView)
-        reads.patience = 0
+        await slowNextRead(webView)
+        reads.patience = 0.05
         coordinator.detach()
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(700))
         #expect(!reads.isOwed(key))
-        #expect(box.deliveries == 0, "a late answer was delivered")
+        #expect(!box.delivered.contains { $0.contains(Self.lateMark) }, "a late answer was delivered: \(box.delivered)")
     }
 
     /// A read of the page in front given up on lets its step go ahead, once,
@@ -421,12 +446,13 @@ extension TipTapReviewMarksPageTests {
         let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)")
         defer { coordinator.detach() }
         await typeInPage(webView)
-        reads.patience = 0
+        await slowNextRead(webView)
+        reads.patience = 0.05
         var steps = 0
         coordinator.flush { steps += 1 }
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(700))
         #expect(steps == 1)
-        #expect(box.deliveries == 0, "a late answer was delivered")
+        #expect(!box.delivered.contains { $0.contains(Self.lateMark) }, "a late answer was delivered: \(box.delivered)")
     }
 
     /// A report from a page the host hasn't yet given its newer text —

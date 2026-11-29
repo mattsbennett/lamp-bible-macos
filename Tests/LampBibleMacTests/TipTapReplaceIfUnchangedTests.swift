@@ -65,12 +65,13 @@ extension TipTapReviewMarksPageTests {
         let (coordinator, webView, box) = try await readEditor()
         defer { coordinator.detach() }
         // A read given up on before its answer, as a stalled page's is.
-        reads.patience = 0
+        await slowNextRead(webView)
+        reads.patience = 0.05
         var answered = false
         coordinator.flush { answered = true }
         try await waitUntil("the read is given up on") { answered }
         reads.patience = patience
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(500))
         box.held = Self.fromDisk
         let replaced = try await replace(coordinator, Self.fromDisk)
         #expect(replaced)
