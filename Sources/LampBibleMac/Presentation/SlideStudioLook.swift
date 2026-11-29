@@ -102,14 +102,14 @@ enum StudioTypeEdit {
         weight: LampPresentationTypeWeight?, of role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?
     ) -> LampPresentationTypeTokens? {
         guard weight.map({ weights(for: role).contains($0) }) ?? true else { return tokens }
-        return editing(role, in: tokens) { $0.weight = weight?.rawValue }
+        return editing(role, field: "weight", in: tokens) { $0.weight = weight?.rawValue }
     }
 
     static func setting(
         textCase: LampPresentationTypeCase?, of role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?
     ) -> LampPresentationTypeTokens? {
         guard textCase.map({ cases(for: role).contains($0) }) ?? true else { return tokens }
-        return editing(role, in: tokens) { $0.textCase = textCase?.rawValue }
+        return editing(role, field: "case", in: tokens) { $0.textCase = textCase?.rawValue }
     }
 
     /// `number` set to `value`, snapped into its range, or taken away for
@@ -122,22 +122,28 @@ enum StudioTypeEdit {
         case .scale:
             var tokens = tokens ?? LampPresentationTypeTokens()
             tokens.scale = written
+            tokens.unreadable.remove("scale")
             return pruned(tokens)
         case .tracking, .leading:
             guard let role, numbers(for: role).contains(number) else { return tokens }
-            return editing(role, in: tokens) { style in
+            return editing(role, field: number == .tracking ? "tracking" : "leading", in: tokens) { style in
                 if number == .tracking { style.tracking = written } else { style.leading = written }
             }
         }
     }
 
+    /// `role`'s style with `edit` made to its `field`. What the deck gave
+    /// there that Lamp couldn't read is gone with it, so it is no longer
+    /// warned of; what it gave unreadably elsewhere is kept.
     private static func editing(
-        _ role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?,
+        _ role: LampPresentationTypeRole, field: String, in tokens: LampPresentationTypeTokens?,
         _ edit: (inout LampPresentationTypeStyle) -> Void
     ) -> LampPresentationTypeTokens? {
         var tokens = tokens ?? LampPresentationTypeTokens()
         var style = tokens[role] ?? LampPresentationTypeStyle()
         edit(&style)
+        style.unreadable.remove(field)
+        tokens.unreadable.remove(role.rawValue)
         tokens[role] = style
         return pruned(tokens)
     }
@@ -453,8 +459,13 @@ extension StudioSlideLook {
     /// marked as the slide's own (`markAsCustom`), so clearing a value, even
     /// the last, never turns it into Deck's or Inverted: the slide's choice
     /// changes only by the choice.
+    ///
+    /// What the deck gave in that field that Lamp couldn't read is gone with
+    /// the edit, and with it the warning; `alsoClearing` names more such
+    /// entries, a single highlight's. The rest are kept.
     static func themeValue<Value>(
-        _ key: WritableKeyPath<LampPresentationSlideTheme, Value?>, of slide: Binding<LampPresentationSlide>
+        _ key: WritableKeyPath<LampPresentationSlideTheme, Value?>, of slide: Binding<LampPresentationSlide>,
+        alsoClearing: Set<String> = []
     ) -> Binding<Value?> {
         Binding(
             get: { slide.wrappedValue.theme?[keyPath: key] },
@@ -462,6 +473,8 @@ extension StudioSlideLook {
                 var updated = slide.wrappedValue
                 var theme = updated.theme ?? LampPresentationSlideTheme()
                 theme[keyPath: key] = value
+                if let field = themeFields[key] { theme.unreadable.remove(field) }
+                theme.unreadable.subtract(alsoClearing)
                 theme.markAsCustom()
                 updated.theme = theme
                 slide.wrappedValue = updated
@@ -469,11 +482,17 @@ extension StudioSlideLook {
         )
     }
 
+    /// A slide theme's fields by the names its decoder keeps them under.
+    private static let themeFields: [PartialKeyPath<LampPresentationSlideTheme>: String] = [
+        \.foregroundColor: "foregroundColor", \.accentColor: "accentColor", \.typeface: "typeface",
+        \.headingTypeface: "headingTypeface", \.highlights: "highlights", \.type: "type",
+    ]
+
     /// One of the slide's highlights, by name: set, it is the slide's; nil,
     /// the deck's again. None left is an empty set, which marks the theme as
     /// the slide's own.
     static func highlight(_ name: String, of slide: Binding<LampPresentationSlide>) -> Binding<String?> {
-        let highlights = themeValue(\.highlights, of: slide)
+        let highlights = themeValue(\.highlights, of: slide, alsoClearing: ["highlights.\(name)"])
         return Binding(
             get: { highlights.wrappedValue?[name] },
             set: { value in

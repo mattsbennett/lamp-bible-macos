@@ -339,6 +339,39 @@ struct SlideStudioLookTests {
         #expect(steps.count == 4 && steps.reachesStart, "\(steps)")
     }
 
+    /// A value the deck gave that Lamp couldn't read stops being warned of
+    /// once Studio writes that field; one it gave elsewhere still is.
+    @Test func anEditClearsTheUnreadableFieldItWritesAndKeepsTheRest() throws {
+        let theme = Self.themes[1]
+        var deck = LampPresentationDeck(title: "D", theme: theme, slides: [
+            .init(layout: .titleAndBody, blocks: Self.blocks, theme: .init(typeface: "system-serif")),
+        ])
+        deck.theme.type = .init(heading: .init(weight: "bold"))
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(deck)) as? [String: Any])
+        var deckTheme = try #require(object["theme"] as? [String: Any])
+        deckTheme["type"] = ["heading": ["weight": false, "case": 3]]
+        object["theme"] = deckTheme
+        var slides = try #require(object["slides"] as? [[String: Any]])
+        slides[0]["theme"] = ["typeface": "system-serif", "type": 5, "accentColor": 9, "highlights": ["grace": 4]]
+        object["slides"] = slides
+        let read = try JSONDecoder().decode(LampPresentationDeck.self, from: JSONSerialization.data(withJSONObject: object))
+        func warned(_ deck: LampPresentationDeck) -> Set<String> {
+            Set(LampPresentationDeckValidator.validate(deck).filter { $0.severity == .warning }.map(\.path))
+        }
+        let before = warned(read)
+        let edited: Set = ["theme.type.heading.weight", "slides[0].theme.type", "slides[0].theme.highlights.grace"]
+        let kept: Set = ["theme.type.heading.case", "slides[0].theme.accentColor"]
+        #expect(before.isSuperset(of: edited.union(kept)), "\(before.sorted())")
+
+        let editing = Editing(read)
+        StudioTypeEdit.weight(of: .heading, in: editing.deckType).wrappedValue = .semibold
+        StudioSlideLook.type(of: editing.slide(0)).wrappedValue = .init(body: .init(weight: "medium"))
+        StudioSlideLook.highlight("grace", of: editing.slide(0)).wrappedValue = "#3F6B2A"
+        let after = warned(editing.deck)
+        #expect(after.isDisjoint(with: edited), "\(after.sorted())")
+        #expect(after.isSuperset(of: kept), "\(after.sorted())")
+    }
+
     // MARK: Type controls
 
     /// Every value a control offers, as it writes it: each weight and case
