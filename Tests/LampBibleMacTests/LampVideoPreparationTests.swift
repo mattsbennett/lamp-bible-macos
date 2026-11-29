@@ -590,6 +590,22 @@ struct LampVideoPreparationTests {
         #expect(greys.upperBound >= lightest, "\(greys) against a spot of \(lightest)")
     }
 
+    /// Frames that come unevenly, one of them white and shown for a fiftieth
+    /// of a second between grey ones: every frame read holds it, where a
+    /// grid at the track's nominal rate steps over it.
+    @Test func everyFrameReadsABriefFrameOfAnUnevenTrack() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("uneven.mp4")
+        let times = [0, 500, 520, 540].map { CMTime(value: $0, timescale: 1_000) }
+        try await makeVideo(at: url, frames: 4, times: times, end: CMTime(value: 1, timescale: 1)) {
+            $0 == 2 ? (255, 255, 255) : (100, 100, 100)
+        }
+        let every = try #require(try await LampVideoPreparation.videoRange(of: url, everyFrame: true)?.greys)
+        #expect(every.upperBound > 0.9, "\(every)")
+        #expect(every.lowerBound > 0.25, "\(every)")
+    }
+
     /// A movie whose pictures start a second in, after an empty stretch,
     /// dark then light: the range is read from where they are, to the last.
     @Test func aRangeIsReadWhereADelayedTracksPicturesAre() async throws {

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import Foundation
 import LampCore
 import LampPresentationUI
@@ -362,9 +363,9 @@ public enum LampVideoPreparation {
     public static let rangeSamplesPerSecond = 2.0
 
     /// The greys the video at `url` shows (record 0072): frames sampled at
-    /// a fixed rate, or every frame where `everyFrame`, from its first to
-    /// its last, each read back from the file as it decodes, at its own
-    /// size, every pixel (`LampPresentationToneMeter`),
+    /// a fixed rate from its first to its last, or every sample its track
+    /// holds where `everyFrame`, each read back from the file as it
+    /// decodes, at its own size, every pixel (`LampPresentationToneMeter`),
     /// and the range widened a grey step. `bytes` is the file's size, said
     /// with it; read from the file where not given. Nil where no frame can
     /// be read.
@@ -385,6 +386,7 @@ public enum LampVideoPreparation {
         // part of the picture, or a projector, shows whole.
         let seconds = try await asset.load(.duration).seconds
         let track = try await shownPictures(of: asset)
+        let size = bytes ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map(Int64.init) ?? 0
         // Where the pictures start on the video's own line: a track can
         // begin after an empty stretch, and the frames' own times count
         // from the first.
@@ -393,13 +395,14 @@ public enum LampVideoPreparation {
             let start = shown.timeMapping.target.start.seconds
             if start.isFinite, start > 0 { first = start }
         }
-        let last = try await finalFrameTimes(of: asset).map { first + $0.last.seconds } ?? max(0, seconds - 0.001)
-        var rate = rangeSamplesPerSecond
-        if everyFrame, let track {
-            let nominal = Double(try await track.load(.nominalFrameRate))
-            if nominal.isFinite, nominal > 0 { rate = nominal }
+        // Every frame the track holds, at whatever times it holds them: a
+        // grid at its nominal rate steps over a brief frame of a track whose
+        // frames come unevenly.
+        if everyFrame, let track, let range = try everySample(of: track, in: asset, from: first, bytes: size) {
+            return range
         }
-        var times = stride(from: first, to: last, by: 1 / rate).map { $0 }
+        let last = try await finalFrameTimes(of: asset).map { first + $0.last.seconds } ?? max(0, seconds - 0.001)
+        var times = stride(from: first, to: last, by: 1 / rangeSamplesPerSecond).map { $0 }
         times.append(last)
         var meter = LampPresentationToneMeter()
         for time in times {
@@ -408,8 +411,44 @@ public enum LampVideoPreparation {
             else { continue }
             meter.add(frame)
         }
-        let size = bytes ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map(Int64.init) ?? 0
         return meter.range(bytes: size)
+    }
+
+    /// Converts a decoded frame to sRGB, as the image generator shows it.
+    private static let frameContext = CIContext(options: [
+        .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB) as Any,
+    ])
+
+    /// The range of every sample `track` holds from `start` seconds, where
+    /// its pictures begin, each decoded and read whole; nil where none could
+    /// be read. Before `start` the reader gives a black frame for the empty
+    /// stretch, which no one sees as a picture.
+    private static func everySample(
+        of track: AVAssetTrack, in asset: AVURLAsset, from start: Double, bytes: Int64
+    ) throws -> LampPresentationVideoRange? {
+        let reader = try AVAssetReader(asset: asset)
+        if start > 0 {
+            reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600), duration: .positiveInfinity)
+        }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ])
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        guard reader.startReading() else { return nil }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        var meter = LampPresentationToneMeter()
+        while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let picture = CIImage(cvPixelBuffer: pixels)
+            guard let frame = frameContext.createCGImage(picture, from: picture.extent, format: .RGBA8, colorSpace: sRGB)
+            else { continue }
+            meter.add(frame)
+        }
+        guard reader.status == .completed else { return nil }
+        return meter.range(bytes: bytes)
     }
 
     /// Whether `url` has a sound track that plays and holds its own sound,
