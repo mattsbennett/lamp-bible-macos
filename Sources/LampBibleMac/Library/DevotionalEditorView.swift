@@ -779,7 +779,10 @@ struct DevotionalEditorView: View {
     @State private var footnotesRevealToken = 0
     /// Moved to show a place in the body: one a chat link led to.
     @State private var bodyRevealToken = 0
-    @State private var bodyRevealIndicator: NSRange?
+    /// Where a chat link led in the body's Markdown view, and in which
+    /// document: a text view made later for another document is handed no
+    /// place to flash.
+    @State private var bodyReveal: BodyReveal?
     /// A place a chat link asked for in a document whose page is still being
     /// made, for that page to show once it reports ready.
     @State private var pendingChatReveal: PendingChatReveal?
@@ -1320,6 +1323,8 @@ struct DevotionalEditorView: View {
             LampPendingWrites.shared.register(pendingWritesID) { flushPendingSaves() }
         }
         .onDisappear {
+            // The closure holds this view's state, which holds the opener.
+            chatPlaceOpener.open = nil
             flushPendingSaves()
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
@@ -1744,6 +1749,17 @@ struct DevotionalEditorView: View {
                 markdownEditorPane
             }
         }
+        .onChange(of: selectedWorkspaceDocumentID) { _, selected in
+            // A place asked for in a tab the writer has since left is not
+            // shown when they come back to it.
+            if let pending = pendingChatReveal, pending.documentID != selected { pendingChatReveal = nil }
+            if let reveal = bodyReveal, reveal.documentID != selected { bodyReveal = nil }
+        }
+        .onChange(of: editorMode) { _, _ in
+            // Nor in a view made again for another mode.
+            pendingChatReveal = nil
+            bodyReveal = nil
+        }
     }
 
     /// The surface the find bar searches: the one on screen.
@@ -2034,8 +2050,7 @@ struct DevotionalEditorView: View {
                 selection: activeSelectionBinding,
                 fontSize: editorFontSize,
                 revealToken: bodyRevealToken,
-                revealIndicator: bodyRevealIndicator,
-                revealsWhenMade: false,
+                revealIndicator: bodyReveal?.documentID == selectedWorkspaceDocumentID ? bodyReveal?.range : nil,
                 finder: markdownFinder,
                 measure: 76,
                 reviewRanges: reviewKey != nil ? reviewSession.ranges : [],
@@ -3544,7 +3559,7 @@ struct DevotionalEditorView: View {
                 pendingChatReveal = PendingChatReveal(documentID: id, marked: marked)
             }
         } else {
-            bodyRevealIndicator = found
+            bodyReveal = BodyReveal(documentID: id, range: found)
             bodyRevealToken += 1
         }
     }
@@ -5676,6 +5691,12 @@ private struct RestoreNotRecordedAlert: ViewModifier {
             Text("The wording is back, but the writing hasn’t saved yet, so it isn’t recorded. Lamp will record it with the next save.")
         }
     }
+}
+
+/// A place a chat link led to in the body's Markdown view.
+private struct BodyReveal {
+    let documentID: String?
+    let range: NSRange
 }
 
 /// A place a chat link asked for, held until its document's page is ready.

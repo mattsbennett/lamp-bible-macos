@@ -140,7 +140,9 @@ private struct SelectableProseView: NSViewRepresentable {
                 var words: String?
                 if let storage = textView.textStorage, charIndex < storage.length {
                     var range = NSRange()
-                    _ = storage.attribute(.link, at: charIndex, effectiveRange: &range)
+                    // The whole link: a style inside it splits a plain effective range.
+                    _ = storage.attribute(.link, at: charIndex, longestEffectiveRange: &range,
+                                          in: NSRange(location: 0, length: storage.length))
                     let label = (storage.string as NSString).substring(with: range)
                     if label != documents.tabs[place.relativePath], label != LampWritingChatLink.placeMark {
                         words = label
