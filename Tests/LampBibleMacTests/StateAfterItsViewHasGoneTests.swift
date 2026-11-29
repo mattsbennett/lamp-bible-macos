@@ -62,8 +62,16 @@ struct StateAfterItsViewHasGoneTests {
         return window
     }
 
-    private func settle() async throws {
-        try await Task.sleep(for: .milliseconds(150))
+    /// Polls until `condition` holds, for a run sharing the machine with
+    /// others, where a window takes a while to draw.
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("Timed out waiting until \(what)")
+        throw CancellationError()
     }
 
     private func expectStateStillWorks(_ probe: Probe) {
@@ -81,10 +89,9 @@ struct StateAfterItsViewHasGoneTests {
         let host = Host()
         let window = window(showing: HostView(host: host, probe: probe))
         defer { window.close() }
-        try await settle()
-        #expect(probe.text?() == "start", "the probe appeared")
+        try await waitUntil("the probe appeared") { probe.text?() == "start" }
         host.generation = 1
-        try await settle()
+        try await waitUntil("the probe has gone") { probe.disappeared }
         expectStateStillWorks(probe)
     }
 
@@ -92,12 +99,11 @@ struct StateAfterItsViewHasGoneTests {
     @Test func aGoneViewsStateStillTakesAndGivesWhatIsWrittenAfterItsWindowCloses() async throws {
         let probe = Probe()
         var window: NSWindow? = window(showing: ProbeView(probe: probe))
-        try await settle()
-        #expect(probe.text?() == "start", "the probe appeared")
+        try await waitUntil("the probe appeared") { probe.text?() == "start" }
         window?.close()
         window?.contentView = nil
         window = nil
-        try await settle()
+        try await waitUntil("the probe has gone") { probe.disappeared }
         expectStateStillWorks(probe)
     }
 }

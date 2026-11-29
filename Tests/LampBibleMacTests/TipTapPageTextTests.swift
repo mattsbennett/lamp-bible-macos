@@ -54,8 +54,11 @@ extension TipTapReviewMarksPageTests {
         let onPage = await evaluate(webView, "window.editorAPI.getContent()") as? String
         #expect(heldWhenAnswered == onPage, "the document holds what the page holds")
         // The report did land first, as WebKit orders a page's messages
-        // before a later script's answer: the case this is about.
-        #expect(deliveries.count == 2 && deliveries.first == older, "\(deliveries)")
+        // before a later script's answer: the case this is about. On a busy
+        // machine the page's own report of the typing can come in ahead of
+        // both, so the order is what is held, not the count.
+        let olderAt = deliveries.firstIndex(of: older)
+        #expect(olderAt != nil && deliveries.last == onPage && olderAt! < deliveries.count - 1, "\(deliveries)")
     }
 
     /// A read is answered though the host let go of its editor as it asked,
