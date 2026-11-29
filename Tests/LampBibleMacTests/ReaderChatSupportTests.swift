@@ -306,13 +306,9 @@ struct ReaderChatSupportTests {
             mode: mode, providerMajorVersion: 2, openCodeStandalone: true
         )
         #expect(listed.filter { $0 == "--standalone" }.count == 1)
-        // A flag of `run`'s, so after it and before the prompt.
+        // A flag of `run`'s.
         #expect(listed.first == "run")
-        if let flag = listed.firstIndex(of: "--standalone"), let end = listed.firstIndex(of: "--") {
-            #expect(flag < end)
-        }
         #expect(value(after: "--session", in: listed) == "ses_1")
-        #expect(listed.last == "Read")
         let absent = AgentChatLaunchArguments.make(
             provider: .openCode, prompt: "Read", sessionID: "ses_1", proposedSessionID: nil,
             mode: mode, providerMajorVersion: 2, openCodeStandalone: false
@@ -326,6 +322,30 @@ struct ReaderChatSupportTests {
                 provider: provider, prompt: "Read", sessionID: nil, proposedSessionID: nil,
                 mode: mode, openCodeStandalone: true
             ).contains("--standalone"))
+        }
+    }
+
+    @Test(arguments: ["Explain this chapter", "- a list, \"quoted\" words\nand a second line", "--session ses_2"])
+    func openCodesPromptGoesOnItsInputAsWritten(prompt: String) {
+        // On its command line OpenCode 2.0.32 quotes an argument that holds a
+        // space, sends what follows `--` twice, and reads a leading `-` as a
+        // flag; what it reads on its input reaches the model as written.
+        for mode in [AgentChatMode.writing, .reader(configuration)] {
+            let arguments = AgentChatLaunchArguments.make(
+                provider: .openCode, prompt: prompt, sessionID: "ses_1", proposedSessionID: nil,
+                mode: mode, providerMajorVersion: 2, openCodeStandalone: true
+            )
+            #expect(!arguments.contains(prompt))
+            #expect(!arguments.contains("--"))
+            #expect(arguments.filter { $0 == "--session" }.count == 1)
+            #expect(AgentChatLaunchArguments.standardInput(provider: .openCode, prompt: prompt) == prompt)
+        }
+        // The others keep theirs on the command line, and their input empty.
+        for provider in [AgentChatWireProvider.claude, .codex] {
+            #expect(AgentChatLaunchArguments.make(
+                provider: provider, prompt: prompt, sessionID: nil, proposedSessionID: nil
+            ).last == prompt)
+            #expect(AgentChatLaunchArguments.standardInput(provider: provider, prompt: prompt) == nil)
         }
     }
 

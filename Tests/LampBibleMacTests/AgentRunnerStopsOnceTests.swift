@@ -174,4 +174,25 @@ struct AgentRunnerStopsOnceTests {
         #expect(!first("/usr/local/bin/codex", ["exec", "--json"]))
         #expect(!first("/usr/local/bin/opencode-helper", ["run"]))
     }
+
+    /// What a run is given on its input reaches it whole, then its end: a
+    /// prompt longer than a pipe holds, starting with `-`, with quotes and
+    /// lines in it.
+    @Test func aRunReadsItsInputWhole() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("run-input-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let read = folder.appendingPathComponent("read.txt")
+        let script = folder.appendingPathComponent("opencode")
+        try ["#!/bin/sh", "cat > '\(read.path)'", "echo done"].joined(separator: "\n")
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let prompt = "- a list, \"quoted\"\nand more\n" + String(repeating: "Lamp ", count: 40_000)
+        let result = await AgentCLIProcessRunner().run(
+            executableName: script.path, arguments: ["run"], workingDirectory: folder, standardInput: prompt
+        )
+        #expect(result.exitCode == 0)
+        #expect((try? String(contentsOf: read, encoding: .utf8)) == prompt)
+    }
 }

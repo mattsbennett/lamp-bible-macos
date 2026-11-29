@@ -481,6 +481,17 @@ public enum AgentChatMode: Equatable, Sendable {
 }
 
 public enum AgentChatLaunchArguments {
+    /// What the provider reads on its standard input: OpenCode's prompt,
+    /// which goes nowhere else. On the command line OpenCode 2.0.32 wraps
+    /// every argument that holds a space in quotes before the model sees it,
+    /// sends what follows `--` twice, and reads one that starts with `-` as a
+    /// flag and prints its usage instead of answering. What `opencode run`
+    /// reads from a standard input that isn't a terminal is its message as
+    /// written. Nil for the others, whose input stays empty.
+    public static func standardInput(provider: AgentChatWireProvider, prompt: String) -> String? {
+        provider == .openCode ? prompt : nil
+    }
+
     public static func make(
         provider: AgentChatWireProvider,
         prompt: String,
@@ -609,7 +620,7 @@ public enum AgentChatLaunchArguments {
                 arguments += ["--agent", "lamp-reader"]
             }
             if let sessionID { arguments += ["--session", sessionID] }
-            arguments += ["--", prompt]
+            // The prompt goes on standard input (`standardInput`), not here.
             return arguments
         case .antigravity:
             // Everything else — the session, the model, the prompt — goes

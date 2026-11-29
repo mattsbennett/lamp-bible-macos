@@ -241,6 +241,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         executableName: String,
         arguments: [String],
         workingDirectory: URL,
+        standardInput: String? = nil,
         onLine: (@Sendable (String) -> Void)? = nil
     ) async -> AgentCLIProcessResult {
         await withCheckedContinuation { continuation in
@@ -249,6 +250,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     executableName: executableName,
                     arguments: arguments,
                     workingDirectory: workingDirectory,
+                    standardInput: standardInput,
                     onLine: onLine
                 ))
             }
@@ -375,6 +377,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         executableName: String,
         arguments: [String],
         workingDirectory: URL,
+        standardInput: String? = nil,
         onLine: (@Sendable (String) -> Void)? = nil
     ) -> AgentCLIProcessResult {
         do {
@@ -389,8 +392,11 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             process.standardError = output
             // No stdin (`/dev/null`): inheriting Lamp's own, `codex exec`
             // announces "Reading additional input from stdin…" and blocks on
-            // it forever — the chat pane spinning with no reply.
-            process.standardInput = nil
+            // it forever — the chat pane spinning with no reply. Or what the
+            // run is given to read, then the end of it.
+            let input = standardInput.map { _ in Pipe() }
+            process.standardInput = input
+            if let input { AgentHelperProcesses.refuseSIGPIPE(input) }
             var environment = AgentProcessEnvironment.cleaned(ProcessInfo.processInfo.environment)
             // As a shell would. OpenCode takes its project from `PWD`, and
             // Lamp's own may name another directory entirely — in which case
@@ -409,6 +415,19 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
 
             guard !isCancelled else { return .stoppedBeforeStarting }
             try AgentHelperProcesses.launch(process)
+            if let input, let standardInput {
+                // Off this thread, which reads the output: a long prompt
+                // fills the pipe before the CLI reads it. Lamp's end for
+                // reading is closed, so a CLI that exits unread ends the
+                // write rather than leave it waiting.
+                try? input.fileHandleForReading.close()
+                let writer = input.fileHandleForWriting
+                let data = Data(standardInput.utf8)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    try? writer.write(contentsOf: data)
+                    try? writer.close()
+                }
+            }
             if AgentCLIStopOrder.interruptsFirst(executable: executableURL, arguments: arguments) {
                 lock.lock()
                 interruptsFirst = process
@@ -4108,6 +4127,7 @@ final class NativeAgentChatModel: ObservableObject {
                     access: access
                 ),
                 workingDirectory: workspace,
+                standardInput: AgentChatLaunchArguments.standardInput(provider: wire, prompt: prompt),
                 onLine: onLine
             )
         }
