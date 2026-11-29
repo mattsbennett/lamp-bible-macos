@@ -220,6 +220,17 @@ struct SlideStudioLookTests {
         ).drawnTheme(over: theme))
     }
 
+    /// "Use the Deck's" is offered on a highlight only where the deck gives
+    /// it, so it never takes away a highlight something on the slide names.
+    @Test func onlyADeckHighlightOffersTheDecksColour() {
+        let theme = Self.themes[1]
+        #expect(StudioSlideLook.offersDeckColour(forHighlight: "grace", over: theme))
+        #expect(!StudioSlideLook.offersDeckColour(forHighlight: "hope", over: theme))
+        var plain = theme
+        plain.highlights = nil
+        #expect(!StudioSlideLook.offersDeckColour(forHighlight: "grace", over: plain))
+    }
+
     @Test func anUnsetHighlightShowsWhatTheGroundDraws() {
         // Parchment's blue on its own dark words' colour doesn't read, so
         // the slide draws its words' colour there, and the well says so.

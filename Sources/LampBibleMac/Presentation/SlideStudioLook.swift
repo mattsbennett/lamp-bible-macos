@@ -543,7 +543,11 @@ struct StudioSlideLook: View {
             }
             ForEach(highlightNames, id: \.self) { name in
                 StudioInspectorRow(name) {
-                    colourWell(Self.highlight(name, of: $slide), id: "highlight/\(name)", unset: Self.shownHighlight(name, on: slide, over: deck), name: name)
+                    colourWell(
+                        Self.highlight(name, of: $slide), id: "highlight/\(name)",
+                        unset: Self.shownHighlight(name, on: slide, over: deck), name: name,
+                        canReset: Self.offersDeckColour(forHighlight: name, over: deck)
+                    )
                 }
             }
             StudioInspectorRow("Headings") {
@@ -570,6 +574,14 @@ struct StudioSlideLook: View {
             ?? deck.accentColor
     }
 
+    /// Whether a highlight's well offers "Use the Deck's": only where the
+    /// deck gives that name. One only the slide gives has no deck colour to
+    /// go back to, and taking it away would leave what names it naming
+    /// nothing.
+    static func offersDeckColour(forHighlight name: String, over deck: LampPresentationTheme) -> Bool {
+        deck.highlights?[name] != nil
+    }
+
     /// The deck's highlights and any only this slide gives, by name.
     private var highlightNames: [String] {
         Set((deck.highlights ?? [:]).keys).union((slide.theme?.highlights ?? [:]).keys)
@@ -578,7 +590,9 @@ struct StudioSlideLook: View {
 
     /// A colour of the slide's own, or the deck's where it gives none: set
     /// by the well, taken back by the button beside it.
-    private func colourWell(_ raw: Binding<String?>, id: String, unset: String, name: String) -> some View {
+    private func colourWell(
+        _ raw: Binding<String?>, id: String, unset: String, name: String, canReset: Bool = true
+    ) -> some View {
         let well = Self.well(raw, id: "slide/\(slide.id)/\(id)", history: history)
         let value = Self.chosen(raw, history: history)
         return HStack(spacing: 8) {
@@ -591,7 +605,12 @@ struct StudioSlideLook: View {
                 supportsOpacity: false
             )
             .labelsHidden()
-            if value.wrappedValue != nil {
+            if value.wrappedValue != nil, !canReset {
+                Text("This slide’s")
+                    .font(.caption)
+                    .foregroundStyle(Color.lampSecondaryText)
+                    .help("Only this slide gives this highlight, so there is no deck colour to go back to")
+            } else if value.wrappedValue != nil {
                 Button("Use the Deck’s", systemImage: "arrow.counterclockwise") { value.wrappedValue = nil }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
