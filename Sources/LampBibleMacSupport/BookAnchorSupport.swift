@@ -61,14 +61,19 @@ public enum BookAnchor {
 }
 
 /// The scroll id a figure's child is drawn with, so a link to it can scroll
-/// past the figure's title to the child itself. Keyed by the child's own
-/// `id`, which the view drawing it has; the section's blocks are scrolled to
-/// by their index, so the two never collide.
+/// past the figure's title to the child itself. Keyed by the figure's block
+/// and the child's place in it, where `BookAnchor.find` found it, never by
+/// the child's `id`: SwiftUI hashes that as a `String`, which takes the two
+/// spellings of "Café" as one, so a link to the second landed on the first.
+/// The section's blocks are scrolled to by a bare index, so the two never
+/// collide.
 public struct BookAnchorChildScrollID: Hashable, Sendable {
-    public let anchor: String
+    public let block: Int
+    public let child: Int
 
-    public init(anchor: String) {
-        self.anchor = anchor
+    public init(block: Int, child: Int) {
+        self.block = block
+        self.child = child
     }
 }
 
@@ -101,8 +106,8 @@ public struct BookAnchorRequest: Equatable, Sendable {
         switch place {
         case .block(let index):
             return BookAnchorLanding(blockIndex: index, child: nil)
-        case .child(let index, _):
-            return BookAnchorLanding(blockIndex: index, child: BookAnchorChildScrollID(anchor: anchor))
+        case .child(let index, let child):
+            return BookAnchorLanding(blockIndex: index, child: BookAnchorChildScrollID(block: index, child: child))
         }
     }
 }
@@ -134,8 +139,7 @@ public enum BookPlaceRoute: Equatable, Sendable {
     public init?(link: LampApplicationLink, bookIDs: [String], commentaryIDs: [String]) {
         func installed(_ moduleID: String?, in ids: [String]) -> String? {
             guard let moduleID else { return nil }
-            let wanted = Array(moduleID.utf8)
-            return ids.first { Array($0.utf8) == wanted }
+            return ids.first { sameBytes($0, moduleID) }
         }
         switch link {
         case .book(let moduleID, let sectionID, let anchor):
@@ -151,4 +155,91 @@ public enum BookPlaceRoute: Equatable, Sendable {
             return nil
         }
     }
+}
+
+/// What a link to a place opens, read before anything moves.
+public enum BookPlaceOpening: Equatable, Sendable {
+    /// A book, where it opens by itself: the link names no section.
+    case book(moduleID: String)
+    /// A section of a book, with the book's sections as read, so opening it
+    /// does not read the book a second time.
+    case section(moduleID: String, section: LampBookSection, sections: [LampBookSection], anchor: String?)
+    case commentary(moduleID: String, reference: Int)
+}
+
+extension BookPlaceRoute {
+    /// What the route opens, or nil when it would show nothing: a section
+    /// the book no longer has — removed or renamed since the link was
+    /// written — or a chapter the commentary has no notes on, where the
+    /// study pane only says "No Commentary Here". A link that opens nothing
+    /// is then opened its own way, at its web address or as its passage, and
+    /// moves nothing first, so the reader stays on the page it was on.
+    ///
+    /// `sections` reads a book's sections; `hasNotes` whether a commentary
+    /// has notes on a chapter, as the study pane shows a chapter's notes
+    /// whichever verse it opens at. A read that fails opens nothing.
+    @MainActor
+    public func opening(
+        sections: (_ moduleID: String) async throws -> [LampBookSection],
+        hasNotes: (_ moduleID: String, _ book: Int, _ chapter: Int) async throws -> Bool
+    ) async -> BookPlaceOpening? {
+        switch self {
+        case .book(let moduleID, nil, _):
+            return .book(moduleID: moduleID)
+        case .book(let moduleID, let sectionID?, let anchor):
+            // By bytes, as core compares a declared ID.
+            guard let read = try? await sections(moduleID),
+                  let section = read.first(where: { sameBytes($0.sectionID, sectionID) })
+            else { return nil }
+            return .section(moduleID: moduleID, section: section, sections: read, anchor: anchor)
+        case .commentary(let moduleID, let reference):
+            guard (try? await hasNotes(moduleID, reference / 1_000_000, reference / 1_000 % 1_000)) == true
+            else { return nil }
+            return .commentary(moduleID: moduleID, reference: reference)
+        }
+    }
+}
+
+/// A book's section asked for from outside the reader, as a link Lamp is
+/// opened with asks, with an anchor beside it (`initialAnchor`). It is for
+/// its own book only: taken as any book's, a link to a section book A has
+/// lost left its anchor waiting, and opening book B later, whose section
+/// shares the ID, landed B at A's anchor.
+public struct BookSectionRequest: Equatable, Sendable {
+    /// The book asked for; nil asks the book open.
+    public let bookID: String?
+    public let sectionID: String?
+
+    public init(bookID: String?, sectionID: String?) {
+        self.bookID = bookID
+        self.sectionID = sectionID
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        /// Nothing asked, or `sections` are another book's: the request
+        /// waits for its own book's.
+        case notHere
+        /// The section asked for, by its row or its declared ID.
+        case section(LampBookSection)
+        /// The book asked for has no such section; its anchor is dropped.
+        case missing
+    }
+
+    /// What the request comes to in `sections`, the sections read for
+    /// `openBookID`, which may still be the last book's as another opens.
+    public func outcome(in sections: [LampBookSection], openBookID: String?) -> Outcome {
+        guard let sectionID, let book = bookID ?? openBookID,
+              sections.contains(where: { $0.moduleID == book })
+        else { return .notHere }
+        let found = sections.first {
+            $0.moduleID == book && (sameBytes($0.id, sectionID) || sameBytes($0.sectionID, sectionID))
+        }
+        return found.map(Outcome.section) ?? .missing
+    }
+}
+
+/// Two IDs the same by bytes, as core compares one: `String` equality takes
+/// two spellings of "Café" as one.
+private func sameBytes(_ a: String, _ b: String) -> Bool {
+    a.utf8.elementsEqual(b.utf8)
 }

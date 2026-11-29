@@ -18,6 +18,7 @@ struct BookFigureView: View {
     let typeface: ProseTypeface
     let selectFootnote: (BookReaderFootnote) -> Void
     let presentImage: (NSImage, String) -> Void
+    @Environment(\.bookAnchorBlockIndex) private var blockIndex
 
     var body: some View {
         let parts = BookFigureParts.parts(of: figure)
@@ -47,9 +48,10 @@ struct BookFigureView: View {
                 .font(.system(size: max(fontSize - 1, 11), design: typeface.design))
                 .lineSpacing(lineSpacing)
         case .child(let index, _):
-            // A child with an `id` is where an anchor naming it scrolls to.
-            if let anchor = figure.children[index].id {
-                childView(at: index).id(BookAnchorChildScrollID(anchor: anchor))
+            // A child with an `id` is where an anchor naming it scrolls to,
+            // by the place the anchor was found at.
+            if let blockIndex, figure.children[index].id != nil {
+                childView(at: index).id(BookAnchorChildScrollID(block: blockIndex, child: index))
             } else {
                 childView(at: index)
             }

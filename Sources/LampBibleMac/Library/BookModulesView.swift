@@ -225,7 +225,7 @@ struct BookModulesView: View {
                             anchorRequest: $anchorRequest
                         )
                         .id(section.id)
-                        .environment(\.bookLinkActions, BookLinkActions(open: { openPlace($0) }))
+                        .environment(\.bookLinkActions, BookLinkActions(open: { openPlace($0, otherwise: $1) }))
                     } else {
                         ContentUnavailableView("Choose a Section", systemImage: "doc.text")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -353,13 +353,15 @@ struct BookModulesView: View {
             // Only the asked-for book's: asked for with another book, the
             // open one's section of the same name was taken, and the anchor
             // with it, before the other's sections were read.
-            guard let newSectionID,
-                  let section = sections.first(where: {
-                      ($0.id == newSectionID || $0.sectionID == newSectionID)
-                          && $0.moduleID == (initialBookID ?? selectedBookID)
-                  }) else { return }
-            // A link into the book open before going back to the shelf.
-            showSection(section, anchor: takeInitialAnchor())
+            switch BookSectionRequest(bookID: initialBookID, sectionID: newSectionID)
+                .outcome(in: sections, openBookID: selectedBookID) {
+            case .notHere: break
+            case .section(let section):
+                // A link into the book open before going back to the shelf.
+                showSection(section, anchor: takeInitialAnchor())
+            case .missing:
+                _ = takeInitialAnchor()
+            }
         }
         .modifier(bookManagement)
     }
@@ -535,32 +537,49 @@ struct BookModulesView: View {
 
     /// A link in a book's text to a place in the app (`BookLinkActions`):
     /// a book here, in this window, standalone or not; a commentary's note
-    /// by the host. False for what neither can show, which the text then
-    /// opens its own way.
-    private func openPlace(_ link: LampApplicationLink) -> Bool {
+    /// by the host. What neither can show — not installed, or a section or
+    /// chapter it does not have (`BookPlaceRoute.opening`) — calls
+    /// `otherwise`, and the text opens it its own way.
+    private func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
         guard let route = BookPlaceRoute(
             link: link, bookIDs: books.map(\.id), commentaryIDs: model.commentaries.map(\.id)
-        ) else { return false }
-        switch route {
-        case .book(let moduleID, let sectionID, let anchor):
-            if moduleID == selectedBookID, sections.contains(where: { $0.moduleID == moduleID }) {
-                guard let sectionID else {
-                    isShowingShelf = false
-                    return true
+        ) else { return otherwise() }
+        if case .commentary = route, openCommentaryPassage == nil { return otherwise() }
+        let library = model.library
+        Task {
+            let opening = await route.opening(
+                sections: { moduleID in
+                    // The open book's are read already.
+                    if moduleID == selectedBookID, sections.contains(where: { $0.moduleID == moduleID }) {
+                        return sections
+                    }
+                    return try await library.bookSections(moduleID: moduleID)
+                },
+                hasNotes: { moduleID, book, chapter in
+                    try await !library.commentary(bookNumber: book, chapterNumber: chapter, moduleIDs: [moduleID])
+                        .isEmpty
                 }
-                // A section this book does not have opens nothing here.
-                guard let section = sections.first(where: { $0.sectionID == sectionID }) else { return false }
-                showSection(section, anchor: anchor)
-            } else {
-                linkedSection = sectionID.map { BookLinkedSection(moduleID: moduleID, sectionID: $0, anchor: anchor) }
+            )
+            switch opening {
+            case nil:
+                otherwise()
+            case .book(let moduleID):
+                linkedSection = nil
                 selectedBookID = moduleID
                 isShowingShelf = false
+            case .section(let moduleID, let section, let read, let anchor):
+                if moduleID == selectedBookID, sections.contains(where: { $0.id == section.id }) {
+                    showSection(section, anchor: anchor)
+                } else {
+                    linkedSection = BookLinkedSection(
+                        moduleID: moduleID, sectionRowID: section.id, anchor: anchor, sections: read
+                    )
+                    selectedBookID = moduleID
+                    isShowingShelf = false
+                }
+            case .commentary(let moduleID, let reference):
+                openCommentaryPassage?(moduleID, reference)
             }
-            return true
-        case .commentary(let moduleID, let reference):
-            guard let openCommentaryPassage else { return false }
-            openCommentaryPassage(moduleID, reference)
-            return true
         }
     }
 
@@ -664,22 +683,36 @@ struct BookModulesView: View {
             return
         }
         do {
-            sections = try await model.library.bookSections(moduleID: selectedBookID)
+            // A link's book was read to find its section before it opened.
+            if let read = linkedSection?.moduleID == selectedBookID ? linkedSection?.sections : nil {
+                sections = read
+            } else {
+                sections = try await model.library.bookSections(moduleID: selectedBookID)
+            }
             bookmarkIDs = readingState.bookmarkIDs(for: selectedBookID)
             errorMessage = nil
             let linked = linkedSection?.moduleID == selectedBookID ? linkedSection : nil
             if linked != nil { linkedSection = nil }
-            if let linked, let section = sections.first(where: { $0.sectionID == linked.sectionID }) {
+            // Used up once its own book is read, found or not.
+            var requested: LampBookSection?
+            var requestedAnchor: String?
+            switch BookSectionRequest(bookID: initialBookID, sectionID: initialSectionID)
+                .outcome(in: sections, openBookID: selectedBookID) {
+            case .notHere: break
+            case .section(let section):
+                requested = section
+                requestedAnchor = takeInitialAnchor()
+            case .missing:
+                _ = takeInitialAnchor()
+            }
+            if let linked, let section = sections.first(where: { $0.id == linked.sectionRowID }) {
                 showSection(section, anchor: linked.anchor)
             } else if !sections.contains(where: { $0.id == selectedSectionID }) {
-                let requested = sections.first(where: {
-                    $0.id == initialSectionID || $0.sectionID == initialSectionID
-                })
                 let restored = readingState.position(for: selectedBookID)?.sectionID
                 selectedSectionID = requested?.id
                     ?? sections.first(where: { $0.id == restored })?.id
                     ?? sections.first?.id
-                if let requested, let anchor = takeInitialAnchor() {
+                if let requested, let anchor = requestedAnchor {
                     anchorSerial += 1
                     anchorRequest = BookAnchorRequest(sectionRowID: requested.id, anchor: anchor, serial: anchorSerial)
                 }
@@ -1050,11 +1083,13 @@ private struct BookShelfView<Actions: View>: View {
     }
 }
 
-/// A section a link names in a book whose sections are still being read.
+/// A section a link names in another book, with that book's sections as
+/// read to find it, which the book then opens with.
 private struct BookLinkedSection {
     let moduleID: String
-    let sectionID: String
+    let sectionRowID: String
     let anchor: String?
+    let sections: [LampBookSection]
 }
 
 private struct BookContinueReadingEntry: Identifiable {
@@ -1346,6 +1381,7 @@ private struct BookSectionReaderView: View {
                                     )
                                 }
                             )
+                            .environment(\.bookAnchorBlockIndex, index)
                             .id(index)
                         }
                     }
@@ -1910,4 +1946,11 @@ private struct PresentedBookImage: Identifiable {
     let id = UUID()
     let image: NSImage
     let caption: String
+}
+
+extension EnvironmentValues {
+    /// The index of the section's block being drawn, which a figure keys
+    /// its children's scroll ids by (`BookAnchorChildScrollID`); nil outside
+    /// a section's own blocks.
+    @Entry var bookAnchorBlockIndex: Int? = nil
 }

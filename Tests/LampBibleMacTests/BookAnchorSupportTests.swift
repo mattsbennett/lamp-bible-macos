@@ -70,7 +70,25 @@ struct BookAnchorSupportTests {
         // A figure's child: the figure, then the child within it.
         #expect(BookAnchorRequest(sectionRowID: "row-2", anchor: "map-1", serial: 3)
             .landing(inSection: "row-2", blocks: blocks)
-            == BookAnchorLanding(blockIndex: 1, child: BookAnchorChildScrollID(anchor: "map-1")))
+            == BookAnchorLanding(blockIndex: 1, child: BookAnchorChildScrollID(block: 1, child: 0)))
+    }
+
+    /// Two children whose ids are the two spellings of "Café" are two
+    /// anchors, as `find` tells them apart, so each scrolls to its own: a
+    /// scroll id keyed by the `String` took them as one.
+    @Test func childrenSpelledAlikeScrollToTheirOwnPlaces() {
+        let blocks = BookAnchorIDs.of([
+            figure("fig-1", children: ["Caf\u{E9}"]),
+            figure("fig-2", children: [nil, "Cafe\u{301}"]),
+        ])
+        func child(_ anchor: String) -> BookAnchorChildScrollID? {
+            BookAnchorRequest(sectionRowID: "row", anchor: anchor, serial: 1)
+                .landing(inSection: "row", blocks: blocks)?.child
+        }
+        let first = child("Caf\u{E9}"), second = child("Cafe\u{301}")
+        #expect(first != nil && second != nil)
+        #expect(first != second)
+        #expect(first == child("Caf\u{E9}"))
     }
 
     @Test func aLinkToABookGoesToTheInstalledBook() {
@@ -130,5 +148,89 @@ struct BookAnchorSupportTests {
                 == .commentary(moduleID: "ESVSB", reference: expected))
             #expect(LampDeepLink.readerReference(forNoteAt: reference) == expected)
         }
+    }
+
+    private func section(_ sectionID: String, row: String? = nil, in moduleID: String) -> LampBookSection {
+        LampBookSection(
+            id: row ?? "\(moduleID)/\(sectionID)", moduleID: moduleID, sectionID: sectionID,
+            type: "chapter", title: sectionID, depth: 0, orderIndex: 0, contentJSON: "[]", content: ""
+        )
+    }
+
+    private struct Unreadable: Error {}
+
+    /// A link to a section is looked for in its book before the reader
+    /// moves: one the book no longer has opens nothing, so the link opens at
+    /// its web address instead of the book at some other section.
+    @Test @MainActor func aLinkToASectionTheBookLacksOpensNothing() async {
+        let nave = [section("ch-1", in: "NAVE"), section("ch-2", in: "NAVE")]
+        var read: [String] = []
+        func opening(_ route: BookPlaceRoute) async -> BookPlaceOpening? {
+            await route.opening(
+                sections: { read.append($0); return $0 == "NAVE" ? nave : [] },
+                hasNotes: { _, _, _ in Issue.record("no commentary asked"); return false }
+            )
+        }
+        #expect(await opening(.book(moduleID: "NAVE", sectionID: "ch-2", anchor: "fig-2"))
+            == .section(moduleID: "NAVE", section: nave[1], sections: nave, anchor: "fig-2"))
+        #expect(await opening(.book(moduleID: "NAVE", sectionID: "ch-9", anchor: "fig-2")) == nil)
+        // By bytes: a section spelled otherwise is another section.
+        let cafe = [section("Caf\u{E9}", in: "CAFE")]
+        #expect(await BookPlaceRoute.book(moduleID: "CAFE", sectionID: "Cafe\u{301}", anchor: nil).opening(
+            sections: { _ in cafe }, hasNotes: { _, _, _ in false }
+        ) == nil)
+        // A book that cannot be read opens nothing.
+        #expect(await BookPlaceRoute.book(moduleID: "NAVE", sectionID: "ch-1", anchor: nil).opening(
+            sections: { _ in throw Unreadable() }, hasNotes: { _, _, _ in false }
+        ) == nil)
+        // A link to the book alone opens it without reading it.
+        read = []
+        #expect(await opening(.book(moduleID: "NAVE", sectionID: nil, anchor: nil)) == .book(moduleID: "NAVE"))
+        #expect(read.isEmpty)
+    }
+
+    /// A note's link opens the study pane only where the commentary has
+    /// notes on the passage's chapter; on a chapter it is silent on, the
+    /// pane says "No Commentary Here", so the passage is previewed instead.
+    @Test @MainActor func aLinkToANoteOpensOnlyWhereTheCommentaryHasNotes() async {
+        var asked: [String] = []
+        func opening(_ reference: Int, notesOn chapters: Set<Int>) async -> BookPlaceOpening? {
+            await BookPlaceRoute.commentary(moduleID: "ESVSB", reference: reference).opening(
+                sections: { _ in Issue.record("no book asked"); return [] },
+                hasNotes: { moduleID, book, chapter in
+                    asked.append("\(moduleID) \(book):\(chapter)")
+                    return chapters.contains(book * 1_000 + chapter)
+                }
+            )
+        }
+        #expect(await opening(43_003_016, notesOn: [43_003]) == .commentary(moduleID: "ESVSB", reference: 43_003_016))
+        #expect(await opening(43_003_016, notesOn: [43_004]) == nil)
+        #expect(asked == ["ESVSB 43:3", "ESVSB 43:3"])
+        #expect(await BookPlaceRoute.commentary(moduleID: "ESVSB", reference: 43_003_016).opening(
+            sections: { _ in [] }, hasNotes: { _, _, _ in throw Unreadable() }
+        ) == nil)
+    }
+
+    /// A section asked for from outside the reader is its own book's: in
+    /// another book with a section of that ID it waits, and in its own book
+    /// without one it is used up, so its anchor cannot reach another book.
+    @Test func aRequestedSectionIsOnlyItsOwnBooks() {
+        let a = [section("intro", in: "A")]
+        let b = [section("ch-1", in: "B"), section("ch-2", in: "B")]
+        let request = BookSectionRequest(bookID: "A", sectionID: "ch-2")
+        // A has lost ch-2: used up there, never taken in B.
+        #expect(request.outcome(in: a, openBookID: "A") == .missing)
+        #expect(request.outcome(in: b, openBookID: "B") == .notHere)
+        // Sections still the last book's as A opens.
+        #expect(request.outcome(in: b, openBookID: "A") == .notHere)
+        // Found by declared ID or by row.
+        #expect(BookSectionRequest(bookID: "B", sectionID: "ch-2").outcome(in: b, openBookID: "B") == .section(b[1]))
+        #expect(BookSectionRequest(bookID: "B", sectionID: "B/ch-1").outcome(in: b, openBookID: "B") == .section(b[0]))
+        // Naming no book, it is the open book's.
+        #expect(BookSectionRequest(bookID: nil, sectionID: "ch-1").outcome(in: b, openBookID: "B") == .section(b[0]))
+        #expect(BookSectionRequest(bookID: "B", sectionID: nil).outcome(in: b, openBookID: "B") == .notHere)
+        // By bytes.
+        #expect(BookSectionRequest(bookID: "C", sectionID: "Cafe\u{301}")
+            .outcome(in: [section("Caf\u{E9}", in: "C")], openBookID: "C") == .missing)
     }
 }

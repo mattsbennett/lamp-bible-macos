@@ -43,11 +43,11 @@ struct BookInlineText: View {
                 case .note(let place, let scripture):
                     // The note where the app can show it; else the passage,
                     // as a reader that knows no notes opens it.
-                    if !linkActions.open(place) { preview(scripture) }
+                    linkActions.open(place) { preview(scripture) }
                     return .handled
                 case .place(let place, let web):
-                    if linkActions.open(place) { return .handled }
-                    return web.map { .systemAction($0) } ?? .handled
+                    linkActions.open(place) { if let web { NSWorkspace.shared.open(web) } }
+                    return .handled
                 case nil:
                     return .systemAction
                 }
