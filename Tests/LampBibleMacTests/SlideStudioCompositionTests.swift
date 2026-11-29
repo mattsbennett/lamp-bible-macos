@@ -57,6 +57,14 @@ struct SlideStudioCompositionTests {
         var loop = picture
         loop.video = "Assets/l.mp4"
         #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideClip, Self.words])) == .background)
+        // A picture beside the words carrying a clip and a loop plays the
+        // clip, so a new loop doesn't take its place.
+        var both = sideClip
+        both.video = "Assets/sl.mp4"
+        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [both, Self.words])) == .background)
+        var sideLoop = side
+        sideLoop.video = "Assets/sl.mp4"
+        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideLoop, Self.words])) == nil)
     }
 
     /// A picture added where the slide already draws one takes its place,
