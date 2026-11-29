@@ -1139,7 +1139,9 @@ public enum LampWorkspaceSync {
                 .appendingPathComponent(incomingURL.lastPathComponent)
 
             let merged: AgentChatTranscript
-            var replaced: UUID?
+            // The conversation the local copy held, where there was one, its
+            // id nil for one saved before conversations had ids.
+            var replaced: UUID??
             if fileManager.fileExists(atPath: localURL.path) {
                 let values = try localURL.resourceValues(forKeys: [
                     .isRegularFileKey, .isSymbolicLinkKey,
@@ -1152,7 +1154,7 @@ public enum LampWorkspaceSync {
                 if let local = try? AgentChatTranscriptStore.decode(Data(contentsOf: localURL)) {
                     merged = AgentChatTranscriptMerge.merge(local: local, incoming: incoming)
                     guard merged != local else { continue }
-                    replaced = local.conversationID
+                    replaced = .some(local.conversationID)
                 } else {
                     merged = incoming
                 }
@@ -1170,12 +1172,13 @@ public enum LampWorkspaceSync {
             // in the one replaced is told, so full access it was sent with
             // ends with it, whether or not a pane is open
             // (`AgentChatTranscriptStore.replacedBySync`).
-            if let replaced, let now = merged.conversationID, now != replaced,
+            // Any change of id, to or from none.
+            if case .some(let was) = replaced, merged.conversationID != was,
                let provider = AgentChatTranscriptStore.providerID(ofTranscriptFilename: incomingURL.lastPathComponent) {
                 NotificationCenter.default.post(name: AgentChatTranscriptStore.replacedBySync, object: nil, userInfo: [
                     "workspace": workspace.resolvingSymlinksInPath().standardizedFileURL.path,
                     "provider": provider,
-                    "conversation": now.uuidString,
+                    "conversation": merged.conversationID?.uuidString ?? "",
                 ])
             }
         }
