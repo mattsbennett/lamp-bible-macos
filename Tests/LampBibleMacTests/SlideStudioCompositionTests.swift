@@ -65,6 +65,11 @@ struct SlideStudioCompositionTests {
         var sideLoop = side
         sideLoop.video = "Assets/sl.mp4"
         #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [sideLoop, Self.words])) == nil)
+        // One whose movie Lamp can't play shows its still, which a new loop
+        // doesn't take the place of.
+        var unplayable = side
+        unplayable.video = "Assets/old.webm"
+        #expect(SlideStudioView.placement(for: loop, on: LampPresentationSlide(layout: .titleAndBody, blocks: [unplayable, Self.words])) == .background)
     }
 
     /// A picture added where the slide already draws one takes its place,

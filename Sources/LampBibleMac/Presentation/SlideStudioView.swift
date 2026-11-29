@@ -2225,8 +2225,10 @@ struct SlideStudioView: View {
         // same kind, which would otherwise go unplayed. Of another kind, or
         // beside a chart, it goes behind where that is free, as a still does.
         if let beside = slide.pictureBeside, beside.kind == .image {
-            let playsClip = beside.clip != nil
-            let playsLoop = !playsClip && beside.video != nil
+            // As the canvas plays them: a clip it can reach, else a loop in a
+            // format it plays.
+            let playsClip = beside.clip.map { $0.origin != .unplayable } == true
+            let playsLoop = !playsClip && beside.video.map(LampPresentationVideo.isPlayable) == true
             if (picture.clip != nil && playsClip) || (picture.clip == nil && picture.video != nil && playsLoop) {
                 return nil
             }

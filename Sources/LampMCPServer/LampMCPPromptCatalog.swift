@@ -268,9 +268,17 @@ public enum LampMCPPromptCatalog {
       simplified, and do not describe a picture of something whose real form you \
       cannot check — say it in words instead.
     - To put a picture behind a whole slide, set `"placement": "background"` on \
-      its image block. Do not choose text colours or add a darkening layer: Lamp \
-      sets the words to read over the picture. Credit the picture in a `caption` \
-      block.
+      its image block. Do not add a darkening layer to the picture: Lamp sets the \
+      words to read over it, on a composed slide frame by frame. A composed \
+      slide's frame may ask for an `ink`, a `backing` and a `rule`, which Lamp \
+      checks and overrules where they wouldn't read; `render_deck` says when it \
+      does. Credit the picture in a `caption` block.
+    - Choose one of Lamp's themes, and take any highlights from its palette. \
+      Give a slide its own `backgroundColor` only to set it apart, such as a \
+      section break, and its own `theme` (colours, faces, highlights, type) only \
+      on such a slide, on a ground the deck's colours read on too. The theme's \
+      `type` sets weight, case and spacing by role; never put `case` on body \
+      text, and leave out what Lamp's type does well.
     - An epigraph belongs on the title slide, not on a slide of its own that the \
       talk opens by reading: a `title` slide draws `scripture` and `quotation` \
       blocks, each with its citation, in small type under the heading.
