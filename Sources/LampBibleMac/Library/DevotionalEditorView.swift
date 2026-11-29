@@ -4765,6 +4765,24 @@ struct DevotionalEditorView: View {
         }
     }
 
+    /// Gives the page in front a file's text the document has just taken
+    /// from disk, only if the page holds no typing since it was read: that
+    /// typing would not be reported yet, and the text would go over it. If
+    /// it does hold some, the typing goes to the document, and the file's
+    /// text is held beside it as a conflict, as the look holds it for any
+    /// document with unsaved work.
+    private func giveTakenTextToThePage(_ text: String, inDocument id: String) {
+        guard let coordinator = tipTapCoordinator else { return }
+        coordinator.replaceIfUnchanged(text) { replaced in
+            guard !replaced,
+                  let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
+                  workspaceDocuments[index].persistedText == text,
+                  workspaceDocuments[index].isDirty
+            else { return }
+            workspaceDocuments[index].externalText = text
+        }
+    }
+
     /// `refreshWorkspaceDocuments`, with what it records said to be `turn`'s.
     /// With `pageTextIsIn`, the page's text has just been read in, so a
     /// document that looks clean is.
@@ -4793,6 +4811,8 @@ struct DevotionalEditorView: View {
             /// reached them: marked below, in the same stretch that applies
             /// them, for the reason `WritingReviewChanges` gives.
             var marking: [(document: DevotionalWorkspaceEditorDocument, text: String)] = []
+            /// A file's text taken into the document whose page is in front.
+            var taking: (id: String, text: String)?
 
 
             for snapshot in allSnapshots {
@@ -4830,6 +4850,7 @@ struct DevotionalEditorView: View {
                     case .adopt:
                         pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
+                        if holdsPage(for: path) { taking = (path, snapshot.contents) }
                         documents[index].text = snapshot.contents
                         documents[index].persistedText = snapshot.contents
                         documents[index].externalText = nil
@@ -4906,6 +4927,7 @@ struct DevotionalEditorView: View {
                 $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
             }
             if documents != workspaceDocuments { workspaceDocuments = documents }
+            if let taking { giveTakenTextToThePage(taking.text, inDocument: taking.id) }
             if !workspaceDocumentsInitialized { workspaceDocumentsInitialized = true }
             // In the same stretch that applied them, with no await
             // between: a save reserved before these marks saved the text

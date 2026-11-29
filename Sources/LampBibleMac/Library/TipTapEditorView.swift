@@ -1048,6 +1048,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         DispatchQueue.main.asyncAfter(deadline: .now() + PageReleaseReads.shared.patience, execute: proceed)
         let generation = loadGeneration
         evaluate("window.editorAPI.getContent()") { result in
+            if waiting, let editorMarkdown = result as? String, generation == self.loadGeneration {
+                self.pageTextAtLastRead = editorMarkdown
+            }
             // Given up on, it delivers nothing: the step went ahead without it,
             // and a page made since may hold typing it would replace.
             if waiting, let editorMarkdown = result as? String, generation == self.loadGeneration,
@@ -1055,6 +1058,69 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 self.deliver(pageMarkdown: editorMarkdown)
             }
             proceed()
+        }
+    }
+
+    /// What the page held at its last read (`flush`), as the page spells it.
+    private var pageTextAtLastRead: String?
+
+    /// Puts `markdown` in the page in place of its text, as the host's own
+    /// text, but only if the page still holds what it held at its last read:
+    /// one script compares and replaces, so no keystroke falls between them.
+    /// For text the host takes in over a document that looked clean once the
+    /// page was read, such as a file changed on disk. Typed after that read,
+    /// a keystroke is not reported yet, and a push of the new text would
+    /// overwrite it.
+    ///
+    /// `then(true)` once the text is in, or at once with no page loaded to
+    /// hold typing, when the host's next update gives the page its text as
+    /// any other. `then(false)` if the page had changed: it keeps its text,
+    /// which goes to the document first, as typing, and `markdown` is the
+    /// host's to hold beside it.
+    func replaceIfUnchanged(_ markdown: String, then: @escaping (Bool) -> Void) {
+        guard webView != nil, isReady, hasLoadedContent, !waitingForRelease, !awaitingReadBack else {
+            then(true)
+            return
+        }
+        // As a push does: the host's next update finds the page has this,
+        // and reports are about the text before it until the answer.
+        lastKnownMarkdown = markdown
+        loadGeneration += 1
+        let generation = loadGeneration
+        awaitingReadBack = true
+        let expected = pageTextAtLastRead.map(Self.javascriptString) ?? "null"
+        let content = Self.javascriptString(editorMarkdown(from: markdown))
+        evaluate("""
+            (() => {
+              const held = window.editorAPI.getContent();
+              if (held !== \(expected)) { return { replaced: false, markdown: held }; }
+              window.editorAPI.setContent(\(content));
+              return { replaced: true, markdown: window.editorAPI.getContent() };
+            })()
+            """) { [weak self] result in
+            guard let self, self.loadGeneration == generation else { return }
+            self.awaitingReadBack = false
+            guard let answer = result as? [String: Any],
+                  let replaced = answer["replaced"] as? Bool,
+                  let editorMarkdown = answer["markdown"] as? String
+            else {
+                self.recoverFromFailedLoad()
+                then(true)
+                return
+            }
+            if replaced {
+                self.lastExchanged = markdown
+                self.markdownAsLoaded = editorMarkdown
+                self.hasEdits = false
+                self.applyReviewMarks()
+            } else {
+                // Changed since it was read, so typed into: an edit, which
+                // goes to the document though it holds text the page never
+                // saw. That text is the one being refused.
+                self.hasEdits = true
+                self.deliver(pageMarkdown: editorMarkdown)
+            }
+            then(replaced)
         }
     }
 
