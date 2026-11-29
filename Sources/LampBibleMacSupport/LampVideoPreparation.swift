@@ -887,7 +887,9 @@ public enum LampWorkspaceFiles {
     /// `folder`, for a deck written there to be drawn or checked as if it
     /// stood in the workspace. A picture is cloned or copied; a video or a
     /// clip, which a drawing shows as its still, is only marked as there, by
-    /// an empty file. A path not reached is left out, and reads as missing.
+    /// a file of its size with nothing written in it (sparse), so a range
+    /// measured from it (`videoRange.bytes`, record 0072) is still trusted.
+    /// A path not reached is left out, and reads as missing.
     nonisolated public static func bringIn(
         pictures: [String], movies: [String], from workspace: URL, into folder: URL
     ) {
@@ -909,7 +911,11 @@ public enum LampWorkspaceFiles {
                 try? copy(file, to: name, in: parentHandle)
             } else {
                 let marker = openat(parentHandle, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-                if marker >= 0 { close(marker) }
+                if marker >= 0 {
+                    var status = stat()
+                    if fstat(file, &status) == 0 { _ = ftruncate(marker, status.st_size) }
+                    close(marker)
+                }
             }
         }
     }

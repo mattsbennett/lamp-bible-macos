@@ -940,6 +940,59 @@ struct DeckToolTests {
         #expect(!(seen[0].first?.clear.isEmpty ?? true))
     }
 
+    /// A workspace holding a dark still and the loop it is the still of,
+    /// `bytes` long.
+    private func darkLoopWorkspace(bytes: Int) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        let image = NSImage(size: NSSize(width: 1_600, height: 900), flipped: false) { rect in
+            NSColor(srgbRed: 0x10 / 255, green: 0x10 / 255, blue: 0x10 / 255, alpha: 1).setFill()
+            rect.fill()
+            return true
+        }
+        let rep = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        try #require(rep.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("Assets/dark.png"))
+        try Data(repeating: 7, count: bytes).write(to: root.appendingPathComponent("Assets/loop.mp4"))
+        return root
+    }
+
+    private func darkLoopDeck(bytes: Int) -> LampPresentationDeck {
+        var picture = LampPresentationBlock(
+            id: "picture", kind: .image, assetPath: "Assets/dark.png", altText: "A dark sea", placement: .background
+        )
+        picture.video = "Assets/loop.mp4"
+        picture.videoRange = .init(low: 0, high: 0.2, bytes: Int64(bytes))
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            picture, .init(kind: .title, text: "Grace", frame: "f"),
+        ], composition: .init(frames: [.init(name: "f", x: 0.3, y: 0.3, width: 0.4, height: 0.3, size: 44)]))
+        return LampPresentationDeck(title: "D", slides: [slide])
+    }
+
+    /// `render_deck` and `survey_backdrop` trust a video's range as Studio
+    /// does: the files they bring beside the deck keep each video's size,
+    /// so a dark loop's white words are left uncovered (record 0072).
+    @MainActor
+    @Test func aDarkLoopsRangeIsTrustedWhereTheToolsDrawIt() async throws {
+        let workspace = try darkLoopWorkspace(bytes: 4_096)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let deck = darkLoopDeck(bytes: 4_096)
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONEncoder().encode(deck), manuscript: nil, libraryRoot: nil,
+            slideNumbers: nil, width: 800, workspace: workspace
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let frame = try #require(((report["slides"] as? [[String: Any]])?.first?["frames"] as? [[String: Any]])?.first)
+        #expect(frame["cover"] as? Double == 0, "\(frame)")
+        let surveyed = try LampDeckTools.surveyBackdrop(
+            deckJSON: try JSONEncoder().encode(deck), slideNumber: 1, libraryRoot: nil, workspace: workspace
+        )
+        let canvas = try LampPresentationSlideCanvas(
+            slide: deck.slides[0], style: .init(deck: deck),
+            assetURL: { block in block.assetPath.map { workspace.appendingPathComponent($0) } }
+        ).survey()
+        #expect(surveyed.inks.map { $0.cover.flatMap { $0 } } == canvas.survey.inks.map(\.cover))
+    }
+
     @MainActor
     @Test func surveyBackdropRefusesASlideWithoutAPictureOrItsFile() throws {
         let workspace = try surveyWorkspace()
