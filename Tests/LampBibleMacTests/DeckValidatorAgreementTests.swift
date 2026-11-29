@@ -799,6 +799,11 @@ struct DeckValidatorAgreementTests {
         // decomposed, which Swift keys as one: the frame's ink is the
         // slide's, which reads, not the deck's mid-grey (Codex, round 3).
         DeckValidatorAgreementTests.canonicalDeck,
+        // Attribution's edges (record 0070): an arranged blank slide with a
+        // citation, two-column headings stored before their passages, one
+        // citation for passages in two frames, and two quotations whose
+        // only citation has no words.
+        DeckValidatorAgreementTests.attributionDeck,
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -815,6 +820,38 @@ struct DeckValidatorAgreementTests {
             fromPython == fromSwift,
             "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())"
         )
+    }
+
+    static var attributionDeck: LampPresentationDeck {
+        let two = LampPresentationComposition(frames: [
+            .init(name: "a", x: 0.05, y: 0.1, width: 0.4, height: 0.8),
+            .init(name: "b", x: 0.5, y: 0.1, width: 0.4, height: 0.8),
+        ])
+        return LampPresentationDeck(title: "Attribution", slides: [
+            .init(layout: .blank, blocks: [
+                .init(kind: .title, text: "Heading", frame: "a"),
+                .init(kind: .quotation, text: "A saying", frame: "b"),
+                .init(kind: .citation, text: "Source", frame: "b"),
+            ], composition: two),
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .subtitle, text: "Matthew", frame: "a"),
+                .init(kind: .subtitle, text: "Luke", frame: "b"),
+                .init(kind: .quotation, text: "Blessed are the poor in spirit", frame: "a"),
+                .init(kind: .citation, text: "Matthew 5:3", frame: "a"),
+                .init(kind: .quotation, text: "Blessed are you who are poor", frame: "b"),
+                .init(kind: .citation, text: "Luke 6:20", frame: "b"),
+            ], composition: two),
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .quotation, text: "First", frame: "a"),
+                .init(kind: .quotation, text: "Second", frame: "b"),
+                .init(kind: .citation, text: "Source", frame: "b"),
+            ], composition: two),
+            .init(layout: .scripture, blocks: [
+                .init(kind: .scripture, text: "First verse"),
+                .init(kind: .scripture, text: "Second verse"),
+                .init(kind: .citation, text: "   "),
+            ]),
+        ])
     }
 
     static var canonicalDeck: LampPresentationDeck {
