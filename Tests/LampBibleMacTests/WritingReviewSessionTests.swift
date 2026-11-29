@@ -941,6 +941,48 @@ struct WritingReviewSessionTests {
         #expect(await log.entries == ["after"])
     }
 
+    // MARK: - Owed records, retried
+
+    /// The way out retries owed records twice, once at once and once the
+    /// page's text is in. The second must not write a record the first is
+    /// still writing: the same restore twice in a full history pushes an
+    /// unrelated one out. A write that fails is tried again by the next.
+    @Test func aRestoreWhoseRecordIsBeingWrittenIsNotWrittenAgain() throws {
+        let obligations = WritingReviewObligations(
+            fileURL: try library().appendingPathComponent("owed-restores.json")
+        )
+        let old = "The quick brown fox jumps."
+        let new = "The fast red fox jumps."
+        let review = LampWritingReview(writingID: "w").markingAssistantChange(from: old, to: new)
+        let mark = try #require(review.located(in: new).first?.id)
+        guard case .plan(let plan) = review.restoring(marks: [mark], in: new) else {
+            Issue.record("the passage can be put back")
+            return
+        }
+        let held = plan.applied(to: new)
+        var owed = WritingReviewSession.OwedRestore(
+            restore: WritingReviewSession.PageRestore(base: new, restored: held, plan: plan), held: held
+        )
+        owed.bodyCommitted = true
+        obligations.owe(owed, for: "w")
+        let key = WritingReviewKey(writingID: "w")
+        var writes: [(Bool) -> Void] = []
+        func retry() { obligations.retryCommitted(for: key) { _, done in writes.append(done) } }
+
+        retry()
+        retry()
+        #expect(writes.count == 1, "the first write has not answered")
+
+        writes[0](false)
+        retry()
+        #expect(writes.count == 2, "the first write failed, so the restore is still owed")
+
+        writes[1](true)
+        #expect(obligations.owing(for: key).isEmpty, "written, so settled")
+        retry()
+        #expect(writes.count == 2)
+    }
+
     private actor Log {
         var entries: [String] = []
         func add(_ entry: String) { entries.append(entry) }

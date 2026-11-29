@@ -3283,14 +3283,14 @@ struct DevotionalEditorView: View {
         // mark of another id, or one naming the writing's own pictures. They
         // stay with the writing, and are tried again once it is done.
         guard newerCopy == nil else { return }
-        for owing in WritingReviewObligations.shared.owing(for: key) where owing.bodyCommitted {
+        // Not one whose record an earlier call is still writing: the way out
+        // calls this twice, and the same restore written twice can push an
+        // unrelated one out of a full history.
+        WritingReviewObligations.shared.retryCommitted(for: key) { owing, done in
             reviewSession.recordRestore(
                 owing.restore, held: owing.held, for: key, only: owing.pendingMarks,
-                remarkingUnread: !owing.cleared
-            ) { kept in
-                guard kept else { return }
-                WritingReviewObligations.shared.settled(owing.id, for: identifier)
-            }
+                remarkingUnread: !owing.cleared, then: done
+            )
         }
     }
 
@@ -5352,26 +5352,40 @@ struct DevotionalEditorView: View {
     /// Writes what the page's last read brought, on the way out, after
     /// `flushPendingSaves` has already saved what was reported.
     ///
-    /// A save still running is waited for first, and only then is the
-    /// writing asked whether it is dirty: when the page brought nothing new,
-    /// that save already wrote it all, and a second would make a revision of
-    /// the same words. `saveAndWait` makes the save again if text arriving
-    /// overtakes it, since no autosave follows on the way out. Nothing is
-    /// saved over a newer stored copy; `flushPendingSaves` has already tried
-    /// to keep the edits. Then the companion files the page wrote into, and
-    /// the records still owed, as `flushPendingSaves` does.
+    /// The companion files first: their saves are made in the call, and
+    /// nothing they need waits on the writing. Quitting gives up after five
+    /// seconds, and a Main Prose save still running could take that long.
+    ///
+    /// Then a save still running, or a keep of the edits as a copy, is waited
+    /// for, and only then is the writing asked whether it is dirty: when the
+    /// page brought nothing new, that save already wrote it all, and a second
+    /// would make a revision of the same words. `saveAndWait` makes the save
+    /// again if text arriving overtakes it, since no autosave follows on the
+    /// way out. Nothing is saved over a newer stored copy. A keep that failed,
+    /// while the page was read or as it was waited for, is tried once more,
+    /// since this editor holds the only copy of those edits; one still
+    /// running is left to finish. Then the records still owed, as
+    /// `flushPendingSaves` does.
     private func saveWhatArrived() async {
-        if newerCopy == nil {
-            for _ in 0..<1_200 where saveState == .saving {
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            if isDirty, hasSavableContent { _ = await saveAndWait() }
-        }
         if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
             saveDirtyWorkspaceDocuments()
         }
+        for _ in 0..<1_200 where saveState == .saving || isKeepingEdits {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if let newer = newerCopy {
+            if keepingFailed != nil { keepEdits(over: newer) }
+        } else if isDirty, hasSavableContent {
+            _ = await saveAndWait()
+        }
         retryOwedRecords()
     }
+
+    /// A keep of the writer's edits as a copy is running: a newer copy is
+    /// waiting, and no keep has failed since the last one began
+    /// (`keepEdits` clears the failure as it starts, and only a keep's end
+    /// sets it).
+    private var isKeepingEdits: Bool { newerCopy != nil && keepingFailed == nil }
 
     /// Writes the writing now, and says whether that write landed in
     /// **this** writing.

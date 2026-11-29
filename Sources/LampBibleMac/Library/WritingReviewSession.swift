@@ -170,6 +170,35 @@ final class WritingReviewObligations {
         write()
     }
 
+    // MARK: Retries, one write at a time per restore
+
+    /// Restores whose record a retry is writing now.
+    private var retrying: Set<UUID> = []
+
+    /// Writes the record of each restore owed under `key` whose writing is
+    /// already saved (`bodyCommitted`), and settles each one whose write
+    /// lands. `write` calls its second argument once, with whether the
+    /// record was written.
+    ///
+    /// A restore whose record an earlier retry is still writing is left to
+    /// that write. Written twice, the history gains the same restore twice,
+    /// and core trims a full history to its newest before it drops
+    /// duplicates, so an unrelated restore is pushed out. One whose write
+    /// failed is tried again by the next retry.
+    func retryCommitted(
+        for key: WritingReviewKey,
+        write: (WritingReviewSession.OwedRestore, @escaping (Bool) -> Void) -> Void
+    ) {
+        for owing in owing(for: key) where owing.bodyCommitted && !retrying.contains(owing.id) {
+            retrying.insert(owing.id)
+            write(owing) { kept in
+                self.retrying.remove(owing.id)
+                guard kept else { return }
+                self.settled(owing.id, for: key.writingID)
+            }
+        }
+    }
+
     /// Said when some of an obligation's passages are written and the
     /// rest are not.
     func stillOwed(_ owing: WritingReviewSession.OwedRestore, for writingID: String) {
