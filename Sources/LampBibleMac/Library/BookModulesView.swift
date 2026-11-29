@@ -1139,12 +1139,14 @@ private struct BookSectionReaderView: View {
         }
         .task(id: section.id) {
             let sectionID = section.id
+            let moduleID = book.id
             let contentJSON = section.contentJSON
             let footnotesJSON = book.footnotesJSON
             let mediaJSON = book.mediaJSON
             let preparedDocument = await Task.detached(priority: .userInitiated) {
                 BookSectionReaderDocument(
                     sectionID: sectionID,
+                    moduleID: moduleID,
                     contentJSON: contentJSON,
                     footnotesJSON: footnotesJSON,
                     mediaJSON: mediaJSON

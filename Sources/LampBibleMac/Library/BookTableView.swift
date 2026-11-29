@@ -14,6 +14,9 @@ struct BookTableBlockView: View {
     let lineSpacing: Double
     let typeface: ProseTypeface
     let selectFootnote: (BookReaderFootnote) -> Void
+    /// The legend of the block the table sits in, for a table with none of
+    /// its own. Nothing passes or draws one yet.
+    var inheritedLegend: [LampBookLegendEntry] = []
 
     var body: some View {
         Group {

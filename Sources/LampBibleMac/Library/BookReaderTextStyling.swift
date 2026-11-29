@@ -16,7 +16,9 @@ import SwiftUI
 /// no link to the first three, because the URL that reaches a reader's own
 /// handler is the app's business, not the book's.
 enum BookReaderTextStyling {
-    static func styled(_ resolved: AttributedString) -> AttributedString {
+    /// `moduleID` is the book the text is in, which a link target naming no
+    /// module points into. Nothing here reads it yet.
+    static func styled(_ resolved: AttributedString, moduleID: String) -> AttributedString {
         var value = resolved
         // The roles are read off first: the ranges then belong to the string
         // being changed, and attributes are all that changes, so they stay

@@ -8,6 +8,9 @@ import SwiftUI
 
 struct BookSectionReaderDocument: Sendable {
     let sectionID: String
+    /// The book the section is in: what a link target in its text that names
+    /// no module means.
+    let moduleID: String
     let decoded: BookReaderDecodedBlocks
     let footnotes: [BookReaderFootnote]
     let referencedFootnotes: [BookReaderFootnote]
@@ -19,11 +22,13 @@ struct BookSectionReaderDocument: Sendable {
 
     init(
         sectionID: String,
+        moduleID: String,
         contentJSON: String,
         footnotesJSON: String?,
         mediaJSON: String?
     ) {
         self.sectionID = sectionID
+        self.moduleID = moduleID
         decoded = BookReaderJSON.decodeBlocks(contentJSON)
         let footnotes = BookReaderJSON.decodeFootnotes(footnotesJSON)
         self.footnotes = footnotes
@@ -48,8 +53,8 @@ struct BookSectionReaderDocument: Sendable {
         contents.formUnion(referencedFootnotes.map(\.content.annotatedText))
         var attributedTextByContent: [BookReaderAnnotatedText: AttributedString] = [:]
         for content in contents {
-            attributedTextByContent[content] = BookReaderTextStyling.styled(
-                LampBookTextResolver.resolve(content, footnoteNumbers: footnoteNumbers)
+            attributedTextByContent[content] = Self.styled(
+                content, footnoteNumbers: footnoteNumbers, moduleID: moduleID
             )
         }
         self.attributedTextByContent = attributedTextByContent
@@ -57,9 +62,21 @@ struct BookSectionReaderDocument: Sendable {
 
     func attributedText(for content: BookReaderAnnotatedText) -> AttributedString {
         attributedTextByContent[content]
-            ?? BookReaderTextStyling.styled(
-                LampBookTextResolver.resolve(content, footnoteNumbers: footnoteNumbers)
-            )
+            ?? Self.styled(content, footnoteNumbers: footnoteNumbers, moduleID: moduleID)
+    }
+
+    /// One way to style a text, for the texts styled up front and any other.
+    private static func styled(
+        _ content: BookReaderAnnotatedText,
+        footnoteNumbers: [String: Int],
+        moduleID: String
+    ) -> AttributedString {
+        BookReaderTextStyling.styled(
+            LampBookTextResolver.resolve(
+                content, footnoteNumbers: footnoteNumbers, containingKind: "book"
+            ),
+            moduleID: moduleID
+        )
     }
 
     /// A footnote's number in the book, so the sheet and the marker that opened
