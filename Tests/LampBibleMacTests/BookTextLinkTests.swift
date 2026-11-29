@@ -61,6 +61,53 @@ struct BookTextLinkTests {
         #expect(BookTextLink(url: url) == nil)
     }
 
+    // MARK: - Following a link
+
+    /// A place in another book is still being looked up when the reader
+    /// clicks a citation, a footnote or a web link: that click overtakes the
+    /// lookup, which then neither switches books nor opens its web address.
+    @Test @MainActor func everyNewerLinkOvertakesAPlaceStillLookedUp() throws {
+        let passage = try #require(ScriptureAnnotationLink(startReference: 1_001_003))
+        let web = try #require(URL(string: "https://example.com/elsewhere"))
+        let place = BookTextLink.place(
+            .book(moduleID: "NAVE", sectionID: "ch-2", anchor: nil),
+            web: web
+        )
+        let newer: [(String, URL)] = [
+            ("a citation", try #require(BookTextLink.passage(passage).url)),
+            ("a footnote", try #require(BookTextLink.footnote(id: "f1").url)),
+            ("a missing footnote", try #require(BookTextLink.footnote(id: "gone").url)),
+            ("a web link", web),
+        ]
+        for (kind, url) in newer {
+            var lookups = BookPlaceLookups()
+            var pending: (lookup: BookPlaceLookups.Lookup, otherwise: @MainActor () -> Void)?
+            var opened: [URL] = []
+            let actions = BookLinkActions(
+                open: { _, otherwise in pending = (lookups.begin(), otherwise) },
+                followed: { lookups.supersede() }
+            )
+            func follow(_ url: URL) {
+                _ = BookInlineText.follow(
+                    url,
+                    footnotes: [BookReaderFootnote(id: "f1", content: .plain("A note."))],
+                    actions: actions,
+                    preview: { _ in },
+                    selectFootnote: { _ in },
+                    openWeb: { opened.append($0) }
+                )
+            }
+            follow(try #require(place.url))
+            let (lookup, otherwise) = try #require(pending, "the place link reached the lookup")
+            follow(url)
+            // The lookup comes back, having found nothing in NAVE.
+            let outcome = lookups.outcome(of: lookup, found: nil)
+            #expect(outcome == .superseded, "\(kind) overtakes the lookup")
+            if outcome == .otherwise { otherwise() }
+            #expect(opened.isEmpty, "\(kind): the older link's address is not opened")
+        }
+    }
+
     // MARK: - What the styler puts on a run
 
     private static func styled(_ content: LampBookAnnotatedText, moduleID: String = awkwardModule) -> AttributedString {

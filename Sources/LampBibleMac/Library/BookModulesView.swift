@@ -238,7 +238,10 @@ struct BookModulesView: View {
                             anchorRequest: $anchorRequest
                         )
                         .id(section.id)
-                        .environment(\.bookLinkActions, BookLinkActions(open: { openPlace($0, otherwise: $1) }))
+                        .environment(\.bookLinkActions, BookLinkActions(
+                            open: { openPlace($0, otherwise: $1) },
+                            followed: { placeLookups.supersede() }
+                        ))
                     } else {
                         ContentUnavailableView("Choose a Section", systemImage: "doc.text")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

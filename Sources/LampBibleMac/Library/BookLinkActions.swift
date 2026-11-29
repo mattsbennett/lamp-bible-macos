@@ -10,6 +10,11 @@ struct BookLinkActions {
     var open: @MainActor (_ link: LampApplicationLink, _ otherwise: @escaping @MainActor () -> Void) -> Void = {
         $1()
     }
+    /// Any other link in the text was followed — a citation, a footnote, a
+    /// web address — which overtakes a place still being looked up, as a
+    /// newer place link does: the older one then neither moves the reader
+    /// nor opens its web address.
+    var followed: @MainActor () -> Void = {}
 }
 
 extension EnvironmentValues {

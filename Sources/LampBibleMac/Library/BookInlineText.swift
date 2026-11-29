@@ -32,20 +32,14 @@ struct BookInlineText: View {
                 }
             }
             .environment(\.openURL, OpenURLAction { url in
-                switch BookTextLink(url: url) {
-                case .passage(let scripture):
-                    preview(scripture)
-                    return .handled
-                case .footnote(let id):
-                    guard let footnote = footnotes.first(where: { $0.id == id }) else { return .systemAction }
-                    selectFootnote(footnote)
-                    return .handled
-                case .place(let place, let web):
-                    linkActions.open(place) { if let web { NSWorkspace.shared.open(web) } }
-                    return .handled
-                case nil:
-                    return .systemAction
-                }
+                Self.follow(
+                    url,
+                    footnotes: footnotes,
+                    actions: linkActions,
+                    preview: preview,
+                    selectFootnote: selectFootnote,
+                    openWeb: { NSWorkspace.shared.open($0) }
+                )
             })
             .popover(
                 item: $previewLink,
@@ -58,6 +52,39 @@ struct BookInlineText: View {
                     contextAmount: .oneVerse
                 )
             }
+    }
+
+    /// Opens a link in the text: a passage in its preview, a footnote in
+    /// its sheet, a place through `actions`, and anything else as the system
+    /// would. Every link but a place tells `actions` it was followed, so a
+    /// place still being looked up lands nowhere once another link overtakes
+    /// it.
+    @MainActor
+    static func follow(
+        _ url: URL,
+        footnotes: [BookReaderFootnote],
+        actions: BookLinkActions,
+        preview: (ScriptureAnnotationLink) -> Void,
+        selectFootnote: (BookReaderFootnote) -> Void,
+        openWeb: @escaping @MainActor (URL) -> Void
+    ) -> OpenURLAction.Result {
+        let link = BookTextLink(url: url)
+        if case .place(let place, let web) = link {
+            actions.open(place) { if let web { openWeb(web) } }
+            return .handled
+        }
+        actions.followed()
+        switch link {
+        case .passage(let scripture):
+            preview(scripture)
+            return .handled
+        case .footnote(let id):
+            guard let footnote = footnotes.first(where: { $0.id == id }) else { return .systemAction }
+            selectFootnote(footnote)
+            return .handled
+        case .place, nil:
+            return .systemAction
+        }
     }
 
     private func preview(_ scripture: ScriptureAnnotationLink) {
