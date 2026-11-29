@@ -24,10 +24,14 @@ public enum AgentChatSteering {
         public var sameConversation: Bool
         /// Another message is already being sent.
         public var anotherBeingSent: Bool
+        /// The pane could send a message now (a reader pane with no chapter
+        /// to send it with can't): stopping the reply for one it would then
+        /// refuse would only lose the reply.
+        public var paneCanSend: Bool
 
         public init(
             running: Bool, stopping: Bool, quitting: Bool, aiFeaturesOn: Bool, heldByTerminal: Bool,
-            sameConversation: Bool, anotherBeingSent: Bool
+            sameConversation: Bool, anotherBeingSent: Bool, paneCanSend: Bool = true
         ) {
             self.running = running
             self.stopping = stopping
@@ -36,6 +40,7 @@ public enum AgentChatSteering {
             self.heldByTerminal = heldByTerminal
             self.sameConversation = sameConversation
             self.anotherBeingSent = anotherBeingSent
+            self.paneCanSend = paneCanSend
         }
     }
 
@@ -52,5 +57,6 @@ public enum AgentChatSteering {
     public static func isOffered(provider: AgentChatWireProvider, _ conditions: Conditions) -> Bool {
         stopEndsTheTurn(provider) && conditions.running && !conditions.stopping && !conditions.quitting && conditions.aiFeaturesOn
             && !conditions.heldByTerminal && conditions.sameConversation && !conditions.anotherBeingSent
+            && conditions.paneCanSend
     }
 }

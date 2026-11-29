@@ -15,6 +15,9 @@ struct AgentChatSteeringTests {
         let closing: [WritableKeyPath<AgentChatSteering.Conditions, Bool>: Bool] = [
             \.running: false, \.stopping: true, \.quitting: true, \.aiFeaturesOn: false,
             \.heldByTerminal: true, \.sameConversation: false, \.anotherBeingSent: true,
+            // A pane that couldn't send the message (a reader with no
+            // chapter) would stop the reply for nothing.
+            \.paneCanSend: false,
         ]
         for (path, value) in closing {
             var shut = open
@@ -126,5 +129,55 @@ struct AgentChatStopAndSendTests {
         #expect(await reopened.send(reserved.text, contextualPrompt: reserved.text, messageID: reserved.id, inConversation: reopened.conversationID))
         #expect(read(next).contains("Use the blue theme"))
         #expect(reopened.queued.map(\.id) == [earlier])
+    }
+
+    /// A new order that can't be saved doesn't stop the reply: a quit would
+    /// bring back the old order and send another message first. The reply
+    /// goes on, the order stays as it was, and it is said.
+    @Test func stopAndSendThatCantSaveTheOrderLeavesTheReplyRunning() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stop-send-\(UUID().uuidString)", isDirectory: true)
+        let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let log = root.appendingPathComponent("sent.log")
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        let script = root.appendingPathComponent("codex")
+        try [
+            "#!/bin/sh",
+            #"[ "$1" = "app-server" ] || exit 0"#,
+            "log=\(quoted(log.path))",
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":1,"result":{}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log""#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":2,"result":{"thread":{"id":"t1"}}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
+            #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Working"}}'"#,
+            #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/interrupt"'*) break;; esac; done"#,
+            #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"interrupted"}}}'"#,
+            #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
+        ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let model = NativeAgentChatModel(provider: .codex, workspace: workspace, mode: .writing)
+        model.load()
+        model.executableForTesting = script.path
+        model.isAIFeaturesOn = { true }
+        let earlier = try #require(model.enqueue("Then check the references"))
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        // The chat's folder can't be written now.
+        let folder = AgentChatTranscriptStore.directory(in: workspace)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        model.stopAndSend(chosen)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        #expect(!model.isStopping)
+        #expect(model.isRunning)
+        #expect(model.queued.map(\.id) == [earlier, chosen])
+        #expect(model.errorMessage?.contains("order") == true, "\(String(describing: model.errorMessage))")
+        model.cancel()
+        _ = await sending.value
     }
 }

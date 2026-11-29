@@ -4619,12 +4619,14 @@ final class NativeAgentChatModel: ObservableObject {
     var isAIFeaturesOn: () -> Bool = { AIFeatures.isEnabledNow }
 
     /// Whether a waiting message may be sent now by stopping the reply
-    /// (`AgentChatSteering`).
-    func offersStopAndSend(for message: AgentChatQueue.Message) -> Bool {
+    /// (`AgentChatSteering`); `paneCanSend`: whether the pane asking could
+    /// send it.
+    func offersStopAndSend(for message: AgentChatQueue.Message, paneCanSend: Bool = true) -> Bool {
         AgentChatSteering.isOffered(provider: provider.wireProvider, AgentChatSteering.Conditions(
             running: isRunning, stopping: cancelRequested, quitting: KeptAgentChats.isQuitting,
             aiFeaturesOn: isAIFeaturesOn(), heldByTerminal: AgentTerminalHolds.shared.isHeld(in: workspace),
-            sameConversation: stillBelongs(message), anotherBeingSent: reservedQueued != nil
+            sameConversation: stillBelongs(message), anotherBeingSent: reservedQueued != nil,
+            paneCanSend: paneCanSend
         ))
     }
 
@@ -4632,9 +4634,23 @@ final class NativeAgentChatModel: ObservableObject {
     /// reply is stopped, as Stop stops it, so a writing turn is collected as
     /// ever; the queue, let go, sends it first when the reply has ended.
     /// Nothing is written to the running provider.
-    func stopAndSend(_ id: UUID) {
-        guard let message = queued.first(where: { $0.id == id }), offersStopAndSend(for: message) else { return }
-        changeQueue { $0.sendFirst(id) }
+    ///
+    /// The new order is saved before the reply is stopped: one that can't be
+    /// saved would let a quit bring back the old order and send another
+    /// message first, so the reply goes on, the order stays, and it is said.
+    func stopAndSend(_ id: UUID, paneCanSend: Bool = true) {
+        guard let message = queued.first(where: { $0.id == id }),
+              offersStopAndSend(for: message, paneCanSend: paneCanSend)
+        else { return }
+        var queue = AgentChatQueue(messages: queued)
+        queue.sendFirst(id)
+        do {
+            try AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)
+        } catch {
+            errorMessage = "Lamp couldn’t save the waiting messages’ new order, so it didn’t stop the reply: \(error.localizedDescription)"
+            return
+        }
+        queued = queue.messages
         releaseQueue()
         cancel()
     }
@@ -4990,10 +5006,14 @@ struct NativeAgentChatView: View {
         startSending(next.text, queued: next.id)
     }
 
-    /// A waiting message's one button, Stop and Send.
+    /// A waiting message's one button, Stop and Send, only where this pane
+    /// could send the message it stops the reply for.
     private func sendWaitingNow(_ id: UUID) {
-        model.stopAndSend(id)
+        model.stopAndSend(id, paneCanSend: paneCanSendNow)
     }
+
+    /// Whether this pane could send a message now.
+    private var paneCanSendNow: Bool { canSend && connectionState == .connected }
 
     /// Sends a message now, which is also how a message that was waiting is
     /// sent when the reply before it lands.
@@ -5198,7 +5218,7 @@ struct NativeAgentChatView: View {
                 edit: { model.updateQueued($0, text: $1) },
                 remove: { model.removeQueued($0) },
                 moveUp: { model.sendQueuedSooner($0) },
-                canSendNow: { model.offersStopAndSend(for: $0) },
+                canSendNow: { model.offersStopAndSend(for: $0, paneCanSend: paneCanSendNow) },
                 sendNow: { sendWaitingNow($0) }
             )
             ZStack {
