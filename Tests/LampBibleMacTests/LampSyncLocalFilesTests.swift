@@ -548,6 +548,82 @@ struct LampSyncLocalFilesTests {
         #expect(found.refused.isEmpty)
     }
 
+    /// A commentary the manifest names, not installed yet, counts: the same
+    /// pass may install `study` and fetch `Study`'s pictures into the folder
+    /// both name here, so neither has it.
+    @Test func aCommentaryArrivingInThePassCountsForItsFolder() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let paths = [
+            try LampSyncFolderLayout.modulePath(kind: .commentaries, moduleID: "study"),
+            "CommentaryMedia/Study/map.png",
+        ]
+        let placement = CommentaryMediaPlacement(libraryRoot: library, commentariesHere: [], remotePaths: paths)
+
+        #expect(placement.folders(for: "Study").read.isEmpty)
+        #expect(placement.folders(for: "study").read.isEmpty)
+        let found = LampSyncLocalFiles.commentaryMedia(commentaries: [], remotePaths: paths, placement: placement)
+        #expect(found.refused.map(\.path) == ["CommentaryMedia/Study/map.png"])
+    }
+
+    /// A commentary whose pictures this Mac holds but cannot sync, an ID
+    /// with a space in it, is said once, not passed over in silence; one
+    /// with no pictures here says nothing.
+    @Test func picturesACommentaryCannotSyncAreSaidOnce() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("a map", at: "Media/Commentaries/John Study/map.png", in: library)
+        try write("a chart", at: "Media/Commentaries/John Study/chart.png", in: library)
+
+        let found = gatheredCommentaryMedia(
+            commentaries: ["John Study", "Acts Study"], commentariesHere: ["John Study", "Acts Study"],
+            remotePaths: [], inLibraryAt: library
+        )
+
+        #expect(found.candidates.isEmpty)
+        #expect(found.unplaceable.map(\.path) == ["CommentaryMedia/John Study"])
+        #expect(found.unplaceable.first?.reason.contains("not one plain name") == true)
+    }
+
+    /// One fold, the volume's: `ſtudy.png` is `study.png` on this Mac's
+    /// volume, though lowercasing keeps them apart, so the picture is
+    /// refused; and a folder `ſtudy` is `study`'s spelling, so `study` has
+    /// no folder.
+    @Test func theVolumesFoldDecidesWhatIsAnotherSpelling() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("mine", at: "Media/Commentaries/R/\u{17F}tudy.png", in: library)
+        try write("theirs", at: "Media/Commentaries/\u{17F}tudy/map.png", in: library)
+        #expect(CommentaryMediaPlacement.volumeKey("\u{17F}tudy.png") == CommentaryMediaPlacement.volumeKey("STUDY.png"))
+        #expect(CommentaryMediaPlacement.volumeKey("stra\u{DF}e") == CommentaryMediaPlacement.volumeKey("strasse"))
+
+        let found = gatheredCommentaryMedia(
+            commentaries: ["R", "study"], commentariesHere: ["R", "study"],
+            remotePaths: ["CommentaryMedia/R/study.png", "CommentaryMedia/study/map.png"], inLibraryAt: library
+        )
+
+        #expect(found.refused.map(\.path) == ["CommentaryMedia/R/study.png", "CommentaryMedia/study/map.png"])
+    }
+
+    /// A folder's names are folded once a pass, not once for each picture
+    /// the manifest names: N members over M files cost about N + M folds,
+    /// not N × M.
+    @Test func aFoldersNamesAreFoldedOncePerPass() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let count = 300
+        for n in 0..<count { try write("p", at: "Media/Commentaries/R/plate-\(n).png", in: library) }
+        let paths = (0..<count).map { "CommentaryMedia/R/plate-\($0).png" }
+        let placement = CommentaryMediaPlacement(libraryRoot: library, commentariesHere: ["R"], remotePaths: paths)
+        let before = placement.folds
+
+        let found = LampSyncLocalFiles.commentaryMedia(commentaries: ["R"], remotePaths: paths, placement: placement)
+
+        #expect(found.refused.isEmpty)
+        #expect(found.candidates.count == count)
+        #expect(placement.folds - before <= 3 * count, "\(placement.folds - before) folds")
+    }
+
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
         let library = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: library) }
