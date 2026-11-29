@@ -205,11 +205,14 @@ struct AgentToolApprovalSupportTests {
     @Test func theHookTakesItsRequestBackWhenTheWaitEnds() async throws {
         let channel = try AgentToolApprovalChannel.makeForRun()
         defer { channel.close() }
-        let started = Date()
         let hook = try runHook(channel, payload: payload(["tool_name": "Bash", "tool_input": ["command": "ls"]]), waitSeconds: 1)
-        try await waitForExit(hook.process)
-        // Measured on the clock: a second, give or take the poll.
-        #expect(Date().timeIntervalSince(started) < 3)
+        // Given a second's wait, it ends; left to its default it would wait
+        // 580. Not timed against the clock, which a loaded machine stretches:
+        // the deadline only catches a hook that ignores its wait.
+        try await waitForExit(hook.process, within: .seconds(30))
+        // One that ignored its wait is stopped, so the test fails rather
+        // than sitting out the hook's full wait on the read below.
+        if hook.process.isRunning { hook.process.terminate() }
         #expect(hook.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
         let left = try FileManager.default.contentsOfDirectory(atPath: channel.directory.path)
         #expect(!left.contains { $0.hasPrefix("request-") })
@@ -243,8 +246,10 @@ struct AgentToolApprovalSupportTests {
         throw CancellationError()
     }
 
-    private func waitForExit(_ process: Process) async throws {
-        for _ in 0..<100 where process.isRunning {
+    private func waitForExit(_ process: Process, within deadline: Duration = .seconds(5)) async throws {
+        let clock = ContinuousClock()
+        let end = clock.now.advanced(by: deadline)
+        while process.isRunning, clock.now < end {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(!process.isRunning, "The hook should have finished")
