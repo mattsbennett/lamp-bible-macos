@@ -398,7 +398,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// footnotes and media, and refuses to be typed into.
     private(set) var viewMode: TipTapViewMode = .edit
     private var pendingContent: String?
-    /// The editor's own Markdown for the text it was last given, before any edit.
+    /// The page's own Markdown for the text it was last given, before any
+    /// edit, as the page spells it: its media links are not yet made
+    /// portable, so a media list that changes while the text is open does
+    /// not change it.
     private var markdownAsLoaded: String?
     /// Whether the text has been edited since the editor was last given text.
     private var hasEdits = false
@@ -640,7 +643,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 // has loaded without it, and may hold typing this would replace.
                 if reads.isOwed(key, token), let editorMarkdown = result as? String,
                    generation == self.loadGeneration, !self.hostHasUnseenText {
-                    self.deliver(self.portableMarkdown(from: editorMarkdown))
+                    self.deliver(pageMarkdown: editorMarkdown)
                 }
                 TipTapEditorPool.shared.giveBack(page)
                 reads.end(key, token)
@@ -743,7 +746,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             // to the page on the next update.
             guard hasLoadedContent, !awaitingReadBack, !hostHasUnseenText,
                   let editorMarkdown = body["markdown"] as? String else { return }
-            deliver(portableMarkdown(from: editorMarkdown))
+            deliver(pageMarkdown: editorMarkdown)
 
         case "selectionChanged":
             onSelectionChanged?(TipTapSelectionState(
@@ -867,7 +870,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 self.recoverFromFailedLoad()
                 return
             }
-            self.markdownAsLoaded = self.portableMarkdown(from: editorMarkdown)
+            self.markdownAsLoaded = editorMarkdown
             self.hasLoadedContent = true
             self.loadAttempts = 0
             self.applyReviewMarks()
@@ -946,8 +949,14 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// it — list markers, escapes, spacing — as a change. Until something is
     /// edited, that isn't one, and taking it would rewrite a document that
     /// was only opened.
-    private func deliver(_ markdown: String) {
-        if !hasEdits, markdown == markdownAsLoaded { return }
+    ///
+    /// So it takes the page's own Markdown and compares that, before its
+    /// media links are made portable. Made portable, the same text reads
+    /// differently once the media list has changed — a sync dropping a
+    /// picture's ID, say — and an untouched file would be saved as edited.
+    private func deliver(pageMarkdown editorMarkdown: String) {
+        if !hasEdits, editorMarkdown == markdownAsLoaded { return }
+        let markdown = portableMarkdown(from: editorMarkdown)
         hasEdits = true
         lastKnownMarkdown = markdown
         lastExchanged = markdown
@@ -1001,7 +1010,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             // and a page made since may hold typing it would replace.
             if waiting, let editorMarkdown = result as? String, generation == self.loadGeneration,
                !self.hostHasUnseenText {
-                self.deliver(self.portableMarkdown(from: editorMarkdown))
+                self.deliver(pageMarkdown: editorMarkdown)
             }
             proceed()
         }

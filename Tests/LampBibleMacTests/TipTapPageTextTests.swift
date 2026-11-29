@@ -103,6 +103,75 @@ extension TipTapReviewMarksPageTests {
         #expect(delivered == nil, "delivered \(String(describing: delivered))")
     }
 
+    // MARK: Media links (item 5c)
+
+    /// A coordinator on a fresh page showing `markdown` with its pictures,
+    /// set up as the writing editor's host sets one up: `abc` is a rich
+    /// media ID, and the media map points it, and the legacy `old.png`, at
+    /// a picture in the document's media folder. Ready, delivering to `held`.
+    private func mediaEditor(_ markdown: String) async throws
+        -> (TipTapEditorCoordinator, WKWebView, Box) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
+        let folder = root.appendingPathComponent("Media/Devotionals/page-test", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // One transparent pixel.
+        let pixel = Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")!
+        let picture = folder.appendingPathComponent("pic.png")
+        try pixel.write(to: picture)
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "page-test", richMediaIDs: ["abc"])
+        coordinator.attach(page)
+        try await waitUntil("the page is ready") { page.isReady }
+        coordinator.setMediaMap([
+            "abc": picture.absoluteString,
+            "pic.png": picture.absoluteString,
+            "old.png": picture.absoluteString,
+        ])
+        coordinator.setContent(markdown)
+        try await waitUntil("the text is on the page") { coordinator.hasLoadedContent }
+        let box = Box(markdown)
+        coordinator.documentKey = "doc-\(UUID().uuidString)"
+        coordinator.onContentChanged = { box.held = $0; box.deliveries += 1 }
+        coordinator.currentText = { box.held }
+        return (coordinator, page.webView, box)
+    }
+
+    /// A document only looked at is not rewritten when its media list
+    /// changes while it is open, as a sync dropping a picture's ID does. The
+    /// page's text is the same; made portable against the new list it reads
+    /// differently, and was delivered as an edit.
+    @Test func aDocumentOnlyLookedAtIsNotDeliveredThoughItsMediaListChanged() async throws {
+        let markdown = "Before the picture.\n\n![Pic](media/abc)\n\nAfter it."
+        let (coordinator, webView, box) = try await mediaEditor(markdown)
+        defer { coordinator.detach() }
+        let shown = await evaluate(webView, "document.querySelector('.ProseMirror img')?.getAttribute('src') ?? ''") as? String
+        #expect(shown?.hasPrefix("file:") == true, "the page shows the picture from the map: \(String(describing: shown))")
+        let before = await evaluate(webView, "window.editorAPI.getContent()") as? String
+        coordinator.updateRichMediaIDs([])
+        coordinator.setMediaMap(["pic.png": "file:///nowhere/pic.png"])
+        let after = await evaluate(webView, "window.editorAPI.getContent()") as? String
+        #expect(before == after, "the page's own spelling moved with its media map")
+        try await flushed(coordinator)
+        #expect(box.deliveries == 0, "delivered \(box.held)")
+        #expect(box.held == markdown)
+    }
+
+    /// An edit to a document with pictures reaches it with its links
+    /// portable: a rich ID as `media/id`, a legacy file under its scope.
+    @Test func anEditDeliversMediaLinksPortable() async throws {
+        let markdown = "![Pic](media/abc)\n\n![Old](lamp-media://page-test/old.png)\n\nAfter them."
+        let (coordinator, webView, box) = try await mediaEditor(markdown)
+        defer { coordinator.detach() }
+        await typeInPage(webView)
+        try await flushed(coordinator)
+        #expect(box.deliveries == 1)
+        #expect(box.held.contains("---"), "the typing reached the document")
+        #expect(box.held.contains("](media/abc)"), "\(box.held)")
+        #expect(box.held.contains("](lamp-media://page-test/old.png)"), "\(box.held)")
+    }
+
     /// With no page loaded there is nothing to read, and the step waiting on
     /// it goes ahead at once.
     @Test func aReadWithNoPageAnswersAtOnce() {
