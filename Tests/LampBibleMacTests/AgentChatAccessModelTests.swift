@@ -176,8 +176,10 @@ struct AgentChatFullAccessTurnTests {
 
     /// Another Mac's newer conversation, arriving as the turn is sent (its
     /// file rewritten with the old date, as sync can), replaces this one at
-    /// the turn's first save: the grant goes with the conversation, and the
-    /// turn sent with it is stopped before it starts.
+    /// the turn's first save, which succeeds without the question or its
+    /// mark: the grant goes with the conversation, the turn is never
+    /// launched, and the send is taken back and said, for the person to send
+    /// again.
     @Test func aConversationReplacedAsTheTurnIsSentStopsIt() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
@@ -203,10 +205,12 @@ struct AgentChatFullAccessTurnTests {
         try AgentChatTranscriptStore.save(there, providerID: provider, in: workspace)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
 
-        #expect(await send(model).value)
+        #expect(await send(model).value == false)
         #expect(model.conversationID == there.conversationID)
         #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
         #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
+        #expect(!model.isRunning)
+        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
     }
 
     /// The mark is what Lamp asked for, saved with the question in the

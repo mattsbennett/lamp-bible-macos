@@ -3520,13 +3520,18 @@ final class NativeAgentChatModel: ObservableObject {
         // completing regardless could take a message off the queue that a
         // full disk had kept out of the transcript — gone from both.
         let written = persistTranscript()
-        if let messageID, written { completeQueued(messageID) }
         // A turn sent with full access is never launched unrecorded: its
-        // mark is in the save that just failed, and an agent acting unasked
-        // with nothing written down of it is what the mark is for. Taken
-        // back whole, and said; the message is the person's to send again.
-        // A standard turn goes on as ever.
-        if access == .full, !written {
+        // question and mark must be in what was saved. A failed save keeps
+        // them out, and so can a successful one, where another Mac's copy
+        // won the merge and replaced the conversation they were in.
+        let saved = knownTranscript?.events ?? []
+        let recorded = access != .full || written
+            && saved.contains { $0.id == userMessage.id && $0.kind == AgentChatTranscript.Event.said }
+            && saved.contains { $0.turn == userMessage.id && $0.kind == AgentChatTranscript.Event.fullAccess }
+        if let messageID, written, recorded { completeQueued(messageID) }
+        // Taken back whole, and said; the message is the person's to send
+        // again, from the field or the queue. A standard turn goes on as ever.
+        if !recorded {
             messages.removeAll { $0.id == userMessage.id || $0.id == loadingID }
             events.removeAll { $0.turn == userMessage.id }
             loadingMessageID = nil
@@ -3535,8 +3540,12 @@ final class NativeAgentChatModel: ObservableObject {
             runningTurnAccess = .standard
             runningTurnKey = nil
             isRunning = false
-            let why = errorMessage.map { " (\($0))" } ?? ""
-            errorMessage = "\(provider.shortName) wasn’t started with full access: Lamp couldn’t save this message to the chat first\(why). Send it again."
+            if written {
+                errorMessage = "\(provider.shortName) wasn’t started with full access: this chat was replaced by another Mac’s copy as the message was saved. Send it again."
+            } else {
+                let why = errorMessage.map { " (\($0))" } ?? ""
+                errorMessage = "\(provider.shortName) wasn’t started with full access: Lamp couldn’t save this message to the chat first\(why). Send it again."
+            }
             return false
         }
 
