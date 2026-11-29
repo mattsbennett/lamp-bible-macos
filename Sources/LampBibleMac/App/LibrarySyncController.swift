@@ -1251,10 +1251,6 @@ final class LibrarySyncController: ObservableObject {
               provider != .off,
               Date().timeIntervalSince(lastPassFinishedAt) > remoteCheckQuiet
         else { return false }
-        if let retry = pictureRetry, Date() >= retry.due {
-            Self.log.notice("Trying \(retry.paths.count) commentary pictures again, try \(retry.tries)")
-            return await sync(library: library)
-        }
         let revision = try? await withRemoteStore { store in
             try await store.revision(path: LampSyncFolderLayout.bundlePath)
         }
@@ -1281,57 +1277,6 @@ final class LibrarySyncController: ObservableObject {
             return ran
         }
         return await sync(library: library)
-    }
-
-    /// A commentary's pictures a pass could not bring down, to be tried again
-    /// without being asked.
-    ///
-    /// Nothing else would start that pass. A picture is never listed, so no
-    /// folder probe sees it still missing, and the bundle that named it has
-    /// already been taken in, so the bundle probe sees nothing new: with the
-    /// commentary installed and the picture its only change, a GET that
-    /// failed once left the picture waiting for somebody to press Sync. So
-    /// the pass's failed picture downloads are kept, and a later remote check
-    /// starts a pass for them, at 1, 2, 4, 8 and 16 times
-    /// `pictureRetrySpacing`, then stops. A pass after which none of them is
-    /// missing ends it; any pass that ends with one still failing counts as a
-    /// try. A path the gather refused is no download that failed: it waits on
-    /// the person, who is told.
-    private struct PictureRetry {
-        var paths: Set<String>
-        var tries: Int
-        var due: Date
-    }
-
-    private var pictureRetry: PictureRetry?
-    /// The first wait before a failed picture is tried again, doubling each
-    /// time. Shortened only by tests.
-    var pictureRetrySpacing: TimeInterval = 60
-    /// How many passes try a failed picture again before it waits for the
-    /// next pass anything else starts.
-    static let pictureRetryLimit = 5
-
-    private func schedulePictureRetry(after outcome: LampSyncBundlePass.Outcome, refused: Set<String>) {
-        let failed = Set(outcome.failures.compactMap { failure -> String? in
-            guard let end = failure.range(of: ": ") else { return nil }
-            let path = String(failure[..<end.lowerBound])
-            guard LampSyncFolderLayout.kind(of: path) == .commentaryMedia, !refused.contains(path) else { return nil }
-            return path
-        })
-        guard !failed.isEmpty else {
-            pictureRetry = nil
-            return
-        }
-        let tries = (pictureRetry?.tries ?? 0) + 1
-        guard tries <= Self.pictureRetryLimit else {
-            Self.log.notice("Gave up retrying \(failed.count) commentary pictures until the next pass")
-            pictureRetry = nil
-            return
-        }
-        pictureRetry = PictureRetry(
-            paths: failed, tries: tries,
-            due: Date().addingTimeInterval(pictureRetrySpacing * pow(2, Double(tries - 1)))
-        )
     }
 
     /// Refuses a pass that would reach the server holding the offloads any
@@ -1866,7 +1811,6 @@ extension LibrarySyncController {
         var ledgers: LampSyncBundleLedgers.Contribution?
         var manifest = LampSyncLibraryManifest()
         var gaps: [LampSyncLocalFiles.Unreadable] = []
-        var refusedPaths: Set<String> = []
         var skippedHighlightSets: [String] = []
         // When each deletion the pass was handed was made, for forgetting
         // only those, not one made again while it ran.
@@ -1911,7 +1855,6 @@ extension LibrarySyncController {
                     passLibrary: passLibrary, learned: learned
                 )
                 gaps = gathered.gaps
-                refusedPaths = Set(gathered.gathered.refused.keys)
                 skippedHighlightSets = gathered.skippedHighlightSets
                 carriedDeletions = gathered.gathered.deletedLocally
                 return gathered.gathered
@@ -2015,7 +1958,6 @@ extension LibrarySyncController {
         missingFiles = outcome.missing
         reachedLibrary = true
         report(outcome, gaps: gaps, skippedHighlightSets: skippedHighlightSets, manifest: manifest)
-        schedulePictureRetry(after: outcome, refused: refusedPaths)
     }
 
     private struct GatheredLibrary {
