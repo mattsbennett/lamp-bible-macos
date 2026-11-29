@@ -78,62 +78,78 @@ enum LampDeckPreview {
     }
 
     /// What `render_deck` says of a frame whose named ink, or backing
-    /// colour, Lamp didn't use because its words wouldn't read in it.
+    /// colour, Lamp didn't use because its words wouldn't read in it, or
+    /// kept short: worded from the frame's `verdicts`, as Slide Studio's
+    /// lines are (record 0071).
     static func overruledNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
-        frames.compactMap { frame in
-            // An ink the frame took from the slide's theme is named as that,
-            // not as an ink the frame asked for: where it names none, and
-            // where it names one Lamp can't read, which the settle passed
-            // over for the slide's (record 0071).
-            let inherited = frame.inheritedInk
-            let unknown = inherited != nil ? frame.askedInk.map { "asked for ink '\($0)', which isn't a colour Lamp knows, so it " } : nil
-            switch (frame.inkOverruled, frame.colorOverruled) {
-            case (true, true):
-                if let inherited {
-                    return "Frame '\(frame.name)' \(unknown ?? "")takes the slide theme's foregroundColor \(inherited) and "
-                        + "asked for a backing in \(frame.askedColor ?? ""), which don't read here, so Lamp used "
-                        + "\(frame.text) on \(frame.scrim ?? "its own")."
-                }
-                return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? "") on a backing in "
-                    + "\(frame.askedColor ?? ""), which don't read here, so Lamp used \(frame.text) on "
-                    + "\(frame.scrim ?? "its own")."
-            case (true, false):
-                if let inherited {
-                    return "Frame '\(frame.name)' \(unknown ?? "")takes the slide theme's foregroundColor \(inherited), "
-                        + "which doesn't read here, so Lamp used \(frame.text)."
-                }
-                return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? ""), which doesn't read here, "
-                    + "so Lamp used \(frame.text)."
-            case (false, true):
-                return "Frame '\(frame.name)' asked for a backing in \(frame.askedColor ?? ""), which its words "
-                    + "don't read on here, so Lamp used \(frame.scrim ?? "its own")."
-            case (false, false):
-                // Kept, as the theme has nothing that reads better, but
-                // still short of the target: said so, not called replaced.
-                guard let ink = frame.askedInk, frame.contrast < LampPresentationBackdrop.targetContrast else {
-                    return nil
-                }
-                let reach = String(format: "%.1f", frame.contrast)
-                // Kept only where the ink named is the colour drawn; a name
-                // Lamp couldn't read left the colour to Lamp.
-                guard frame.inkKept else {
-                    return "Frame '\(frame.name)' asked for ink '\(ink)', which isn't a colour Lamp knows; Lamp's "
-                        + "own \(frame.text) reaches only \(reach):1 here, and nothing in the theme reads better. "
-                        + "Choose a ground or backing its words read on."
-                }
-                return "Frame '\(frame.name)' asked for ink \(ink), which reaches only "
-                    + "\(reach):1 here; nothing in the theme reads better, so Lamp "
-                    + "kept it. Choose a ground or backing it reads on."
+        frames.compactMap { frame in note(frame.name, frame.verdicts) }
+    }
+
+    /// The note on frame `name`'s ink and backing, from its verdicts; nil
+    /// where both stand and read.
+    static func note(_ name: String, _ verdicts: [LampPresentationFrameVerdict]) -> String? {
+        var ink: LampPresentationFrameVerdict?
+        var backing: (asked: String, drawn: String?)?
+        var short: (asked: String, drawn: String, contrast: Double, kept: Bool)?
+        for verdict in verdicts {
+            switch verdict {
+            case .inkReplaced, .inheritedInkReplaced: ink = verdict
+            case let .backingReplaced(asked, drawn): backing = (asked, drawn)
+            case let .short(asked, drawn, contrast, kept): short = (asked, drawn, contrast, kept)
+            case .ruleShort: break
             }
+        }
+        // An ink the frame took from the slide's theme is named as that, not
+        // as an ink the frame asked for: where it names none, and where it
+        // names one Lamp can't read, which the settle passed over for the
+        // slide's (record 0071).
+        func unknown(_ asked: String?) -> String {
+            asked.map { "asked for ink '\($0)', which isn't a colour Lamp knows, so it " } ?? ""
+        }
+        switch (ink, backing) {
+        case let (.inheritedInkReplaced(inherited, drawn, asked)?, backing?):
+            return "Frame '\(name)' \(unknown(asked))takes the slide theme's foregroundColor \(inherited) and "
+                + "asked for a backing in \(backing.asked), which don't read here, so Lamp used "
+                + "\(drawn) on \(backing.drawn ?? "its own")."
+        case let (.inkReplaced(asked, drawn)?, backing?):
+            return "Frame '\(name)' asked for ink \(asked) on a backing in "
+                + "\(backing.asked), which don't read here, so Lamp used \(drawn) on "
+                + "\(backing.drawn ?? "its own")."
+        case let (.inheritedInkReplaced(inherited, drawn, asked)?, nil):
+            return "Frame '\(name)' \(unknown(asked))takes the slide theme's foregroundColor \(inherited), "
+                + "which doesn't read here, so Lamp used \(drawn)."
+        case let (.inkReplaced(asked, drawn)?, nil):
+            return "Frame '\(name)' asked for ink \(asked), which doesn't read here, "
+                + "so Lamp used \(drawn)."
+        case let (nil, backing?):
+            return "Frame '\(name)' asked for a backing in \(backing.asked), which its words "
+                + "don't read on here, so Lamp used \(backing.drawn ?? "its own")."
+        default:
+            guard let short else { return nil }
+            let reach = String(format: "%.1f", short.contrast)
+            // Kept only where the ink named is the colour drawn; a name Lamp
+            // couldn't read left the colour to Lamp.
+            guard short.kept else {
+                return "Frame '\(name)' asked for ink '\(short.asked)', which isn't a colour Lamp knows; Lamp's "
+                    + "own \(short.drawn) reaches only \(reach):1 here, and nothing in the theme reads better. "
+                    + "Choose a ground or backing its words read on."
+            }
+            return "Frame '\(name)' asked for ink \(short.asked), which reaches only "
+                + "\(reach):1 here; nothing in the theme reads better, so Lamp "
+                + "kept it. Choose a ground or backing it reads on."
         }
     }
 
     /// What `render_deck` says of a frame whose rule reaches 3:1 in no
-    /// colour Lamp has where it stands (core's record 0071).
+    /// colour Lamp has where it stands (core's record 0071), from its
+    /// `verdicts`.
     static func shortRuleNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
-        frames.filter(\.ruleIsShort).map { frame in
-            "Frame '\(frame.name)''s rule reaches only \(String(format: "%.1f", frame.ruleContrast ?? 0)):1 where it "
-                + "stands, in every colour Lamp has; move the frame, give it a backing, or take the rule away."
+        frames.flatMap { frame in
+            frame.verdicts.compactMap { verdict -> String? in
+                guard case let .ruleShort(contrast) = verdict else { return nil }
+                return "Frame '\(frame.name)''s rule reaches only \(String(format: "%.1f", contrast)):1 where it "
+                    + "stands, in every colour Lamp has; move the frame, give it a backing, or take the rule away."
+            }
         }
     }
 

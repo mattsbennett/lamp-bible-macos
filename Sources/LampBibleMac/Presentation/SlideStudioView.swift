@@ -809,6 +809,7 @@ struct SlideStudioView: View {
                                 store: store
                             )
                             .aspectRatio(deckBinding.wrappedValue.aspectRatio.ratio, contentMode: .fit)
+                            .slideStudioReadsFrameTreatments(of: slide.id)
                             .overlay { SlideStudioFrameOutlines(slide: slide) }
                             // A lighter shadow: the slide is lifted off the
                             // canvas, not weighed down on it.

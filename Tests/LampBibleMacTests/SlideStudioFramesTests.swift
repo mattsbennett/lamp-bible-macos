@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import LampCore
+import LampPresentationUI
 import SwiftUI
 import Testing
 @testable import LampBibleMac
@@ -500,6 +501,67 @@ struct SlideStudioFramesTests {
             let shipped = try JSONDecoder().decode(ShippedDeck.self, from: JSONEncoder().encode(Self.deck([slide])))
             #expect(shipped.slides.first?.blocks.map(\.text) == Self.slide.blocks.map(\.text), "\(label)")
         }
+    }
+
+    // MARK: What Lamp made of the asks
+
+    /// One slide whose frame names an ink that doesn't read: Studio's line
+    /// and `render_deck`'s note are both worded from the verdicts the canvas
+    /// reached, and they are the same verdicts.
+    @Test @MainActor func studiosLineAndRenderDecksNoteComeFromOneVerdict() async throws {
+        let id = "3b184129-31c5-48c8-962e-fe79e2862cc8"
+        let json: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D", "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": id, "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                // A mid-grey, which reaches 4.5:1 on neither of the theme's grounds.
+                "composition": ["frames": [["name": "f", "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.3, "ink": "#7A7A7A"]]],
+                "blocks": [["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "title", "text": "Grace", "frame": "f"]],
+            ]],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        // Studio's route: the canvas's preference, read into the window's focus.
+        let deck = try LampPresentationDeckStore.decode(data)
+        let focus = SlideStudioFrameFocus()
+        let renderer = ImageRenderer(content: LampPresentationSlideCanvas(slide: deck.slides[0], style: .init(deck: deck))
+            .frame(width: 800, height: 450)
+            .slideStudioReadsFrameTreatments(of: id)
+            .environment(focus))
+        _ = renderer.cgImage
+        let verdicts = focus.verdicts(of: "f", on: id)
+        guard case let .inkReplaced(asked, drawn)? = verdicts.first, verdicts.count == 1 else {
+            Issue.record("Studio read \(verdicts)")
+            return
+        }
+        #expect(asked == "#7A7A7A" && drawn != asked)
+        #expect(SlideStudioFrames.lines(verdicts).ink == "Not readable here; Lamp is using \(drawn).")
+        // render_deck's route: its note is the one those verdicts word.
+        let drawnDeck = try await LampDeckTools.render(
+            deckJSON: data, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawnDeck.reportJSON) as? [String: Any])
+        let notes = try #require((report["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
+        let note = try #require(LampDeckPreview.note("f", verdicts))
+        #expect(notes.contains(note), "\(notes)")
+    }
+
+    /// Each verdict is said under its own control.
+    @Test func eachVerdictHasItsLine() {
+        typealias V = LampPresentationFrameVerdict
+        #expect(SlideStudioFrames.lines([V.inkReplaced(asked: "#7A7A7A", drawn: "#F9FAFB")])
+            == .init(ink: "Not readable here; Lamp is using #F9FAFB."))
+        #expect(SlideStudioFrames.lines([V.inheritedInkReplaced(inherited: "#7A7A7A", drawn: "#F9FAFB", unknownAsked: nil)]).ink
+            == "The slide’s ink, #7A7A7A, is not readable here; Lamp is using #F9FAFB.")
+        #expect(SlideStudioFrames.lines([V.short(asked: "foreground", drawn: "#F9FAFB", contrast: 4.21, kept: true)]).ink
+            == "Reaches only 4.2:1 here, and nothing in the theme reads better.")
+        #expect(SlideStudioFrames.lines([V.short(asked: "nonsense", drawn: "#F9FAFB", contrast: 4.21, kept: false)]).ink?
+            .hasPrefix("‘nonsense’ isn’t a colour Lamp knows") == true)
+        #expect(SlideStudioFrames.lines([V.backingReplaced(asked: "#7A7A7A", drawn: "#111827")])
+            == .init(backing: "The words don’t read on this colour here; Lamp is using #111827."))
+        #expect(SlideStudioFrames.lines([V.ruleShort(contrast: 1.74)])
+            == .init(rule: "The rule reaches only 1.7:1 where it stands, in every colour Lamp has."))
+        #expect(SlideStudioFrames.lines([]) == .init())
     }
 
     // MARK: Studio doesn't judge readability

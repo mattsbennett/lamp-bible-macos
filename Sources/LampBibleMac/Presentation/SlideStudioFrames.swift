@@ -3,6 +3,7 @@ import LampCore
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
+import LampPresentationUI
 import Observation
 import SwiftUI
 
@@ -226,6 +227,38 @@ enum SlideStudioFrames {
     /// Whether the preview draws the frames' outlines; a view setting, not
     /// the deck's.
     static let showsOutlinesKey = "slideStudio.showsFrameOutlines"
+
+    /// What Studio says under a frame's ink, backing colour and rule: each
+    /// worded from the verdicts the canvas reached as it drew the frame
+    /// (core's `LampPresentationFrameTreatment.verdicts`), as `render_deck`'s
+    /// notes are, never judged here.
+    struct Lines: Equatable {
+        var ink: String?
+        var backing: String?
+        var rule: String?
+    }
+
+    static func lines(_ verdicts: [LampPresentationFrameVerdict]) -> Lines {
+        var lines = Lines()
+        func reach(_ value: Double) -> String { String(format: "%.1f", value) }
+        for verdict in verdicts {
+            switch verdict {
+            case let .inkReplaced(_, drawn):
+                lines.ink = "Not readable here; Lamp is using \(drawn)."
+            case let .inheritedInkReplaced(inherited, drawn, _):
+                lines.ink = "The slide’s ink, \(inherited), is not readable here; Lamp is using \(drawn)."
+            case let .short(asked, drawn, value, kept):
+                lines.ink = kept
+                    ? "Reaches only \(reach(value)):1 here, and nothing in the theme reads better."
+                    : "‘\(asked)’ isn’t a colour Lamp knows; its own \(drawn) reaches only \(reach(value)):1 here."
+            case let .backingReplaced(_, drawn):
+                lines.backing = "The words don’t read on this colour here; Lamp is using \(drawn ?? "its own cover")."
+            case let .ruleShort(value):
+                lines.rule = "The rule reaches only \(reach(value)):1 where it stands, in every colour Lamp has."
+            }
+        }
+        return lines
+    }
 }
 
 /// The frame being worked on in one Studio window: lit on the preview, and
@@ -235,6 +268,17 @@ enum SlideStudioFrames {
 @Observable
 final class SlideStudioFrameFocus {
     var frameName: String?
+    /// How the canvas drew the slide `treatmentsSlideID`'s frames, read from
+    /// its preference once drawn (`slideStudioReadsFrameTreatments`).
+    var treatments: [LampPresentationFrameTreatment] = []
+    var treatmentsSlideID: String?
+
+    /// What became of frame `name`'s asks on slide `slideID`, as the canvas
+    /// last drew it; none until it has.
+    func verdicts(of name: String, on slideID: String) -> [LampPresentationFrameVerdict] {
+        guard treatmentsSlideID == slideID else { return [] }
+        return treatments.first { $0.name == name }?.verdicts ?? []
+    }
 }
 
 /// The block whose words have the keyboard, and the frame it is in or
@@ -268,6 +312,12 @@ extension EnvironmentValues {
 }
 
 extension View {
+    /// Reads how this canvas, of slide `slideID`, drew its frames into the
+    /// window's `SlideStudioFrameFocus`, for the Arrangement section to say.
+    func slideStudioReadsFrameTreatments(of slideID: String) -> some View {
+        modifier(SlideStudioFrameTreatmentsReader(slideID: slideID))
+    }
+
     /// Holds one window's `SlideStudioFrameFocus` for the preview and the
     /// inspector beneath this view.
     func slideStudioFrameFocus() -> some View {
@@ -283,6 +333,20 @@ extension View {
                 \.slideStudioFocusedBlock,
                 SlideStudioFocusedBlock(blockID: blockID, frame: SlideStudioFrames.frame(of: blockID, on: slide))
             )
+    }
+}
+
+private struct SlideStudioFrameTreatmentsReader: ViewModifier {
+    let slideID: String
+    @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
+
+    func body(content: Content) -> some View {
+        content.onPreferenceChange(LampFrameTreatmentsPreference.self) { treatments in
+            MainActor.assumeIsolated {
+                focus?.treatments = treatments
+                focus?.treatmentsSlideID = slideID
+            }
+        }
     }
 }
 
@@ -477,7 +541,10 @@ struct SlideStudioArrangement: View {
                     .labelsHidden()
                     .disabled(names.count == 1)
                 }
-                SlideStudioFrameControls(slide: $slide, frameName: shown, theme: slide.drawnTheme(over: deckTheme))
+                SlideStudioFrameControls(
+                    slide: $slide, frameName: shown, theme: slide.drawnTheme(over: deckTheme),
+                    lines: SlideStudioFrames.lines(focus?.verdicts(of: shown, on: slide.id) ?? [])
+                )
             } else {
                 Text("This slide's arrangement has no frame Lamp can draw, so it is drawn by its layout.")
                     .font(.callout)
@@ -500,6 +567,8 @@ struct SlideStudioFrameControls: View {
     let frameName: String
     /// The slide's drawn theme, whose colours a frame names.
     let theme: LampPresentationTheme
+    /// What Lamp made of the frame's asks as it drew it, said under each.
+    var lines = SlideStudioFrames.Lines()
 
     private typealias Backing = LampPresentationFrameBacking
     private typealias Rule = LampPresentationFrameRule
@@ -530,6 +599,7 @@ struct SlideStudioFrameControls: View {
                     .ink($0)
                 }
             }
+            if let line = lines.ink { SlideStudioFrameLine(line) }
             SlideStudioFrameRow("Backing") {
                 LampSegmentedPicker(
                     "Backing",
@@ -564,6 +634,7 @@ struct SlideStudioFrameControls: View {
                     .backingColor($0)
                 }
             }
+            if let line = lines.backing { SlideStudioFrameLine(line) }
             SlideStudioFrameRow("Opacity") {
                 HStack(spacing: 8) {
                     Toggle("At least", isOn: Binding(
@@ -603,6 +674,7 @@ struct SlideStudioFrameControls: View {
                         .help("The rule’s thickness, in design units")
                 }
             }
+            if let line = lines.rule { SlideStudioFrameLine(line) }
         }
     }
 
@@ -730,6 +802,24 @@ struct SlideStudioFrameControls: View {
         case .top: "Above"
         case .bottom: "Below"
         }
+    }
+}
+
+/// What Lamp made of an ask, under its control, in the controls' column.
+struct SlideStudioFrameLine: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.circle")
+            .font(.caption)
+            .foregroundStyle(Color.lampSecondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 76)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
