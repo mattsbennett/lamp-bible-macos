@@ -386,11 +386,10 @@ struct LibrarySyncControllerPassTests {
 
     /// A picture sent by a pass whose bundle write then failed, so that the
     /// server holds it and the manifest does not name it: the publisher's
-    /// next pass finds the same bytes there and records it as written, and
-    /// another Mac then receives it. Needs core's settle fix (7.1), which
-    /// puts such a picture in the bundle's writes; without it the picture
-    /// is never named, and this fails.
-    @Test(.disabled("waiting on core's settle fix"))
+    /// next pass finds the same bytes there and names it in the bundle as
+    /// its write (core 50383ec), and another Mac then receives it. Before
+    /// that fix the picture was never named, and this failed.
+    @Test
     func aPictureSentWithoutItsBundleIsNamedByTheNextPass() async throws {
         let (first, second) = try await twoMacsWithACommentary()
         defer { first.tearDown(); second.tearDown() }

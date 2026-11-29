@@ -393,8 +393,10 @@ extension LampSyncLocalFiles {
         placement: CommentaryMediaPlacement,
         fileManager: FileManager = .default
     ) -> (candidates: [Candidate], unplaceable: [Unreadable], refused: [Unreadable]) {
+        // Gathered for the commentaries here and those the server names, as
+        // core's convenience takes them; placed by every ID the pass knows.
         let found = LampBookMediaFiles.outgoing(
-            commentaries: commentaries, remotePaths: remotePaths, folders: placement.folders(for:),
+            commentaries: commentaries.sorted(), remotePaths: remotePaths, folders: placement.folders(for:among:),
             fileManager: fileManager
         )
         let refused = remotePaths.sorted().compactMap { path in
@@ -628,8 +630,10 @@ extension LampSyncLocalFiles {
 /// **Who owns a folder.** An ID has a folder only if it is one plain name
 /// (letters, digits, `.`, `_` and `-`, as a commentary's file names are) and
 /// no other commentary ID this pass knows of differs from it in bytes while
-/// naming the same folder on this volume (`volumeKey`). The IDs it knows of
-/// are, every one:
+/// naming the same folder on this volume. The second is core's own rule
+/// (`libraryFolders(…otherModulesOfKind:)` over a `CommentaryIDs` index),
+/// given every ID the pass knows of, which is more than core's index holds by
+/// itself. They are, every one:
 /// - the commentaries installed here;
 /// - those whose modules the manifest names (`Commentaries/<id>.lamp`), which
 ///   this pass may install;
@@ -654,8 +658,8 @@ extension LampSyncLocalFiles {
 /// and one composed and one decomposed would share a folder.
 public final class CommentaryMediaPlacement: @unchecked Sendable {
     public let libraryRoot: URL
-    /// Every commentary ID this pass knows of, by the folder it names.
-    private var spellingsByKey: [String: [String]]
+    /// Every commentary ID this pass knows of, each spelling once.
+    private var known: LampBookMediaFiles.CommentaryIDs
     /// The folders in `Media/Commentaries`, by the folder each names.
     private let heldByKey: [String: [String]]
     private let fileManager: FileManager
@@ -686,30 +690,23 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
             }
         }
         let held = (try? fileManager.contentsOfDirectory(atPath: Self.directory(in: libraryRoot).path)) ?? []
-        var folds = 0
-        func grouped(_ names: [String]) -> [String: [String]] {
-            var groups: [String: [String]] = [:]
-            for name in names {
-                folds += 1
-                let key = Self.volumeKey(name)
-                if !(groups[key] ?? []).contains(where: { $0.utf8.elementsEqual(name.utf8) }) {
-                    groups[key, default: []].append(name)
-                }
-            }
-            return groups
-        }
-        spellingsByKey = grouped(commentariesHere + named + held)
-        heldByKey = grouped(held)
-        _folds = folds
+        // Core's index takes the manifest's pictures from the paths itself.
+        known = LampBookMediaFiles.CommentaryIDs(commentaries: commentariesHere + named + held, remotePaths: remotePaths)
+        var heldByKey: [String: [String]] = [:]
+        for name in held { heldByKey[Self.volumeKey(name), default: []].append(name) }
+        self.heldByKey = heldByKey
+        _folds = held.count
     }
+
+    /// Every commentary ID this pass knows of, as core's index.
+    public var ids: LampBookMediaFiles.CommentaryIDs { lock.withLock { known } }
 
     /// A commentary this pass has installed, which counts from now on: an ID
     /// whose folder it would share has none from here (`folders(for:)`).
     public func add(commentary moduleID: String) {
-        let key = fold(moduleID)
         lock.withLock {
-            guard !(spellingsByKey[key] ?? []).contains(where: { $0.utf8.elementsEqual(moduleID.utf8) }) else { return }
-            spellingsByKey[key, default: []].append(moduleID)
+            guard !known.ids.contains(where: { $0.utf8.elementsEqual(moduleID.utf8) }) else { return }
+            known = LampBookMediaFiles.CommentaryIDs(commentaries: known.ids + [moduleID], remotePaths: [String]())
             cached = [:]
         }
     }
@@ -731,18 +728,22 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     /// A commentary's folders here, or folders that read nowhere.
     public func folders(for moduleID: String) -> LampBookMediaFiles.Folders {
         if let folders = lock.withLock({ cached[moduleID] }) { return folders }
-        let key = fold(moduleID)
-        let owned = Self.isPlainName(moduleID)
-            && lock.withLock({ spellingsByKey[key] ?? [] }).allSatisfy { $0.utf8.elementsEqual(moduleID.utf8) }
-        let folders = owned
+        let others = ids.ids
+        let folders = Self.isPlainName(moduleID)
             ? LampBookMediaFiles.libraryFolders(
-                libraryRootURL: libraryRoot, moduleID: moduleID, kind: .commentary, otherModulesOfKind: []
+                libraryRootURL: libraryRoot, moduleID: moduleID, kind: .commentary, otherModulesOfKind: others
             )
             : LampBookMediaFiles.Folders(
                 read: [], install: Self.directory(in: libraryRoot), anchor: libraryRoot, kind: .commentary
             )
         lock.withLock { cached[moduleID] = folders }
         return folders
+    }
+
+    /// `folders(for:)`, as core's calls take a commentary's folders: the
+    /// IDs core hands in are among those this placement already counts.
+    public func folders(for moduleID: String, among _: [String]) -> LampBookMediaFiles.Folders {
+        folders(for: moduleID)
     }
 
     /// Where a picture that arrives at `remotePath` goes, by core's rules
@@ -752,7 +753,7 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     /// every install.
     public func destination(forRemotePath remotePath: String) -> URL? {
         guard let url = LampBookMediaFiles.installURL(
-            forCommentaryRemotePath: remotePath, folders: folders(for:), fileManager: fileManager
+            forCommentaryRemotePath: remotePath, ids: ids, folders: folders(for:among:), fileManager: fileManager
         ), isClearOnTheWay(to: url) else { return nil }
         return url
     }
@@ -795,7 +796,7 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
             else { return nil }
             let reason = Self.isPlainName(moduleID)
                 ? "Its pictures, in Media/Commentaries/\(folder), share that folder with another commentary's as this Mac compares names, so they stay on this Mac."
-                : "Its ID, “\(moduleID)”, is not one plain name (letters, digits, “.”, “_” and “-”), so its pictures in Media/Commentaries/\(folder) stay on this Mac."
+                : "Its pictures, in Media/Commentaries/\(folder), stay on this Mac: its ID, \(moduleID), isn't a plain name of ASCII letters, digits, '.', '_' and '-'."
             return LampSyncLocalFiles.Unreadable(path: "CommentaryMedia/\(moduleID)", reason: reason)
         }
     }

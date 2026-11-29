@@ -461,23 +461,22 @@ struct LampSyncLocalFilesTests {
     }
 
     /// An ID that is not one plain name has no folder, since it has no
-    /// spelling of its own on disk, and its pictures are refused with why.
+    /// spelling of its own on disk. Core keeps such an ID out of every
+    /// `CommentaryMedia` path (`kind(of:)`), so the server names none of its
+    /// pictures, and those here are reported once
+    /// (`picturesACommentaryCannotSyncAreSaidOnce`).
     @Test func aCommentaryWhoseIDIsNotAPlainNameHasNoFolder() throws {
         let library = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: library) }
-        let paths = ["CommentaryMedia/caf\u{E9}/a.png", "CommentaryMedia/two%20words/b.png"]
+        let paths = ["CommentaryMedia/caf\u{E9}/a.png", "CommentaryMedia/two words/b.png"]
         let placement = CommentaryMediaPlacement(
-            libraryRoot: library, commentariesHere: ["caf\u{E9}"], remotePaths: paths
+            libraryRoot: library, commentariesHere: ["caf\u{E9}", "two words"], remotePaths: paths
         )
 
         #expect(placement.folders(for: "caf\u{E9}").read.isEmpty)
-        #expect(placement.folders(for: "esvsb").read.isEmpty == false, "a plain one has")
-        let found = LampSyncLocalFiles.commentaryMedia(
-            commentaries: ["caf\u{E9}"], remotePaths: paths, placement: placement
-        )
-        #expect(Set(found.refused.map(\.path)) == Set(paths.filter { LampSyncFolderLayout.kind(of: $0) == .commentaryMedia }))
-        #expect(found.refused.allSatisfy { $0.reason.contains("Media/Commentaries/") })
-        #expect(!paths.filter { LampSyncFolderLayout.kind(of: $0) == .commentaryMedia }.isEmpty)
+        #expect(placement.folders(for: "two words").read.isEmpty)
+        #expect(!placement.folders(for: "esvsb").read.isEmpty, "a plain one has")
+        #expect(paths.allSatisfy { LampSyncFolderLayout.kind(of: $0) == nil }, "core names none of their pictures")
     }
 
     /// Something of another spelling where a manifest's picture goes: the
@@ -582,7 +581,7 @@ struct LampSyncLocalFilesTests {
 
         #expect(found.candidates.isEmpty)
         #expect(found.unplaceable.map(\.path) == ["CommentaryMedia/John Study"])
-        #expect(found.unplaceable.first?.reason.contains("not one plain name") == true)
+        #expect(found.unplaceable.first?.reason.contains("isn't a plain name") == true)
     }
 
     /// One fold, the volume's: `ſtudy.png` is `study.png` on this Mac's
