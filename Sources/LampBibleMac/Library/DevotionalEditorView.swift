@@ -4774,10 +4774,14 @@ struct DevotionalEditorView: View {
     private func giveTakenTextToThePage(_ text: String, inDocument id: String) {
         guard let coordinator = tipTapCoordinator else { return }
         coordinator.replaceIfUnchanged(text) { replaced in
+            // Refused: the page held typing the file never saw. It reaches the
+            // document now, or by the page's release read if a tab switch let
+            // the page go meanwhile, so the document may not look dirty yet.
+            // The conflict is flagged either way, before any save can write
+            // the typing over the file's text unasked.
             guard !replaced,
                   let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
-                  workspaceDocuments[index].persistedText == text,
-                  workspaceDocuments[index].isDirty
+                  workspaceDocuments[index].persistedText == text
             else { return }
             workspaceDocuments[index].externalText = text
         }
