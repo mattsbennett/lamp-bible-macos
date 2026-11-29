@@ -61,9 +61,27 @@ struct BookModulesView: View {
     @State private var bookToRemove: LampInstalledModule?
     @State private var errorMessage: String?
     @State private var continueReading: [BookContinueReadingEntry] = []
+    /// A block a link asked the section reader to show, until it does.
+    @State private var anchorRequest: BookAnchorRequest?
+    @State private var anchorSerial = 0
+    /// A section a link in the text asked for in another book, shown once
+    /// that book's sections have been read.
+    @State private var linkedSection: BookLinkedSection?
+    /// Links followed whose places are still being looked up: only the
+    /// last lands, and moving by hand lands none.
+    @State private var placeLookups = BookPlaceLookups()
+    /// The section the latest link Lamp was opened with asks for, with its
+    /// anchor (`BookOutsideLink`): state rather than read from the
+    /// properties, which a load of sections already waiting holds as they
+    /// were when it began.
+    @State private var outsideLink: BookOutsideLink?
 
     var initialBookID: String? = nil
     var initialSectionID: String? = nil
+    /// The block of `initialSectionID` to open at, by its `id`. Cleared here
+    /// once handed to the section's reader, so coming back to the book later
+    /// opens it where it was left rather than at the link's block.
+    var initialAnchor: Binding<String?> = .constant(nil)
     var allowsStandaloneWindow = true
     let showImporter: () -> Void
     let openReference: (Int) -> Void
@@ -105,6 +123,21 @@ struct BookModulesView: View {
         return sections.first { $0.id == id }
     }
 
+    /// Sections whose number, titles or words hold the search. The words are
+    /// core's `LampBookSection.content`, which reads a figure by its stored
+    /// `content`; the reader draws a figure by its parts. They agree for a
+    /// book built on core since 8e69210, which stores the projection of the
+    /// parts there (decision 0068). A book with figures built before that
+    /// draws words this search does not find: none is bundled or served.
+    ///
+    /// Edge case: a table's own legend, outside any figure, is drawn as a
+    /// key under the table but is not in `content`. Core reads a table's
+    /// legend only for a figure's parts (`LampBookDrawnText.forEachLine`,
+    /// `.asParts`), and `content` is read `.asContent`. So a phrase that is
+    /// only in such a key — a label's title, as "Good king" — finds no
+    /// section here, nor in the book's index, which core builds the same
+    /// way. A figure's key is found: it is in the figure's stored content.
+    /// The words are core's to give, not this filter's to read again.
     private var filteredSections: [LampBookSection] {
         let query = sectionSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return sections }
@@ -136,6 +169,7 @@ struct BookModulesView: View {
     }
 
     private func openFromShelf(_ bookID: String) {
+        placeLookups.supersede()
         selectedBookID = bookID
         isShowingShelf = false
     }
@@ -202,9 +236,17 @@ struct BookModulesView: View {
                                 if let selectedBookID { bookInformation = BookInformationRequest(id: selectedBookID) }
                             },
                             toggleBookmark: toggleCurrentBookmark,
-                            selectSection: { selectedSectionID = $0.id }
+                            selectSection: {
+                                placeLookups.supersede()
+                                selectedSectionID = $0.id
+                            },
+                            anchorRequest: $anchorRequest
                         )
                         .id(section.id)
+                        .environment(\.bookLinkActions, BookLinkActions(
+                            open: { openPlace($0, otherwise: $1) },
+                            followed: { placeLookups.supersede() }
+                        ))
                     } else {
                         ContentUnavailableView("Choose a Section", systemImage: "doc.text")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -221,6 +263,7 @@ struct BookModulesView: View {
             if !isShowingShelf {
                 ToolbarItem(placement: .navigation) {
                     Button("All Books", systemImage: "chevron.backward") {
+                        placeLookups.supersede()
                         isShowingShelf = true
                     }
                     .help("Back to the shelf of books")
@@ -289,7 +332,8 @@ struct BookModulesView: View {
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.books)
         .task(id: reloadID) { await loadBooks() }
-        .onChange(of: selectedBookID) { _, _ in
+        .onChange(of: selectedBookID) { _, bookID in
+            if linkedSection?.moduleID != bookID { linkedSection = nil }
             sectionSearchText = ""
             Task {
                 await loadSections()
@@ -307,7 +351,10 @@ struct BookModulesView: View {
             Task { await loadContinueReading() }
         }
         .onChange(of: initialBookID) { _, newBookID in
+            recordOutsideLink()
             guard let newBookID, books.contains(where: { $0.id == newBookID }) else { return }
+            // A link Lamp was opened with is newer than one in the text.
+            placeLookups.supersede()
             selectedBookID = newBookID
             isShowingShelf = false
         }
@@ -317,22 +364,32 @@ struct BookModulesView: View {
         .onChange(of: isShowingShelf) { _, showing in
             if showing { Task { await loadContinueReading() } }
         }
-        .onChange(of: selectedSectionID) { _, _ in
+        .onChange(of: selectedSectionID) { _, sectionID in
+            // A section chosen by hand before the link's had drawn.
+            if anchorRequest?.sectionRowID != sectionID { anchorRequest = nil }
             // After the reader has written the section it opened on.
             Task {
                 try? await Task.sleep(for: .milliseconds(500))
                 await loadContinueReading()
             }
         }
-        .onAppear { if initialBookID != nil { isShowingShelf = false } }
-        .onChange(of: initialSectionID) { _, newSectionID in
-            guard let newSectionID,
-                  let section = sections.first(where: {
-                      $0.id == newSectionID || $0.sectionID == newSectionID
-                  }) else { return }
-            selectedSectionID = section.id
-            // A link into the book open before going back to the shelf.
-            isShowingShelf = false
+        .onAppear {
+            recordOutsideLink()
+            if initialBookID != nil { isShowingShelf = false }
+        }
+        // Gone to another part of the Library, or its window closed: a link
+        // still looked up then opened its web address in the browser.
+        .onDisappear { placeLookups.supersede() }
+        .onChange(of: initialSectionID) { _, _ in
+            recordOutsideLink()
+            // Only the asked-for book's: asked for with another book, the
+            // open one's section of the same name was taken, and the anchor
+            // with it, before the other's sections were read.
+            if case let (section, anchor)? = takeOutsideLink() {
+                // A link into the book open before going back to the shelf.
+                placeLookups.supersede()
+                showSection(section, anchor: anchor)
+            }
         }
         .modifier(bookManagement)
     }
@@ -384,7 +441,14 @@ struct BookModulesView: View {
     }
 
     private var contentsList: some View {
-        List(selection: $selectedSectionID) {
+        List(selection: Binding(
+            get: { selectedSectionID },
+            set: { sectionID in
+                // Only a section chosen, never the list echoing one.
+                if sectionID != nil, sectionID != selectedSectionID { placeLookups.supersede() }
+                selectedSectionID = sectionID
+            }
+        )) {
             if !sectionSearchText.isEmpty {
                 Section("Search Results") {
                     ForEach(filteredSections) { section in
@@ -490,6 +554,85 @@ struct BookModulesView: View {
         }
     }
 
+    /// Shows a section of the open book, at the block whose `id` is
+    /// `anchor` when there is one.
+    private func showSection(_ section: LampBookSection, anchor: String?) {
+        selectedSectionID = section.id
+        isShowingShelf = false
+        // A link with no anchor opens the section as it is, so an older
+        // link's anchor still waiting for the section to prepare is dropped.
+        guard let anchor else { anchorRequest = nil; return }
+        anchorSerial += 1
+        anchorRequest = BookAnchorRequest(sectionRowID: section.id, anchor: anchor, serial: anchorSerial)
+    }
+
+    /// The link Lamp was just opened with, its book, section and anchor
+    /// read together, replacing any still waiting for its book.
+    private func recordOutsideLink() {
+        outsideLink = BookOutsideLink(
+            bookID: initialBookID,
+            sectionID: initialSectionID,
+            anchor: initialAnchor.wrappedValue
+        )
+    }
+
+    /// The section and anchor the waiting outside link opens, once its own
+    /// book's sections are read. Spent then, found or not; the anchor is
+    /// cleared where it came from, so coming back to the book later opens it
+    /// where it was left rather than at the link's block.
+    private func takeOutsideLink() -> (LampBookSection, String?)? {
+        guard let link = outsideLink else { return nil }
+        let outcome = link.outcome(in: sections, openBookID: selectedBookID)
+        if outcome == .waiting { return nil }
+        outsideLink = nil
+        if initialAnchor.wrappedValue != nil { initialAnchor.wrappedValue = nil }
+        guard case .open(let section, let anchor) = outcome else { return nil }
+        return (section, anchor)
+    }
+
+    /// A link in a book's text to a place in the app (`BookLinkActions`):
+    /// a book, opened here, in this window, standalone or not. What it cannot
+    /// show — a book not installed, or a section it does not have
+    /// (`BookPlaceRoute.opening`) — calls `otherwise`, and the text opens it
+    /// its own way. Only the last link followed does either, and none once
+    /// the view has gone (`BookPlaceLookups`).
+    private func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
+        let lookup = placeLookups.begin()
+        guard let route = BookPlaceRoute(link: link, bookIDs: books.map(\.id)) else { return otherwise() }
+        let library = model.library
+        Task {
+            let opening = await route.opening(
+                sections: { moduleID in
+                    // The open book's are read already.
+                    if moduleID == selectedBookID, sections.contains(where: { $0.moduleID == moduleID }) {
+                        return sections
+                    }
+                    return try await library.bookSections(moduleID: moduleID)
+                }
+            )
+            switch placeLookups.outcome(of: lookup, found: opening) {
+            case .superseded:
+                return
+            case .otherwise:
+                otherwise()
+            case .open(.book(let moduleID)):
+                linkedSection = nil
+                selectedBookID = moduleID
+                isShowingShelf = false
+            case .open(.section(let moduleID, let section, let read, let anchor)):
+                if moduleID == selectedBookID, sections.contains(where: { $0.id == section.id }) {
+                    showSection(section, anchor: anchor)
+                } else {
+                    linkedSection = BookLinkedSection(
+                        moduleID: moduleID, sectionRowID: section.id, anchor: anchor, sections: read
+                    )
+                    selectedBookID = moduleID
+                    isShowingShelf = false
+                }
+            }
+        }
+    }
+
     private func toggleCurrentBookmark() {
         guard let selectedBookID, let selectedSectionID else { return }
         let isBookmarked = readingState.toggleBookmark(
@@ -590,16 +733,26 @@ struct BookModulesView: View {
             return
         }
         do {
-            sections = try await model.library.bookSections(moduleID: selectedBookID)
+            // A link's book was read to find its section before it opened.
+            if let read = linkedSection?.moduleID == selectedBookID ? linkedSection?.sections : nil {
+                sections = read
+            } else {
+                sections = try await model.library.bookSections(moduleID: selectedBookID)
+            }
             bookmarkIDs = readingState.bookmarkIDs(for: selectedBookID)
             errorMessage = nil
-            if !sections.contains(where: { $0.id == selectedSectionID }) {
-                let requested = sections.first(where: {
-                    $0.id == initialSectionID || $0.sectionID == initialSectionID
-                })?.id
+            let linked = linkedSection?.moduleID == selectedBookID ? linkedSection : nil
+            if linked != nil { linkedSection = nil }
+            // Read now, after the wait, so a link that arrived during it is
+            // the one opened, with its own anchor.
+            let requested = takeOutsideLink()
+            if let linked, let section = sections.first(where: { $0.id == linked.sectionRowID }) {
+                showSection(section, anchor: linked.anchor)
+            } else if case let (section, anchor)? = requested {
+                showSection(section, anchor: anchor)
+            } else if !sections.contains(where: { $0.id == selectedSectionID }) {
                 let restored = readingState.position(for: selectedBookID)?.sectionID
-                selectedSectionID = requested
-                    ?? sections.first(where: { $0.id == restored })?.id
+                selectedSectionID = sections.first(where: { $0.id == restored })?.id
                     ?? sections.first?.id
             }
         } catch {
@@ -968,6 +1121,15 @@ private struct BookShelfView<Actions: View>: View {
     }
 }
 
+/// A section a link names in another book, with that book's sections as
+/// read to find it, which the book then opens with.
+private struct BookLinkedSection {
+    let moduleID: String
+    let sectionRowID: String
+    let anchor: String?
+    let sections: [LampBookSection]
+}
+
 private struct BookContinueReadingEntry: Identifiable {
     let book: LampBook
     /// Absent when the book no longer has the section the position names,
@@ -1012,69 +1174,6 @@ private struct BookSectionNode: Identifiable {
     }
 }
 
-private struct BookSectionReaderDocument: Sendable {
-    let sectionID: String
-    let decoded: BookReaderDecodedBlocks
-    let footnotes: [BookReaderFootnote]
-    let referencedFootnotes: [BookReaderFootnote]
-    /// The section's headings, citations and cited footnotes, in reading order.
-    let index: LampBookSectionIndex
-    let mediaByID: [String: BookReaderMedia]
-    private let attributedTextByContent: [BookReaderAnnotatedText: AttributedString]
-    private let footnoteNumbers: [String: Int]
-
-    init(
-        sectionID: String,
-        contentJSON: String,
-        footnotesJSON: String?,
-        mediaJSON: String?
-    ) {
-        self.sectionID = sectionID
-        decoded = BookReaderJSON.decodeBlocks(contentJSON)
-        let footnotes = BookReaderJSON.decodeFootnotes(footnotesJSON)
-        self.footnotes = footnotes
-        // By their place in the book, which is what a marker shows. Numbered
-        // by the order this section cites them, every section would start at 1.
-        footnoteNumbers = LampBookFootnoteNumbering.numbers(for: footnotes)
-
-        var mediaByID: [String: BookReaderMedia] = [:]
-        for item in BookReaderJSON.decodeMedia(mediaJSON) {
-            mediaByID[item.id] = item
-        }
-        self.mediaByID = mediaByID
-
-        let index = LampBookSectionIndex(blocks: decoded.blocks)
-        self.index = index
-        let cited = Set(index.footnoteIDs)
-        referencedFootnotes = footnotes.filter { cited.contains($0.id) }
-
-        // Once per distinct text: a word repeated down a table's cells is
-        // resolved and styled a single time.
-        var contents = Set(index.annotatedTexts)
-        contents.formUnion(referencedFootnotes.map(\.content.annotatedText))
-        var attributedTextByContent: [BookReaderAnnotatedText: AttributedString] = [:]
-        for content in contents {
-            attributedTextByContent[content] = BookReaderTextStyling.styled(
-                LampBookTextResolver.resolve(content, footnoteNumbers: footnoteNumbers)
-            )
-        }
-        self.attributedTextByContent = attributedTextByContent
-    }
-
-    func attributedText(for content: BookReaderAnnotatedText) -> AttributedString {
-        attributedTextByContent[content]
-            ?? BookReaderTextStyling.styled(
-                LampBookTextResolver.resolve(content, footnoteNumbers: footnoteNumbers)
-            )
-    }
-
-    /// A footnote's number in the book, so the sheet and the marker that opened
-    /// it never disagree.
-    func number(for footnoteID: String) -> Int? {
-        footnoteNumbers[footnoteID]
-    }
-}
-
 @MainActor
 private final class BookReadingPositionTracker: ObservableObject {
     private let store = LampBookReadingStateStore()
@@ -1089,14 +1188,21 @@ private final class BookReadingPositionTracker: ObservableObject {
     private var position = LampBookReadingPositionBuffer()
     private var isRestoring = false
 
+    /// The block to open the section at: `landing`, where a link asked for
+    /// one, or where the section was left.
     func prepare(
         moduleID: String,
         sectionID: String,
-        blocks: [BookReaderContentBlock]
+        blocks: [BookReaderContentBlock],
+        landing: Int? = nil
     ) -> Int {
         self.moduleID = moduleID
         self.sectionID = sectionID
         self.blocks = blocks
+        if let landing {
+            land(at: landing)
+            return landing
+        }
         let savedPosition = store.position(for: moduleID)
         // The block to open at, which is not always the one recorded: a
         // rebuilt book renumbers its blocks, and the anchor is what finds the
@@ -1116,6 +1222,20 @@ private final class BookReadingPositionTracker: ObservableObject {
         return blockIndex
     }
 
+    /// Where a link's block was scrolled to, taken as where the book is:
+    /// left there unscrolled, it is where the book opens next, and the
+    /// visibility the scroll itself reports is held off until
+    /// `finishRestoring`, as a restored position's is.
+    func land(at blockIndex: Int) {
+        guard let moduleID, let sectionID else { return }
+        position = LampBookReadingPositionBuffer(blockIndex: blockIndex)
+        isRestoring = true
+        store.save(
+            position: LampBookReadingPosition(sectionID: sectionID, blockIndex: blockIndex, in: blocks),
+            for: moduleID
+        )
+    }
+
     func observe(visibleBlockIndices: [Int]) {
         guard !isRestoring else { return }
         position.observe(visibleBlockIndices: visibleBlockIndices)
@@ -1123,6 +1243,23 @@ private final class BookReadingPositionTracker: ObservableObject {
 
     func finishRestoring() {
         isRestoring = false
+    }
+
+    /// The block scrolled to on opening, kept in view as the section's
+    /// pictures arrive (`BookLandingHold`). Here rather than in `@State`, so
+    /// that a scroll by hand releasing it does not draw the reader again.
+    private var landingHold = BookLandingHold()
+
+    func hold(_ landing: BookAnchorLanding) {
+        landingHold.hold(landing, at: Date())
+    }
+
+    func releaseLanding() {
+        landingHold.release()
+    }
+
+    func heldLanding() -> BookAnchorLanding? {
+        landingHold.landing(afterLayoutChangeAt: Date())
     }
 
     func flush() {
@@ -1148,6 +1285,8 @@ private struct BookSectionReaderView: View {
     let showBookInformation: () -> Void
     let toggleBookmark: () -> Void
     let selectSection: (LampBookSection) -> Void
+    /// A link's ask to show a block, taken by the reader of its section.
+    @Binding var anchorRequest: BookAnchorRequest?
 
     @AppStorage("books.fontSize") private var fontSize = LampTextScale.bookText.defaultValue
     @AppStorage("books.lineSpacing") private var lineSpacing = LampTextScale.bookLineSpacing.defaultValue
@@ -1202,12 +1341,14 @@ private struct BookSectionReaderView: View {
         }
         .task(id: section.id) {
             let sectionID = section.id
+            let moduleID = book.id
             let contentJSON = section.contentJSON
             let footnotesJSON = book.footnotesJSON
             let mediaJSON = book.mediaJSON
             let preparedDocument = await Task.detached(priority: .userInitiated) {
                 BookSectionReaderDocument(
                     sectionID: sectionID,
+                    moduleID: moduleID,
                     contentJSON: contentJSON,
                     footnotesJSON: footnotesJSON,
                     mediaJSON: mediaJSON
@@ -1295,6 +1436,7 @@ private struct BookSectionReaderView: View {
                                     )
                                 }
                             )
+                            .environment(\.bookAnchorBlockIndex, index)
                             .id(index)
                         }
                     }
@@ -1390,22 +1532,59 @@ private struct BookSectionReaderView: View {
                 positionTracker.observe(visibleBlockIndices: visibleBlockIndices)
             }
             .onScrollPhaseChange { _, newPhase in
+                if newPhase.isUserDriven { positionTracker.releaseLanding() }
                 if newPhase == .idle {
                     positionTracker.flush()
                 }
             }
+            // A picture above the landing has been read and grown.
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+                if let landing = positionTracker.heldLanding() { scroll(proxy, to: landing, holds: false) }
+            }
             .task(id: document.sectionID) {
+                // A link's block wins over where the section was left.
+                let landing = takeLanding(document)
                 let blockIndex = positionTracker.prepare(
                     moduleID: book.id,
                     sectionID: section.id,
-                    blocks: document.decoded.blocks
+                    blocks: document.decoded.blocks,
+                    landing: landing?.blockIndex
                 )
                 await Task.yield()
-                proxy.scrollTo(blockIndex, anchor: .top)
+                scroll(proxy, to: landing ?? BookAnchorLanding(blockIndex: blockIndex))
                 await Task.yield()
                 positionTracker.finishRestoring()
             }
+            // A link to a block of the section already open.
+            .onChange(of: anchorRequest) { _, _ in
+                guard let landing = takeLanding(document) else { return }
+                positionTracker.land(at: landing.blockIndex)
+                scroll(proxy, to: landing)
+                Task {
+                    await Task.yield()
+                    positionTracker.finishRestoring()
+                }
+            }
         }
+    }
+
+    /// Scrolls to `landing`, its block then the figure's child it names, and
+    /// holds it there while the section's pictures arrive — from the first
+    /// scroll only, so scrolling back does not stretch the hold.
+    private func scroll(_ proxy: ScrollViewProxy, to landing: BookAnchorLanding, holds: Bool = true) {
+        proxy.scrollTo(landing.blockIndex, anchor: .top)
+        if let child = landing.child { proxy.scrollTo(child, anchor: .top) }
+        if holds { positionTracker.hold(landing) }
+    }
+
+    /// Where this section's reader lands for the request waiting, which it
+    /// takes; nil, and the request left, when it is for another section.
+    private func takeLanding(_ document: BookSectionReaderDocument) -> BookAnchorLanding? {
+        guard let landing = anchorRequest?.landing(
+            inSection: section.id, blocks: BookAnchorIDs.of(document.decoded.blocks)
+        ) else { return nil }
+        anchorRequest = nil
+        return landing
     }
 
     private var readerToolbar: some View {
@@ -1580,510 +1759,6 @@ private struct BookSectionReaderView: View {
     }
 }
 
-private struct BookContentBlockView: View {
-    let block: BookReaderContentBlock
-    let document: BookSectionReaderDocument
-    let moduleID: String
-    let libraryRootURL: URL
-    let fontSize: Double
-    let lineSpacing: Double
-    let typeface: ProseTypeface
-    let selectFootnote: (BookReaderFootnote) -> Void
-    let presentImage: (NSImage, String) -> Void
-
-    private func inlineMedia(in content: BookReaderAnnotatedText) -> [BookReaderMedia] {
-        var seen: Set<String> = []
-        return content.annotations.compactMap { annotation in
-            guard annotation.type == "media", let id = annotation.data?.mediaID,
-                  seen.insert(id).inserted else { return nil }
-            return document.mediaByID[id]
-        }
-    }
-
-    @ViewBuilder
-    var body: some View {
-        switch block.type {
-        case "heading":
-            prose(block.content)
-                .font(.system(
-                    size: headingSize,
-                    weight: (block.level ?? 2) <= 2 ? .bold : .semibold,
-                    design: typeface.design
-                ))
-                .padding(.top, 6)
-        case "blockquote":
-            // Some books quote more than they write: in christadelphian-instructor
-            // and declaration-of-the-truth the quotations outnumber the author's
-            // own paragraphs, so secondary italic was most of the page and hard
-            // to read for any length. The rule beside it already says this is a
-            // quotation, which leaves the text free to stay in the primary
-            // colour and merely step down a point.
-            HStack(alignment: .top, spacing: 12) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(.tint.opacity(0.7))
-                    .frame(width: 3)
-                prose(block.content)
-                    .font(.system(size: fontSize - 1, design: typeface.design))
-                    .lineSpacing(lineSpacing)
-            }
-        case "list":
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(block.items.enumerated()), id: \.offset) { index, item in
-                    BookListItemView(
-                        item: item,
-                        marker: block.listType == "numbered" ? "\(index + 1)." : "•",
-                        document: document,
-                        fontSize: fontSize,
-                        lineSpacing: lineSpacing,
-                        typeface: typeface,
-                        moduleID: moduleID,
-                        libraryRootURL: libraryRootURL,
-                        selectFootnote: selectFootnote,
-                        presentImage: presentImage
-                    )
-                }
-            }
-        case "table":
-            BookTableBlockView(
-                rows: block.rows,
-                columnCount: block.columnCount,
-                document: document,
-                fontSize: fontSize,
-                lineSpacing: lineSpacing,
-                typeface: typeface,
-                selectFootnote: selectFootnote
-            )
-        case "thematic-break":
-            Divider().padding(.vertical, 8)
-        case "image", "audio":
-            if let mediaID = block.mediaID, let media = document.mediaByID[mediaID] {
-                BookMediaBlockView(
-                    media: media,
-                    caption: block.caption?.annotatedText,
-                    alignment: block.alignment,
-                    showWaveform: block.showWaveform,
-                    autoplay: block.autoplay,
-                    moduleID: moduleID,
-                    libraryRootURL: libraryRootURL,
-                    document: document,
-                    selectFootnote: selectFootnote,
-                    presentImage: presentImage
-                )
-            } else {
-                BookUnavailableMediaView(
-                    label: block.caption?.annotatedText.text
-                        ?? (block.type == "image" ? "Image" : "Audio"),
-                    systemImage: block.type == "image" ? "photo" : "waveform",
-                    detail: block.mediaID.map { "Media item \($0) is missing from this module." }
-                )
-            }
-        default:
-            prose(block.content)
-                .font(.system(size: fontSize, design: typeface.design))
-                .lineSpacing(lineSpacing)
-        }
-    }
-
-    @ViewBuilder
-    private func prose(_ content: BookReaderAnnotatedText?) -> some View {
-        if let content {
-            VStack(alignment: .leading, spacing: 12) {
-                BookInlineText(
-                    attributedText: document.attributedText(for: content),
-                    footnotes: document.footnotes,
-                    selectFootnote: selectFootnote
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                ForEach(inlineMedia(in: content)) { media in
-                    BookMediaBlockView(
-                        media: media,
-                        caption: nil,
-                        alignment: nil,
-                        showWaveform: true,
-                        autoplay: false,
-                        moduleID: moduleID,
-                        libraryRootURL: libraryRootURL,
-                        document: document,
-                        selectFootnote: selectFootnote,
-                        presentImage: presentImage
-                    )
-                }
-            }
-        }
-    }
-
-    private var headingSize: Double {
-        switch block.level ?? 2 {
-        case 1: fontSize * 1.55
-        case 2: fontSize * 1.32
-        case 3: fontSize * 1.16
-        default: fontSize * 1.05
-        }
-    }
-}
-
-private struct BookTableBlockView: View {
-    let rows: [BookReaderTableRow]
-    let columnCount: Int?
-    let document: BookSectionReaderDocument
-    let fontSize: Double
-    let lineSpacing: Double
-    let typeface: ProseTypeface
-    let selectFootnote: (BookReaderFootnote) -> Void
-
-    var body: some View {
-        Group {
-            if rows.isEmpty {
-                Label("Empty table", systemImage: "tablecells")
-                    .foregroundStyle(.secondary)
-                    .padding(12)
-            } else if usesHorizontalScrolling {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    tableGrid
-                }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            } else {
-                tableGrid
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 1) }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Table")
-    }
-
-    private var tableGrid: some View {
-        let columnCount = resolvedColumnCount
-        let widths = columnWidths
-        return Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                GridRow(alignment: .top) {
-                    let placements = LampBookTableLayout.placements(
-                        of: row, columnCount: columnCount
-                    )
-                    ForEach(placements, id: \.column) { placement in
-                        if let cell = placement.cell {
-                            BookTableCellView(
-                                cell: cell,
-                                document: document,
-                                width: width(for: placement, in: widths),
-                                rowIndex: rowIndex,
-                                fontSize: fontSize,
-                                lineSpacing: lineSpacing,
-                                typeface: typeface,
-                                selectFootnote: selectFootnote
-                            )
-                            .gridCellColumns(placement.span)
-                        } else {
-                            BookTableEmptyCell(
-                                width: width(for: placement, in: widths)
-                            )
-                            .gridCellColumns(placement.span)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(1)
-    }
-
-    private var resolvedColumnCount: Int {
-        LampBookTableLayout.resolvedColumnCount(declared: columnCount, rows: rows)
-    }
-
-    /// Only the scrolling table sets its own widths. The Grid sizes its columns
-    /// to what they hold, which is already what the weights are for; a table
-    /// too wide to fit gave every column the same width whatever was in it.
-    private var columnWidths: [CGFloat] {
-        let total = CGFloat(resolvedColumnCount) * 165
-        return LampBookTableLayout
-            .columnWeights(rows: rows, columnCount: resolvedColumnCount)
-            .map { max(total * CGFloat($0), 96) }
-    }
-
-    private var usesHorizontalScrolling: Bool {
-        resolvedColumnCount > 4
-    }
-
-    private func width(
-        for placement: LampBookTableLayout.Placement,
-        in widths: [CGFloat]
-    ) -> CGFloat? {
-        guard usesHorizontalScrolling else { return nil }
-        let columns = placement.column..<min(placement.column + placement.span, widths.count)
-        guard !columns.isEmpty else { return nil }
-        return columns.reduce(0) { $0 + widths[$1] }
-    }
-}
-
-private struct BookTableCellView: View {
-    let cell: BookReaderTableCell
-    let document: BookSectionReaderDocument
-    let width: CGFloat?
-    let rowIndex: Int
-    let fontSize: Double
-    let lineSpacing: Double
-    let typeface: ProseTypeface
-    let selectFootnote: (BookReaderFootnote) -> Void
-
-    var body: some View {
-        Group {
-            if let width {
-                cellContent.frame(width: width, alignment: .topLeading)
-            } else {
-                cellContent.frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-        }
-        .frame(minHeight: 42, maxHeight: .infinity, alignment: .topLeading)
-        .background(background)
-        .overlay { Rectangle().stroke(.separator.opacity(0.7), lineWidth: 0.5) }
-    }
-
-    private var cellContent: some View {
-        BookInlineText(
-            attributedText: document.attributedText(for: cell.content),
-            footnotes: document.footnotes,
-            selectFootnote: selectFootnote
-        )
-        .font(.system(
-            size: max(fontSize - 1, 11),
-            weight: cell.isHeader ? .semibold : .regular,
-            design: typeface.design
-        ))
-        .lineSpacing(max(lineSpacing - 1, 0))
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-    }
-
-    private var background: Color {
-        if cell.isHeader {
-            return Color.accentColor.opacity(0.14)
-        }
-        return rowIndex.isMultiple(of: 2)
-            ? Color.primary.opacity(0.035)
-            : Color.clear
-    }
-}
-
-private struct BookTableEmptyCell: View {
-    let width: CGFloat?
-
-    var body: some View {
-        Group {
-            if let width {
-                Color.clear.frame(width: width)
-            } else {
-                Color.clear.frame(maxWidth: .infinity)
-            }
-        }
-        .frame(minHeight: 42, maxHeight: .infinity)
-        .overlay { Rectangle().stroke(.separator.opacity(0.7), lineWidth: 0.5) }
-    }
-}
-
-private struct BookListItemView: View {
-    let item: BookReaderListItem
-    let marker: String
-    let document: BookSectionReaderDocument
-    let fontSize: Double
-    let lineSpacing: Double
-    let typeface: ProseTypeface
-    let moduleID: String
-    let libraryRootURL: URL
-    let selectFootnote: (BookReaderFootnote) -> Void
-    let presentImage: (NSImage, String) -> Void
-
-    private var inlineMedia: [BookReaderMedia] {
-        var seen: Set<String> = []
-        return item.content.annotations.compactMap { annotation in
-            guard annotation.type == "media", let id = annotation.data?.mediaID,
-                  seen.insert(id).inserted else { return nil }
-            return document.mediaByID[id]
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(marker)
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 20, alignment: .trailing)
-                BookInlineText(
-                    attributedText: document.attributedText(for: item.content),
-                    footnotes: document.footnotes,
-                    selectFootnote: selectFootnote
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .font(.system(size: fontSize, design: typeface.design))
-            .lineSpacing(lineSpacing)
-            ForEach(inlineMedia) { media in
-                BookMediaBlockView(
-                    media: media,
-                    caption: nil,
-                    alignment: nil,
-                    showWaveform: true,
-                    autoplay: false,
-                    moduleID: moduleID,
-                    libraryRootURL: libraryRootURL,
-                    document: document,
-                    selectFootnote: selectFootnote,
-                    presentImage: presentImage
-                )
-                .padding(.leading, 28)
-            }
-            ForEach(Array(item.children.enumerated()), id: \.offset) { _, child in
-                BookListItemView(
-                    item: child,
-                    marker: "•",
-                    document: document,
-                    fontSize: fontSize,
-                    lineSpacing: lineSpacing,
-                    typeface: typeface,
-                    moduleID: moduleID,
-                    libraryRootURL: libraryRootURL,
-                    selectFootnote: selectFootnote,
-                    presentImage: presentImage
-                )
-                .padding(.leading, 24)
-            }
-        }
-    }
-}
-
-/// Turns what core says a stretch of a book's text *is* into how this app draws
-/// it, and into what clicking it does.
-///
-/// `LampBookTextResolver` sets Foundation's own attributes for what they can
-/// say — emphasis, a link to the web — and the roles in
-/// `AttributeScopes.LampBookAttributes` for what they cannot: a citation, a
-/// footnote, an original-language word, underlining. It deliberately attaches
-/// no link to the first three, because the URL that reaches a reader's own
-/// handler is the app's business, not the book's.
-private enum BookReaderTextStyling {
-    static func styled(_ resolved: AttributedString) -> AttributedString {
-        var value = resolved
-        // The roles are read off first: the ranges then belong to the string
-        // being changed, and attributes are all that changes, so they stay
-        // good for the whole pass.
-        let roles = value.runs.map {
-            (
-                range: $0.range,
-                passage: $0.bookScripture,
-                footnote: $0.bookFootnote,
-                originalLanguage: $0.bookOriginalLanguage,
-                isUnderlined: $0.bookUnderline == true
-            )
-        }
-
-        for role in roles {
-            if let passage = role.passage {
-                value[role.range].link = ScriptureAnnotationLink(
-                    startReference: passage.start,
-                    endReference: passage.end
-                )?.url
-            }
-            if let footnote = role.footnote {
-                value[role.range].link = makeFootnoteURL(footnote.id)
-                if footnote.isMarker {
-                    value[role.range].font = .caption
-                    value[role.range].baselineOffset = 4
-                }
-            }
-            if role.originalLanguage != nil {
-                value[role.range].underlineStyle = .single
-                value[role.range].foregroundColor = .lampOriginalLanguage
-            }
-            if role.isUnderlined {
-                value[role.range].underlineStyle = .single
-            }
-        }
-        // Last, as it moves the ranges the roles were read at: Hebrew
-        // followed by "1 Kgs" would otherwise draw the 1 before the Hebrew.
-        LampBidiNumbers.holdLeftToRight(in: &value)
-        return value
-    }
-
-    static func makeFootnoteURL(_ id: String) -> URL? {
-        var components = URLComponents()
-        components.scheme = "lamp-book"
-        components.host = "footnote"
-        components.queryItems = [URLQueryItem(name: "id", value: id)]
-        return components.url
-    }
-}
-
-private struct BookInlineText: View {
-    let attributedText: AttributedString
-    let footnotes: [BookReaderFootnote]
-    let selectFootnote: (BookReaderFootnote) -> Void
-    @StateObject private var pointerTracker = BookInlineTextPointerTracker()
-    @State private var previewLink: LampScriptureLink?
-    @State private var previewAnchor = CGRect.zero
-
-    var body: some View {
-        Text(attributedText)
-            // References, web links and footnote markers in the text carry no
-            // colour of their own, so they are drawn in the tint. Without this
-            // they would take the app's accent and read as controls. A run
-            // with its own colour, such as a Strong's number, keeps it.
-            .tint(.lampLink)
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    pointerTracker.location = location
-                case .ended:
-                    pointerTracker.location = nil
-                }
-            }
-            .environment(\.openURL, OpenURLAction { url in
-                if let scripture = ScriptureAnnotationLink(url: url) {
-                    previewAnchor = pointerTracker.location.map {
-                        CGRect(x: $0.x - 1, y: $0.y - 1, width: 2, height: 2)
-                    } ?? .zero
-                    previewLink = LampScriptureLink(
-                        startReference: scripture.startReference,
-                        endReference: scripture.endReference
-                    )
-                    return .handled
-                }
-                if let footnoteID = footnoteID(from: url),
-                   let footnote = footnotes.first(where: { $0.id == footnoteID }) {
-                    selectFootnote(footnote)
-                    return .handled
-                }
-                return .systemAction
-            })
-            .popover(
-                item: $previewLink,
-                attachmentAnchor: previewAnchor == .zero
-                    ? .rect(.bounds)
-                    : .rect(.rect(previewAnchor))
-            ) { link in
-                ScriptureReferencePopover(
-                    link: link,
-                    contextAmount: .oneVerse
-                )
-            }
-    }
-
-    private func footnoteID(from url: URL) -> String? {
-        guard url.scheme == "lamp-book", url.host == "footnote",
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        else { return nil }
-        return components.queryItems?.first { $0.name == "id" }?.value
-    }
-}
-
-@MainActor
-private final class BookInlineTextPointerTracker: ObservableObject {
-    var location: CGPoint?
-}
-
 private struct BookPointingHandCursorModifier: ViewModifier {
     @State private var isHovering = false
 
@@ -2109,334 +1784,6 @@ private struct BookPointingHandCursorModifier: ViewModifier {
 private extension View {
     func pointingHandCursor() -> some View {
         modifier(BookPointingHandCursorModifier())
-    }
-}
-
-private struct BookMediaBlockView: View {
-    let media: BookReaderMedia
-    let caption: BookReaderAnnotatedText?
-    let alignment: String?
-    let showWaveform: Bool
-    let autoplay: Bool
-    let moduleID: String
-    let libraryRootURL: URL
-    let document: BookSectionReaderDocument
-    let selectFootnote: (BookReaderFootnote) -> Void
-    let presentImage: (NSImage, String) -> Void
-
-    private var url: URL? {
-        LampBookMediaFiles.url(
-            for: media.filename,
-            in: LampBookMediaFiles.libraryFolders(libraryRootURL: libraryRootURL, moduleID: moduleID)
-        )
-    }
-
-    private var captionText: String { caption?.text ?? media.alt ?? "" }
-
-    @ViewBuilder
-    var body: some View {
-        if let url {
-            Group {
-                if media.type == "image" {
-                    BookImageView(
-                        url: url,
-                        alt: media.alt,
-                        caption: captionText,
-                        presentImage: presentImage
-                    )
-                } else if media.type == "audio" {
-                    BookAudioView(
-                        url: url,
-                        media: media,
-                        label: captionText,
-                        showWaveform: showWaveform,
-                        autoplay: autoplay
-                    )
-                } else {
-                    BookUnavailableMediaView(
-                        label: captionText.isEmpty ? "Media" : captionText,
-                        systemImage: "questionmark.square.dashed",
-                        detail: "This version of Lamp does not recognize media type \(media.type)."
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: frameAlignment)
-
-            if let caption, !caption.text.isEmpty, media.type == "audio" {
-                BookInlineText(
-                    attributedText: document.attributedText(for: caption),
-                    footnotes: document.footnotes,
-                    selectFootnote: selectFootnote
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: frameAlignment)
-            }
-        } else {
-            BookUnavailableMediaView(
-                label: captionText.isEmpty ? media.filename : captionText,
-                systemImage: media.type == "image" ? "photo" : "waveform",
-                detail: "The referenced file \(media.filename) is not available on this Mac."
-            )
-        }
-    }
-
-    private var frameAlignment: Alignment {
-        switch alignment {
-        case "right": .trailing
-        case "center": .center
-        default: .leading
-        }
-    }
-}
-
-private struct BookImageView: View {
-    let url: URL
-    let alt: String?
-    let caption: String
-    let presentImage: (NSImage, String) -> Void
-
-    @State private var image: NSImage?
-    @State private var didFail = false
-
-    var body: some View {
-        Group {
-            if let image {
-                Button {
-                    presentImage(image, caption)
-                } label: {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 720, maxHeight: 560)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .accessibilityLabel(alt ?? caption)
-                        if !caption.isEmpty {
-                            Text(caption)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            } else if didFail {
-                BookUnavailableMediaView(
-                    label: caption.isEmpty ? "Image" : caption,
-                    systemImage: "photo",
-                    detail: "The image could not be opened."
-                )
-            } else {
-                ProgressView(caption.isEmpty ? "Loading image…" : "Loading \(caption)…")
-                    .controlSize(.small)
-            }
-        }
-        .task(id: url) {
-            image = nil
-            didFail = false
-            let data = try? await Task.detached(priority: .utility) {
-                try Data(contentsOf: url, options: [.mappedIfSafe])
-            }.value
-            guard !Task.isCancelled else { return }
-            image = data.flatMap(NSImage.init(data:))
-            didFail = image == nil
-        }
-    }
-}
-
-private struct BookAudioView: View {
-    let url: URL
-    let media: BookReaderMedia
-    let label: String
-    let showWaveform: Bool
-    let autoplay: Bool
-    @StateObject private var player = BookAudioPlayer()
-    @State private var showsTranscript = false
-
-    private var duration: Double { max(player.duration, media.duration ?? 0) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Button(player.isPlaying ? "Pause" : "Play", systemImage: player.isPlaying ? "pause.fill" : "play.fill") {
-                    player.toggle(url: url, expectedDuration: media.duration)
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.lampProminent)
-                .controlSize(.small)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label.isEmpty ? "Audio" : label).font(.headline)
-                    Text(media.filename).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("\(formatTime(player.currentTime)) / \(formatTime(duration))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            if showWaveform, !media.waveform.isEmpty {
-                BookWaveformView(
-                    samples: media.waveform,
-                    progress: duration > 0 ? player.currentTime / duration : 0
-                )
-                .frame(height: 34)
-            }
-
-            Slider(
-                value: Binding(
-                    get: { player.currentTime },
-                    set: { player.seek(to: $0) }
-                ),
-                in: 0...max(duration, 1)
-            )
-            .disabled(duration <= 0)
-
-            if let transcription = media.transcription, !transcription.isEmpty {
-                DisclosureGroup("Transcript", isExpanded: $showsTranscript) {
-                    Text(transcription)
-                        .font(.callout)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .padding(.top, 6)
-                }
-                .disclosureGroupStyle(LampDisclosureStyle())
-            }
-        }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-        .task(id: url) {
-            player.prepare(url: url, expectedDuration: media.duration)
-            if autoplay { player.play() }
-        }
-        .onDisappear { player.stop() }
-    }
-
-    private func formatTime(_ value: Double) -> String {
-        guard value.isFinite, value >= 0 else { return "0:00" }
-        let seconds = Int(value.rounded(.down))
-        return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
-    }
-}
-
-@MainActor
-private final class BookAudioPlayer: ObservableObject {
-    @Published private(set) var isPlaying = false
-    @Published private(set) var currentTime = 0.0
-    @Published private(set) var duration = 0.0
-
-    private var player: AVPlayer?
-    private var loadedURL: URL?
-    private var timeObserver: Any?
-
-    func prepare(url: URL, expectedDuration: Double?) {
-        guard loadedURL != url else { return }
-        removeObserver()
-        loadedURL = url
-        currentTime = 0
-        duration = expectedDuration ?? 0
-        let player = AVPlayer(url: url)
-        self.player = player
-        timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
-            queue: .main
-        ) { [weak self, weak player] time in
-            Task { @MainActor in
-                guard let self else { return }
-                let seconds = time.seconds
-                if seconds.isFinite { self.currentTime = max(seconds, 0) }
-                if let itemDuration = player?.currentItem?.duration.seconds,
-                   itemDuration.isFinite, itemDuration > 0 {
-                    self.duration = itemDuration
-                }
-                if self.duration > 0, self.currentTime >= self.duration - 0.1 {
-                    self.isPlaying = false
-                }
-            }
-        }
-    }
-
-    func toggle(url: URL, expectedDuration: Double?) {
-        prepare(url: url, expectedDuration: expectedDuration)
-        isPlaying ? pause() : play()
-    }
-
-    func play() {
-        if duration > 0, currentTime >= duration - 0.1 {
-            seek(to: 0)
-        }
-        player?.play()
-        isPlaying = true
-    }
-
-    func pause() {
-        player?.pause()
-        isPlaying = false
-    }
-
-    func seek(to seconds: Double) {
-        let target = min(max(seconds, 0), max(duration, seconds))
-        player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
-        currentTime = target
-    }
-
-    func stop() {
-        pause()
-        player?.seek(to: .zero)
-        currentTime = 0
-    }
-
-    private func removeObserver() {
-        if let timeObserver, let player {
-            player.removeTimeObserver(timeObserver)
-        }
-        timeObserver = nil
-    }
-}
-
-private struct BookWaveformView: View {
-    let samples: [Double]
-    let progress: Double
-
-    var body: some View {
-        Canvas { context, size in
-            guard !samples.isEmpty, size.width > 0, size.height > 0 else { return }
-            let barWidth = size.width / CGFloat(samples.count)
-            let completed = min(max(progress, 0), 1) * Double(samples.count)
-            for (index, sample) in samples.enumerated() {
-                let height = max(2, size.height * CGFloat(min(max(sample, 0), 1)))
-                let rect = CGRect(
-                    x: CGFloat(index) * barWidth,
-                    y: (size.height - height) / 2,
-                    width: max(barWidth - 1, 1),
-                    height: height
-                )
-                context.fill(
-                    Path(roundedRect: rect, cornerRadius: 1),
-                    with: .color(Double(index) < completed ? .accentColor : .secondary.opacity(0.35))
-                )
-            }
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-private struct BookUnavailableMediaView: View {
-    let label: String
-    let systemImage: String
-    let detail: String?
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: systemImage).font(.title3)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(label).font(.headline)
-                if let detail { Text(detail).font(.caption) }
-            }
-        }
-        .foregroundStyle(.secondary)
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 9))
     }
 }
 
@@ -2666,4 +2013,11 @@ private struct PresentedBookImage: Identifiable {
     let id = UUID()
     let image: NSImage
     let caption: String
+}
+
+extension EnvironmentValues {
+    /// The index of the section's block being drawn, which a figure keys
+    /// its children's scroll ids by (`BookAnchorChildScrollID`); nil outside
+    /// a section's own blocks.
+    @Entry var bookAnchorBlockIndex: Int? = nil
 }

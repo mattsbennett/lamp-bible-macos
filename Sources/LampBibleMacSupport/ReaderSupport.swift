@@ -986,7 +986,8 @@ public enum LampDeepLink: Equatable, Sendable {
     case reader(reference: Int, translationID: String?)
     case reading(reference: Int, endReference: Int?, openExternal: Bool)
     case strongs(String)
-    case book(moduleID: String?, sectionID: String?)
+    /// A book, or a section in it, or a block in that section by its `id`.
+    case book(moduleID: String?, sectionID: String?, anchor: String?)
     case writing(id: String)
     case section(LampDeepLinkSection)
     case moduleFile(URL)
@@ -1008,14 +1009,12 @@ public enum LampDeepLink: Equatable, Sendable {
             self = .reader(reference: reference, translationID: translationID)
         case .reader:
             self = .section(.reader)
-        case .book(let moduleID, let sectionID, _):
-            // The anchor waits for a reader that can scroll to one.
-            self = .book(moduleID: moduleID, sectionID: sectionID)
+        case .book(let moduleID, let sectionID, let anchor):
+            self = .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor)
         case .commentaryPassage(_, let reference, _, _, _, _):
             // The passage the note is on, in the reader, until a note can
-            // be opened by itself. A note on a psalm's title is on verse 0,
-            // which a translation keeps as a heading over verse 1.
-            self = .reader(reference: reference % 1_000 == 0 ? reference + 1 : reference, translationID: nil)
+            // be opened by itself.
+            self = .reader(reference: Self.readerReference(forNoteAt: reference), translationID: nil)
         case .commentaryFrontMatter:
             // Nothing opens a commentary's front matter yet.
             return nil
@@ -1028,6 +1027,14 @@ public enum LampDeepLink: Equatable, Sendable {
         case .dataFile(let url):
             self = .dataFile(url)
         }
+    }
+
+    /// The verse the reader opens at for a commentary's note on `reference`:
+    /// that verse, but for a note on a psalm's title, which is on verse 0 —
+    /// a translation keeps the title as a heading over verse 1, so it opens
+    /// there.
+    public static func readerReference(forNoteAt reference: Int) -> Int {
+        reference % 1_000 == 0 ? reference + 1 : reference
     }
 }
 
