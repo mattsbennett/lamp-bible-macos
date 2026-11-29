@@ -832,6 +832,9 @@ struct DevotionalEditorView: View {
     @State private var requestedEditorMode: DevotionalEditorMode?
     /// Counts surface requests, so only the latest one's read switches.
     @State private var modeRequest = 0
+    /// Set as the way out begins (`saveReportedOnTheWayOut`): the page's text
+    /// is being taken, and nothing after should wait on the page for it again.
+    @State private var isLeaving = false
     /// This editor's part of its pages' keys (`pageKey`).
     @State private var pageScope = UUID().uuidString
     /// Moved by every navigation — a tab chosen, a chat link followed — so a
@@ -4798,9 +4801,12 @@ struct DevotionalEditorView: View {
             // the page go meanwhile, so the document may not look dirty yet.
             // The conflict is flagged either way, before any save can write
             // the typing over the file's text unasked.
+            // Typed into the same words the file now holds: nothing to choose
+            // between, so no conflict to hold back the next save.
             guard !replaced,
                   let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
-                  workspaceDocuments[index].persistedText == text
+                  workspaceDocuments[index].persistedText == text,
+                  workspaceDocuments[index].text != text
             else { return }
             workspaceDocuments[index].externalText = text
         }
@@ -5205,7 +5211,10 @@ struct DevotionalEditorView: View {
                 // writing's record, which the pass reads, and what it read of
                 // the owed restores' own marks.
                 await WritingReviewObligations.shared.clearsMade(for: identifier)
-                await readPage()
+                // On the way out the page's text has been taken already, and a
+                // stalled page would spend quitting's five seconds being asked
+                // again.
+                if !isLeaving { await readPage() }
                 snapshot = editsSnapshot()
                 // At the same moment as the snapshot, so each restore given
                 // to the carry is one the snapshot's text could hold.
@@ -5522,9 +5531,6 @@ struct DevotionalEditorView: View {
         if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
             saveDirtyWorkspaceDocuments()
         }
-        // Before anything is waited on, as the companion files are: quitting
-        // gives up after five seconds.
-        await fileConflictedEditsInHistory()
         for _ in 0..<1_200 where saveState == .saving || isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -5560,6 +5566,7 @@ struct DevotionalEditorView: View {
     /// counted so quitting waits on it, rather than after the page's text,
     /// which a stalled page can hold up past quitting's five seconds.
     private func saveReportedOnTheWayOut() {
+        isLeaving = true
         flushPendingSaves()
         LampPendingWrites.shared.begin()
         Task {
