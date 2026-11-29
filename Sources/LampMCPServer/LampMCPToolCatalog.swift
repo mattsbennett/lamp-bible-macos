@@ -413,8 +413,12 @@ public enum LampMCPToolCatalog {
             and .jpg), for an image block's video and assetPath. The names \
             change whenever the animation does, so write them into the deck \
             again after every render. Returns frames from across the loop to look at, \
-            and drewWith: webgpu, webgl, webgl+webgpu, or null for a page that \
-            drew with neither. On a Mac without WebGPU, three tries WebGL in its \
+            videoRange, the greys the video shows, to write on the image block \
+            beside its video so Lamp covers the picture only as far as those \
+            need, and drewWith: webgpu, webgl, webgl+webgpu, or null for a page that \
+            drew with neither. With still: true it draws the page once, at the \
+            time at, and writes a still alone (Assets/name-1a2b3c4d.jpg) and no \
+            video: for a picture made the way an animation is. On a Mac without WebGPU, three tries WebGL in its \
             place, which can't do what only WebGPU can (compute, subgroups): a \
             page needing that has no fallback there. Needs a \
             session opened on a writing's workspace.
@@ -427,6 +431,11 @@ public enum LampMCPToolCatalog {
                     "height": integer("Pixel height, even, 128 to 3840. Defaults to 1080; use the slide's shape for a background."),
                     "duration": integer("Loop length in seconds, 1 to 20, when the page does not set window.lamp.duration."),
                     "fps": integer("Frames a second, 12 to 60. Defaults to 30."),
+                    "still": boolean("Draw one frame as a still, with no video. Defaults to false."),
+                    "at": .object([
+                        "type": .string("number"),
+                        "description": .string("With still: the time in seconds to draw, from 0 up to the loop's length. Defaults to 0."),
+                    ]),
                 ]),
                 "additionalProperties": .bool(false),
                 "required": .array([.string("page")]),
@@ -451,8 +460,9 @@ public enum LampMCPToolCatalog {
             video and what it holds (Assets/name-1a2b3c4d.mp4 and .jpg). A loop \
             is silent; a clip keeps its sound. The names change whenever the \
             video does, so write them into the deck again after every prepare. \
-            Returns frames from across it, and for a loop its last frame and \
-            how far that is from its first. Instead of a video, give frames: a \
+            Returns frames from across it, for a loop its last frame and \
+            how far that is from its first, and videoRange, the greys it shows, \
+            to write on the image block beside it. Instead of a video, give frames: a \
             folder of numbered pictures (frame0001.png, frame0002.png, …; PNG, \
             JPEG or TIFF, all one size, no gaps) and fps, as Blender, Manim or a \
             program of your own writes them; frames make a silent video. Needs a \

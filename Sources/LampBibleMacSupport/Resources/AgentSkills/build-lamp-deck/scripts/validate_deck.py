@@ -1463,6 +1463,64 @@ def attribution_warnings(slide: dict, blocks: list, composed, path: str) -> list
     return warnings
 
 
+def moving_file(block: dict):
+    """Mirrors core's `movingFile`: the file a picture plays, its clip's
+    where that is a file, else its loop's; None for a streamed clip."""
+    clip = block.get("clip")
+    if clip is not None:
+        origin = clip_origin(clip.get("source")) if isinstance(clip, dict) else None
+        return origin[1] if origin and origin[0] == "file" else None
+    video = block.get("video")
+    return video if isinstance(video, str) else None
+
+
+def video_range_greys(value):
+    """(low, high) where a range can be judged against, else None."""
+    if not isinstance(value, dict):
+        return None
+    low, high = type_number(value.get("low")), type_number(value.get("high"))
+    if low is None or high is None or not (0 <= low <= 1 and 0 <= high <= 1 and low <= high):
+        return None
+    return low, high
+
+
+def video_range_issue(block: dict):
+    """Mirrors core's `videoRangeIssue`, read without the file."""
+    value = block.get("videoRange")
+    fallback = "so the words over it are judged against every grey"
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return f"a videoRange is an object of low, high and bytes; this one isn't, {fallback}"
+    size = type_number(value.get("bytes"))
+    bytes_ok = size is not None and size >= 0 and float(size).is_integer()
+    if type_number(value.get("low")) is None or type_number(value.get("high")) is None or not bytes_ok:
+        return (
+            "a videoRange gives its low and high grey, each a number from 0 to 1, and the bytes of the "
+            f"file measured; this one lacks one, {fallback}"
+        )
+    if video_range_greys(value) is None:
+        return f"a videoRange's low and high run from 0 to 1, low no higher than high; this one doesn't, {fallback}"
+    if moving_file(block) is None:
+        return (
+            "this block plays no file, a loop or a clip in the deck's folder, so its videoRange is never used. "
+            "Remove it"
+        )
+    return None
+
+
+def open_size(deck_directory: Path, relative: str):
+    """The size of `relative` in the deck's folder, reached following no
+    link, as Lamp reads it; None where it isn't a file there."""
+    descriptor = open_in_deck(deck_directory, relative)
+    if descriptor is None:
+        return None
+    try:
+        return os.fstat(descriptor).st_size
+    finally:
+        os.close(descriptor)
+
+
 def composition_issues(
     slide: dict, composed, path: str, theme: object = None, grounds: object = None
 ) -> tuple[list[str], list[str]]:
@@ -2581,6 +2639,11 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             if kind not in BLOCK_KINDS:
                 errors.append(f"{block_path}.kind: unsupported content role")
                 continue
+            # A video's tones (record 0072): never an error, since the words
+            # are then judged against every grey, as before.
+            range_issue = video_range_issue(block)
+            if range_issue is not None:
+                warnings.append(f"{block_path}.videoRange: {range_issue}")
             list_style = block.get("listStyle")
             if list_style is not None:
                 if list_style not in {"unordered", "ordered"}:
@@ -2824,6 +2887,19 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             for index, block in enumerate(blocks):
                 if not isinstance(block, dict) or block.get("kind") != "image":
                     continue
+                # A range measured from another file than the one there now.
+                video_range = block.get("videoRange")
+                file = moving_file(block)
+                if video_range_greys(video_range) is not None and file is not None and safe_asset_path(file):
+                    measured = type_number(video_range.get("bytes"))
+                    size = open_size(deck_directory, file)
+                    if measured is not None and size is not None and size != measured:
+                        warnings.append(
+                            f"{path}.blocks[{index}].videoRange: this range was measured from a file of "
+                            f"{int(measured)} bytes, and {file!r} is {size}: it has changed since, so the words "
+                            "are judged against every grey. Measure it again with prepare_video or "
+                            "render_animation, or remove videoRange"
+                        )
                 clip = block.get("clip")
                 origin = clip_origin(clip.get("source")) if isinstance(clip, dict) else None
                 named = [

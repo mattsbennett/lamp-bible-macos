@@ -68,6 +68,21 @@ public enum LampAnimationRenderer {
         /// What drew it: `webgpu`, `webgl`, both, or nil for a page that
         /// drew with neither, as a page's canvases asked for them.
         public var drewWith: String? = nil
+        /// The greys the video shows, every frame of it read as Lamp reads
+        /// a picture behind words, for its block's `videoRange` (record
+        /// 0072). Nil for a still alone.
+        public var videoRange: LampPresentationVideoRange? = nil
+    }
+
+    /// A page drawn once, at one time, as a still alone: no video.
+    public struct StillResult: Sendable {
+        public var stillURL: URL
+        public var at: Double
+        /// The page's loop length, which `at` lies within.
+        public var duration: Double
+        /// The still at a size to look at, as JPEG.
+        public var sample: Data
+        public var drewWith: String?
     }
 
     public enum RenderError: LocalizedError, Equatable {
@@ -84,6 +99,7 @@ public enum LampAnimationRenderer {
         case timedOut(String)
         case offlineRulesUnavailable
         case outputMoved
+        case badStillTime(Double, Double)
 
         public var errorDescription: String? {
             switch self {
@@ -108,6 +124,8 @@ public enum LampAnimationRenderer {
             case .offlineRulesUnavailable:
                 "Lamp could not set up the rules that keep the page offline, so it was not drawn."
             case .outputMoved: "The folder the page was in moved while it was drawn, so nothing was written."
+            case .badStillTime(let at, let duration):
+                "A still is drawn at a time from 0 to the page's \(duration) seconds; this one asks for \(at)."
             }
         }
     }
@@ -152,6 +170,37 @@ public enum LampAnimationRenderer {
         videoURL: URL,
         stillURL: URL,
         options: Options = Options()
+    ) async throws -> Result {
+        try await draw(page: page, three: three, videoURL: videoURL, stillURL: stillURL, options: options, stillAt: nil)
+    }
+
+    /// Draws `page` once, at `at` seconds into its loop, to `stillURL`, and
+    /// writes no video: a still for a slide made the way an animation is
+    /// (record 0072). Named after what was drawn where `fingerprintsNames`.
+    public static func renderStill(
+        page: URL,
+        three: URL,
+        stillURL: URL,
+        at: Double,
+        options: Options = Options()
+    ) async throws -> StillResult {
+        let drawn = try await draw(
+            page: page, three: three, videoURL: stillURL.deletingPathExtension().appendingPathExtension("mp4"),
+            stillURL: stillURL, options: options, stillAt: at
+        )
+        return StillResult(
+            stillURL: drawn.stillURL, at: at, duration: drawn.duration,
+            sample: drawn.samples.first?.jpeg ?? Data(), drewWith: drawn.drewWith
+        )
+    }
+
+    private static func draw(
+        page: URL,
+        three: URL,
+        videoURL: URL,
+        stillURL: URL,
+        options: Options,
+        stillAt: Double?
     ) async throws -> Result {
         guard page.pathExtension.lowercased() == "html" || page.pathExtension.lowercased() == "htm",
               FileManager.default.fileExists(atPath: page.path)
@@ -356,6 +405,63 @@ public enum LampAnimationRenderer {
         }
         let frameCount = Int((duration * Double(framesPerSecond)).rounded())
 
+        if let stillAt {
+            // One frame, at the time asked, and no video at all.
+            guard stillAt.isFinite, stillAt >= 0, stillAt < duration else {
+                throw RenderError.badStillTime(stillAt, duration)
+            }
+            // A WebGPU page shows nothing until its first draw has built its
+            // shaders, as below: drawn once first and not kept.
+            let warmsUp = (try? await within(frameTimeout, "to set up its scene") {
+                (try? await view.evaluateJavaScript(
+                    "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
+                )) as? Bool
+            }) ?? false
+            for time in (warmsUp == true ? [stillAt, stillAt] : [stillAt]) {
+                do {
+                    _ = try await within(drawTimeout, "to draw a frame") {
+                        try await script(view, "await window.lamp.render(t); return true;", arguments: ["t": time], server: server)
+                    }
+                } catch RenderError.timedOut {
+                    throw RenderError.frameTimedOut(time)
+                }
+                if let error = server.pageErrors.first { throw RenderError.script(error) }
+            }
+            let snapshot = WKSnapshotConfiguration()
+            snapshot.afterScreenUpdates = true
+            let picture = try await within(frameTimeout, "to show a frame") {
+                try await view.takeSnapshot(configuration: snapshot)
+            }
+            guard let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                throw RenderError.writer("a frame could not be read")
+            }
+            try jpeg(image, width: options.width, height: options.height, quality: 0.9).write(to: stillURL, options: .atomic)
+            let sample = try jpeg(image, width: 640, height: 640 * options.height / options.width, quality: 0.8)
+            let kinds = try? await within(frameTimeout, "to say what it drew with") {
+                (try? await view.evaluateJavaScript(
+                    "(() => { try { return [...(window.__lampWebGPUKeep?.drew ?? [])].sort().join('+'); } catch { return ''; } })()"
+                )) as? String
+            }
+            try Task.checkCancellation()
+            var publishedStill = finalStill
+            if options.fingerprintsNames {
+                let stem = finalStill.deletingPathExtension()
+                publishedStill = stem.deletingLastPathComponent()
+                    .appendingPathComponent("\(stem.lastPathComponent)-\(try fingerprint(of: stillURL)).jpg")
+            }
+            var held = stat()
+            var atPath = stat()
+            guard publishedStill.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == folderAtStart,
+                  fstat(folderHandle, &held) == 0, lstat(folderAtStart, &atPath) == 0,
+                  held.st_dev == atPath.st_dev, held.st_ino == atPath.st_ino
+            else { throw RenderError.outputMoved }
+            try publish([(stillURL, publishedStill.lastPathComponent)], in: folderHandle)
+            return Result(
+                videoURL: publishedStill, stillURL: publishedStill, duration: duration, frameCount: 1, videoBytes: 0,
+                samples: [(seconds: stillAt, jpeg: sample)], drewWith: kinds.flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
+            )
+        }
+
         // One encode at a time on this Mac (`LampVideoEncodeGate`).
         let ticket = await LampVideoEncodeGate.acquire()
         defer { ticket.release() }
@@ -484,6 +590,8 @@ public enum LampAnimationRenderer {
 
         let bytes = ((try? videoURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map(Int64.init) ?? 0
         guard bytes <= LampPresentationVideo.largestFileBytes else { throw RenderError.tooLarge(bytes) }
+        // Every frame's greys, read back from the video made (record 0072).
+        let videoRange = try await LampVideoPreparation.videoRange(of: videoURL, bytes: bytes, everyFrame: true)
 
         // A render given up on by whoever asked writes nothing.
         try Task.checkCancellation()
@@ -515,7 +623,8 @@ public enum LampAnimationRenderer {
         )
         return Result(
             videoURL: publishedVideo, stillURL: publishedStill, duration: duration, frameCount: frameCount,
-            videoBytes: bytes, samples: samples.map { (seconds: $0.0, jpeg: $0.1) }, drewWith: drewWith
+            videoBytes: bytes, samples: samples.map { (seconds: $0.0, jpeg: $0.1) }, drewWith: drewWith,
+            videoRange: videoRange
         )
     }
 

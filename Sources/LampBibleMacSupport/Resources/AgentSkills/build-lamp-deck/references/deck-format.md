@@ -829,6 +829,31 @@ same `tint`, drifting if it drifts.
   one are set to read over any colour at all, which covers more of the picture
   behind them than the still alone would need.
 
+### What a video shows: `videoRange`
+
+`render_animation` and `prepare_video` measure the greys a video shows, every
+part of its frames as the file plays them (`render_animation` every frame,
+`prepare_video` two a second), and report them as `videoRange`; Slide Studio's Choose Video writes it
+for you. Put it on the image block beside its `video`, or beside a `clip` that
+is a file:
+
+```json
+"video": "Assets/sea-1a2b3c4d.mp4",
+"videoRange": { "low": 0.18, "high": 0.62, "bytes": 18234567 }
+```
+
+- **`low` and `high`** are grey levels from 0 (black) to 1 (white), already
+  widened a step past what was measured. **`bytes`** is the size of the file
+  measured: a range whose file has changed since is not trusted, and Lamp warns.
+- It is the whole picture's range, not the part under the words, so a video
+  with black and white anywhere in it gains nothing from one.
+- Lamp keeps it with the video and checks it: a range out of order or past 0
+  to 1, one on a picture that plays no file (no `video`, or a streamed clip),
+  and a stale `bytes` are each warned of. It does not yet narrow the cover
+  over a video, so the words are still set to read over any colour.
+- Measure again after changing the video; Slide Studio's Remove Video and
+  Remove Clip take the range away with it.
+
 ### A clip the talk stops to watch: `clip`
 
 A picture can carry a clip: a video played to the room with its sound, once,
@@ -867,6 +892,11 @@ building up — write the animation as a web page and have Lamp make it into a
 video. Lamp draws the page a frame at a time on a clock it holds, so nothing
 of yours runs while the deck is presented: the room sees a video, which goes
 on an image block like any other.
+
+For a picture rather than a video, pass `still: true` and `at`, a time in
+seconds within the loop: Lamp draws that one frame and writes it as a still
+alone, `Assets/name-1a2b3c4d.jpg`, and no video, for an image block's
+`assetPath`.
 
 Write the page in `Assets`, beside the deck, in UTF-8. It imports three.js as `three`
 and its addons as `three/addons/…` (Lamp supplies version 0.187; nothing loads

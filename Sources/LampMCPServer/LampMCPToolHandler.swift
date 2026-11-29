@@ -465,6 +465,39 @@ public actor LampMCPToolHandler {
         }
         guard let three = LampAnimationRuntime.threeFolderURL else { throw LampMCPToolError.noAnimationRuntime }
         let base = pageURL.deletingPathExtension()
+        let relativeTo = { (url: URL) in String(url.path.dropFirst(folder.path.count + 1)) }
+        if arguments["still"]?.boolValue == true {
+            // One frame, as a still alone, and no video (record 0072).
+            let at = arguments["at"].flatMap { value -> Double? in
+                if case .double(let seconds) = value { return seconds }
+                return value.intValue.map(Double.init)
+            } ?? 0
+            let drawn = try await LampAnimationRenderer.renderStill(
+                page: pageURL, three: three, stillURL: base.appendingPathExtension("jpg"), at: at,
+                options: .init(
+                    width: arguments["width"]?.intValue ?? 1_920,
+                    height: arguments["height"]?.intValue ?? 1_080,
+                    duration: arguments["duration"]?.intValue.map(Double.init),
+                    fingerprintsNames: true
+                )
+            )
+            let report: [String: Value] = [
+                "still": .string(relativeTo(drawn.stillURL)),
+                "at": .double(drawn.at),
+                "seconds": .double(drawn.duration),
+                "drewWith": drawn.drewWith.map(Value.string) ?? .null,
+                "use": .string(
+                    "On an image block: \"assetPath\": \"\(relativeTo(drawn.stillURL))\". The name changes whenever "
+                        + "the picture does: write it into the deck again after each render. Look at it before using it."
+                ),
+            ]
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            return CallTool.Result(content: [
+                .text(text: String(decoding: try encoder.encode(report), as: UTF8.self), annotations: nil, _meta: nil),
+                .image(data: drawn.sample.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil),
+            ], structuredContent: .object(report), isError: false)
+        }
         let rendered = try await LampAnimationRenderer.render(
             page: pageURL,
             three: three,
@@ -478,8 +511,10 @@ public actor LampMCPToolHandler {
                 fingerprintsNames: true
             )
         )
-        let relative = { (url: URL) in String(url.path.dropFirst(folder.path.count + 1)) }
+        let relative = relativeTo
+        let range = Self.videoRangeValue(rendered.videoRange)
         let report: [String: Value] = [
+            "videoRange": range.value,
             "video": .string(relative(rendered.videoURL)),
             "still": .string(relative(rendered.stillURL)),
             "seconds": .double(rendered.duration),
@@ -490,7 +525,7 @@ public actor LampMCPToolHandler {
             "drewWith": rendered.drewWith.map(Value.string) ?? .null,
             "use": .string(
                 "On an image block: \"assetPath\": \"\(relative(rendered.stillURL))\", "
-                    + "\"video\": \"\(relative(rendered.videoURL))\". These names change whenever the animation does: write them "
+                    + "\"video\": \"\(relative(rendered.videoURL))\"\(range.use). These names change whenever the animation does: write them "
                     + "into the deck again after each render. Look at the frames before using it."
             ),
         ]
@@ -506,6 +541,18 @@ public actor LampMCPToolHandler {
             ))
         }
         return CallTool.Result(content: content, structuredContent: .object(report), isError: false)
+    }
+
+    /// A measured range as a tool reports it, and the words that put it on
+    /// the image block beside its video (record 0072); null and nothing
+    /// where no frame could be read.
+    static func videoRangeValue(_ range: LampPresentationVideoRange?) -> (value: Value, use: String) {
+        guard let range, let low = range.low, let high = range.high, let bytes = range.bytes else { return (.null, "") }
+        let text = "{ \"low\": \(low), \"high\": \(high), \"bytes\": \(bytes) }"
+        return (
+            .object(["low": .double(low), "high": .double(high), "bytes": .int(Int(bytes))]),
+            ", \"videoRange\": \(text)"
+        )
     }
 
     /// A reader chat is read-only but for starting a writing the reader asks
@@ -557,10 +604,11 @@ public actor LampMCPToolHandler {
             "height": .int(prepared.height),
             "bytes": .int(Int(prepared.bytes)),
             "reducedTo1080p": .bool(prepared.reduced),
+            "videoRange": Self.videoRangeValue(prepared.videoRange).value,
             "use": .string(
                 (purpose == .loop
-                    ? "On an image block: \"assetPath\": \"\(still)\", \"video\": \"\(video)\"."
-                    : "On an image block: \"assetPath\": \"\(still)\", \"clip\": { \"source\": \"\(video)\" }.")
+                    ? "On an image block: \"assetPath\": \"\(still)\", \"video\": \"\(video)\"\(Self.videoRangeValue(prepared.videoRange).use)."
+                    : "On an image block: \"assetPath\": \"\(still)\", \"clip\": { \"source\": \"\(video)\" }\(Self.videoRangeValue(prepared.videoRange).use).")
                     + " These names change whenever the video does: write them into the deck again after each prepare."
                     + " Look at the frames before using it."
             ),

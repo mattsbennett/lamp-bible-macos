@@ -186,6 +186,50 @@ struct DeckValidatorAgreementTests {
         _ = deck
     }
 
+    /// A video's range (record 0072): both validators warn at the same
+    /// places of one out of order, past 0 to 1, lacking its bytes, of a shape
+    /// Lamp can't read, on a picture that plays no file, and measured from
+    /// a file of another size than the one there now; and of none that fits.
+    @Test func bothValidatorsWarnAlikeOfAVideosRange() throws {
+        let movie = Self.movie("hvc1", padding: 64)
+        let size = movie.count
+        func slide(_ index: Int, _ fields: String) -> String {
+            #"{"id":"3b184129-31c5-48c8-962e-fe79e2862c\#(String(format: "%02x", index))","layout":"image","isHidden":false,"speakerNotes":"","blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd\#(String(format: "%02x", index))","kind":"image","text":"","assetPath":"Assets/a.jpg","altText":"A"\#(fields)}]}"#
+        }
+        let slides = [
+            slide(0, #","video":"Assets/v.mp4","videoRange":{"low":0.2,"high":0.6,"bytes":\#(size)}"#),
+            slide(1, #","video":"Assets/v.mp4","videoRange":{"low":0.2,"high":0.6,"bytes":\#(size + 1)}"#),
+            slide(2, #","video":"Assets/v.mp4","videoRange":{"low":0.7,"high":0.6,"bytes":\#(size)}"#),
+            slide(3, #","video":"Assets/v.mp4","videoRange":{"low":-0.1,"high":0.6,"bytes":\#(size)}"#),
+            slide(4, #","video":"Assets/v.mp4","videoRange":{"low":0.2,"high":0.6}"#),
+            slide(5, #","video":"Assets/v.mp4","videoRange":[0.2,0.6]"#),
+            slide(6, #","videoRange":{"low":0.2,"high":0.6,"bytes":\#(size)}"#),
+            slide(7, #","clip":{"source":"https://youtu.be/dQw4w9WgXcQ"},"videoRange":{"low":0.2,"high":0.6,"bytes":\#(size)}"#),
+            slide(8, #","clip":{"source":"Assets/v.mp4"},"videoRange":{"low":0.2,"high":0.6,"bytes":\#(size + 5)}"#),
+            slide(9, #","video":"Assets/v.mp4","videoRange":{"low":"dark","high":0.6,"bytes":\#(size)}"#),
+        ]
+        let json = ##"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"D","aspectRatio":"widescreen","theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"slides":["##
+            + slides.joined(separator: ",") + "]}"
+        let files: [String: Data] = ["Assets/a.jpg": Data("jpeg".utf8), "Assets/v.mp4": movie]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (path, data) in files {
+            let url = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        let fromSwift = Set(LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
+            .filter { $0.path.hasSuffix(".videoRange") }.map(\.path))
+        let fromPython = Set(try pythonWarnings(forJSON: Data(json.utf8), files: files)
+            .compactMap { line in line.split(separator: ":").first.map(String.init) }
+            .filter { $0.hasSuffix(".videoRange") })
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        #expect(fromSwift == Set([1, 2, 3, 4, 5, 6, 7, 8, 9].map { "slides[\($0)].blocks[0].videoRange" }))
+        // None stops the deck opening.
+        #expect(!LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
+            .contains { $0.path.hasSuffix("videoRange") && $0.severity == .error })
+    }
+
     /// A way of starting a clip this app does not know, which only a deck's
     /// text can carry: both validators say how it is read.
     @Test func bothValidatorsSayAnUnknownStartIsReadAsAClick() throws {

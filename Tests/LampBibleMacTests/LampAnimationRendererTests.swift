@@ -26,6 +26,96 @@ struct LampAnimationRendererTests {
         return (color.redComponent, color.greenComponent, color.blueComponent)
     }
 
+    /// A page whose canvas is one grey, `0.2 + 0.1 t`, so what is drawn at
+    /// each time is known.
+    private func greyPage(in root: URL) throws -> URL {
+        let page = root.appendingPathComponent("Assets/grey.html")
+        try """
+        <!doctype html><html><body style="margin:0">
+        <canvas id="c" style="width:100vw;height:100vh;display:block"></canvas>
+        <script type="module">
+        const canvas = document.getElementById("c");
+        canvas.width = innerWidth; canvas.height = innerHeight;
+        const context = canvas.getContext("2d");
+        window.lamp = { duration: 2, render(t) {
+          const level = Math.round(255 * (0.2 + 0.1 * t));
+          context.fillStyle = `rgb(${level},${level},${level})`;
+          context.fillRect(0, 0, canvas.width, canvas.height);
+        } };
+        </script></body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        return page
+    }
+
+    /// `still: true` draws the page once, at the time asked, and writes a
+    /// still alone under a fingerprinted name: no video (record 0072).
+    @Test func aStillAloneWritesNoVideo() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = try greyPage(in: root)
+        let drawn = try await LampAnimationRenderer.renderStill(
+            page: page, three: three, stillURL: root.appendingPathComponent("Assets/grey.jpg"), at: 1,
+            options: .init(width: 320, height: 180, fingerprintsNames: true)
+        )
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path)
+        #expect(!names.contains { $0.hasSuffix(".mp4") }, "\(names)")
+        #expect(drawn.stillURL.lastPathComponent.range(of: #"^grey-[0-9a-f]{8}\.jpg$"#, options: .regularExpression) != nil)
+        #expect(FileManager.default.fileExists(atPath: drawn.stillURL.path))
+        #expect(!drawn.sample.isEmpty)
+        // Drawn at the time asked: later is lighter, as the page draws it.
+        // Compared, since a snapshot's colours are converted by the
+        // machine's display profile.
+        let early = try await LampAnimationRenderer.renderStill(
+            page: page, three: three, stillURL: root.appendingPathComponent("Assets/early.jpg"), at: 0,
+            options: .init(width: 320, height: 180)
+        )
+        let late = try middle(of: drawn.stillURL)
+        let first = try middle(of: early.stillURL)
+        #expect(late.red > first.red + 0.05 && abs(late.red - late.blue) < 0.02, "\(first) then \(late)")
+        await #expect(throws: LampAnimationRenderer.RenderError.badStillTime(5, 2)) {
+            try await LampAnimationRenderer.renderStill(
+                page: page, three: three, stillURL: root.appendingPathComponent("Assets/grey.jpg"), at: 5,
+                options: .init(width: 320, height: 180)
+            )
+        }
+    }
+
+    /// A video's range is every frame's greys, widened a step, said with the
+    /// video's own size (record 0072).
+    @Test func aVideosRangeHoldsEveryFrameDrawn() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = try greyPage(in: root)
+        let result = try await LampAnimationRenderer.render(
+            page: page, three: three,
+            videoURL: root.appendingPathComponent("Assets/grey.mp4"),
+            stillURL: root.appendingPathComponent("Assets/grey.jpg"),
+            options: .init(width: 320, height: 180, framesPerSecond: 12)
+        )
+        let range = try #require(result.videoRange)
+        let greys = try #require(range.greys)
+        #expect(range.bytes == result.videoBytes)
+        // Every frame of the video made lies inside it, first and last read
+        // back from the file, and the range is no wider than those and a
+        // step each way, give or take the encoding.
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: result.videoURL))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        var read: [Double] = []
+        for seconds in [0.0, 0.5, 1.0, 1.5, 1.9] {
+            let (image, _) = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
+            let rep = NSBitmapImageRep(cgImage: image)
+            let color = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            read.append(color.redComponent)
+        }
+        #expect(read.allSatisfy { greys.contains($0) }, "\(read) in \(greys)")
+        #expect(read.last! > read.first! + 0.1)
+        let step = 1.0 / 18
+        // A frame's darkest cell can sit a little below its centre, so the
+        // check of width allows a few hundredths more than the step.
+        #expect(greys.lowerBound > read.min()! - step - 0.07 && greys.upperBound < read.max()! + step + 0.07, "\(read) in \(greys)")
+    }
+
     @Test func aThreeSceneBecomesALoopingVideoAndItsStill() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -1884,6 +1884,7 @@ struct SlideStudioView: View {
         preparingVideos[preparing] = token
         Task { @MainActor in
             defer { if preparingVideos[preparing] == token { preparingVideos[preparing] = nil } }
+            var tones: LampPresentationVideoRange?
             let video = assets.appendingPathComponent(videoName)
             let stillFile = assets.appendingPathComponent(stillName)
             do {
@@ -1923,6 +1924,9 @@ struct SlideStudioView: View {
                     try FileManager.default.copyItem(at: source, to: video)
                 }
                 try still.write(to: stillFile, options: .atomic)
+                // The greys it shows, read from the file the deck now holds
+                // (record 0072).
+                tones = try? await LampVideoPreparation.videoRange(of: video)
             } catch {
                 try? FileManager.default.removeItem(at: video)
                 try? FileManager.default.removeItem(at: stillFile)
@@ -1954,6 +1958,7 @@ struct SlideStudioView: View {
                 block.clip = LampPresentationClip(source: "\(directory)/\(videoName)")
                 block.video = nil
             }
+            block.videoRange = tones
             if block.altText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 block.altText = source.deletingPathExtension().lastPathComponent
             }
@@ -2026,6 +2031,8 @@ struct SlideStudioView: View {
             }
             block.clip = LampPresentationClip(source: address)
             block.video = nil
+            // A streamed clip can't be measured: it may show anything.
+            block.videoRange = nil
             // Described by its title, as a file is by its name.
             if block.altText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 block.altText = videoTitle ?? LampSlideBlockEditor.clipSummary(block.clip!)
@@ -2267,6 +2274,7 @@ struct SlideStudioView: View {
             existing.assetPath = picture.assetPath
             existing.video = picture.video
             existing.clip = picture.clip
+            existing.videoRange = picture.videoRange
             existing.altText = picture.altText
             var result = slide
             result.blocks[index] = existing
@@ -2695,7 +2703,10 @@ private struct LampSlideBlockEditor: View {
                                     .help(clip.isStreamed
                                         ? "Plays in the site's own player while presenting, which needs an internet connection"
                                         : "Plays with its sound while presenting; the picture is its still")
-                                Button("Remove Clip", systemImage: "xmark.circle") { block.clip = nil }
+                                Button("Remove Clip", systemImage: "xmark.circle") {
+                                    block.clip = nil
+                                    block.videoRange = nil
+                                }
                                     .labelStyle(.iconOnly)
                                     .buttonStyle(.borderless)
                                     .help("Show the picture alone")
@@ -2708,7 +2719,10 @@ private struct LampSlideBlockEditor: View {
                                     .truncationMode(.middle)
                                     .foregroundStyle(.secondary)
                                     .help("Plays silently, looping, while the slide is presented; the picture is its still")
-                                Button("Remove Video", systemImage: "xmark.circle") { block.video = nil }
+                                Button("Remove Video", systemImage: "xmark.circle") {
+                                    block.video = nil
+                                    block.videoRange = nil
+                                }
                                     .labelStyle(.iconOnly)
                                     .buttonStyle(.borderless)
                                     .help("Show the picture alone")

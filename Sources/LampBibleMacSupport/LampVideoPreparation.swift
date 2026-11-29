@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Foundation
 import LampCore
+import LampPresentationUI
 
 /// Makes a video an agent made, by whatever means, into one a deck can carry:
 /// HEVC that looks the same as what it was given, inside the deck's size
@@ -64,6 +65,9 @@ public enum LampVideoPreparation {
         public var samples: [(seconds: Double, jpeg: Data)]
         /// For a loop: where it closes.
         public var seam: Seam?
+        /// The greys the video shows, measured from its frames, for its
+        /// block's `videoRange` (record 0072).
+        public var videoRange: LampPresentationVideoRange? = nil
     }
 
     /// Where a loop closes: its last frame, and how far that is from its
@@ -319,6 +323,9 @@ public enum LampVideoPreparation {
             )
         }
 
+        // Its tones, read from what was made, as a deck's slide will play it.
+        let videoRange = try await Self.videoRange(of: video, bytes: made.bytes)
+
         try Task.checkCancellation()
         let mark = try LampAnimationRenderer.fingerprint(of: video)
         let stemmed = "\(stem(of: relativePath))-\(mark)"
@@ -345,8 +352,53 @@ public enum LampVideoPreparation {
             bytes: made.bytes, width: made.width, height: made.height, seconds: seconds,
             reduced: reduced, flattenedTransparency: made.seeThrough,
             sourceHasSound: sourceHasSound, keptSound: keptSound, stillAt: stillTime,
-            earlierCopies: earlierCopies, samples: samples, seam: seam
+            earlierCopies: earlierCopies, samples: samples, seam: seam, videoRange: videoRange
         )
+    }
+
+    /// Frames a second a video file is sampled at for its range: enough
+    /// that a scene held under half a second is the most that can be
+    /// missed, and a twenty-second loop is forty frames.
+    public static let rangeSamplesPerSecond = 2.0
+
+    /// The greys the video at `url` shows (record 0072): frames sampled at
+    /// a fixed rate, or every frame where `everyFrame`, from its first to
+    /// its last, each read back from the file as it decodes and read whole
+    /// as Lamp reads a picture behind words (`LampPresentationToneMeter`),
+    /// and the range widened a grey step. `bytes` is the file's size, said
+    /// with it; read from the file where not given. Nil where no frame can
+    /// be read.
+    ///
+    /// Read from the file, never from what was drawn into it: an encoded
+    /// video decodes lighter or darker than the pictures it was made from
+    /// (a page's greys of 0.2 to 0.4 came back 0.26 to 0.46).
+    public static func videoRange(
+        of url: URL, bytes: Int64? = nil, everyFrame: Bool = false
+    ) async throws -> LampPresentationVideoRange? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        generator.maximumSize = CGSize(width: 960, height: 960)
+        let seconds = try await asset.load(.duration).seconds
+        let last = try await finalFrameTimes(of: asset)?.last.seconds ?? max(0, seconds - 0.001)
+        var rate = rangeSamplesPerSecond
+        if everyFrame, let track = try await asset.loadTracks(withMediaType: .video).first {
+            let nominal = Double(try await track.load(.nominalFrameRate))
+            if nominal.isFinite, nominal > 0 { rate = nominal }
+        }
+        var times = stride(from: 0.0, to: last, by: 1 / rate).map { $0 }
+        times.append(last)
+        var meter = LampPresentationToneMeter()
+        for time in times {
+            try Task.checkCancellation()
+            guard let frame = try? await generator.image(at: CMTime(seconds: max(0, time), preferredTimescale: 600)).image
+            else { continue }
+            meter.add(frame)
+        }
+        let size = bytes ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map(Int64.init) ?? 0
+        return meter.range(bytes: size)
     }
 
     /// Whether `url` has a sound track that plays and holds its own sound,
