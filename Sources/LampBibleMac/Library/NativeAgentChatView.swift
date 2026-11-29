@@ -2662,7 +2662,9 @@ enum KeptAgentChats {
     static func holdQueues(in workspace: URL) {
         for provider in AIProviderCLI.allCases {
             if let model = existing(provider: provider, workspace: workspace), model.isLoaded {
-                if model.hasWaitingMessage { model.holdQueue() }
+                // One already taken to send is held too: it is still
+                // waiting until it is in the conversation (see `send`).
+                if !model.queued.isEmpty { model.holdQueue() }
             } else if !AgentChatQueueStore.load(providerID: provider.rawValue, in: workspace).messages.isEmpty {
                 // Not loaded, made or not: its queue is still only on disk.
                 NativeAgentChatModel.keepHold(provider: provider, workspace: workspace)
@@ -3156,6 +3158,10 @@ final class NativeAgentChatModel: ObservableObject {
         // The last line before a run: nothing starts in a writing a Claude
         // Terminal holds, from whichever pane or device asked.
         guard !AgentTerminalHolds.shared.isHeld(in: workspace) else { return false }
+        // A waiting message held since it was taken to send, by a Terminal
+        // launch stopping this writing's chats, waits on for the person's
+        // Send: refused here, it goes back to waiting, held.
+        if let messageID, messageID == reservedQueued, queueHeld { return false }
         // Turns from Terminal, another pane or another Mac may have arrived
         // while this prompt was being prepared, so the conversation is read
         // from disk **before** it is judged against the one the caller

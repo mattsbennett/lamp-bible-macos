@@ -3522,7 +3522,11 @@ struct DevotionalAgentWorkspaceView: View {
             await launch(provider, checked: checked, attempt: attempt + 1)
             return
         }
-        scheduleEditorSync(draftMarkdown)
+        // The editor's text as it is now, not `draftMarkdown`: this task's
+        // copy of it froze at the click, and the launch has waited since,
+        // through its checks and perhaps a chat being stopped, whose last
+        // edit the editor may have taken in meanwhile.
+        scheduleEditorSync(editorWriting())
         do {
             terminalCommand = try prepareTerminalLaunch(of: provider, in: workspaceURL)
         } catch {
@@ -3559,23 +3563,32 @@ struct DevotionalAgentWorkspaceView: View {
         stoppingChatsForLaunch = true
         defer { stoppingChatsForLaunch = false }
         launchMessage = nil
+        let lifetime = paneLifetime
         let outcome = await AgentTerminalChatStop.stop(
             isBusy: { KeptAgentChats.isBusy(in: workspaceURL) },
-            stop: {
-                // Held before each stop, so what was waiting doesn't start
-                // the moment a run ends; it waits for the person's Send.
-                KeptAgentChats.holdQueues(in: workspaceURL)
+            running: {
                 AgentTerminalChatStop.toStop(
                     KeptAgentChats.kept, in: workspaceURL,
                     workspace: { $0.workspaceURL }, isRunning: { $0.isRunning }
-                ).forEach { $0.cancel() }
-            }
+                ).map { ChatRunToStop(chat: $0, turn: $0.currentTurn) }
+            },
+            // Through Stop, once for each run (`AgentTerminalChatStop.stop`).
+            cancel: { $0.chat.cancel() },
+            // Held before each stop, so what was waiting doesn't start the
+            // moment a run ends; it waits for the person's Send.
+            hold: { KeptAgentChats.holdQueues(in: workspaceURL) },
+            goOn: { !lifetime.isGone }
         )
-        guard outcome == .stopped else {
+        switch outcome {
+        case .stopped:
+            break
+        case .stillBusy:
             launchMessage = "The chat in this writing hasn’t stopped yet, so Lamp didn’t open the Terminal. Try Launch again in a moment."
             return
+        case .abandoned:
+            return
         }
-        guard !paneLifetime.isGone else { return }
+        guard !lifetime.isGone else { return }
         await launch(provider)
     }
 
@@ -3906,6 +3919,23 @@ extension EmbeddedAITerminalView {
     func inset() -> some View {
         padding(.horizontal, 12)
             .padding(.vertical, 8)
+    }
+}
+
+/// A chat's run, for a Launch stopping the writing's chats: the chat and the
+/// turn it runs, so one run is cancelled once and a turn begun after it is
+/// told apart (`AgentTerminalChatStop.stop`).
+private struct ChatRunToStop: Hashable {
+    let chat: NativeAgentChatModel
+    let turn: UUID?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.chat === rhs.chat && lhs.turn == rhs.turn
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(chat))
+        hasher.combine(turn)
     }
 }
 

@@ -645,6 +645,8 @@ public enum AgentTerminalChatStop {
         case stopped
         /// Something still was when the time ran out.
         case stillBusy
+        /// The launch's pane went first, so nothing is left to open.
+        case abandoned
     }
 
     /// How long a launch waits for the chats it stopped to end.
@@ -652,20 +654,44 @@ public enum AgentTerminalChatStop {
 
     /// Stops what is at work until nothing is, or `seconds` pass.
     ///
-    /// `stop` is called on every step, not once: a turn still being prepared
-    /// when the person answered is running only later, and is stopped then.
+    /// Looked at on every step, not once: a turn still being prepared when
+    /// the person answered is running only later, and is stopped then.
+    ///
+    /// Each run is cancelled once, however many steps find it still
+    /// running. A second Stop is not a harder ask, it is a different one:
+    /// Codex's and Antigravity's runners send the protocol's interrupt on
+    /// the first and stop the process on the next, which cuts short the
+    /// grace a provider has to save the session the Terminal then resumes.
+    ///
+    /// - Parameters:
+    ///   - running: the runs to stop now, each told by what it runs (its
+    ///     chat and turn), so a turn begun later is a run of its own.
+    ///   - hold: done on every step before any cancel, so what waits behind
+    ///     a run doesn't start as it ends.
+    ///   - goOn: false once the launch's pane has gone. The polling ends
+    ///     there, so a reply begun later from another window or the phone is
+    ///     not stopped for a Terminal that can no longer open; what was
+    ///     already asked to stop goes on stopping by itself.
     @MainActor
-    public static func stop(
+    public static func stop<Run: Hashable>(
         within seconds: TimeInterval = wait,
         isBusy: () -> Bool,
-        stop: () -> Void,
+        running: () -> [Run],
+        cancel: (Run) -> Void,
+        hold: () -> Void = {},
+        goOn: () -> Bool = { true },
         now: () -> Date = Date.init,
         pause: () async -> Void = { try? await Task.sleep(for: .milliseconds(50)) }
     ) async -> Outcome {
         let deadline = now().addingTimeInterval(seconds)
+        var cancelled: Set<Run> = []
         while isBusy() {
+            guard goOn() else { return .abandoned }
             guard now() < deadline else { return .stillBusy }
-            stop()
+            hold()
+            for run in running() where cancelled.insert(run).inserted {
+                cancel(run)
+            }
             await pause()
         }
         return .stopped

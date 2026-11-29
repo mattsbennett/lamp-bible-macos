@@ -172,4 +172,28 @@ struct AgentTerminalHoldsTests {
         #expect(!model.isRunning)
         #expect(model.messages.isEmpty)
     }
+
+    /// A Launch stopping the writing's chats holds a waiting message already
+    /// taken to send along with the rest: it goes back to waiting, held,
+    /// rather than out to the provider.
+    @Test func aWaitingMessageTakenToSendIsHeldWithTheRest() async throws {
+        let place = try workspace()
+        let model = KeptAgentChats.model(provider: .codex, workspace: place, mode: .writing)
+        defer {
+            model.releaseQueue()
+            KeptAgentChats.drop(model)
+        }
+        model.load()
+        let first = try #require(model.enqueue("first"))
+        try #require(model.enqueue("second") != nil)
+        #expect(model.reserveNextQueued()?.id == first)
+        KeptAgentChats.holdQueues(in: place)
+        #expect(model.queueHeld)
+        let taken = await model.send(
+            "first", contextualPrompt: "first", messageID: first, inConversation: model.conversationID
+        )
+        #expect(!taken)
+        #expect(!model.isRunning)
+        #expect(model.queued.map(\.id).contains(first))
+    }
 }

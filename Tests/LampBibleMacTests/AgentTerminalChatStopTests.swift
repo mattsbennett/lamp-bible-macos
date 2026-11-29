@@ -36,51 +36,107 @@ struct AgentTerminalChatStopTests {
     }
 
     @Test func aQuietWritingIsNotStoppedAtAll() async {
-        var stops = 0
-        let outcome = await AgentTerminalChatStop.stop(isBusy: { false }, stop: { stops += 1 }, pause: {})
+        var cancels: [String] = []
+        var holds = 0
+        let outcome = await AgentTerminalChatStop.stop(
+            isBusy: { false }, running: { ["reply"] }, cancel: { cancels.append($0) },
+            hold: { holds += 1 }, pause: {}
+        )
         #expect(outcome == .stopped)
-        #expect(stops == 0)
+        #expect(cancels.isEmpty)
+        #expect(holds == 0)
+    }
+
+    /// Codex's and Antigravity's runners take a second cancel as the order
+    /// to stop the process, cutting short the interrupt that lets the
+    /// provider save its session: a run found running on later steps is
+    /// not cancelled again.
+    @Test func aRunStillRunningOnTheNextStepIsCancelledOnce() async {
+        var steps = 0
+        var cancels: [String] = []
+        let outcome = await AgentTerminalChatStop.stop(
+            isBusy: { steps < 4 },
+            running: { ["codex reply"] },
+            cancel: { cancels.append($0) },
+            pause: { steps += 1 }
+        )
+        #expect(outcome == .stopped)
+        #expect(steps == 4)
+        #expect(cancels == ["codex reply"])
     }
 
     /// A turn still being prepared when the person answered runs only
-    /// later: it is stopped then, not missed by a stop made once.
+    /// later: it is stopped then, as a run of its own, not missed by a stop
+    /// made once.
     @Test func aTurnThatStartsWhileWaitingIsStoppedToo() async {
-        var running = true
-        var preparing = true
-        var stops = 0
+        var steps = 0
+        var cancels: [String] = []
         let outcome = await AgentTerminalChatStop.stop(
-            isBusy: { running || preparing },
-            stop: {
-                stops += 1
-                // The first stop ends the reply that was running; the turn
-                // being prepared starts running after it, and the next stop
-                // ends that.
-                if stops == 1 {
-                    running = false
-                } else if stops == 2 {
-                    preparing = false
-                    running = true
-                } else {
-                    running = false
+            isBusy: { steps < 5 },
+            running: {
+                // The first reply takes two steps to end; the turn being
+                // prepared starts running as it does.
+                switch steps {
+                case 0, 1: ["first turn"]
+                case 2, 3: ["next turn"]
+                default: []
                 }
             },
-            pause: {}
+            cancel: { cancels.append($0) },
+            pause: { steps += 1 }
         )
         #expect(outcome == .stopped)
-        #expect(stops == 3)
+        #expect(cancels == ["first turn", "next turn"])
+    }
+
+    /// Held on every step, before any cancel, so a queue isn't let go by
+    /// a run ending between the hold and the stop.
+    @Test func theQueuesAreHeldBeforeEachStop() async {
+        var steps = 0
+        var events: [String] = []
+        _ = await AgentTerminalChatStop.stop(
+            isBusy: { steps < 2 },
+            running: { ["turn \(steps)"] },
+            cancel: { events.append("cancel \($0)") },
+            hold: { events.append("hold") },
+            pause: { steps += 1 }
+        )
+        #expect(events == ["hold", "cancel turn 0", "hold", "cancel turn 1"])
     }
 
     @Test func aChatThatWillNotStopRunsOutTheWait() async {
         var clock = Date(timeIntervalSince1970: 0)
-        var stops = 0
+        var cancels: [String] = []
         let outcome = await AgentTerminalChatStop.stop(
             within: 1,
             isBusy: { true },
-            stop: { stops += 1 },
+            running: { ["stuck"] },
+            cancel: { cancels.append($0) },
             now: { clock },
             pause: { clock.addTimeInterval(0.25) }
         )
         #expect(outcome == .stillBusy)
-        #expect(stops == 4)
+        #expect(cancels == ["stuck"])
+    }
+
+    /// The launch's pane gone, the polling ends: a reply begun afterwards,
+    /// from another window or the phone, is not stopped for a Terminal that
+    /// can no longer open.
+    @Test func aGonePaneStopsNothingMore() async {
+        var steps = 0
+        var paneIsGone = false
+        var cancels: [String] = []
+        let outcome = await AgentTerminalChatStop.stop(
+            isBusy: { true },
+            running: { steps == 0 ? ["first reply"] : ["a reply begun from the phone"] },
+            cancel: { cancels.append($0) },
+            goOn: { !paneIsGone },
+            pause: {
+                steps += 1
+                paneIsGone = true
+            }
+        )
+        #expect(outcome == .abandoned)
+        #expect(cancels == ["first reply"])
     }
 }
