@@ -338,6 +338,26 @@ struct LampSyncMacPassLibraryTests {
         #expect(!FileManager.default.fileExists(atPath: databases.path), "the library listed its modules")
     }
 
+    /// Not fetched by name where nothing could be installed: a file where
+    /// the commentaries' folder goes.
+    @Test func noPictureIsFetchedByNameWhereAFileBlocksItsFolder() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let module = try CommentaryFixture.lamp(id: "R", pictures: ["one.png"], in: workspace)
+        let blocking = root.appendingPathComponent("Media/Commentaries")
+        try FileManager.default.createDirectory(at: blocking.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not a folder".utf8).write(to: blocking)
+        let asked = Asked()
+
+        try await LampSyncMacPassLibrary(library: library, workspace: workspace) { path in
+            asked.add(path)
+            return Data(path.utf8)
+        }.install("Commentaries/R.lamp", from: module)
+
+        #expect(asked.paths.isEmpty)
+        #expect(try Data(contentsOf: blocking) == Data("not a folder".utf8))
+    }
+
     /// A removed commentary's folder is not another's of its spelling: a
     /// picture for `Study` is not put over `study`'s.
     @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {

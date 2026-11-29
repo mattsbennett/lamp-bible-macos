@@ -286,6 +286,61 @@ struct LibrarySyncControllerPassTests {
         )
     }
 
+    private func pictureFetches(_ server: FakeWebDAVServer, _ path: String = "CommentaryMedia/R/one.png") -> Int {
+        server.requests.filter { $0.path == path && ($0.method == .get || $0.method == .streamedGet) }.count
+    }
+
+    /// The first Mac publishes `one.png`.
+    private func publishThePicture(from first: SyncHarness) async throws {
+        try FileManager.default.createDirectory(
+            at: picture("one.png", of: first).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("a map".utf8).write(to: picture("one.png", of: first))
+        #expect(await first.controller.sync(library: first.library))
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") == Data("a map".utf8))
+    }
+
+    /// A link on the way to the picture's folder: the pass fetches nothing
+    /// it could not install, and says so.
+    @Test(arguments: ["Media/Commentaries/R", "Media/Commentaries"])
+    func aLinkOnTheWayToAPictureFetchesNothing(linked: String) async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        try await publishThePicture(from: first)
+        let elsewhere = second.root.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let link = second.root.appendingPathComponent(linked)
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
+        let before = pictureFetches(second.server)
+
+        _ = await second.controller.sync(library: second.library)
+
+        #expect(pictureFetches(second.server) == before, "\(second.server.requests.filter { $0.path.hasPrefix("CommentaryMedia") })")
+        #expect(second.controller.statusMessage?.contains("CommentaryMedia/R/one.png") == true, "\(second.controller.statusMessage ?? "")")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+    }
+
+    /// A picture of another spelling here, `One.png` beside the server's
+    /// `one.png`: neither is fetched nor sent, and both stay as they are.
+    @Test func aPictureOfAnotherSpellingHereIsLeftAloneBothWays() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        try await publishThePicture(from: first)
+        let mine = picture("One.png", of: second)
+        try FileManager.default.createDirectory(at: mine.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: mine)
+        let before = pictureFetches(second.server)
+
+        _ = await second.controller.sync(library: second.library)
+
+        #expect(pictureFetches(second.server) == before, "\(second.server.requests.filter { $0.path.hasPrefix("CommentaryMedia") })")
+        #expect(second.server.data(at: "CommentaryMedia/R/One.png") == nil, "the one here was sent")
+        #expect(try Data(contentsOf: mine) == Data("mine".utf8))
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") == Data("a map".utf8))
+        #expect(second.controller.statusMessage?.contains("CommentaryMedia/R/one.png") == true, "\(second.controller.statusMessage ?? "")")
+    }
+
     /// Any other failure fetching it fails the commentary's install: the
     /// pass says so, and records nothing, so the next pass fetches the
     /// module again. (There it finds the same bytes already here and settles

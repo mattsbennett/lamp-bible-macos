@@ -480,6 +480,74 @@ struct LampSyncLocalFilesTests {
         #expect(!paths.filter { LampSyncFolderLayout.kind(of: $0) == .commentaryMedia }.isEmpty)
     }
 
+    /// Something of another spelling where a manifest's picture goes: the
+    /// volume may take one for the other, so the pass leaves both alone,
+    /// the server's unfetched and the one here unpublished (the pass
+    /// excludes a refused path under every spelling, `decisions/0013`).
+    @Test func aPictureOfAnotherSpellingHereIsRefused() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("mine", at: "Media/Commentaries/R/Map.png", in: library)
+
+        let found = gatheredCommentaryMedia(
+            commentaries: ["R"], commentariesHere: ["R"],
+            remotePaths: ["CommentaryMedia/R/map.png", "CommentaryMedia/R/Map.png"], inLibraryAt: library
+        )
+
+        #expect(found.refused.map(\.path) == ["CommentaryMedia/R/map.png"])
+    }
+
+    /// A link, or a file, on the way from `Media` to a picture's folder:
+    /// nothing could be installed there, so nothing is fetched.
+    @Test(arguments: ["Media/Commentaries/R", "Media/Commentaries", "Media"])
+    func aLinkOnTheWayToAPictureRefusesIt(linked: String) throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let elsewhere = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: elsewhere) }
+        try FileManager.default.createDirectory(
+            at: library.appendingPathComponent(linked).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            at: library.appendingPathComponent(linked), withDestinationURL: elsewhere
+        )
+
+        let found = gatheredCommentaryMedia(
+            commentaries: ["R"], commentariesHere: ["R"],
+            remotePaths: ["CommentaryMedia/R/one.png"], inLibraryAt: library
+        )
+
+        #expect(found.refused.map(\.path) == ["CommentaryMedia/R/one.png"], "\(linked)")
+    }
+
+    @Test func aFileWhereAFolderGoesRefusesThePicture() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("not a folder", at: "Media/Commentaries", in: library)
+
+        let found = gatheredCommentaryMedia(
+            commentaries: ["R"], commentariesHere: ["R"],
+            remotePaths: ["CommentaryMedia/R/one.png"], inLibraryAt: library
+        )
+
+        #expect(found.refused.map(\.path) == ["CommentaryMedia/R/one.png"])
+    }
+
+    /// A folder of the person's that no picture's path names is theirs:
+    /// nothing to report on every pass.
+    @Test func aStrayFolderIsNotReported() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        try write("mine", at: "Media/Commentaries/R/plates/notes.txt", in: library)
+
+        let found = gatheredCommentaryMedia(
+            commentaries: ["R"], commentariesHere: ["R"],
+            remotePaths: ["CommentaryMedia/R/one.png"], inLibraryAt: library
+        )
+
+        #expect(found.refused.isEmpty)
+    }
+
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
         let library = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: library) }

@@ -381,13 +381,12 @@ extension LampSyncLocalFiles {
     /// `Media/Commentaries/<module>`, which only commentaries write to, as
     /// `placement` places each commentary.
     ///
-    /// `refused`, for the pass's `Gathered.refused` (core's `decisions/0013`),
-    /// so a path is neither fetched nor recorded, and is reported:
-    /// - a folder or a link where a picture goes, whose contents an install
-    ///   would otherwise delete to put the picture there;
-    /// - each picture the server holds for a commentary that has no folder
-    ///   here (`CommentaryMediaPlacement`). Fetched, it could only fail to
-    ///   install, on every pass.
+    /// `refused`, for the pass's `Gathered.refused` (core's `decisions/0013`):
+    /// each picture the manifest names that `placement` says to leave alone
+    /// here (`CommentaryMediaPlacement.refusal`), so it is neither fetched,
+    /// published nor recorded, and is reported. By the manifest's members,
+    /// not by what is on disk, so a folder of the person's that no picture's
+    /// path names is never reported.
     public static func commentaryMedia(
         commentaries: Set<String>,
         remotePaths: [String],
@@ -398,35 +397,8 @@ extension LampSyncLocalFiles {
             commentaries: commentaries, remotePaths: remotePaths, folders: placement.folders(for:),
             fileManager: fileManager
         )
-        var refused: [Unreadable] = []
-        let named = Dictionary(grouping: remotePaths.filter {
-            LampSyncFolderLayout.kind(of: $0) == .commentaryMedia
-        }) { $0.split(separator: "/")[1] }
-        let ids = commentaries.union(LampBookMediaFiles.commentaryModuleIDs(inRemotePaths: remotePaths))
-        for moduleID in ids.sorted() {
-            let folder = placement.folders(for: moduleID)
-            guard !folder.read.isEmpty else {
-                for path in (named[Substring(moduleID)] ?? []).sorted() {
-                    refused.append(Unreadable(path: path, reason: CommentaryMediaPlacement.noFolder(moduleID)))
-                }
-                continue
-            }
-            let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
-            for url in (try? fileManager.contentsOfDirectory(
-                at: folder.install, includingPropertiesForKeys: keys, options: []
-            )) ?? [] {
-                guard let values = try? url.resourceValues(forKeys: Set(keys)),
-                      values.isRegularFile != true || values.isSymbolicLink == true,
-                      let path = try? LampSyncFolderLayout.commentaryMediaPath(
-                          moduleID: moduleID, filename: url.lastPathComponent
-                      ),
-                      LampSyncFolderLayout.kind(of: path) == .commentaryMedia
-                else { continue }
-                refused.append(Unreadable(
-                    path: path,
-                    reason: "A folder or a link is where this picture goes on this Mac, so it was left alone."
-                ))
-            }
+        let refused = remotePaths.sorted().compactMap { path in
+            placement.refusal(forRemotePath: path).map { Unreadable(path: path, reason: $0) }
         }
         return (
             found.files.map { Candidate(path: $0.remotePath, kind: .commentaryMedia, url: $0.url) },
@@ -675,6 +647,7 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     private let fileManager: FileManager
     private let lock = NSLock()
     private var cached: [String: LampBookMediaFiles.Folders] = [:]
+    private var listed: [String: [String]] = [:]
 
     public init(
         libraryRoot: URL,
@@ -716,11 +689,72 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     }
 
     /// Where a picture that arrives at `remotePath` goes, by core's rules
-    /// (`installURL(forCommentaryRemotePath:folders:)`), or nil.
+    /// (`installURL(forCommentaryRemotePath:folders:)`), or nil. Nil too
+    /// where something other than a folder is on the way from `Media` down:
+    /// core refuses a link there, and a file where a folder goes would fail
+    /// every install.
     public func destination(forRemotePath remotePath: String) -> URL? {
-        LampBookMediaFiles.installURL(
+        guard let url = LampBookMediaFiles.installURL(
             forCommentaryRemotePath: remotePath, folders: folders(for:), fileManager: fileManager
-        )
+        ), isClearOnTheWay(to: url) else { return nil }
+        return url
+    }
+
+    /// Why the pass leaves a picture the manifest names alone on this Mac,
+    /// or nil to take it:
+    /// - its commentary has no folder here (`folders(for:)`);
+    /// - a link, or anything but a folder, is on the way to it;
+    /// - something other than a file is in its place, whose contents an
+    ///   install would lose;
+    /// - its folder holds something of another spelling of its name, as the
+    ///   pass compares spellings, folded. The volume may take one for the
+    ///   other, and the pass then refuses both, so the one here is not
+    ///   published either.
+    public func refusal(forRemotePath remotePath: String) -> String? {
+        guard LampSyncFolderLayout.kind(of: remotePath) == .commentaryMedia else { return nil }
+        let parts = remotePath.split(separator: "/").map(String.init)
+        let moduleID = parts[1], name = parts[2]
+        guard !folders(for: moduleID).read.isEmpty else { return Self.noFolder(moduleID) }
+        guard let destination = destination(forRemotePath: remotePath) else {
+            return "A link, or something other than a folder, is on the way to where this picture goes on this Mac, so it was left alone."
+        }
+        if let type = type(of: destination), type != .typeRegular {
+            return "A folder or a link is where this picture goes on this Mac, so it was left alone."
+        }
+        let key = Self.folded(name)
+        if entries(of: destination.deletingLastPathComponent()).contains(where: {
+            !$0.utf8.elementsEqual(name.utf8) && Self.folded($0) == key
+        }) {
+            return "Something named \(name) in another spelling is where this picture goes on this Mac, so both were left alone."
+        }
+        return nil
+    }
+
+    private func type(of url: URL) -> FileAttributeType? {
+        (try? fileManager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+    }
+
+    /// Whether every part from `Media` down to `url`'s folder that is there
+    /// is a folder, not a link or a file.
+    private func isClearOnTheWay(to url: URL) -> Bool {
+        let media = libraryRoot.appendingPathComponent("Media", isDirectory: true).standardizedFileURL.path
+        var folder = url.deletingLastPathComponent().standardizedFileURL
+        while folder.path.count >= media.count {
+            if let type = type(of: folder), type != .typeDirectory { return false }
+            if folder.path == media { break }
+            folder = folder.deletingLastPathComponent()
+        }
+        return true
+    }
+
+    /// The names a folder holds, read once a pass.
+    private func entries(of folder: URL) -> [String] {
+        lock.withLock {
+            if let held = listed[folder.path] { return held }
+            let held = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
+            listed[folder.path] = held
+            return held
+        }
     }
 
     /// The reason a picture of a commentary with no folder here is left on

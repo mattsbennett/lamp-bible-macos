@@ -460,6 +460,8 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             fileManager: fileManager
         ).filter { item in
             (members[CommentaryMediaPlacement.folded(item.remotePath)] ?? []).allSatisfy { $0 == item.remotePath }
+                // Nor what the gather left alone, under any spelling.
+                && commentaryMediaPlacement.refusal(forRemotePath: item.remotePath) == nil
         }
         var firstFailure: Error?
         for item in items {
