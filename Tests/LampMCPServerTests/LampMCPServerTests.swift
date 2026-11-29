@@ -91,6 +91,7 @@ struct LampMCPServerTests {
         #expect(description.contains("videoRange"))
         #expect(description.contains("read over the greys in it"))
         #expect(description.contains("over any grey again"))
+        #expect(description.contains("Only the size is"))
         #expect(!description.contains("only as far as"))
     }
 

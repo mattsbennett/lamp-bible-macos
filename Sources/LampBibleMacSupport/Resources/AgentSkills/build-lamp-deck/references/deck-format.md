@@ -825,9 +825,10 @@ same `tint`, drifting if it drifts.
   words, or else its first picture. Any other is shown as its still, and Lamp
   warns.
 - Choose quiet footage whose colours stay near the still's: water, clouds,
-  candlelight. Lamp can't see a video's frames ahead of time, so the words over
-  one are set to read over any colour at all, which covers more of the picture
-  behind them than the still alone would need.
+  candlelight. Lamp doesn't read a video's frames as it plays, so the words
+  over one are set to read over every grey it may show: those its measured
+  `videoRange` holds, or, with none, any grey at all, which covers more of the
+  picture behind them than the still alone would need.
 
 ### What a video shows: `videoRange`
 
@@ -844,17 +845,21 @@ is a file:
 
 - **`low` and `high`** are grey levels from 0 (black) to 1 (white), already
   widened a step past what was measured. **`bytes`** is the size of the file
-  measured: a range whose file has changed since is not trusted, and Lamp warns.
+  measured: a range whose file is now another size is not trusted, and Lamp
+  warns. Only the size is checked, so a file replaced by another of the same
+  size keeps a range that isn't its own: measure again whenever the file is
+  replaced.
 - It is the whole picture's range, not the part under the words, so a video
   with black and white anywhere in it gains nothing from one.
 - Lamp keeps it with the video and checks it: a range out of order or past 0
   to 1, one on a block that plays no file Lamp plays (not a picture, no
   playable `video`, or a streamed clip), and a stale `bytes` are each warned
   of.
-- Lamp sets the words over a video to read over the greys in its range, as
-  the picture's tint draws them, so a dim video needs less cover than one
-  that may show anything; with no range, or one whose file has changed, they
-  are set to read over every grey.
+- Lamp sets the words over a video to read over the greys in its range, so a
+  dim video needs less cover than one that may show anything; with no range,
+  or one whose file is another size, over every grey. On a tinted picture the
+  range is set aside, since a tint moves colours away from the greys measured,
+  and the words read over every grey the tint draws.
 - Measure again after changing the video; Slide Studio's Remove Video and
   Remove Clip take the range away with it.
 
@@ -939,7 +944,8 @@ returns frames from across the loop: look at them, and fix the page until they
 show what you meant. Use the pair it names on an image block, with `assetPath`
 the still and `video` the video, and an `altText` that says what moves. The
 names change whenever the animation does, which is how Lamp knows to bring in
-the new video: after every render, write the names it returned into the deck.
+the new video: after every render, write the names it returned into the deck,
+and copy the `videoRange` it returns onto the same block, beside `video`.
 
 - **Addons Lamp has**, imported as `three/addons/<folder>/<File>.js`, as
   three's own examples do: all of `postprocessing` (bloom through
@@ -987,10 +993,10 @@ the new video: after every render, write the names it returned into the deck.
 - **Size:** `width` and `height` default to 1920 × 1080, a widescreen slide's
   shape; for a 4:3 deck behind the slide use 1440 × 1080. A framed animation
   can be any shape. A loop runs from 1 to 20 seconds.
-- **Behind words:** Lamp can't see the animation's frames ahead of time, so the
-  words over it are set to read over any colour at all, which covers more of
-  the animation behind them. Keep where the words fall quiet and of one tone,
-  or put the animation beside the words instead.
+- **Behind words:** the words over it are set to read over every grey its
+  `videoRange` holds, the whole animation's, not just the part behind them.
+  Keep the animation of one tone, quiet where the words fall, or put it beside
+  the words instead.
 - **Put words on the slide, not in the animation.** Lamp sets the slide's words
   to fit and read; text drawn into a video does neither.
 - **A reconstruction is a reconstruction.** Model what the text describes, say
