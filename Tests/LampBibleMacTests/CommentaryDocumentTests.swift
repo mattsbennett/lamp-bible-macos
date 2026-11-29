@@ -401,8 +401,8 @@ struct CommentaryDocumentTests {
         // No passage of its own is drawn for 2:3.
         #expect(document.anchors.map(\.reference) == [43_002_001, 43_002_005])
         for verse in [43_002_003, 43_002_004] {
-            let target = try #require(VerseAnchorResolver.anchor(for: verse, in: document.targets))
-            #expect(target == VerseAnchor(reference: 43_002_003, endReference: 43_002_011))
+            let target = try #require(document.target(for: verse))
+            #expect(target == CommentaryDocument.Target(anchor: VerseAnchor(reference: 43_002_003, endReference: 43_002_011), isPassage: false))
             #expect(document.location(of: target) == path)
         }
         // Read at the path, the pane is at 2:5.
@@ -427,6 +427,38 @@ struct CommentaryDocumentTests {
         let offset = layoutManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
         #expect(string.paragraphRange(for: NSRange(location: offset, length: 0)).location == path)
         coordinator.detach()
+    }
+
+    /// Where the pane goes for verse `reference`, in UTF-16 offsets.
+    private func destination(of reference: Int, in document: CommentaryDocument) -> Int? {
+        document.target(for: reference).flatMap(document.location(of:))
+    }
+
+    /// A section folded into a later verse beside a note at its own verse:
+    /// the note keeps its verse, and the verses only the section covers go
+    /// to the path it is drawn as. A verse past every target falls back to
+    /// the passage starting latest before it, and one before them all to the
+    /// first passage.
+    @Test func aFoldedSectionBesideANoteAtItsVerseTakesTheVersesAfterIt() throws {
+        let document = build("John 2", [
+            unit("n", start: 43_002_001, order: 1, commentary: "On the third day there was a wedding."),
+            unit("s", start: 43_002_001, end: 43_002_011, order: 2, hasChildren: true, title: "The wedding at Cana"),
+            unit("h", start: 43_002_003, order: 3, parent: "s", title: "Text, Exposition, and Notes"),
+            unit("c", start: 43_002_003, order: 4, parent: "s", commentary: "They have no wine."),
+        ])
+        let string = document.text.string as NSString
+        let path = string.paragraphRange(for: string.range(of: "The wedding at Cana")).location
+        #expect(document.anchors.map(\.reference) == [43_002_001, 43_002_003])
+        #expect(destination(of: 43_002_001, in: document) == document.anchorLocations[0])
+        for verse in [43_002_002, 43_002_004, 43_002_011] {
+            #expect(destination(of: verse, in: document) == path, "\(verse)")
+        }
+        // 2:3 is a passage's own verse: its heading, just above the path.
+        #expect(destination(of: 43_002_003, in: document) == document.anchorLocations[1])
+        // Past every target, the passage starting latest before; before them
+        // all, the first passage, not the path that starts with it.
+        #expect(destination(of: 43_002_020, in: document) == document.anchorLocations[1])
+        #expect(destination(of: 43_001_051, in: document) == document.anchorLocations[0])
     }
 
     /// Scrolling the commentary leads the reader, so while a person scrolls
