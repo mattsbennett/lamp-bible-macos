@@ -1524,6 +1524,97 @@ struct CopiedConversationContent {
 /// A turn that ran with full access (`AgentChatTranscript.Event.fullAccess`).
 struct FullAccessTurnContent {}
 
+/// One thing the chat's header says that isn't an error.
+struct ChatHeaderNotice: Identifiable, Equatable {
+    let id: String
+    let text: String
+    let systemImage: String
+    var isWarning = false
+}
+
+/// The chat's header: who and where, then what the reply is doing and what
+/// the chat has to say, in the Spacer's place, then the buttons. On the first
+/// line's baseline, so the buttons stand beside a notice's first line however
+/// many lines it wraps to.
+struct ChatHeaderRow<Leading: View, Trailing: View>: View {
+    let notices: [ChatHeaderNotice]
+    let activity: AgentChatActivity?
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            leading()
+            // In the Spacer's place, not beside one: a Spacer takes whatever
+            // it is offered, and the line would be left with nothing.
+            VStack(alignment: .leading, spacing: 4) {
+                if let activity {
+                    AgentActivityLine(activity: activity)
+                }
+                ChatHeaderNotices(notices: notices)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            trailing()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+}
+
+/// A host's header row that holds a chat's controls (a writing's): its
+/// summary, then the chat's notices in the room between, wrapping there, then
+/// its buttons beside the first line. With no notice, the row is as it was,
+/// one height, centred.
+struct HostedChatHeaderRow<Summary: View, Trailing: View>: View {
+    let notices: [ChatHeaderNotice]
+    let height: CGFloat
+    @ViewBuilder let summary: () -> Summary
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        if notices.isEmpty {
+            HStack(spacing: 6) {
+                summary()
+                trailing()
+            }
+            .frame(height: height)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                summary()
+                ChatHeaderNotices(notices: notices)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                trailing()
+            }
+            .padding(.vertical, 7)
+            .frame(minHeight: height)
+            // Its content's height, never a share of the pane's: the
+            // summary fills the row's height to be pressed anywhere on it,
+            // and in a bounded pane that took half the height for three lines.
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The header's notices, one under another, each wrapping over as many
+/// lines as it needs.
+struct ChatHeaderNotices: View {
+    let notices: [ChatHeaderNotice]
+
+    var body: some View {
+        if !notices.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(notices) { notice in
+                    Label(notice.text, systemImage: notice.systemImage)
+                        .font(.caption)
+                        .foregroundStyle(notice.isWarning ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+
 /// What the person typed. Lamp draws it rather than SwiftyChat, whose text cell
 /// can't be selected.
 struct PersonMessageContent {
@@ -4829,6 +4920,8 @@ struct NativeAgentChatView: View {
     /// see `fullAccessShownByHost(asked:state:)`.
     private var fullAccessAsked: Binding<Bool>?
     private var fullAccessState: ((_ offered: Bool, _ on: Bool, _ stopsTheReply: Bool) -> Void)?
+    /// See `noticesShownByHost(_:)`.
+    private var noticesToHost: (([ChatHeaderNotice]) -> Void)?
 
     /// The conversation, and after it the message being prepared, if one
     /// is; only the conversation is ever written back.
@@ -5010,7 +5103,7 @@ struct NativeAgentChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !hostNamesIdentity || headerHasActions {
+            if !hostNamesIdentity || headerHasActions || (!hostShowsNotices && !headerNotices.isEmpty) {
                 chatHeader
             }
             if let error = submissionError ?? model.errorMessage {
@@ -5038,39 +5131,6 @@ struct NativeAgentChatView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let notice = model.continuityNotice {
-                Label(notice, systemImage: "arrow.triangle.branch")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let notice = model.stoppedNotice {
-                Label(notice, systemImage: "stop.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let notice = model.billingNotice {
-                Label(notice, systemImage: "creditcard")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let limit = model.usageLimit,
-               let warning = AgentChatUsageLimitText.warning(limit, provider: provider.shortName) {
-                Label(warning, systemImage: "gauge.with.dots.needle.67percent")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if model.queueHeld, model.hasWaitingMessage, !model.isRunning {
                 HStack(spacing: 8) {
@@ -5294,6 +5354,8 @@ struct NativeAgentChatView: View {
         .onChange(of: [model.offersFullAccess, fullAccessOn, model.turnOffStopsTheReply], initial: true) { _, state in
             fullAccessState?(state[0], state[1], state[2])
         }
+        .onChange(of: headerNotices, initial: true) { _, notices in noticesToHost?(notices) }
+        .onDisappear { noticesToHost?([]) }
         .confirmationDialog(
             "Give \(provider.shortName) full access in this chat?",
             isPresented: $showingFullAccessConfirmation,
@@ -5503,6 +5565,19 @@ struct NativeAgentChatView: View {
 
     private var hostShowsFullAccess: Bool { fullAccessAsked != nil }
 
+    /// The host's row says the chat's notices, beside its own buttons, where
+    /// it holds the header's controls (a writing's New Chat and Full
+    /// Access): drawn here as well, they stood on a header row of their own
+    /// under the host's (owner, 2026-11-29). `report` is told them as they
+    /// change, and told none as this pane goes.
+    func noticesShownByHost(_ report: @escaping ([ChatHeaderNotice]) -> Void) -> NativeAgentChatView {
+        var copy = self
+        copy.noticesToHost = report
+        return copy
+    }
+
+    private var hostShowsNotices: Bool { noticesToHost != nil }
+
     private func loadFullAccess() {
         let on = model.isFullAccessOn
         if on != fullAccessOn { fullAccessOn = on }
@@ -5547,8 +5622,30 @@ struct NativeAgentChatView: View {
         return copy
     }
 
+    /// What the chat has to say that isn't an error, in the header's middle:
+    /// each wraps there, with the header's buttons on its first line, rather
+    /// than standing on a row of its own under a row of buttons (owner,
+    /// 2026-11-29).
+    private var headerNotices: [ChatHeaderNotice] {
+        var notices: [ChatHeaderNotice] = []
+        if let notice = model.continuityNotice {
+            notices.append(.init(id: "continuity", text: notice, systemImage: "arrow.triangle.branch"))
+        }
+        if let notice = model.stoppedNotice {
+            notices.append(.init(id: "stopped", text: notice, systemImage: "stop.circle"))
+        }
+        if let notice = model.billingNotice {
+            notices.append(.init(id: "billing", text: notice, systemImage: "creditcard", isWarning: true))
+        }
+        if let limit = model.usageLimit,
+           let warning = AgentChatUsageLimitText.warning(limit, provider: provider.shortName) {
+            notices.append(.init(id: "usage", text: warning, systemImage: "gauge.with.dots.needle.67percent"))
+        }
+        return notices
+    }
+
     private var chatHeader: some View {
-        HStack(spacing: 8) {
+        ChatHeaderRow(notices: hostShowsNotices ? [] : headerNotices, activity: model.isRunning ? model.activity : nil) {
             // The reader's pane names its provider in its own menu just
             // above; said again here it read as a second header.
             if !isReaderChat, !hostNamesIdentity {
@@ -5574,14 +5671,7 @@ struct NativeAgentChatView: View {
                     .font(.caption)
                     .foregroundStyle(connectionState.color)
             }
-            // In the Spacer's place, not beside one: a Spacer takes whatever
-            // it is offered, and the line would be left with nothing.
-            if model.isRunning, let activity = model.activity {
-                AgentActivityLine(activity: activity)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Spacer()
-            }
+        } trailing: {
             if connectionState != .connected && connectionState != .checking {
                 Button("Connect", systemImage: "person.badge.key") { connect() }
                     .buttonStyle(.lampProminent)
@@ -5635,8 +5725,6 @@ struct NativeAgentChatView: View {
                 .help("Start a new chat")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
     }
 
     @ViewBuilder

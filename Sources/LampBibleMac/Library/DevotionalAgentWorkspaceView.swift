@@ -1509,6 +1509,9 @@ struct DevotionalAgentWorkspaceView: View {
     @State private var chatOffersFullAccess = false
     @State private var chatFullAccessOn = false
     @State private var chatFullAccessStops = false
+    /// The chat's notices (a stopped reply, a recap), said in this pane's
+    /// header row; see `NativeAgentChatView.noticesShownByHost(_:)`.
+    @State private var chatNotices: [ChatHeaderNotice] = []
     /// The setup was opened because the provider needed it,
     /// so it folds again once the provider is connected.
     @State private var setupOpenedForConnection = false
@@ -1923,7 +1926,9 @@ struct DevotionalAgentWorkspaceView: View {
     /// beneath this one (owner, 2026-11-26); here the summary gives it room
     /// by truncating further.
     private var setupHeader: some View {
-        HStack(spacing: 6) {
+        // The chat's notices in this one row, wrapping, beside its buttons:
+        // the chat draws no header of its own for them (owner, 2026-11-29).
+        HostedChatHeaderRow(notices: hostedChatNotices, height: LampMetrics.paneHeaderHeight) {
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) { showsSetup.toggle() }
             } label: {
@@ -1950,7 +1955,8 @@ struct DevotionalAgentWorkspaceView: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 0)
+                    // The notices take the room when there are any.
+                    if hostedChatNotices.isEmpty { Spacer(minLength: 0) }
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -1958,6 +1964,7 @@ struct DevotionalAgentWorkspaceView: View {
             .buttonStyle(.plain)
             .help(showsSetup ? "Hide the agent's setup"
                   : "Choose the agent and model, and add context and skills. It reads and edits this writing's files.")
+        } trailing: {
             // Only where the conversation is the one shown: the terminal has
             // its own way to start over.
             if sessionMode == .native, sessionIsMounted, chatOffersFullAccess {
@@ -1974,9 +1981,14 @@ struct DevotionalAgentWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         // The writing's format bar stands beside this row and the two read as
-        // one line across the window, so they take one height; this row's own
-        // padding left it 10pt shorter and the line stepped at the divider.
-        .frame(height: LampMetrics.paneHeaderHeight)
+        // one line across the window, so they take one height (the row's
+        // own); this row's own padding left it 10pt shorter and the line
+        // stepped at the divider. A notice that wraps makes it taller.
+    }
+
+    /// The chat's notices, where the conversation is the one shown.
+    private var hostedChatNotices: [ChatHeaderNotice] {
+        sessionMode == .native && sessionIsMounted ? chatNotices : []
     }
 
     private var setupSummary: String {
@@ -2368,6 +2380,7 @@ struct DevotionalAgentWorkspaceView: View {
                     chatFullAccessOn = on
                     chatFullAccessStops = stops
                 }
+                .noticesShownByHost { chatNotices = $0 }
                 .onConnectionChanged { state in providerConnection = state }
                 .id("\(selectedProvider.rawValue)|\(workspaceURL.path)")
                 // Covers the terminal kept alive beneath it.
