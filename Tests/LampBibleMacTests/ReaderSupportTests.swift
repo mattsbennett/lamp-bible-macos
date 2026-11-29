@@ -952,7 +952,7 @@ struct ReaderSupportTests {
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://plans"))) == .section(.plans))
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://books"))) == .section(.books))
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://books?module=TEST_BOOK&section=chapter-one")))
-            == .book(moduleID: "TEST_BOOK", sectionID: "chapter-one"))
+            == .book(moduleID: "TEST_BOOK", sectionID: "chapter-one", anchor: nil))
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://reference/john3:16-18")))
             == .reader(reference: 43_003_016, translationID: nil))
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://reading/43003016/43003018?external=1")))
@@ -965,10 +965,9 @@ struct ReaderSupportTests {
         #expect(LampDeepLink(url: URL(fileURLWithPath: "/tmp/notes.json"))
             == .dataFile(URL(fileURLWithPath: "/tmp/notes.json")))
         #expect(LampDeepLink(url: try #require(URL(string: "https://example.com"))) == nil)
-        // A book's block: its section, the anchor waiting for a reader that
-        // scrolls to one.
+        // A book's block: its section, and the anchor the reader scrolls to.
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://books?module=TEST_BOOK&section=chapter-one&anchor=fig-2")))
-            == .book(moduleID: "TEST_BOOK", sectionID: "chapter-one"))
+            == .book(moduleID: "TEST_BOOK", sectionID: "chapter-one", anchor: "fig-2"))
         // A commentary's note opens its passage in the reader, until a note
         // can be opened by itself; its front matter opens nothing yet.
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://commentary?module=ESVSB&sv=43003016&ev=43003018&unit=jn-3-16")))

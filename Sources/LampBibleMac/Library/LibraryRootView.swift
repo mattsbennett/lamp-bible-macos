@@ -134,6 +134,8 @@ struct LibraryRootView: View {
     @State private var requestedPlanID: String?
     @State private var requestedQuizModuleID: String?
     @State private var requestedBookSectionID: String?
+    /// The block of that section a link named, cleared by Books once taken.
+    @State private var requestedBookAnchor: String?
     @State private var isReaderSidebarMounted = false
     /// How much of the study column is on screen, in points. The single animated
     /// value behind the whole transition: it sets the reader's width, the gap, and
@@ -649,12 +651,12 @@ struct LibraryRootView: View {
             }
         case .strongs(let key):
             go(to: .dictionary(key, word: nil))
-        case .book(let moduleID, let sectionID):
+        case .book(let moduleID, let sectionID, let anchor):
             // Through go(to:), which asks afresh, so a link to the book last
             // asked for still opens it after going back to the shelf. A link
             // naming no book is a link to the shelf.
             if let moduleID {
-                go(to: .book(moduleID: moduleID, sectionID: sectionID))
+                go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
             } else {
                 selection = .section(.books)
             }
@@ -1845,11 +1847,13 @@ struct LibraryRootView: View {
             BookModulesView(
                 initialBookID: requestedBookID,
                 initialSectionID: requestedBookSectionID,
+                initialAnchor: $requestedBookAnchor,
                 showImporter: { showingImporter = true },
                 openReference: { reference in
                     workspace.openReference(reference)
                     selection = .section(.reader)
-                }
+                },
+                openCommentaryPassage: { go(to: .commentary(moduleID: $0, reference: $1)) }
             )
         case .section(.devotionals):
             DevotionalsView(
@@ -2027,7 +2031,9 @@ fileprivate enum LibraryRoute {
     case dictionary(String, word: String?)
     case search(String)
     case section(LibrarySection)
-    case book(moduleID: String, sectionID: String?)
+    case book(moduleID: String, sectionID: String?, anchor: String? = nil)
+    /// A commentary's note, in the study pane beside the reader at its verse.
+    case commentary(moduleID: String, reference: Int)
     case writing(String)
     case plan(String)
     case quiz(String)
@@ -2077,17 +2083,26 @@ extension LibraryRootView {
             workspace.requestedSearch = words
         case .section(let section):
             selection = .section(section)
-        case .book(let moduleID, let sectionID):
+        case .book(let moduleID, let sectionID, let anchor):
             // Cleared, then asked for on the next turn: Books follows a
             // change in what is asked for, and asking for the book it was
             // last asked for — another chosen by hand since — changes nothing.
             requestedBookID = nil
             requestedBookSectionID = nil
+            requestedBookAnchor = nil
             selection = .section(.books)
             DispatchQueue.main.async {
+                requestedBookAnchor = anchor
                 requestedBookID = moduleID
                 requestedBookSectionID = sectionID
             }
+        case .commentary(let moduleID, let reference):
+            // The commentary the study pane shows, as its own picker sets it.
+            UserDefaults.standard.set(moduleID, forKey: "studyInspector.commentaryModuleID")
+            studyPane.tool = "commentary"
+            readerSidebar = .study
+            workspace.openReference(reference)
+            selection = .section(.reader)
         case .writing(let id):
             requestedDevotionalID = id
             selection = .section(.devotionals)

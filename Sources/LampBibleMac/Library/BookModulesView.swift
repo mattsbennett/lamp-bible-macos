@@ -61,12 +61,25 @@ struct BookModulesView: View {
     @State private var bookToRemove: LampInstalledModule?
     @State private var errorMessage: String?
     @State private var continueReading: [BookContinueReadingEntry] = []
+    /// A block a link asked the section reader to show, until it does.
+    @State private var anchorRequest: BookAnchorRequest?
+    @State private var anchorSerial = 0
+    /// A section a link in the text asked for in another book, shown once
+    /// that book's sections have been read.
+    @State private var linkedSection: BookLinkedSection?
 
     var initialBookID: String? = nil
     var initialSectionID: String? = nil
+    /// The block of `initialSectionID` to open at, by its `id`. Cleared here
+    /// once handed to the section's reader, so coming back to the book later
+    /// opens it where it was left rather than at the link's block.
+    var initialAnchor: Binding<String?> = .constant(nil)
     var allowsStandaloneWindow = true
     let showImporter: () -> Void
     let openReference: (Int) -> Void
+    /// Opens a commentary's note in the study pane beside the reader, where
+    /// this window has one; without it a link to a note opens its own way.
+    var openCommentaryPassage: ((_ moduleID: String, _ reference: Int) -> Void)? = nil
 
     private let readingState = LampBookReadingStateStore()
     private var selectedBook: LampBook? {
@@ -202,9 +215,11 @@ struct BookModulesView: View {
                                 if let selectedBookID { bookInformation = BookInformationRequest(id: selectedBookID) }
                             },
                             toggleBookmark: toggleCurrentBookmark,
-                            selectSection: { selectedSectionID = $0.id }
+                            selectSection: { selectedSectionID = $0.id },
+                            anchorRequest: $anchorRequest
                         )
                         .id(section.id)
+                        .environment(\.bookLinkActions, BookLinkActions(open: { openPlace($0) }))
                     } else {
                         ContentUnavailableView("Choose a Section", systemImage: "doc.text")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -289,7 +304,8 @@ struct BookModulesView: View {
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.books)
         .task(id: reloadID) { await loadBooks() }
-        .onChange(of: selectedBookID) { _, _ in
+        .onChange(of: selectedBookID) { _, bookID in
+            if linkedSection?.moduleID != bookID { linkedSection = nil }
             sectionSearchText = ""
             Task {
                 await loadSections()
@@ -317,7 +333,9 @@ struct BookModulesView: View {
         .onChange(of: isShowingShelf) { _, showing in
             if showing { Task { await loadContinueReading() } }
         }
-        .onChange(of: selectedSectionID) { _, _ in
+        .onChange(of: selectedSectionID) { _, sectionID in
+            // A section chosen by hand before the link's had drawn.
+            if anchorRequest?.sectionRowID != sectionID { anchorRequest = nil }
             // After the reader has written the section it opened on.
             Task {
                 try? await Task.sleep(for: .milliseconds(500))
@@ -326,13 +344,16 @@ struct BookModulesView: View {
         }
         .onAppear { if initialBookID != nil { isShowingShelf = false } }
         .onChange(of: initialSectionID) { _, newSectionID in
+            // Only the asked-for book's: asked for with another book, the
+            // open one's section of the same name was taken, and the anchor
+            // with it, before the other's sections were read.
             guard let newSectionID,
                   let section = sections.first(where: {
-                      $0.id == newSectionID || $0.sectionID == newSectionID
+                      ($0.id == newSectionID || $0.sectionID == newSectionID)
+                          && $0.moduleID == (initialBookID ?? selectedBookID)
                   }) else { return }
-            selectedSectionID = section.id
             // A link into the book open before going back to the shelf.
-            isShowingShelf = false
+            showSection(section, anchor: takeInitialAnchor())
         }
         .modifier(bookManagement)
     }
@@ -490,6 +511,53 @@ struct BookModulesView: View {
         }
     }
 
+    /// Shows a section of the open book, at the block whose `id` is
+    /// `anchor` when there is one.
+    private func showSection(_ section: LampBookSection, anchor: String?) {
+        selectedSectionID = section.id
+        isShowingShelf = false
+        guard let anchor else { return }
+        anchorSerial += 1
+        anchorRequest = BookAnchorRequest(sectionRowID: section.id, anchor: anchor, serial: anchorSerial)
+    }
+
+    private func takeInitialAnchor() -> String? {
+        let anchor = initialAnchor.wrappedValue
+        if anchor != nil { initialAnchor.wrappedValue = nil }
+        return anchor
+    }
+
+    /// A link in a book's text to a place in the app (`BookLinkActions`):
+    /// a book here, in this window, standalone or not; a commentary's note
+    /// by the host. False for what neither can show, which the text then
+    /// opens its own way.
+    private func openPlace(_ link: LampApplicationLink) -> Bool {
+        guard let route = BookPlaceRoute(
+            link: link, bookIDs: books.map(\.id), commentaryIDs: model.commentaries.map(\.id)
+        ) else { return false }
+        switch route {
+        case .book(let moduleID, let sectionID, let anchor):
+            if moduleID == selectedBookID, sections.contains(where: { $0.moduleID == moduleID }) {
+                guard let sectionID else {
+                    isShowingShelf = false
+                    return true
+                }
+                // A section this book does not have opens nothing here.
+                guard let section = sections.first(where: { $0.sectionID == sectionID }) else { return false }
+                showSection(section, anchor: anchor)
+            } else {
+                linkedSection = sectionID.map { BookLinkedSection(moduleID: moduleID, sectionID: $0, anchor: anchor) }
+                selectedBookID = moduleID
+                isShowingShelf = false
+            }
+            return true
+        case .commentary(let moduleID, let reference):
+            guard let openCommentaryPassage else { return false }
+            openCommentaryPassage(moduleID, reference)
+            return true
+        }
+    }
+
     private func toggleCurrentBookmark() {
         guard let selectedBookID, let selectedSectionID else { return }
         let isBookmarked = readingState.toggleBookmark(
@@ -593,14 +661,22 @@ struct BookModulesView: View {
             sections = try await model.library.bookSections(moduleID: selectedBookID)
             bookmarkIDs = readingState.bookmarkIDs(for: selectedBookID)
             errorMessage = nil
-            if !sections.contains(where: { $0.id == selectedSectionID }) {
+            let linked = linkedSection?.moduleID == selectedBookID ? linkedSection : nil
+            if linked != nil { linkedSection = nil }
+            if let linked, let section = sections.first(where: { $0.sectionID == linked.sectionID }) {
+                showSection(section, anchor: linked.anchor)
+            } else if !sections.contains(where: { $0.id == selectedSectionID }) {
                 let requested = sections.first(where: {
                     $0.id == initialSectionID || $0.sectionID == initialSectionID
-                })?.id
+                })
                 let restored = readingState.position(for: selectedBookID)?.sectionID
-                selectedSectionID = requested
+                selectedSectionID = requested?.id
                     ?? sections.first(where: { $0.id == restored })?.id
                     ?? sections.first?.id
+                if let requested, let anchor = takeInitialAnchor() {
+                    anchorSerial += 1
+                    anchorRequest = BookAnchorRequest(sectionRowID: requested.id, anchor: anchor, serial: anchorSerial)
+                }
             }
         } catch {
             sections = []
@@ -968,6 +1044,13 @@ private struct BookShelfView<Actions: View>: View {
     }
 }
 
+/// A section a link names in a book whose sections are still being read.
+private struct BookLinkedSection {
+    let moduleID: String
+    let sectionID: String
+    let anchor: String?
+}
+
 private struct BookContinueReadingEntry: Identifiable {
     let book: LampBook
     /// Absent when the book no longer has the section the position names,
@@ -1026,14 +1109,21 @@ private final class BookReadingPositionTracker: ObservableObject {
     private var position = LampBookReadingPositionBuffer()
     private var isRestoring = false
 
+    /// The block to open the section at: `landing`, where a link asked for
+    /// one, or where the section was left.
     func prepare(
         moduleID: String,
         sectionID: String,
-        blocks: [BookReaderContentBlock]
+        blocks: [BookReaderContentBlock],
+        landing: Int? = nil
     ) -> Int {
         self.moduleID = moduleID
         self.sectionID = sectionID
         self.blocks = blocks
+        if let landing {
+            land(at: landing)
+            return landing
+        }
         let savedPosition = store.position(for: moduleID)
         // The block to open at, which is not always the one recorded: a
         // rebuilt book renumbers its blocks, and the anchor is what finds the
@@ -1051,6 +1141,20 @@ private final class BookReadingPositionTracker: ObservableObject {
             )
         }
         return blockIndex
+    }
+
+    /// Where a link's block was scrolled to, taken as where the book is:
+    /// left there unscrolled, it is where the book opens next, and the
+    /// visibility the scroll itself reports is held off until
+    /// `finishRestoring`, as a restored position's is.
+    func land(at blockIndex: Int) {
+        guard let moduleID, let sectionID else { return }
+        position = LampBookReadingPositionBuffer(blockIndex: blockIndex)
+        isRestoring = true
+        store.save(
+            position: LampBookReadingPosition(sectionID: sectionID, blockIndex: blockIndex, in: blocks),
+            for: moduleID
+        )
     }
 
     func observe(visibleBlockIndices: [Int]) {
@@ -1085,6 +1189,8 @@ private struct BookSectionReaderView: View {
     let showBookInformation: () -> Void
     let toggleBookmark: () -> Void
     let selectSection: (LampBookSection) -> Void
+    /// A link's ask to show a block, taken by the reader of its section.
+    @Binding var anchorRequest: BookAnchorRequest?
 
     @AppStorage("books.fontSize") private var fontSize = LampTextScale.bookText.defaultValue
     @AppStorage("books.lineSpacing") private var lineSpacing = LampTextScale.bookLineSpacing.defaultValue
@@ -1334,17 +1440,42 @@ private struct BookSectionReaderView: View {
                 }
             }
             .task(id: document.sectionID) {
+                // A link's block wins over where the section was left.
+                let landing = takeLanding(document)
                 let blockIndex = positionTracker.prepare(
                     moduleID: book.id,
                     sectionID: section.id,
-                    blocks: document.decoded.blocks
+                    blocks: document.decoded.blocks,
+                    landing: landing?.blockIndex
                 )
                 await Task.yield()
                 proxy.scrollTo(blockIndex, anchor: .top)
+                if let child = landing?.child { proxy.scrollTo(child, anchor: .top) }
                 await Task.yield()
                 positionTracker.finishRestoring()
             }
+            // A link to a block of the section already open.
+            .onChange(of: anchorRequest) { _, _ in
+                guard let landing = takeLanding(document) else { return }
+                positionTracker.land(at: landing.blockIndex)
+                proxy.scrollTo(landing.blockIndex, anchor: .top)
+                if let child = landing.child { proxy.scrollTo(child, anchor: .top) }
+                Task {
+                    await Task.yield()
+                    positionTracker.finishRestoring()
+                }
+            }
         }
+    }
+
+    /// Where this section's reader lands for the request waiting, which it
+    /// takes; nil, and the request left, when it is for another section.
+    private func takeLanding(_ document: BookSectionReaderDocument) -> BookAnchorLanding? {
+        guard let landing = anchorRequest?.landing(
+            inSection: section.id, blocks: BookAnchorIDs.of(document.decoded.blocks)
+        ) else { return nil }
+        anchorRequest = nil
+        return landing
     }
 
     private var readerToolbar: some View {
