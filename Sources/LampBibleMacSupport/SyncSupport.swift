@@ -1126,7 +1126,7 @@ public enum LampWorkspaceSync {
         }
     }
 
-    static func importConversations(
+    private static func importConversations(
         from source: URL,
         into workspace: URL,
         fileManager: FileManager
@@ -1139,9 +1139,6 @@ public enum LampWorkspaceSync {
                 .appendingPathComponent(incomingURL.lastPathComponent)
 
             let merged: AgentChatTranscript
-            // The conversation the local copy held, where there was one, its
-            // id nil for one saved before conversations had ids.
-            var replaced: UUID??
             if fileManager.fileExists(atPath: localURL.path) {
                 let values = try localURL.resourceValues(forKeys: [
                     .isRegularFileKey, .isSymbolicLinkKey,
@@ -1154,7 +1151,6 @@ public enum LampWorkspaceSync {
                 if let local = try? AgentChatTranscriptStore.decode(Data(contentsOf: localURL)) {
                     merged = AgentChatTranscriptMerge.merge(local: local, incoming: incoming)
                     guard merged != local else { continue }
-                    replaced = .some(local.conversationID)
                 } else {
                     merged = incoming
                 }
@@ -1168,19 +1164,6 @@ public enum LampWorkspaceSync {
                 withIntermediateDirectories: true
             )
             try AgentChatTranscriptStore.encode(merged).write(to: localURL, options: .atomic)
-            // Another conversation now stands where one stood: a chat at work
-            // in the one replaced is told, so full access it was sent with
-            // ends with it, whether or not a pane is open
-            // (`AgentChatTranscriptStore.replacedBySync`).
-            // Any change of id, to or from none.
-            if case .some(let was) = replaced, merged.conversationID != was,
-               let provider = AgentChatTranscriptStore.providerID(ofTranscriptFilename: incomingURL.lastPathComponent) {
-                NotificationCenter.default.post(name: AgentChatTranscriptStore.replacedBySync, object: nil, userInfo: [
-                    "workspace": workspace.resolvingSymlinksInPath().standardizedFileURL.path,
-                    "provider": provider,
-                    "conversation": merged.conversationID?.uuidString ?? "",
-                ])
-            }
         }
     }
 

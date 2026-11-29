@@ -1,5 +1,5 @@
 import Foundation
-@testable import LampBibleMacSupport
+import LampBibleMacSupport
 import Testing
 @testable import LampBibleMac
 
@@ -88,7 +88,7 @@ struct AgentChatFullAccessTurnTests {
     /// saved transcript as it stands at launch, opens the thread and turn,
     /// says "Working", and, if `works`, keeps working until interrupted.
     private func fakeCodex(
-        in folder: URL, versionDelay: Double = 0, works: Bool = false
+        in folder: URL, versionDelay: Double = 0, works: Bool = false, workSeconds: Double = 0
     ) throws -> (script: URL, launched: URL, savedAtLaunch: URL) {
         let launched = folder.appendingPathComponent("launched.log")
         let savedAtLaunch = folder.appendingPathComponent("saved-at-launch.json")
@@ -108,6 +108,7 @@ struct AgentChatFullAccessTurnTests {
             #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
             #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Working"}}'"#,
         ]
+        if workSeconds > 0 { lines.append("sleep \(workSeconds)") }
         if works {
             lines.append(#"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/interrupt"'*) break;; esac; done"#)
         }
@@ -174,13 +175,12 @@ struct AgentChatFullAccessTurnTests {
         #expect(model.stoppedNotice != nil)
     }
 
-    /// Another Mac's newer conversation, arriving as the turn is sent (its
-    /// file rewritten with the old date, as sync can), replaces this one at
-    /// the turn's first save, which succeeds without the question or its
-    /// mark: the grant goes with the conversation, the turn is never
-    /// launched, and the send is taken back and said, for the person to send
-    /// again.
-    @Test func aConversationReplacedAsTheTurnIsSentStopsIt() async throws {
+    /// A first save that loses the question launches nothing: here another
+    /// Mac's newer conversation, arriving as the turn is sent (its file
+    /// rewritten with the old date, as sync can), wins the save's merge. The
+    /// chat takes it in, its grant going with the old conversation, and the
+    /// send is taken back and said, for the person to send again.
+    @Test func aFirstSaveThatLosesTheQuestionLaunchesNothing() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
         let fake = try fakeCodex(in: root(of: workspace))
@@ -210,117 +210,64 @@ struct AgentChatFullAccessTurnTests {
         #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
         #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
         #expect(!model.isRunning)
-        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
-    }
-
-    /// A replacement that looks older than this chat with its new question,
-    /// and so would lose the merge and be overwritten, still refuses the
-    /// turn: the grant is the conversation's by its identity, checked before
-    /// anything is written. The replacement stays on disk, and is shown.
-    @Test func aReplacementThatWouldLoseTheMergeStillRefusesFullAccess() async throws {
-        let workspace = try writingWorkspace()
-        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeCodex(in: root(of: workspace))
-        let provider = AIProviderCLI.codex.rawValue
-        let here = AgentChatTranscript(
-            conversationID: UUID(), startedAt: Date(timeIntervalSince1970: 1_000),
-            messages: [.init(role: .user, text: "Outline it", date: Date(timeIntervalSince1970: 1_000)),
-                       .init(role: .assistant, text: "Here.", date: Date(timeIntervalSince1970: 1_001))]
-        )
-        try AgentChatTranscriptStore.save(here, providerID: provider, in: workspace)
-        let file = AgentChatTranscriptStore.url(providerID: provider, in: workspace)
-        let date = Date(timeIntervalSince1970: 1_800_000_000)
-        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
-        let model = try chat(in: workspace, running: fake.script)
-        let oldKey = try #require(model.chatGrantKey)
-        // Older than anything here: the old chat with its new question would
-        // win a merge.
-        let there = AgentChatTranscript(
-            conversationID: UUID(), startedAt: Date(timeIntervalSince1970: 500),
-            messages: [.init(role: .user, text: "An old chat", date: Date(timeIntervalSince1970: 500))]
-        )
-        try AgentChatTranscriptStore.save(there, providerID: provider, in: workspace)
-        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
-
-        #expect(await send(model).value == false)
-        #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
-        #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
-        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
-        #expect(AgentChatTranscriptStore.load(providerID: provider, in: workspace).conversationID == there.conversationID)
-        #expect(model.conversationID == there.conversationID)
+        #expect(model.errorMessage?.contains("wasn’t started with full access") == true, "\(String(describing: model.errorMessage))")
         #expect(model.unsentPrompt == "Build the deck")
     }
 
-    /// Sync writing another conversation while the turn is prepared (here,
-    /// during the provider's version check) stops it before it starts: the
-    /// last look before launch compares the conversation on disk with the one
-    /// the turn was sent in, by its identity.
-    @Test func aReplacementWrittenWhileTheTurnIsPreparedStopsItBeforeLaunch() async throws {
+    /// Another conversation written to the chat's file mid-turn changes
+    /// nothing until the turn ends: the reply runs on, its access as sent.
+    /// Then the merge decides, as for any turn. Where the old conversation
+    /// wins (another Mac's New Chat, older than the reply), it is the chat
+    /// and its grant stands; where the replacement wins, the chat takes it
+    /// in and the grant goes.
+    @Test(arguments: [true, false])
+    func aTranscriptReplacedMidTurnChangesNothingUntilTheTurnEnds(replacementIsOlder: Bool) async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeCodex(in: root(of: workspace), versionDelay: 1.5)
+        let fake = try fakeCodex(in: root(of: workspace), workSeconds: 1.5)
+        let provider = AIProviderCLI.codex.rawValue
         let model = try chat(in: workspace, running: fake.script)
-        let oldKey = try #require(model.chatGrantKey)
-        let sending = send(model)
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(model.isRunning)
-        // Written as sync writes it, with no word to the chat.
-        let there = AgentChatTranscript(
-            conversationID: UUID(), startedAt: Date().addingTimeInterval(3_600),
-            messages: [.init(role: .user, text: "A new chat", date: Date().addingTimeInterval(3_600))]
-        )
-        try AgentChatTranscriptStore.save(there, providerID: AIProviderCLI.codex.rawValue, in: workspace)
-        _ = await sending.value
-        #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
-        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
-        #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
-    }
-
-    /// Sync replacing the chat while a reply sent with full access runs, and
-    /// no pane is open, stops the reply: sync tells the chat. The chat adopts
-    /// the replacement at once, and the stopped reply's words, newer than the
-    /// replacement, are dropped rather than written back over it.
-    @Test func aReplacementBySyncMidReplyStopsTheTurnWithNoPane() async throws {
-        let workspace = try writingWorkspace()
-        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeCodex(in: root(of: workspace), works: true)
-        let model = try chat(in: workspace, running: fake.script)
-        let oldKey = try #require(model.chatGrantKey)
         let sending = send(model)
         for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         try #require(model.arrivingReply == "Working")
-        // Another Mac's conversation, arriving through sync's import: newer
-        // than the question, older than the reply's end would be.
-        let staged = root(of: workspace).appendingPathComponent("Incoming", isDirectory: true)
-        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
+        let sentIn = try #require(model.conversationID)
+        let key = try #require(model.chatGrantKey)
+        let date = replacementIsOlder ? Date(timeIntervalSince1970: 500) : Date().addingTimeInterval(3_600)
         let there = AgentChatTranscript(
-            conversationID: UUID(), startedAt: Date(),
-            messages: [.init(role: .user, text: "A new chat", date: Date())]
+            conversationID: UUID(), startedAt: date, messages: [.init(role: .user, text: "A new chat", date: date)]
         )
-        try AgentChatTranscriptStore.encode(there).write(to: staged.appendingPathComponent("native-chat-codex.json"))
-        try LampWorkspaceSync.importConversations(from: staged, into: workspace, fileManager: .default)
-        for _ in 0..<200 where model.isRunning { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(!model.isRunning)
-        #expect(read(fake.launched).contains(#""method":"turn/interrupt""#))
-        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
-        #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
-        // The replacement stands, on disk and on screen.
-        let saved = AgentChatTranscriptStore.load(providerID: AIProviderCLI.codex.rawValue, in: workspace)
-        #expect(saved.conversationID == there.conversationID)
-        #expect(saved.messages.map(\.text) == ["A new chat"])
-        #expect(model.conversationID == there.conversationID)
-        #expect(model.messages.compactMap(\.text) == ["A new chat"])
-        if model.isRunning { model.cancel() }
-        _ = await sending.value
+        try AgentChatTranscriptStore.save(there, providerID: provider, in: workspace)
+        // Mid-turn: nothing changes.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(model.isRunning)
+        #expect(!model.isStopping)
+        #expect(model.conversationID == sentIn)
+        #expect(AgentChatFullAccess.shared.isOn(for: key))
+        #expect(await sending.value)
+        #expect(!read(fake.launched).contains("turn/interrupt"))
+        let saved = AgentChatTranscriptStore.load(providerID: provider, in: workspace)
+        if replacementIsOlder {
+            // The reply's conversation won: it is the chat, its grant stands.
+            #expect(saved.conversationID == sentIn)
+            #expect(model.conversationID == sentIn)
+            #expect(model.isFullAccessOn)
+        } else {
+            // The replacement won: the chat takes it in, the grant goes.
+            #expect(saved.conversationID == there.conversationID)
+            #expect(model.conversationID == there.conversationID)
+            #expect(!AgentChatFullAccess.shared.isOn(for: key))
+            #expect(!model.isFullAccessOn)
+        }
+        model.turnOffFullAccess()
     }
 
-    /// A chat saved before conversations had ids is given one when it is
-    /// sent to with full access, so sync replacing it mid-reply (here with
-    /// another such chat, which has none) is known, and stops the reply.
-    @Test func aLegacyChatReplacedMidReplyStops() async throws {
+    /// A chat saved before conversations had ids keeps none through a send
+    /// with full access, its grant held, as Allow for This Chat's is, under
+    /// the name the chat goes by in memory.
+    @Test func aLegacyChatKeepsItsNilIdAndItsGrant() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeCodex(in: root(of: workspace), works: true)
+        let fake = try fakeCodex(in: root(of: workspace))
         let provider = AIProviderCLI.codex.rawValue
         let legacy = AgentChatTranscript(
             messages: [.init(role: .user, text: "Outline it", date: Date(timeIntervalSince1970: 1_000)),
@@ -329,72 +276,15 @@ struct AgentChatFullAccessTurnTests {
         try AgentChatTranscriptStore.save(legacy, providerID: provider, in: workspace)
         let model = try chat(in: workspace, running: fake.script)
         #expect(model.conversationID == nil)
-        let sending = send(model)
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-        try #require(model.arrivingReply == "Working")
-        #expect(model.conversationID != nil)
-        #expect(AgentChatTranscriptStore.load(providerID: provider, in: workspace).conversationID == model.conversationID)
-        // Another Mac's copy, still without an id, and newer.
-        let staged = root(of: workspace).appendingPathComponent("Incoming", isDirectory: true)
-        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
-        let there = AgentChatTranscript(
-            startedAt: Date().addingTimeInterval(3_600),
-            messages: [.init(role: .user, text: "Another Mac's", date: Date().addingTimeInterval(3_600))]
-        )
-        try AgentChatTranscriptStore.encode(there).write(to: staged.appendingPathComponent("native-chat-codex.json"))
-        try LampWorkspaceSync.importConversations(from: staged, into: workspace, fileManager: .default)
-        for _ in 0..<200 where model.isRunning { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(!model.isRunning)
-        #expect(read(fake.launched).contains(#""method":"turn/interrupt""#))
-        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
-        if model.isRunning { model.cancel() }
-        _ = await sending.value
-    }
-
-    /// Consent given after sync has replaced the chat grants nothing: told,
-    /// the chat has adopted the replacement; written unannounced, the chat on
-    /// disk is checked as the answer is taken.
-    @Test func confirmingAfterAReplacementGrantsNothing() async throws {
-        let workspace = try writingWorkspace()
-        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let provider = AIProviderCLI.codex.rawValue
-        let here = AgentChatTranscript(
-            conversationID: UUID(), startedAt: Date(timeIntervalSince1970: 1_000),
-            messages: [.init(role: .user, text: "Outline it", date: Date(timeIntervalSince1970: 1_000))]
-        )
-        try AgentChatTranscriptStore.save(here, providerID: provider, in: workspace)
-        let file = AgentChatTranscriptStore.url(providerID: provider, in: workspace)
-        let date = Date(timeIntervalSince1970: 1_800_000_000)
-        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
-        let model = NativeAgentChatModel(provider: .codex, workspace: workspace, mode: .writing)
-        model.load()
-
-        // Told by sync while the question is up.
-        let asked = try #require(model.chatGrantKey)
-        let staged = root(of: workspace).appendingPathComponent("Incoming", isDirectory: true)
-        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
-        let there = AgentChatTranscript(
-            conversationID: UUID(), startedAt: Date(),
-            messages: [.init(role: .user, text: "A new chat", date: Date())]
-        )
-        try AgentChatTranscriptStore.encode(there).write(to: staged.appendingPathComponent("native-chat-codex.json"))
-        try LampWorkspaceSync.importConversations(from: staged, into: workspace, fileManager: .default)
-        for _ in 0..<40 where model.conversationID != there.conversationID { try await Task.sleep(for: .milliseconds(25)) }
-        #expect(model.conversationID == there.conversationID)
-        #expect(!model.turnOnFullAccess(askedFor: asked))
-        #expect(!model.isFullAccessOn)
-
-        // Written unannounced, keeping the file's date.
-        let askedAgain = try #require(model.chatGrantKey)
-        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
-        let third = AgentChatTranscript(
-            conversationID: UUID(), startedAt: Date(),
-            messages: [.init(role: .user, text: "And another", date: Date())]
-        )
-        try AgentChatTranscriptStore.save(third, providerID: provider, in: workspace)
-        #expect(!model.turnOnFullAccess(askedFor: askedAgain))
-        #expect(!AgentChatFullAccess.shared.isOn(for: askedAgain))
-        #expect(model.conversationID == third.conversationID)
+        let key = try #require(model.chatGrantKey)
+        #expect(await send(model).value)
+        #expect(read(fake.launched).contains(#""sandbox":"danger-full-access""#))
+        #expect(model.conversationID == nil)
+        #expect(AgentChatTranscriptStore.load(providerID: provider, in: workspace).conversationID == nil)
+        #expect(model.chatGrantKey == key)
+        #expect(model.isFullAccessOn)
+        #expect(model.events.contains { $0.kind == AgentChatTranscript.Event.fullAccess })
+        model.turnOffFullAccess()
     }
 
     /// A refused full-access message kept waiting in the queue is the one
