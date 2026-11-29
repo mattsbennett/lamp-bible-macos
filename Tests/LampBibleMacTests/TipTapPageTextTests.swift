@@ -15,24 +15,39 @@ extension TipTapReviewMarksPageTests {
         _ = await evaluate(webView, "window.editorAPI.insertHorizontalRule(); true")
     }
 
-    /// Makes the page's next read answer `ms` late, by a busy wait inside it,
-    /// and with `lateMark` added, so that answer can be told from the page's
-    /// own report of the same typing: a read given up on after less than
-    /// that is given up on before its answer, however loaded the machine. A
-    /// timer racing a fast answer was not.
-    func slowNextRead(_ webView: WKWebView, ms: Int = 400) async {
+    /// Marks the page's next read, so its answer can be told from the page's
+    /// own report of the same typing.
+    func markNextRead(_ webView: WKWebView) async {
         _ = await evaluate(webView, """
             (() => {
               const read = window.editorAPI.getContent;
               window.editorAPI.getContent = function () {
                 window.editorAPI.getContent = read;
-                const until = Date.now() + \(ms);
-                while (Date.now() < until) {}
                 return read() + \(String(reflecting: "\n\n" + Self.lateMark));
               };
               return true;
             })()
             """)
+    }
+
+    /// Runs `body`, then ends every wait it began at once, in the same turn
+    /// of the main queue: before any answer from the page, which always comes
+    /// on a later turn. The order of a give-up and an answer is then fixed,
+    /// not a race against a timer.
+    func givingUpAtOnce(_ body: () -> Void) {
+        let reads = PageReleaseReads.shared
+        let schedule = reads.schedule
+        var pending: [() -> Void] = []
+        reads.schedule = { _, action in pending.append(action) }
+        body()
+        reads.schedule = schedule
+        for action in pending { action() }
+    }
+
+    /// Returns once the page has answered every script sent before it: a
+    /// page answers in order.
+    func pageHasAnswered(_ webView: WKWebView) async {
+        _ = await evaluate(webView, "true")
     }
 
     static let lateMark = "Answered late."
@@ -423,15 +438,12 @@ extension TipTapReviewMarksPageTests {
     /// typing it would replace. The page is torn down, not kept waiting.
     @Test func aReleaseReadGivenUpOnDeliversNothing() async throws {
         let reads = PageReleaseReads.shared
-        let patience = reads.patience
-        defer { reads.patience = patience }
         let key = "doc-\(UUID().uuidString)"
         let (coordinator, webView, box) = try await keyedEditor(key)
         await typeInPage(webView)
-        await slowNextRead(webView)
-        reads.patience = 0.05
-        coordinator.detach()
-        try await Task.sleep(for: .milliseconds(700))
+        await markNextRead(webView)
+        givingUpAtOnce { coordinator.detach() }
+        await pageHasAnswered(webView)
         #expect(!reads.isOwed(key))
         #expect(!box.delivered.contains { $0.contains(Self.lateMark) }, "a late answer was delivered: \(box.delivered)")
     }
@@ -440,17 +452,13 @@ extension TipTapReviewMarksPageTests {
     /// and its late answer delivers nothing: a page made since may hold
     /// typing it would replace.
     @Test func aReadGivenUpOnGoesAheadOnceAndDeliversNothing() async throws {
-        let reads = PageReleaseReads.shared
-        let patience = reads.patience
-        defer { reads.patience = patience }
         let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)")
         defer { coordinator.detach() }
         await typeInPage(webView)
-        await slowNextRead(webView)
-        reads.patience = 0.05
+        await markNextRead(webView)
         var steps = 0
-        coordinator.flush { steps += 1 }
-        try await Task.sleep(for: .milliseconds(700))
+        givingUpAtOnce { coordinator.flush { steps += 1 } }
+        await pageHasAnswered(webView)
         #expect(steps == 1)
         #expect(!box.delivered.contains { $0.contains(Self.lateMark) }, "a late answer was delivered: \(box.delivered)")
     }
@@ -523,16 +531,17 @@ struct PageReleaseReadsTests {
     /// A read that never answers is owed no more after a while: the page
     /// waiting on it goes ahead, and the document's later pages don't wait
     /// on it too. Its late answer settles no newer read.
-    @Test func aReadThatNeverAnswersIsOwedNoMore() async throws {
+    @Test func aReadThatNeverAnswersIsOwedNoMore() {
         let reads = PageReleaseReads()
-        reads.patience = 0.05
+        var giveUps: [() -> Void] = []
+        reads.schedule = { _, action in giveUps.append(action) }
         let lost = reads.begin("a")
         var ran = 0
         reads.whenSettled("a") { ran += 1 }
-        try await Task.sleep(for: .milliseconds(200))
+        #expect(ran == 0)
+        giveUps.removeFirst()()
         #expect(ran == 1)
         #expect(!reads.isOwed("a"), "later pages don't wait on it")
-        reads.patience = 10
         _ = reads.begin("a")
         reads.end("a", lost)
         #expect(reads.isOwed("a"), "its late answer settles no newer read")

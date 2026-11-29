@@ -650,7 +650,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             var answered = false
             // A page that never answers is torn down when its read is given
             // up on, not left holding this editor and its document's binding.
-            DispatchQueue.main.asyncAfter(deadline: .now() + reads.patience) { [weak page] in
+            reads.afterPatience { [weak page] in
                 guard !answered else { return }
                 answered = true
                 page?.tearDown()
@@ -1045,7 +1045,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             waiting = false
             then()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + PageReleaseReads.shared.patience, execute: proceed)
+        PageReleaseReads.shared.afterPatience(proceed)
         let generation = loadGeneration
         // Only this read's answer is the page's last read: one given up on
         // leaves none, rather than an older one standing in for it.
@@ -2211,6 +2211,16 @@ final class PageReleaseReads {
     /// may never answer; after this it is owed no more, and a page waiting on
     /// it loads what the host holds.
     var patience: TimeInterval = 2
+
+    /// How a wait's end is scheduled: `patience` from now, on the main queue.
+    /// A test replaces it to end a wait when it chooses, so the order of a
+    /// give-up and an answer is the test's, not a race against a timer.
+    var schedule: (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
+    }
+
+    /// Runs `action` when a wait begun now gives up.
+    func afterPatience(_ action: @escaping () -> Void) { schedule(patience, action) }
     private var owed: [String: Set<UUID>] = [:]
     private var waiting: [String: [() -> Void]] = [:]
 
@@ -2218,7 +2228,7 @@ final class PageReleaseReads {
     func begin(_ key: String) -> UUID {
         let token = UUID()
         owed[key, default: []].insert(token)
-        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+        afterPatience { [weak self] in
             self?.end(key, token)
         }
         return token

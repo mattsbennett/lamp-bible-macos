@@ -59,19 +59,14 @@ extension TipTapReviewMarksPageTests {
     /// nobody needs, whose holding back of saves could lose what is typed
     /// next.
     @Test func anUntouchedPageWhoseReadWasGivenUpOnTakesTheText() async throws {
-        let reads = PageReleaseReads.shared
-        let patience = reads.patience
-        defer { reads.patience = patience }
         let (coordinator, webView, box) = try await readEditor()
         defer { coordinator.detach() }
         // A read given up on before its answer, as a stalled page's is.
-        await slowNextRead(webView)
-        reads.patience = 0.05
+        await markNextRead(webView)
         var answered = false
-        coordinator.flush { answered = true }
-        try await waitUntil("the read is given up on") { answered }
-        reads.patience = patience
-        try await Task.sleep(for: .milliseconds(500))
+        givingUpAtOnce { coordinator.flush { answered = true } }
+        #expect(answered)
+        await pageHasAnswered(webView)
         box.held = Self.fromDisk
         let replaced = try await replace(coordinator, Self.fromDisk)
         #expect(replaced)
