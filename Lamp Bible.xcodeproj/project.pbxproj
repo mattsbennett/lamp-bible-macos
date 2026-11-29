@@ -43,6 +43,8 @@
 		A10000000000000000000214 /* SlideStudioDraftSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000213 /* SlideStudioDraftSupport.swift */; };
 		A10000000000000000000223 /* ExternalAppSetupSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000219 /* ExternalAppSetupSupport.swift */; };
 		A10000000000000000000216 /* DeckEditHistorySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000214 /* DeckEditHistorySupport.swift */; };
+		A1000000000000000000FA74 /* ContrastTextSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000FA75 /* ContrastTextSupport.swift */; };
+		A1000000000000000000FA76 /* ContrastTextSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000FA75 /* ContrastTextSupport.swift */; };
 		A10000000000000000000218 /* ReaderChapterContentsSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000215 /* ReaderChapterContentsSupport.swift */; };
 		A1000000000000000000021A /* LibraryAdditionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000217 /* LibraryAdditionSupport.swift */; };
 		A10000000000000000000050 /* UnifiedDiffSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000004D /* UnifiedDiffSupport.swift */; };
@@ -361,6 +363,7 @@
 		B10000000000000000000213 /* SlideStudioDraftSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/SlideStudioDraftSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000219 /* ExternalAppSetupSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/ExternalAppSetupSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000214 /* DeckEditHistorySupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/DeckEditHistorySupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000FA75 /* ContrastTextSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/ContrastTextSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000215 /* ReaderChapterContentsSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/ReaderChapterContentsSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000217 /* LibraryAdditionSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LibraryAdditionSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000004D /* UnifiedDiffSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/UnifiedDiffSupport.swift; sourceTree = SOURCE_ROOT; };
@@ -573,6 +576,7 @@
 				B10000000000000000000213 /* SlideStudioDraftSupport.swift */,
 				B10000000000000000000219 /* ExternalAppSetupSupport.swift */,
 				B10000000000000000000214 /* DeckEditHistorySupport.swift */,
+				B1000000000000000000FA75 /* ContrastTextSupport.swift */,
 				B10000000000000000000215 /* ReaderChapterContentsSupport.swift */,
 				B10000000000000000000217 /* LibraryAdditionSupport.swift */,
 				B1000000000000000000004D /* UnifiedDiffSupport.swift */,
@@ -901,6 +905,7 @@
 				A10000000000000000000215 /* SlideStudioDraftSupport.swift in Sources */,
 				A10000000000000000000224 /* ExternalAppSetupSupport.swift in Sources */,
 				A10000000000000000000217 /* DeckEditHistorySupport.swift in Sources */,
+				A1000000000000000000FA74 /* ContrastTextSupport.swift in Sources */,
 				A10000000000000000000219 /* ReaderChapterContentsSupport.swift in Sources */,
 				A1000000000000000000021B /* LibraryAdditionSupport.swift in Sources */,
 				A1000000000000000000004D /* UnifiedDiffSupport.swift in Sources */,
@@ -988,6 +993,7 @@
 				A10000000000000000000214 /* SlideStudioDraftSupport.swift in Sources */,
 				A10000000000000000000223 /* ExternalAppSetupSupport.swift in Sources */,
 				A10000000000000000000216 /* DeckEditHistorySupport.swift in Sources */,
+				A1000000000000000000FA76 /* ContrastTextSupport.swift in Sources */,
 				A10000000000000000000218 /* ReaderChapterContentsSupport.swift in Sources */,
 				A1000000000000000000021A /* LibraryAdditionSupport.swift in Sources */,
 				A10000000000000000000050 /* UnifiedDiffSupport.swift in Sources */,
