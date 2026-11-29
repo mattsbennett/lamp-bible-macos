@@ -144,9 +144,10 @@ struct CommentaryDocumentTests {
     }
 
     /// A chapter that opens inside a section the page does not hold names it
-    /// once, over its first row and before that row's own trail, outermost
-    /// first. A later row under the same section is not told it again.
-    @Test func sectionsAboveThePageLeadItsFirstRowOnly() {
+    /// once, over the first row under it and before that row's own trail,
+    /// outermost first. A later row under the same section is not told it
+    /// again.
+    @Test func aSectionAboveThePageIsNamedOnceBeforeTheTrail() {
         let above = [
             ancestor("I", order: 1, title: "II. Life in the Spirit"),
             ancestor("A", parent: "I", order: 2, title: "A. Dead to sin"),
@@ -169,10 +170,10 @@ struct CommentaryDocumentTests {
         #expect(string.range(of: "A. Dead to sin").location > document.anchorLocations[0])
     }
 
-    /// A page whose first row's sections are all its own units draws no
-    /// sections above it, though the page has ancestors for a later row: the
-    /// first row's are drawn where they are, in its trail.
-    @Test func noSectionsAboveAFirstRowWhoseSectionsAreOnThePage() {
+    /// A first row whose sections are all the page's own opens with none,
+    /// and a later row under a section the page lacks still opens with it:
+    /// the sections are named where they first apply, not by the first row.
+    @Test func aLaterRowOpensWithItsSectionThoughTheFirstRowHasNone() {
         let document = build("Romans 6", [
             unit("p", start: 45_006_001, end: 45_006_014, order: 10, hasChildren: true, title: "B. Freedom from sin"),
             unit("h", start: 45_006_001, order: 11, parent: "p", title: "Text, Exposition, and Notes"),
@@ -182,9 +183,44 @@ struct CommentaryDocumentTests {
         ], ancestors: [ancestor("A", order: 2, title: "A. Dead to sin")])
         #expect(outlinePaths(in: document) == [
             "B. Freedom from sin  ›  Text, Exposition, and Notes",
-            "C. Slaves of righteousness",
+            "A. Dead to sin  ›  C. Slaves of righteousness",
         ])
-        #expect((document.text.string as NSString).range(of: "A. Dead to sin").location == NSNotFound)
+    }
+
+    /// A chapter with notes under two sections that both began a chapter
+    /// earlier names each once, at the first row under it.
+    @Test func twoSectionsCarriedOverAreEachNamedAtTheirFirstRow() {
+        let document = build("Mark 5", [
+            unit("a", start: 41_005_001, order: 10, parent: "S1", commentary: "To the other side of the sea."),
+            unit("b", start: 41_005_002, order: 11, parent: "S1", commentary: "Out of the tombs."),
+            unit("c", start: 41_005_021, order: 20, parent: "S2", commentary: "Jairus came."),
+            unit("d", start: 41_005_022, order: 21, parent: "S2", commentary: "He fell at his feet."),
+        ], ancestors: [
+            ancestor("S1", order: 1, title: "The Gerasene demoniac"),
+            ancestor("S2", order: 2, title: "Jairus's daughter"),
+        ])
+        #expect(outlinePaths(in: document) == ["The Gerasene demoniac", "Jairus's daughter"])
+        let string = document.text.string as NSString
+        #expect(string.range(of: "The Gerasene demoniac").location < string.range(of: "To the other side of the sea.").location)
+        #expect(string.range(of: "Out of the tombs.").location < string.range(of: "Jairus's daughter").location)
+        #expect(string.range(of: "Jairus's daughter").location < string.range(of: "Jairus came.").location)
+    }
+
+    /// A heading on the page never opens a row. Where a commentary's printed
+    /// order is not its verse order, a heading filed at John 2:9 can come
+    /// before the section a 2:1 note sits in, which an outline's headings
+    /// read as standing above that section; it is drawn at 2:9, once.
+    @Test func aHeadingOutOfVerseOrderNeverOpensARow() {
+        let document = build("John 2", [
+            unit("h", start: 43_002_009, order: 5, title: "The steward tastes the water"),
+            unit("n", start: 43_002_001, order: 21, parent: "S", commentary: "On the third day there was a wedding."),
+            unit("m", start: 43_002_009, order: 22, parent: "S", commentary: "The steward did not know whence it was."),
+        ], ancestors: [ancestor("S", order: 20, title: "The wedding at Cana")])
+        #expect(outlinePaths(in: document) == ["The wedding at Cana", "The steward tastes the water"])
+        let string = document.text.string as NSString
+        #expect(string.components(separatedBy: "The steward tastes the water").count == 2)
+        #expect(string.range(of: "The wedding at Cana").location < string.range(of: "On the third day").location)
+        #expect(string.range(of: "The steward tastes the water").location > document.anchorLocations[1])
     }
 
     /// A row with text draws as the unit, under the sections the page opens

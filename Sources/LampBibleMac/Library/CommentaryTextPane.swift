@@ -90,21 +90,22 @@ struct CommentaryDocument: @unchecked Sendable {
     /// a heading and its rows, with rules between units. The rows are
     /// core's (`LampCommentaryOutline.rows(of:)`), a module's at a time: a
     /// title-only row is an outline path, its trail's titles and its own,
-    /// and a row with text is the unit. A module's first row also names the
-    /// sections its page opens inside, which the page does not hold.
+    /// and a row with text is the unit. A row also opens with the sections
+    /// above it that its page does not hold, each named once, at the first
+    /// row under it (`InterimCommentaryOpenings`).
     static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
-        var outlines: [String: (page: LampCommentaryPage, outline: LampCommentaryOutline)] = [:]
+        var outlines: [String: LampCommentaryOutline] = [:]
+        var openings: [String: InterimCommentaryOpenings] = [:]
         for page in pages {
             guard let moduleID = page.units.first?.moduleID else { continue }
-            outlines[moduleID] = (page, LampCommentaryOutline(page))
+            outlines[moduleID] = LampCommentaryOutline(page)
+            openings[moduleID] = InterimCommentaryOpenings(page)
         }
         let groups = CommentaryGroup.groups(of: units)
         var writer = CommentaryTextWriter(style: style)
         var anchors: [VerseAnchor] = []
         var locations: [Int] = []
-        // The modules whose first row has been drawn.
-        var opened = Set<String>()
 
         writer.append(
             NSAttributedString(string: title, attributes: writer.attributes(font: .systemFont(ofSize: 15, weight: .bold), spaced: false)),
@@ -118,18 +119,16 @@ struct CommentaryDocument: @unchecked Sendable {
             // The heading's hairline: 6pt under it, 14pt over what follows.
             writer.ruleBeforeNext(gapAbove: 6, gapBelow: 14)
             let rows = group.modules.flatMap { units in
-                (outlines[units[0].moduleID]?.outline ?? LampCommentaryOutline()).rows(of: units)
+                (outlines[units[0].moduleID] ?? LampCommentaryOutline()).rows(of: units)
             }
             for (rowIndex, row) in rows.enumerated() {
-                var path = row.titles
-                if opened.insert(row.unit.moduleID).inserted, let source = outlines[row.unit.moduleID] {
-                    path = sections(opening: source.page, above: row.unit, in: source.outline) + path
-                }
+                let opening = openings[row.unit.moduleID]?.opening(of: row.unit) ?? []
+                let path = opening + row.titles
                 if let title = row.unit.outlineTitle {
                     writer.append(writer.outlinePath(path + [title]), spacingBefore: 14)
                 } else {
                     // `rows(of:)` folds only title-only units, so a row with
-                    // text has no trail but the sections a page opens inside.
+                    // text has no trail, only the sections it opens with.
                     if !path.isEmpty {
                         writer.append(writer.outlinePath(path), spacingBefore: 14)
                     }
@@ -150,25 +149,6 @@ struct CommentaryDocument: @unchecked Sendable {
         )
     }
 
-    /// The sections `page` opens inside, outermost first: the titles above
-    /// `unit`, its first row, that come from the units above the page that
-    /// it lacks. Those from the page's own units are drawn where the units
-    /// are, as rows or in a row's trail, so they are left out.
-    ///
-    /// `sections(above:)` walks up the page's units and then its ancestors;
-    /// read over the page's units alone, it stops where the walk leaves the
-    /// page, so the titles it gives are the innermost of the whole walk and
-    /// the rest are the ancestors'. Told apart that way rather than by title,
-    /// as a pericope's "Text, Exposition, and Notes" is in each pericope.
-    static func sections(
-        opening page: LampCommentaryPage, above unit: LampCommentaryUnit, in outline: LampCommentaryOutline
-    ) -> [String] {
-        guard !page.ancestors.isEmpty else { return [] }
-        let all = outline.sections(above: unit)
-        let onPage = LampCommentaryOutline(LampCommentaryPage(units: page.units)).sections(above: unit)
-        return Array(all.dropLast(onPage.count))
-    }
-
     /// The passage whose comment `offset` falls in: the last to begin at or
     /// before it, or the first when it is above them all.
     func anchorIndex(containing offset: Int) -> Int? {
@@ -181,6 +161,55 @@ struct CommentaryDocument: @unchecked Sendable {
             if anchorLocations[middle] <= offset { low = middle } else { high = middle - 1 }
         }
         return low
+    }
+}
+
+/// The sections above a page's rows that the page does not hold, each named
+/// once: interim, until core 6.2b's `LampCommentaryOutline.Row.opening`
+/// gives them and this goes.
+///
+/// A row opens with the titles of its ancestors by `parent_id`, walked
+/// through the page's units and then `page.ancestors`, that are not units
+/// of the page and that no earlier row of the document opened with,
+/// outermost first; it draws them before its own trail. Compared by unit id:
+/// a commentary repeats titles, and two units of one title are two sections.
+/// No heading is asked for: `sections(above:)` also names the heading before
+/// each level, and in a commentary whose printed order is not its verse
+/// order that put a later verse's heading above an earlier note (found by
+/// Codex). One a module, since a page is one module's.
+struct InterimCommentaryOpenings {
+    /// Each unit's and ancestor's parent, by unit id.
+    private let parents: [String: String]
+    /// The ancestors the page does not hold, and their titles, if any.
+    private let carried: [String: String?]
+    private var opened = Set<String>()
+
+    init(_ page: LampCommentaryPage) {
+        var parents: [String: String] = [:]
+        var carried: [String: String?] = [:]
+        let onPage = Set(page.units.map(\.unitID))
+        for unit in page.units { parents[unit.unitID] = unit.parentID }
+        for ancestor in page.ancestors where !onPage.contains(ancestor.unitID) {
+            parents[ancestor.unitID] = ancestor.parentID
+            let title = ancestor.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            carried[ancestor.unitID] = title?.isEmpty == false ? title : nil
+        }
+        self.parents = parents
+        self.carried = carried
+    }
+
+    /// The titles `unit`'s row opens with, outermost first, marked as given.
+    mutating func opening(of unit: LampCommentaryUnit) -> [String] {
+        var titles: [String] = []
+        var visited: Set<String> = [unit.unitID]
+        var parentID = unit.parentID
+        while let id = parentID, visited.insert(id).inserted {
+            if let title = carried[id], opened.insert(id).inserted, let title {
+                titles.append(title)
+            }
+            parentID = parents[id]
+        }
+        return titles.reversed()
     }
 }
 
