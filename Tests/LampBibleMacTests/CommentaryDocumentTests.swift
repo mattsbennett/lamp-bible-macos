@@ -226,22 +226,95 @@ struct CommentaryDocumentTests {
         #expect(document.text.attribute(.foregroundColor, at: label, effectiveRange: nil) as? NSColor == .lampSecondaryText)
     }
 
-    /// A verse note is labelled as the phone labels it: "vv. N–M" where it
-    /// ends at another verse, its suffix after the first, no chapter; a
-    /// titled unit by its title alone; a section with no title not at all.
-    @Test func aNoteIsLabelledAsThePhoneLabelsIt() {
-        let document = build("Romans 8", [
+    /// Each unit is labelled by core's rule (`LampCommentaryUnit.verseLabel`),
+    /// in its title's place: a titled unit by its title, an untitled one by
+    /// whatever label core gives it, and one core gives none, none. Read
+    /// from core, not written out here, so a change to the rule there (an
+    /// untitled section's range, as the owner has asked for) changes what
+    /// this expects with it.
+    @Test func eachNoteIsLabelledByCoresRule() throws {
+        let units = [
             unit("r", start: 45_008_003, end: 45_008_005, order: 1, commentary: "Sent in the likeness.", type: "verse"),
             unit("s", start: 45_008_006, order: 2, commentary: "The mind of the flesh.", type: "verse", suffix: "a"),
             unit("x", start: 45_008_028, end: 45_009_002, order: 3, commentary: "All things work together.", type: "verse"),
             unit("t", start: 45_008_007, order: 4, title: "Hostile to God", commentary: "It does not submit.", type: "verse"),
-            unit("u", start: 45_008_008, order: 5, commentary: "Those in the flesh.", type: "section"),
-            unit("w", start: 45_008_009, end: 45_008_009, order: 6, commentary: "You are in the Spirit.", type: "verse"),
-        ])
-        #expect(labels(in: document) == ["vv. 3–5", "v. 6a", "vv. 28–2", "v. 9"])
-        #expect((document.text.string as NSString).range(of: "Hostile to God").location != NSNotFound)
+            unit("u", start: 45_008_008, end: 45_008_011, order: 5, commentary: "Those in the flesh.", type: "section"),
+            unit("p", start: 45_008_012, end: 45_008_017, order: 6, commentary: "Debtors, not to the flesh.", type: "pericope"),
+            unit("w", start: 45_008_009, end: 45_008_009, order: 7, commentary: "You are in the Spirit.", type: "verse"),
+        ]
+        let document = build("Romans 8", units)
+        // The labels core gives the untitled units, in order, and at least the
+        // four verse notes'.
+        let expected = units.filter { ($0.title ?? "").isEmpty }.compactMap(\.verseLabel)
+        #expect(expected.count >= 4)
+        #expect(labels(in: document) == expected)
+        // Each row begins with its label, or its title, or, labelled by
+        // nothing, its words.
         #expect(document.anchorLocations.map { paragraph(at: $0, in: document) }
-            == ["vv. 3–5", "v. 6a", "vv. 28–2", "Hostile to God", "Those in the flesh.", "v. 9"])
+            == units.map { $0.verseLabel ?? $0.commentary ?? "" })
+    }
+
+    /// A unit that draws nothing, such as a container whose notes are filed
+    /// in the next chapter, is no place to go: its verse goes to the row
+    /// before, as a verse between rows does, and the pane follows it there.
+    /// Given a place at the text's end, it had the pane read past the text.
+    @Test @MainActor func aRowThatDrawsNothingIsNoPlaceToGo() throws {
+        let long = String(repeating: "Jesus and his disciples were invited to the marriage. ", count: 200)
+        let document = build("John 2", [
+            unit("n", start: 43_002_001, order: 1, commentary: long),
+            unit("m", start: 43_002_005, order: 2, commentary: "Whatsoever he saith unto you, do it. " + long),
+            unit("z", start: 43_002_012, end: 43_002_025, order: 3, hasChildren: true),
+        ])
+        try #require(document.targetLocations.allSatisfy { $0 < document.text.length })
+        #expect(document.anchors.map(\.reference) == [43_002_001, 43_002_005])
+        #expect(destination(of: 43_002_012, in: document) == document.anchorLocations[1])
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 410, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+        let coordinator = CommentaryTextPane.Coordinator()
+        let scrollView = CommentaryScrollView(frame: try #require(window.contentView).bounds)
+        window.contentView?.addSubview(scrollView)
+        coordinator.attach(to: scrollView)
+        coordinator.show(document)
+        scrollView.tile()
+        window.contentView?.layoutSubtreeIfNeeded()
+        coordinator.follow(43_002_001)
+        coordinator.follow(43_002_012)
+        let textView = try #require(scrollView.documentView as? NSTextView)
+        let layoutManager = try #require(textView.textLayoutManager)
+        let top = scrollView.contentView.bounds.minY - textView.textContainerOrigin.y + 10
+        let fragment = try #require(layoutManager.textLayoutFragment(for: CGPoint(x: 1, y: top)))
+        let offset = layoutManager.offset(from: layoutManager.documentRange.location, to: fragment.rangeInElement.location)
+        #expect(document.anchorIndex(containing: offset) == 1)
+        coordinator.detach()
+    }
+
+    /// What a unit's label is made of is part of what is drawn, so the
+    /// cache keys on it: a commentary reinstalled with a verse's suffix
+    /// corrected is another document.
+    @Test func aLabelsSuffixIsPartOfTheDocument() {
+        let a = unit("s", start: 45_008_006, order: 1, commentary: "The mind of the flesh.", type: "verse", suffix: "a")
+        let b = unit("s", start: 45_008_006, order: 1, commentary: "The mind of the flesh.", type: "verse", suffix: "b")
+        let block = unit("s", start: 45_008_006, order: 1, commentary: "The mind of the flesh.", type: "block", suffix: "a")
+        #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [a])])
+            != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [b])]))
+        #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [a])])
+            != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [block])]))
+        #expect(build("Romans 8", [a]).key != build("Romans 8", [b]).key)
+    }
+
+    /// Each unit's references are its own, though two units' ids are one to
+    /// Swift and two to SQLite, one spelled composed and one decomposed.
+    @Test func twoUnitsWhoseIdsSwiftCallsEqualKeepTheirOwnReferences() {
+        let genesis = LampScriptureLink(text: "Gen 1:1", startReference: 1_001_001, endReference: nil)
+        let exodus = LampScriptureLink(text: "Exod 2:2", startReference: 2_002_002, endReference: nil)
+        let composed = unit("caf\u{E9}", start: 45_008_001, order: 1, commentary: "The first note.", links: [genesis])
+        let decomposed = unit("cafe\u{301}", start: 45_008_002, order: 2, commentary: "The second note.", links: [exodus])
+        #expect(composed.id == decomposed.id)
+        #expect(Array(composed.id.utf8) != Array(decomposed.id.utf8))
+        let string = build("Romans 8", [composed, decomposed]).text.string
+        #expect(string.components(separatedBy: "(Gen 1:1)").count == 2)
+        #expect(string.components(separatedBy: "(Exod 2:2)").count == 2)
+        #expect((string as NSString).range(of: "(Gen 1:1)").location < (string as NSString).range(of: "The second note.").location)
     }
 
     /// A chapter that opens inside a section the page does not hold names it

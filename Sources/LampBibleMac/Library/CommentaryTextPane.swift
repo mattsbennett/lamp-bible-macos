@@ -41,22 +41,13 @@ struct CommentaryDocument: @unchecked Sendable {
     /// inside. The same units with other words, as a reinstalled commentary
     /// has, or under another section, or printed in another order, are
     /// another document.
+    ///
+    /// A unit's references are read from it where they are needed: core
+    /// works them out on a first read and keeps them. Gathered by id, as
+    /// they were, two ids SQLite tells apart and Swift does not (one
+    /// spelled composed, one decomposed) shared one unit's links (found by
+    /// Codex).
     static func contentFingerprint(of pages: [LampCommentaryPage]) -> Int {
-        contentFingerprint(of: pages, links: scriptureLinks(of: pages))
-    }
-
-    /// Each unit's references, read once a build: core works them out from
-    /// the stored columns on a first read of `scriptureLinks` and keeps them,
-    /// but one read a unit is all the pane needs.
-    static func scriptureLinks(of pages: [LampCommentaryPage]) -> [String: [LampScriptureLink]] {
-        var links: [String: [LampScriptureLink]] = [:]
-        for unit in pages.lazy.flatMap(\.units) { links[unit.id] = unit.scriptureLinks }
-        return links
-    }
-
-    private static func contentFingerprint(
-        of pages: [LampCommentaryPage], links: [String: [LampScriptureLink]]
-    ) -> Int {
         var hasher = Hasher()
         for page in pages {
             hasher.combine(page.units.count)
@@ -76,7 +67,10 @@ struct CommentaryDocument: @unchecked Sendable {
                 hasher.combine(unit.footnotes)
                 hasher.combine(unit.startReference)
                 hasher.combine(unit.endReference)
-                for link in links[unit.id] ?? [] {
+                // What its label is made of, with the title and verses.
+                hasher.combine(unit.unitType)
+                hasher.combine(unit.suffix)
+                for link in unit.scriptureLinks {
                     hasher.combine(link.text)
                     hasher.combine(link.startReference)
                     hasher.combine(link.endReference)
@@ -185,13 +179,12 @@ struct CommentaryDocument: @unchecked Sendable {
     /// drawn under it (`Row.opening`), drawn before its trail.
     ///
     /// No verse heads a run of rows: each unit is labelled where the phone
-    /// labels it (`interimVerseLabel`), by its title or, for a verse note,
-    /// its verse. In printed order NIC returns to a pericope's first verse
+    /// labels it (`LampCommentaryUnit.verseLabel`, core's), by its title or,
+    /// for a verse note, its verse. In printed order NIC returns to a pericope's first verse
     /// between later ones, and run headings repeated it, eighty of them in
     /// Mark 1 where verse order had forty.
     static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
-        let links = scriptureLinks(of: pages)
         let pages = pages.compactMap { page in page.units.first.map { (page, $0) } }
             .sorted { ($0.1.moduleName, $0.1.moduleID) < ($1.1.moduleName, $1.1.moduleID) }
             .map(\.0)
@@ -217,13 +210,18 @@ struct CommentaryDocument: @unchecked Sendable {
         )
         let rows = pages.flatMap { LampCommentaryOutline($0).rows(of: $0.units) }
         for (index, row) in rows.enumerated() {
-            // The first row 24pt under the title, as the first passage was.
-            let spacing: CGFloat = index == 0 ? 24 : 14
+            // The first row drawn 24pt under the title, as the first passage was.
+            let spacing: CGFloat = locations.isEmpty ? 24 : 14
             let path = row.opening + row.titles
-            let start: Int
+            // Where the row begins: none for a row that draws nothing, such
+            // as a container whose notes are in the next chapter, which is
+            // then no place to go. Its target at the text's end had the
+            // pane read past the text when followed (found by Codex).
+            let start: Int?
             if let title = row.unit.outlineTitle {
-                start = writer.append(writer.outlinePath(path + [title]), spacingBefore: spacing)
-                reach(row.trail, at: start)
+                let pathStart = writer.append(writer.outlinePath(path + [title]), spacingBefore: spacing)
+                reach(row.trail, at: pathStart)
+                start = pathStart
             } else {
                 // `rows(of:)` folds only title-only units, so a row with
                 // text has no trail, only the sections it opens with.
@@ -231,9 +229,9 @@ struct CommentaryDocument: @unchecked Sendable {
                     let pathStart = writer.append(writer.outlinePath(path), spacingBefore: spacing)
                     reach(row.trail, at: pathStart)
                     start = pathStart
-                    writer.appendUnit(row.unit, links: links[row.unit.id] ?? [], spacingBefore: 14)
+                    writer.appendUnit(row.unit, spacingBefore: 14)
                 } else {
-                    start = writer.appendUnit(row.unit, links: links[row.unit.id] ?? [], spacingBefore: spacing)
+                    start = writer.appendUnit(row.unit, spacingBefore: spacing)
                 }
                 // A rule between two pieces of comment, but not under an
                 // outline path, which leads into the comment after it.
@@ -243,14 +241,15 @@ struct CommentaryDocument: @unchecked Sendable {
             }
             // The row is reached where it begins, its sections' path above
             // its label, so the section it is under is in view.
+            guard let rowStart = start else { continue }
             let anchor = VerseAnchor(reference: row.unit.startReference, endReference: row.unit.endReference)
             anchors.append(anchor)
-            locations.append(start)
+            locations.append(rowStart)
             targets.append(Target(anchor: anchor, isRow: true))
-            targetLocations.append(start)
+            targetLocations.append(rowStart)
         }
         return CommentaryDocument(
-            key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages, links: links), style: style),
+            key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages), style: style),
             text: writer.output,
             anchors: anchors,
             anchorLocations: locations,
@@ -275,22 +274,6 @@ struct CommentaryDocument: @unchecked Sendable {
 }
 
 extension LampCommentaryUnit {
-    /// What labels the unit where the phone labels it: its title, or, for
-    /// an untitled verse note, its verse, "v. 3", "v. 3a", or "vv. 3–5" where
-    /// it ends at another verse, the suffix after the first and no chapter.
-    /// A section or pericope with no title has none. Interim, until core's
-    /// `LampCommentaryUnit.verseLabel`, by the same rule.
-    var interimVerseLabel: String? {
-        if let title, !title.isEmpty { return title }
-        guard unitType == "verse" else { return nil }
-        let start = startReference % 1000
-        let suffix = suffix ?? ""
-        if let end = endReference.map({ $0 % 1000 }), end != start {
-            return "vv. \(start)\(suffix)–\(end)"
-        }
-        return "v. \(start)\(suffix)"
-    }
-
     /// The unit's title, where it has nothing else to say by core's count of
     /// a body (`LampCommentaryOutline.hasText`): drawn as an outline path,
     /// not as a unit.
@@ -493,10 +476,11 @@ private struct CommentaryTextWriter {
         return path
     }
 
-    /// Appends the unit, its label first (`interimVerseLabel`), and returns
-    /// where it begins.
+    /// Appends the unit, its label first (core's `verseLabel`), and returns
+    /// where it begins, or nil when it draws nothing.
     @discardableResult
-    mutating func appendUnit(_ unit: LampCommentaryUnit, links: [LampScriptureLink], spacingBefore: CGFloat) -> Int {
+    mutating func appendUnit(_ unit: LampCommentaryUnit, spacingBefore: CGFloat) -> Int? {
+        let links = unit.scriptureLinks
         var spacing = spacingBefore
         var start: Int?
         func add(_ block: NSAttributedString) {
@@ -513,7 +497,7 @@ private struct CommentaryTextWriter {
                 string: LampBidiNumbers.holdingLeftToRight(title),
                 attributes: attributes(font: font, color: hasText ? .labelColor : .lampSecondaryText)
             ))
-        } else if let label = unit.interimVerseLabel {
+        } else if let label = unit.verseLabel {
             add(verseLabel(label))
         }
         if let introduction = unit.introduction {
@@ -536,7 +520,7 @@ private struct CommentaryTextWriter {
         if !unmatched.isEmpty {
             add(appendedLinks(unmatched, font: proseFont(size: fontSize)))
         }
-        return start ?? output.length
+        return start
     }
 
     /// `text` with each reference linked where its words first appear and
