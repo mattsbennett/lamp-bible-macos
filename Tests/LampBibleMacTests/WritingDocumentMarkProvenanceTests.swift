@@ -69,7 +69,7 @@ struct WritingDocumentMarkProvenanceTests {
         let body = source[start.upperBound..<end.lowerBound]
 
         #expect(
-            body.contains("said || agentChatTurn != nil"),
+            body.contains("said || turn != nil"),
             """
             A mark on a document needs the assistant's own word for it, or a \
             turn open: nothing else writes these files unasked.
@@ -107,7 +107,7 @@ struct WritingDocumentMarkProvenanceTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/LampBibleMac/Library/DevotionalEditorView.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        let start = try #require(source.range(of: "private func refreshWorkspaceDocuments()"))
+        let start = try #require(source.range(of: "private func lookAtWorkspace("))
         let end = try #require(source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex))
         let body = String(source[start.upperBound..<end.lowerBound])
 

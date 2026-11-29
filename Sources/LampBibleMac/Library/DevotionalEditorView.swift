@@ -132,6 +132,34 @@ private struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
     var hasExternalConflict: Bool { externalText != nil || wasRemovedExternally }
 }
 
+/// What a look at the workspace does with an open document whose file it
+/// finds holding `disk`. Apart from the view so a test can run it.
+enum WorkspaceDiskChange: Equatable {
+    /// The file holds what the document last loaded or saved.
+    case none
+    /// The file holds what the document holds, so the document is saved now.
+    case caughtUp
+    /// The writer has unsaved work in the document, so the file's text is
+    /// held beside it as a conflict to answer.
+    case conflict
+    /// The document has nothing unsaved, so it takes the file's text.
+    case adopt
+    /// The document looks clean, but a page of it may hold typing it has not
+    /// reported yet: the page reports only after a pause. Taking the file's
+    /// text now would put it over that typing, so the page is read first and
+    /// the document looked at again, when it may be a conflict.
+    case readPageFirst
+
+    static func of(
+        disk: String, persisted: String, text: String, pageMayHoldTyping: Bool
+    ) -> WorkspaceDiskChange {
+        if disk == persisted { return .none }
+        if disk == text { return .caughtUp }
+        if text != persisted { return .conflict }
+        return pageMayHoldTyping ? .readPageFirst : .adopt
+    }
+}
+
 /// What a save writes as a devotional's body.
 /// A transition waiting to be written to a document's revision history.
 ///
@@ -810,6 +838,10 @@ struct DevotionalEditorView: View {
     /// step waiting on the page's text runs only for the latest
     /// (`afterPageText(latestOnly:)`).
     @State private var navigationTurn = 0
+    /// A look at the workspace is waiting on the page's text before it is
+    /// made again (`WorkspaceDiskChange.readPageFirst`). The polls meanwhile
+    /// leave it to that look.
+    @State private var diskLookWaitsOnPage = false
     /// The copy of the writing this editor holds, said to a phone's turn
     /// (`WritingChatTurns.watched`).
     @State private var writingHold: WritingHold?
@@ -3648,8 +3680,13 @@ struct DevotionalEditorView: View {
         return document.isDirty ? "Unsaved changes" : "Up to date"
     }
 
-    private var activeDocumentCanSave: Bool {
-        if let document = activeWorkspaceDocument {
+    /// Whether ⌘S has something to write in this document, or in the writing
+    /// for nil.
+    private func documentCanSave(_ documentID: String?) -> Bool {
+        if let documentID {
+            guard let document = workspaceDocuments.first(where: { $0.id == documentID }) else {
+                return false
+            }
             return document.isDirty && !document.hasExternalConflict
         }
         return hasSavableContent && isDirty && saveState != .saving && newerCopy == nil
@@ -4073,12 +4110,23 @@ struct DevotionalEditorView: View {
     /// device, for no change in the words. A file changed outside Lamp is
     /// held back the same way: that is a conflict to answer in the status
     /// bar, not something to overwrite from a shortcut.
+    ///
+    /// The save is made once the page's text is in. The visual page reports
+    /// typing only after a pause, so a ⌘S just after a keystroke would write
+    /// the copy from before it, or nothing over a document that had looked
+    /// saved. So the guard is asked then too, and only then: asked before,
+    /// it would turn that second case away. What is saved is the document in
+    /// front as ⌘S is pressed, though another tab is chosen while the page
+    /// answers.
     private func saveActiveDocument() {
-        guard activeDocumentCanSave else { return }
-        if let selectedWorkspaceDocumentID {
-            saveWorkspaceDocument(selectedWorkspaceDocumentID)
-        } else {
-            save()
+        let documentID = selectedWorkspaceDocumentID
+        afterPageText {
+            guard documentCanSave(documentID) else { return }
+            if let documentID {
+                saveWorkspaceDocument(documentID)
+            } else {
+                save()
+            }
         }
     }
 
@@ -4330,17 +4378,19 @@ struct DevotionalEditorView: View {
     }
 
     /// The transitions a refresh picked up from disk, for a document whose file
-    /// an agent has rewritten underneath the editor.
+    /// an agent has rewritten underneath the editor, under the turn the look
+    /// began in.
     private func externalRevisions(
         for document: DevotionalWorkspaceEditorDocument,
-        after externalText: String
+        after externalText: String,
+        turn: UUID?
     ) -> [PendingWorkspaceRevision] {
         guard supportsRevisionHistory(document.url) else { return [] }
         return [PendingWorkspaceRevision(
             kind: .agentEdit,
             before: document.persistedText,
             after: externalText,
-            turnID: agentChatTurn
+            turnID: turn
         )]
     }
 
@@ -4399,9 +4449,12 @@ struct DevotionalEditorView: View {
     /// it. The writing's own prose is not decided here at all — the
     /// reconciler proves the assistant wrote a draft from the note and
     /// the marker it left, which is proof rather than circumstance.
+    ///
+    /// `turn` is the one the look began in, which a look waiting on the page
+    /// can outlast.
     private func markAssistantChange(
         inDocument document: DevotionalWorkspaceEditorDocument, to text: String,
-        sinceSync: String?, declared: [String: String?]
+        sinceSync: String?, declared: [String: String?], turn: UUID?
     ) {
         // Said by the assistant, or shown by the editor. Declared, the
         // turn need not still be open: an assistant whose last act was
@@ -4411,7 +4464,7 @@ struct DevotionalEditorView: View {
         let standard = document.url.standardizedFileURL.path
         let saidBody = declared[standard]
         let said = saidBody != nil
-        guard showsReviewMarks, said || agentChatTurn != nil,
+        guard showsReviewMarks, said || turn != nil,
               let name = reviewDocumentName(of: document),
               let path = try? LampWritingWorkspaceLayout.documentPath(
                   folder: LampWritingWorkspaceLayout.directoryName(for: identifier), name: name
@@ -4436,7 +4489,7 @@ struct DevotionalEditorView: View {
             // The turn if one is open, and none where the assistant said
             // so after its turn closed: the mark stands either way, and
             // an undo of that turn has nothing of this file to put back.
-        ).make([.assistantWrote(from: before, to: to, turnID: agentChatTurn)])
+        ).make([.assistantWrote(from: before, to: to, turnID: turn)])
         WritingReviewTexts.shared.remember(to, for: key)
         if to != text { WritingReviewTexts.shared.remember(text, for: key) }
     }
@@ -4687,7 +4740,35 @@ struct DevotionalEditorView: View {
     /// re-sorted on every pass — invalidated this view a few times a second
     /// whether or not an agent had touched anything, and the editor is a large
     /// view to rebuild while someone is typing into it.
+    ///
+    /// Left to the look already waiting on the page's text, if there is one.
     private func refreshWorkspaceDocuments() {
+        guard !diskLookWaitsOnPage else { return }
+        lookAtWorkspace(underTurn: agentChatTurn, pageTextIsIn: false)
+    }
+
+    /// A page of this document may hold typing it has not reported: the
+    /// page in front is its, or one of its is still being let go.
+    private func pageMayHoldTyping(_ documentID: String) -> Bool {
+        holdsPage(for: documentID) || PageReleaseReads.shared.isOwed(pageKey(documentID))
+    }
+
+    /// Reads the page's text into its documents, then looks at the workspace
+    /// again. Under the turn this look began in: it is often the turn just
+    /// finishing, whose last write the look is there to catch, and which
+    /// has ended by the time the page answers.
+    private func lookAgainAfterPageText(underTurn turn: UUID?) {
+        diskLookWaitsOnPage = true
+        afterPageText {
+            diskLookWaitsOnPage = false
+            lookAtWorkspace(underTurn: turn, pageTextIsIn: true)
+        }
+    }
+
+    /// `refreshWorkspaceDocuments`, with what it records said to be `turn`'s.
+    /// With `pageTextIsIn`, the page's text has just been read in, so a
+    /// document that looks clean is.
+    private func lookAtWorkspace(underTurn turn: UUID?, pageTextIsIn: Bool) {
         do {
             let available = FileManager.default.fileExists(atPath: workspaceURL.path)
             if workspaceIsAvailable != available { workspaceIsAvailable = available }
@@ -4718,30 +4799,36 @@ struct DevotionalEditorView: View {
                 let path = workspaceRelativePath(of: snapshot.url) ?? snapshot.id
                 if let index = documents.firstIndex(where: { $0.id == path }) {
                     let document = documents[index]
-                    if snapshot.contents == document.persistedText {
+                    switch WorkspaceDiskChange.of(
+                        disk: snapshot.contents,
+                        persisted: document.persistedText,
+                        text: document.text,
+                        pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(path)
+                    ) {
+                    case .none:
                         documents[index].wasRemovedExternally = false
-                    } else if snapshot.contents == document.text {
-                        pending[path] = externalRevisions(for: document, after: snapshot.contents)
+                    case .caughtUp:
+                        pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
                         documents[index].persistedText = snapshot.contents
                         documents[index].externalText = nil
                         documents[index].wasRemovedExternally = false
                         documents[index].errorMessage = nil
-                    } else if document.isDirty {
+                    case .conflict:
                         // Not applied — the writer has unsaved work in this
                         // tab — but still recorded. The record is how an
                         // undo of the turn knows the turn touched this
                         // file: without it the undo saw only the draft,
                         // put that back, and left this change in place
                         // while taking away the question that made it.
-                        pending[path] = externalRevisions(for: document, after: snapshot.contents)
+                        pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
                         documents[index].persistedText = snapshot.contents
                         documents[index].externalText = snapshot.contents
                         documents[index].wasRemovedExternally = false
                         documents[index].errorMessage = nil
-                    } else {
-                        pending[path] = externalRevisions(for: document, after: snapshot.contents)
+                    case .adopt:
+                        pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
                         documents[index].text = snapshot.contents
                         documents[index].persistedText = snapshot.contents
@@ -4751,6 +4838,13 @@ struct DevotionalEditorView: View {
                         let textLength = (snapshot.contents as NSString).length
                         let caret = min(documents[index].selection.location, textLength)
                         documents[index].selection = NSRange(location: caret, length: 0)
+                    case .readPageFirst:
+                        // Nothing of this look is kept, so nothing is
+                        // recorded or marked twice: the next look sees the
+                        // disk afresh, with the page's typing in, and finds
+                        // this document clean or in conflict.
+                        lookAgainAfterPageText(underTurn: turn)
+                        return
                     }
                 } else {
                     if workspaceDocumentsInitialized, supportsRevisionHistory(snapshot.url) {
@@ -4758,7 +4852,7 @@ struct DevotionalEditorView: View {
                             kind: .agentEdit,
                             before: "",
                             after: snapshot.contents,
-                            turnID: agentChatTurn
+                            turnID: turn
                         )]
                     }
                     let appearing = DevotionalWorkspaceEditorDocument(
@@ -4801,7 +4895,7 @@ struct DevotionalEditorView: View {
                         kind: .agentEdit,
                         before: documents[index].persistedText,
                         after: "",
-                        turnID: agentChatTurn
+                        turnID: turn
                     )]
                 }
                 documents[index].wasRemovedExternally = true
@@ -4840,7 +4934,8 @@ struct DevotionalEditorView: View {
                     } ?? document.relativePath
                 )
                 markAssistantChange(
-                    inDocument: document, to: text, sinceSync: sinceSync, declared: declared
+                    inDocument: document, to: text, sinceSync: sinceSync, declared: declared,
+                    turn: turn
                 )
             }
             for (path, revisions) in pending {
