@@ -104,9 +104,16 @@ struct SlideStudioLookTests {
         #expect(swift.isEmpty, "\(what): \(swift.map { "\($0.path): \($0.message)" })")
         let python = try pythonSays(deck)
         #expect(python.isEmpty, "\(what): \(python)")
-        let shipped = try JSONDecoder().decode(ShippedDeck.self, from: JSONEncoder().encode(deck))
+        // The shipped phone reads it, passing over what it doesn't know;
+        // today's model reads back every ground and theme as written.
+        let data = try JSONEncoder().encode(deck)
+        let shipped = try JSONDecoder().decode(ShippedDeck.self, from: data)
+        #expect(shipped.slides.map(\.id) == deck.slides.map(\.id))
         #expect(shipped.slides.map { $0.blocks.map(\.text) } == deck.slides.map { $0.blocks.map(\.text) })
-        #expect(shipped.slides.map(\.backgroundColor) == deck.slides.map(\.backgroundColor))
+        let read = try JSONDecoder().decode(LampPresentationDeck.self, from: data)
+        #expect(read.slides.map(\.backgroundColor) == deck.slides.map(\.backgroundColor))
+        #expect(read.slides.map(\.theme) == deck.slides.map(\.theme))
+        #expect(read.theme.type == deck.theme.type)
     }
 
     // MARK: The theme choice
@@ -171,9 +178,65 @@ struct SlideStudioLookTests {
         }
         StudioSlideLook.highlight("grace", of: binding).wrappedValue = nil
         StudioSlideLook.type(of: binding).wrappedValue = nil
-        #expect(editing.deck.slides[0].theme == LampPresentationSlideTheme())
+        #expect(editing.deck.slides[0].theme == LampPresentationSlideTheme(highlights: [:]))
         #expect(editing.deck.slides[0].themeChoice(over: theme) == .custom)
         try expectClean(editing.deck, "custom, cleared")
+    }
+
+    /// An inverted slide made Custom draws exactly as it did, its accent and
+    /// so a duotone's included, and taking back an accent set in Custom
+    /// leaves it Custom, its controls still there.
+    /// A Custom theme an agent wrote, with no highlights: taking back its
+    /// accent in Studio leaves it Custom, not Inverted's shape.
+    @Test func anAgentsCustomThemeStaysCustomWhenItsAccentIsTakenBack() {
+        let theme = Self.themes[1]
+        let slide = LampPresentationSlide(
+            layout: .titleAndBody, blocks: Self.blocks, backgroundColor: theme.foregroundColor,
+            theme: .init(foregroundColor: theme.backgroundColor, accentColor: "#F2B66D")
+        )
+        let editing = Editing(LampPresentationDeck(title: "D", theme: theme, slides: [slide]))
+        #expect(editing.deck.slides[0].themeChoice(over: theme) == .custom)
+        StudioSlideLook.themeValue(\.accentColor, of: editing.slide(0)).wrappedValue = nil
+        #expect(editing.deck.slides[0].themeChoice(over: theme) == .custom)
+        #expect(editing.deck.slides[0].drawnTheme(over: theme) == LampPresentationSlide(
+            layout: .titleAndBody, backgroundColor: theme.foregroundColor, theme: .init(foregroundColor: theme.backgroundColor)
+        ).drawnTheme(over: theme))
+    }
+
+    @Test func anUnsetHighlightShowsWhatTheGroundDraws() {
+        // Parchment's blue on its own dark words' colour doesn't read, so
+        // the slide draws its words' colour there, and the well says so.
+        let theme = Self.themes[1]
+        var slide = LampPresentationSlide(layout: .titleAndBody, blocks: Self.blocks)
+        slide.setThemeChoice(.inverted, over: theme)
+        slide.setThemeChoice(.custom, over: theme)
+        let shown = StudioSlideLook.shownHighlight("grace", on: slide, over: theme)
+        #expect(shown != theme.highlights?["grace"])
+        #expect(shown == slide.groundInk(over: theme)?.text)
+    }
+
+    @Test func invertedMadeCustomDrawsTheSameAndStaysCustom() throws {
+        for theme in Self.themes {
+            var inverted = LampPresentationSlide(layout: .titleAndBody, blocks: Self.blocks)
+            inverted.setThemeChoice(.inverted, over: theme)
+            let editing = Editing(LampPresentationDeck(title: "D", theme: theme, slides: [inverted]))
+            let binding = editing.slide(0)
+            StudioSlideLook.choice(binding, over: theme).wrappedValue = .custom
+            #expect(editing.deck.slides[0].drawnTheme(over: theme) == inverted.drawnTheme(over: theme), "\(theme.id)")
+            #expect(editing.deck.slides[0].groundInk(over: theme) == inverted.groundInk(over: theme))
+            let accent = StudioSlideLook.themeValue(\.accentColor, of: binding)
+            accent.wrappedValue = theme.backgroundColor
+            accent.wrappedValue = nil
+            #expect(StudioSlideLook.choice(binding, over: theme).wrappedValue == .custom, "\(theme.id)")
+            StudioSlideLook.highlight("grace", of: binding).wrappedValue = nil
+            #expect(StudioSlideLook.choice(binding, over: theme).wrappedValue == .custom)
+            // An unset highlight's well shows what the slide draws on its
+            // own ground: where the deck's doesn't read there, Lamp's choice.
+            let slide = editing.deck.slides[0]
+            let drawn = try #require(slide.groundInk(over: theme)?.highlights["grace"])
+            #expect(StudioSlideLook.shownHighlight("grace", on: slide, over: theme) == drawn)
+            try expectClean(editing.deck, "\(theme.id) inverted, made custom")
+        }
     }
 
     // MARK: Type controls

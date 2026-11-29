@@ -357,9 +357,10 @@ extension StudioSlideLook {
         )
     }
 
-    /// One value of the slide's own theme, in one change. Clearing the last
-    /// of it leaves an empty theme, which is still Custom: the slide's
-    /// choice changes only by the choice.
+    /// One value of the slide's own theme, in one change. The theme stays
+    /// marked as the slide's own (`markAsCustom`), so clearing a value, even
+    /// the last, never turns it into Deck's or Inverted: the slide's choice
+    /// changes only by the choice.
     static func themeValue<Value>(
         _ key: WritableKeyPath<LampPresentationSlideTheme, Value?>, of slide: Binding<LampPresentationSlide>
     ) -> Binding<Value?> {
@@ -369,6 +370,7 @@ extension StudioSlideLook {
                 var updated = slide.wrappedValue
                 var theme = updated.theme ?? LampPresentationSlideTheme()
                 theme[keyPath: key] = value
+                theme.markAsCustom()
                 updated.theme = theme
                 slide.wrappedValue = updated
             }
@@ -376,7 +378,8 @@ extension StudioSlideLook {
     }
 
     /// One of the slide's highlights, by name: set, it is the slide's; nil,
-    /// the deck's again.
+    /// the deck's again. None left is an empty set, which marks the theme as
+    /// the slide's own.
     static func highlight(_ name: String, of slide: Binding<LampPresentationSlide>) -> Binding<String?> {
         let highlights = themeValue(\.highlights, of: slide)
         return Binding(
@@ -384,7 +387,7 @@ extension StudioSlideLook {
             set: { value in
                 var updated = highlights.wrappedValue ?? [:]
                 updated[name] = value
-                highlights.wrappedValue = updated.isEmpty ? nil : updated
+                highlights.wrappedValue = updated
             }
         )
     }
@@ -447,7 +450,7 @@ struct StudioSlideLook: View {
             }
             ForEach(highlightNames, id: \.self) { name in
                 StudioInspectorRow(name) {
-                    colourWell(Self.highlight(name, of: $slide), unset: drawn.highlights?[name] ?? deck.accentColor, name: name)
+                    colourWell(Self.highlight(name, of: $slide), unset: Self.shownHighlight(name, on: slide, over: deck), name: name)
                 }
             }
             StudioInspectorRow("Headings") {
@@ -463,6 +466,14 @@ struct StudioSlideLook: View {
             inherited: LampPresentationResolvedType(deck.type),
             inheritedName: "Deck’s"
         )
+    }
+
+    /// A highlight as the slide draws it on its own ground: where a colour
+    /// doesn't read there, the one Lamp uses in its place.
+    static func shownHighlight(_ name: String, on slide: LampPresentationSlide, over deck: LampPresentationTheme) -> String {
+        slide.groundInk(over: deck)?.highlights[name]
+            ?? slide.drawnTheme(over: deck).highlights?[name]
+            ?? deck.accentColor
     }
 
     /// The deck's highlights and any only this slide gives, by name.
