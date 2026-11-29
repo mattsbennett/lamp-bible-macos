@@ -52,11 +52,13 @@ struct CommentaryDocument: @unchecked Sendable {
         for page in pages {
             hasher.combine(page.units.count)
             for unit in page.units {
-                hasher.combine(unit.id)
+                // Ids byte for byte, as core's outline looks them up: a
+                // parent spelled composed or decomposed is another parent.
+                hasher.combine(LampExactID(unit.id))
                 hasher.combine(unit.moduleName)
                 hasher.combine(unit.orderIndex)
                 hasher.combine(unit.level)
-                hasher.combine(unit.parentID)
+                hasher.combine(unit.parentID.map(LampExactID.init))
                 hasher.combine(unit.hasChildren)
                 // The stored blocks, not `hasBlocks`, which decodes them.
                 hasher.combine(unit.blocksJSON)
@@ -78,9 +80,9 @@ struct CommentaryDocument: @unchecked Sendable {
             }
             hasher.combine(page.ancestors.count)
             for ancestor in page.ancestors {
-                hasher.combine(ancestor.id)
+                hasher.combine(LampExactID(ancestor.id))
                 hasher.combine(ancestor.bookNumber)
-                hasher.combine(ancestor.parentID)
+                hasher.combine(ancestor.parentID.map(LampExactID.init))
                 hasher.combine(ancestor.title)
                 hasher.combine(ancestor.level)
                 hasher.combine(ancestor.orderIndex)
@@ -185,7 +187,10 @@ struct CommentaryDocument: @unchecked Sendable {
     /// Mark 1 where verse order had forty.
     static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
-        let pages = pages.compactMap { page in page.units.first.map { (page, $0) } }
+        // Sorted only to be drawn: the key is the pages as given, as the
+        // pane fingerprints them when it reads them, or the two keys
+        // differed for pages out of order (found by Codex).
+        let drawn = pages.compactMap { page in page.units.first.map { (page, $0) } }
             .sorted { ($0.1.moduleName, $0.1.moduleID) < ($1.1.moduleName, $1.1.moduleID) }
             .map(\.0)
         var writer = CommentaryTextWriter(style: style)
@@ -208,7 +213,7 @@ struct CommentaryDocument: @unchecked Sendable {
             NSAttributedString(string: title, attributes: writer.attributes(font: .systemFont(ofSize: 15, weight: .bold), spaced: false)),
             spacingBefore: 0
         )
-        let rows = pages.flatMap { LampCommentaryOutline($0).rows(of: $0.units) }
+        let rows = drawn.flatMap { LampCommentaryOutline($0).rows(of: $0.units) }
         for (index, row) in rows.enumerated() {
             // The first row drawn 24pt under the title, as the first passage was.
             let spacing: CGFloat = locations.isEmpty ? 24 : 14
@@ -229,9 +234,9 @@ struct CommentaryDocument: @unchecked Sendable {
                     let pathStart = writer.append(writer.outlinePath(path), spacingBefore: spacing)
                     reach(row.trail, at: pathStart)
                     start = pathStart
-                    writer.appendUnit(row.unit, spacingBefore: 14)
+                    writer.appendUnit(row.unit, underPath: true, spacingBefore: 14)
                 } else {
-                    start = writer.appendUnit(row.unit, spacingBefore: spacing)
+                    start = writer.appendUnit(row.unit, underPath: false, spacingBefore: spacing)
                 }
                 // A rule between two pieces of comment, but not under an
                 // outline path, which leads into the comment after it.
@@ -479,8 +484,17 @@ private struct CommentaryTextWriter {
     /// Appends the unit, its label first (core's `verseLabel`), and returns
     /// where it begins, or nil when it draws nothing.
     @discardableResult
-    mutating func appendUnit(_ unit: LampCommentaryUnit, spacingBefore: CGFloat) -> Int? {
+    ///
+    /// The label is drawn only over something else the row draws: the
+    /// unit's words, notes or references, or the path `underPath` says is
+    /// above it. Core labels every untitled unit by its verses, an empty
+    /// container too, which alone was a bare "vv. 12–25" that its verse went
+    /// to (found by Codex).
+    mutating func appendUnit(_ unit: LampCommentaryUnit, underPath: Bool, spacingBefore: CGFloat) -> Int? {
         let links = unit.scriptureLinks
+        let unmatched = Self.unmatchedLinks(of: unit, links: links)
+        let hasBody = [unit.introduction, unit.translation, unit.commentary, unit.footnotes]
+            .contains { $0 != nil } || !unmatched.isEmpty
         var spacing = spacingBefore
         var start: Int?
         func add(_ block: NSAttributedString) {
@@ -497,7 +511,7 @@ private struct CommentaryTextWriter {
                 string: LampBidiNumbers.holdingLeftToRight(title),
                 attributes: attributes(font: font, color: hasText ? .labelColor : .lampSecondaryText)
             ))
-        } else if let label = unit.verseLabel {
+        } else if hasBody || underPath, let label = unit.verseLabel {
             add(verseLabel(label))
         }
         if let introduction = unit.introduction {
@@ -516,7 +530,6 @@ private struct CommentaryTextWriter {
                 add(linked(footnotes, links: links, font: proseFont(size: max(fontSize - 1.5, 10)), color: .lampSecondaryText))
             }
         }
-        let unmatched = Self.unmatchedLinks(of: unit, links: links)
         if !unmatched.isEmpty {
             add(appendedLinks(unmatched, font: proseFont(size: fontSize)))
         }

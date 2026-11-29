@@ -89,8 +89,9 @@ struct CommentaryDocumentTests {
 
         #expect(document.anchors.map(\.reference) == [45_008_001, 45_008_001, 45_008_005])
         #expect(document.anchors.map(\.endReference) == [45_008_004, 45_008_004, 45_008_005])
+        // Each row begins with its path or, untitled, its label.
         #expect(document.anchorLocations.map { paragraph(at: $0, in: document) }
-            == ["Opening discussion", "No condemnation.", "Flesh and Spirit."])
+            == ["Opening discussion", "vv. 1–4", "v. 5"])
         #expect(string.range(of: "ROMANS 8").location == NSNotFound)
         // Units in their order, a heading with nothing under it as the outline.
         #expect(string.range(of: "Opening discussion").location < string.range(of: "No condemnation.").location)
@@ -300,6 +301,45 @@ struct CommentaryDocumentTests {
         #expect(CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [a])])
             != CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [block])]))
         #expect(build("Romans 8", [a]).key != build("Romans 8", [b]).key)
+    }
+
+    /// The ids that place a unit in the outline are compared byte for byte,
+    /// as core's outline compares them: a note whose parent is spelled
+    /// decomposed where it was composed opens with another section, so it
+    /// is another document.
+    @Test func aParentSpelledAnotherWayIsAnotherDocument() {
+        let ancestors = [
+            ancestor("caf\u{E9}", order: 1, title: "The composed section"),
+            ancestor("cafe\u{301}", order: 2, title: "The decomposed section"),
+        ]
+        let composed = LampCommentaryPage(units: [
+            unit("n", start: 45_008_001, order: 10, parent: "caf\u{E9}", commentary: "No condemnation."),
+        ], ancestors: ancestors)
+        let decomposed = LampCommentaryPage(units: [
+            unit("n", start: 45_008_001, order: 10, parent: "cafe\u{301}", commentary: "No condemnation."),
+        ], ancestors: ancestors)
+        #expect(outlinePaths(in: CommentaryDocument.build(title: "Romans 8", pages: [composed], style: style)) == ["The composed section"])
+        #expect(outlinePaths(in: CommentaryDocument.build(title: "Romans 8", pages: [decomposed], style: style)) == ["The decomposed section"])
+        #expect(CommentaryDocument.contentFingerprint(of: [composed]) != CommentaryDocument.contentFingerprint(of: [decomposed]))
+    }
+
+    /// The document's key is the pages as the pane is given them, which is
+    /// how it fingerprints them when it reads them: pages out of order, or
+    /// one empty, are sorted only to be drawn.
+    @Test func theKeyIsThePagesAsGiven() {
+        func page(_ module: String, _ id: String) -> LampCommentaryPage {
+            LampCommentaryPage(units: [LampCommentaryUnit(
+                unitID: id, moduleID: module, moduleName: module, bookNumber: 45, chapterNumber: 8,
+                startReference: 45_008_001, endReference: nil, unitType: "verse", level: 2,
+                commentary: "A note of \(module).", orderIndex: 1
+            )])
+        }
+        let pages = [page("Zahn", "z"), LampCommentaryPage(units: []), page("Alford", "a")]
+        let document = CommentaryDocument.build(title: "Romans 8", pages: pages, style: style)
+        #expect(document.key.content == CommentaryDocument.contentFingerprint(of: pages))
+        // Drawn by module name all the same.
+        let string = document.text.string as NSString
+        #expect(string.range(of: "A note of Alford.").location < string.range(of: "A note of Zahn.").location)
     }
 
     /// Each unit's references are its own, though two units' ids are one to
