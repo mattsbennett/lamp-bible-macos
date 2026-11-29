@@ -289,6 +289,29 @@ extension TipTapReviewMarksPageTests {
         #expect(readies == [false], "ready reported while the read was owed: \(readies)")
     }
 
+    /// A keyed editor reports ready only once its text is on the page and
+    /// read back, once. Before then a formatting command waits behind the
+    /// load, and a page let go in that time is not read, so the command
+    /// would be lost.
+    @Test func aKeyedEditorReportsReadyOnlyOnceItsTextIsLoaded() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        try await waitUntil("the page is ready") { page.isReady }
+        let coordinator = TipTapEditorCoordinator(mediaScopeID: "page-test")
+        defer { coordinator.detach() }
+        coordinator.documentKey = "doc-\(UUID().uuidString)"
+        coordinator.currentText = { self.text }
+        var loadedWhenReady: [Bool] = []
+        coordinator.onReady = { loadedWhenReady.append(coordinator.hasLoadedContent) }
+        // As the host makes one: its text first, then the page.
+        coordinator.setContent(text)
+        coordinator.attach(page)
+        try await waitUntil("the editor reports ready") { !loadedWhenReady.isEmpty }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(loadedWhenReady == [true], "\(loadedWhenReady)")
+    }
+
     /// A document the host replaced itself after its page was let go — a
     /// file changed on disk, adopted — is not overwritten by that page's late
     /// read, which is about the page before it.

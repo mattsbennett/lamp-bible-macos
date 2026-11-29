@@ -679,10 +679,11 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                     return
                 }
                 self.pendingContent = nil
-                if let text { self.setContent(text) }
-                // Only now: a command sent to the page before its text would
-                // be lost when the text went in.
-                self.reportReady()
+                // Ready is reported once this text is read back
+                // (`contentDidLoad`): a command sent to the page before its
+                // text would be lost when the text went in. With no text
+                // there is no load to wait on.
+                if let text { self.setContent(text) } else { self.reportReady() }
             }
         }
         if usesCompactLayout { applyCompactLayout() }
@@ -720,7 +721,21 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             pendingProseTypeface = nil
             setProseTypeface(typeface)
         }
-        if !waitingForRelease { reportReady() }
+        // An editor with a key reports ready once its text is loaded
+        // (`contentDidLoad`). One without keeps this earlier signal.
+        if !waitingForRelease, documentKey == nil { reportReady() }
+    }
+
+    /// The page shows this editor's text from now on. An editor with a key
+    /// reports ready here, the first time, rather than when its page is
+    /// ready: a command sent before the text is read back waits behind the
+    /// load, and a page let go then is not read (`detach`), so a formatting
+    /// command followed at once by a tab switch would be lost. Reporting ready
+    /// only now leaves the host nothing to send in that time.
+    private func contentDidLoad() {
+        let isFirst = !hasLoadedContent
+        hasLoadedContent = true
+        if isFirst, documentKey != nil { reportReady() }
     }
 
     /// A pooled page is ready as it is attached, which is inside SwiftUI's view
@@ -871,7 +886,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 return
             }
             self.markdownAsLoaded = editorMarkdown
-            self.hasLoadedContent = true
+            self.contentDidLoad()
             self.loadAttempts = 0
             self.applyReviewMarks()
             self.applyPendingReveal()
@@ -888,7 +903,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         loadAttempts += 1
         page?.markUnfitForReuse()
         guard loadAttempts <= 1 else {
-            hasLoadedContent = true
+            contentDidLoad()
             updateVisibility()
             return
         }
