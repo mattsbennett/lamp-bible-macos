@@ -160,13 +160,52 @@ struct AgentRunnerStopsOnceTests {
         _ = await run.value
         let sent = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
         #expect(sent == (openCode ? ["INT", "TERM"] : ["TERM"]))
+        // Still running after its interrupt, it was stopped: not confirmed.
+        #expect(!runner.stopInterruptConfirmed)
+    }
+
+    /// An OpenCode run that ends on its interrupt is not sent the stop, and
+    /// the interrupt counts as confirmed, so Stop says nothing more.
+    @Test func anInterruptTheRunEndsOnIsConfirmed() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interrupt-confirmed-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = folder.appendingPathComponent("signals.log")
+        let script = folder.appendingPathComponent("opencode")
+        try [
+            "#!/bin/sh",
+            "log='\(log.path)'",
+            #"trap 'echo INT >> "$log"; exit 130' INT"#,
+            #"trap 'echo TERM >> "$log"; exit 0' TERM"#,
+            "echo started",
+            "while :; do sleep 0.05; done",
+        ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let runner = AgentCLIProcessRunner()
+        let started = Locked(false)
+        let run = Task.detached {
+            await runner.run(
+                executableName: script.path, arguments: ["run", "--format", "json"], workingDirectory: folder,
+                onLine: { line in if line.contains("started") { started.mutate { $0 = true } } }
+            )
+        }
+        for _ in 0..<200 where !started.value {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try #require(started.value)
+        runner.cancel()
+        _ = await run.value
+        let sent = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        #expect(sent == ["INT"])
+        #expect(runner.stopInterruptConfirmed)
     }
 
     @Test func theInterruptIsOpenCodesRunAlone() {
         func first(_ path: String, _ arguments: [String]) -> Bool {
             AgentCLIStopOrder.interruptsFirst(executable: URL(fileURLWithPath: path), arguments: arguments)
         }
-        #expect(first("/Users/someone/.opencode/bin/opencode", ["run", "--standalone", "--format", "json"]))
+        #expect(first("/Users/someone/.opencode/bin/opencode", ["run", "--format", "json"]))
         #expect(first("/opt/homebrew/bin/opencode", ["run", "--", "Go on"]))
         #expect(!first("/opt/homebrew/bin/opencode", ["acp"]))
         #expect(!first("/opt/homebrew/bin/opencode", ["serve", "--service"]))

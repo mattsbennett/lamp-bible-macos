@@ -294,39 +294,19 @@ struct ReaderChatSupportTests {
         #expect(!AgentChatCLIVersion.openCodeTakesPure(major: 3))
     }
 
-    @Test func openCodeWritesOnAPrivateServerWhereItListsOne() {
-        // A writing run on OpenCode's shared background service leaves the
-        // turn's work going after Stop; `--standalone` gives it a server of
-        // its own. Only where the CLI lists it: an unknown flag makes
-        // OpenCode print its usage instead of answering.
-        let listed = AgentChatLaunchArguments.make(
-            provider: .openCode, prompt: "Write", sessionID: "ses_1", proposedSessionID: nil,
-            mode: .writing, providerMajorVersion: 2, openCodeStandalone: true
-        )
-        #expect(listed.filter { $0 == "--standalone" }.count == 1)
-        #expect(listed.first == "run")
-        #expect(value(after: "--session", in: listed) == "ses_1")
-        let absent = AgentChatLaunchArguments.make(
-            provider: .openCode, prompt: "Write", sessionID: "ses_1", proposedSessionID: nil,
-            mode: .writing, providerMajorVersion: 2, openCodeStandalone: false
-        )
-        #expect(!absent.contains("--standalone"))
-        // Otherwise the same run.
-        #expect(listed.filter { $0 != "--standalone" } == absent)
-        // A reader turn stays on the warm shared service, where its Lamp
-        // tools are listed from its first request, listed or not.
-        for standalone in [true, false] {
-            #expect(!AgentChatLaunchArguments.make(
-                provider: .openCode, prompt: "Read", sessionID: "ses_1", proposedSessionID: nil,
-                mode: .reader(configuration), providerMajorVersion: 2, openCodeStandalone: standalone
-            ).contains("--standalone"))
-        }
-        // Nothing else is sent it.
-        for provider in [AgentChatWireProvider.claude, .codex] {
-            #expect(!AgentChatLaunchArguments.make(
-                provider: provider, prompt: "Write", sessionID: nil, proposedSessionID: nil,
-                openCodeStandalone: true
-            ).contains("--standalone"))
+    @Test func noOpenCodeTurnRunsOnAPrivateServer() {
+        // A fresh server sends its first model request before its MCP
+        // servers connect (2.0.32), so every turn would start without Lamp's
+        // tools; each runs on the warm shared service and is interrupted
+        // when stopped (`AgentCLIStopOrder`).
+        for mode in [AgentChatMode.writing, .reader(configuration)] {
+            let arguments = AgentChatLaunchArguments.make(
+                provider: .openCode, prompt: "Go on", sessionID: "ses_1", proposedSessionID: nil,
+                mode: mode, providerMajorVersion: 2
+            )
+            #expect(!arguments.contains("--standalone"))
+            #expect(arguments.first == "run")
+            #expect(value(after: "--session", in: arguments) == "ses_1")
         }
     }
 
@@ -338,7 +318,7 @@ struct ReaderChatSupportTests {
         for mode in [AgentChatMode.writing, .reader(configuration)] {
             let arguments = AgentChatLaunchArguments.make(
                 provider: .openCode, prompt: prompt, sessionID: "ses_1", proposedSessionID: nil,
-                mode: mode, providerMajorVersion: 2, openCodeStandalone: true
+                mode: mode, providerMajorVersion: 2
             )
             #expect(!arguments.contains(prompt))
             #expect(!arguments.contains("--"))
@@ -385,14 +365,16 @@ struct ReaderChatSupportTests {
         #expect(AgentChatCLIHelp.lists("--color", in: "      --color=<WHEN>  Colour"))
     }
 
-    @Test func stopLeavesOpenCodesWorkRunningOnlyOnTheSharedService() {
-        #expect(AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: 2, standalone: false))
-        #expect(!AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: 2, standalone: true))
+    @Test func stopSaysOpenCodeMayGoOnUnlessItsInterruptWasConfirmed() {
+        // Confirmed: the client exited on its interrupt, before the SIGTERM
+        // that ends it without telling the service.
+        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 2, interruptConfirmed: true))
+        #expect(AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 2, interruptConfirmed: false))
         // Version 1 had no background service.
-        #expect(!AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: 1, standalone: false))
+        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 1, interruptConfirmed: false))
         // An unknown version is read as the current one.
-        #expect(AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: nil, standalone: false))
-        #expect(!AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: nil, standalone: true))
+        #expect(AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: nil, interruptConfirmed: false))
+        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: nil, interruptConfirmed: true))
     }
 
     @Test func aVersionIsReadOutOfWhatACLIPrints() {

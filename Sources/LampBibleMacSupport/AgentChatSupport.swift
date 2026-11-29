@@ -439,14 +439,16 @@ public enum AgentChatCLIVersion {
         return major < 2
     }
 
-    /// Whether Stop leaves an OpenCode turn's work running. From version 2,
-    /// `opencode run` is only a client of a background service shared by
-    /// every session, `opencode serve --service`, which goes on with the
-    /// turn's step and its tools after the client is ended — unless the run
-    /// is `--standalone`, on a private server that ends with it. An unknown
-    /// version is read as the current one.
-    public static func openCodeStopLeavesWorkRunning(major: Int?, standalone: Bool) -> Bool {
-        !standalone && (major ?? 2) >= 2
+    /// Whether Stop may have left an OpenCode turn's work running. From
+    /// version 2, `opencode run` is only a client of a background service
+    /// shared by every session, `opencode serve --service`, which goes on
+    /// with the turn's step and its tools after the client is ended, unless
+    /// the client interrupted the session first (`AgentCLIStopOrder`).
+    /// That is confirmed only when the client exited within the interrupt's
+    /// grace, before the SIGTERM that ends it without interrupting. An
+    /// unknown version is read as the current one.
+    public static func openCodeStopMayLeaveWorkRunning(major: Int?, interruptConfirmed: Bool) -> Bool {
+        !interruptConfirmed && (major ?? 2) >= 2
     }
 }
 
@@ -478,9 +480,11 @@ public enum AgentChatCLIHelp {
 /// Ended by SIGTERM instead, the session stays marked as running, and
 /// OpenCode's shared background service, at its next start, takes it up
 /// again unasked ("The server restarted while you were working…"), seen
-/// with 2.0.32. The group stop still follows if the run hasn't ended, and
-/// with `--standalone` the turn's work ends with the run whatever SIGINT
-/// does, so a release without the handler loses only that tidying.
+/// with 2.0.32. The group stop still follows if the run hasn't ended. Ctrl-C
+/// is how a CLI is interrupted, but what OpenCode's handler does isn't
+/// documented: a release without it would leave the turn running on the
+/// service after Stop, as before this, and Stop's notice says it may
+/// (`AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning`).
 public enum AgentCLIStopOrder {
     public static func interruptsFirst(executable: URL, arguments: [String]) -> Bool {
         executable.lastPathComponent == "opencode"
@@ -520,7 +524,6 @@ public enum AgentChatLaunchArguments {
         model: String? = nil,
         effort: String? = nil,
         providerMajorVersion: Int? = nil,
-        openCodeStandalone: Bool = false,
         codexIgnoresRules: Bool = true,
         writingServer: LampAgentMCPConfiguration? = nil,
         writingInstructionsFile: URL? = nil,
@@ -620,16 +623,6 @@ public enum AgentChatLaunchArguments {
             return arguments
         case .openCode:
             var arguments = ["run", "--format", "json"]
-            // A writing turn on a private server of the run's own rather
-            // than the shared background service, so stopping the run ends
-            // the turn's work, which can change the writing. Only where
-            // `opencode run --help` lists the flag. Not a reader turn: a
-            // fresh server sends its first request before its MCP servers
-            // connect (2.0.32), and a reader's Lamp tools are listed in that
-            // request; on the warm shared service they are there. What a
-            // reader turn's tools do only reads, and Stop's interrupt ends
-            // it there too (`AgentCLIStopOrder`).
-            if openCodeStandalone, !mode.isReadOnly { arguments += ["--standalone"] }
             arguments += modelArguments
             if mode.isReadOnly {
                 // `--pure` went in version 2, and an unknown flag makes
@@ -2648,9 +2641,8 @@ public enum AgentCodexRun {
 /// leading its own group whose program is `opencode` and whose arguments
 /// are `serve --service`, as OpenCode 2 starts it. Only that: a detached
 /// `opencode run`, `codex` or `claude` a tool started is this run's work,
-/// and so is the private server of an `opencode run --standalone`, which
-/// leads a group of its own too but is `serve --stdio --port 0` (2.0.32),
-/// the run's child, with the turn's tools in groups of their own below it.
+/// and so is any other `opencode serve`, such as the private server
+/// (`serve --stdio --port 0`, 2.0.32) a run can be told to start.
 ///
 /// Sampling narrows rather than closes the gap: a command started and
 /// orphaned between two samples is never seen. Closing it would take

@@ -1088,8 +1088,8 @@ struct AgentRunMembersTests {
         #expect(!AgentRunMembers.isSpared(name: "python3", pid: 500, group: 500, arguments: []))
     }
 
-    @Test func aStandaloneRunsPrivateServerIsTheRunsWork() {
-        // As `opencode run --standalone` starts it (2.0.32, seen): the run's
+    @Test func aPrivateOpenCodeServerIsTheRunsWork() {
+        // As `opencode run --standalone` starts one (2.0.32, seen): the run's
         // child, leading a group of its own, with the turn's tools below it
         // in groups of theirs. Spared, a Stop would leave them running.
         let server = ["/Users/someone/.opencode/bin/opencode", "serve", "--stdio", "--port", "0"]
