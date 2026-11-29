@@ -702,7 +702,7 @@ struct DeckToolTests {
 
     /// Each of a composed slide's frames is reported with its ink and
     /// cover, and an ink Lamp overruled is said to be, frame by frame
-    /// (record 0068).
+    /// (record 0071).
     @Test func aFramesInkIsReportedAndAnOverruledOneIsSaid() async throws {
         let deck: [String: Any] = [
             "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D",
@@ -739,7 +739,7 @@ struct DeckToolTests {
     }
 
     /// Of a frame's ink and backing colour, `render_deck` names only the one
-    /// Lamp overruled, and both only where both were (record 0068).
+    /// Lamp overruled, and both only where both were (record 0071).
     @MainActor @Test func anOverruledNoteNamesOnlyWhatWasOverruled() {
         func frame(ink: Bool, color: Bool) -> LampPresentationFrameTreatment {
             .init(

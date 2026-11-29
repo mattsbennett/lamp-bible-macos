@@ -47,7 +47,7 @@ enum LampDeckPreview {
         /// has one that could be read.
         var background: BackgroundReport?
         /// How each of a composed slide's frames set its words to be read,
-        /// frame by frame (record 0068). Absent on a slide its layout draws.
+        /// frame by frame (record 0071). Absent on a slide its layout draws.
         var frames: [FrameReport]?
         var notes: [String]
     }
@@ -301,7 +301,7 @@ enum LampDeckPreview {
                     )
                 }
             }
-            // A colour a frame named that Lamp couldn't use (record 0068).
+            // A colour a frame named that Lamp couldn't use (record 0071).
             notes.append(contentsOf: Self.overruledNotes(frameTreatments))
             // A composed slide's frames may stand at the slide's edge, so ink
             // there proves nothing; whether its words were cut is its
