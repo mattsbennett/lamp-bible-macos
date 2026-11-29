@@ -90,7 +90,14 @@ enum LampDeckPreview {
                 return "Frame '\(frame.name)' asked for a backing in \(frame.askedColor ?? ""), which its words "
                     + "don't read on here, so Lamp used \(frame.scrim ?? "its own")."
             case (false, false):
-                return nil
+                // Kept, as the theme has nothing that reads better, but
+                // still short of the target: said so, not called replaced.
+                guard let ink = frame.askedInk, frame.contrast < LampPresentationBackdrop.targetContrast else {
+                    return nil
+                }
+                return "Frame '\(frame.name)' asked for ink \(ink), which reaches only "
+                    + "\(String(format: "%.1f", frame.contrast)):1 here; nothing in the theme reads better, so Lamp "
+                    + "kept it. Choose a ground or backing it reads on."
             }
         }
     }

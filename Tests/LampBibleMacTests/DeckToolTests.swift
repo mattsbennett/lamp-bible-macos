@@ -757,4 +757,31 @@ struct DeckToolTests {
         #expect(LampDeckPreview.overruledNotes([frame(ink: true, color: true)]).first?.contains("on a backing in #777777") == true)
         #expect(LampDeckPreview.overruledNotes([frame(ink: false, color: false)]).isEmpty)
     }
+
+    /// An ink the theme can't better on a slide's own ground is kept, and
+    /// said to fall short, never said to be replaced with itself.
+    @Test func anInkKeptShortOfTheTargetIsNotCalledReplaced() async throws {
+        let deck: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D",
+            "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc8", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "backgroundColor": "#777777",
+                "composition": ["frames": [["name": "f", "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.3, "ink": "#F9FAFB"]]],
+                "blocks": [["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "title", "text": "Grace", "frame": "f"]],
+            ]],
+        ]
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONSerialization.data(withJSONObject: deck), manuscript: nil, libraryRoot: nil,
+            slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let slide = try #require((report["slides"] as? [[String: Any]])?.first)
+        let notes = try #require(slide["notes"] as? [String])
+        #expect(!notes.contains { $0.contains("so Lamp used #F9FAFB") }, "\(notes)")
+        #expect(notes.contains { $0.contains("asked for ink #F9FAFB, which reaches only 4.") }, "\(notes)")
+        let frame = try #require((slide["frames"] as? [[String: Any]])?.first)
+        #expect(frame["overruled"] as? Bool == false && frame["text"] as? String == "#F9FAFB")
+    }
 }
