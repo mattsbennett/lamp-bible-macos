@@ -735,13 +735,22 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             stateLock.unlock()
                             // After Stop nothing more is approved: ACP answers an
                             // outstanding request with `cancelled` then.
-                            let choice = isCancelled ? nil : AgentACPRun.decide(
-                                permission: params, readOnly: mode.isReadOnly, workspace: workingDirectory,
-                                home: home, sessionID: currentSession, access: full ? .full : .standard
-                            )
-                            let outcome: [String: Any] = choice.map { ["outcome": "selected", "optionId": $0] }
-                                ?? ["outcome": "cancelled"]
-                            send(["id": id, "result": ["outcome": outcome]])
+                            // Decided as it is written, under the writer's lock,
+                            // as the card's answers are: a Stop (Turn Off and
+                            // Stop) that took the writer first is seen, and the
+                            // request answered cancelled, never allowed after it.
+                            sendDecided {
+                                stateLock.lock()
+                                let late = stopped
+                                stateLock.unlock()
+                                let choice = late || self.isCancelled ? nil : AgentACPRun.decide(
+                                    permission: params, readOnly: mode.isReadOnly, workspace: workingDirectory,
+                                    home: home, sessionID: currentSession, access: full ? .full : .standard
+                                )
+                                let outcome: [String: Any] = choice.map { ["outcome": "selected", "optionId": $0] }
+                                    ?? ["outcome": "cancelled"]
+                                return ["id": id, "result": ["outcome": outcome]]
+                            }
                         } else {
                             send(["id": id, "error": ["code": -32601, "message": "Lamp does not provide \(method)."]])
                         }
@@ -3512,6 +3521,24 @@ final class NativeAgentChatModel: ObservableObject {
         // full disk had kept out of the transcript — gone from both.
         let written = persistTranscript()
         if let messageID, written { completeQueued(messageID) }
+        // A turn sent with full access is never launched unrecorded: its
+        // mark is in the save that just failed, and an agent acting unasked
+        // with nothing written down of it is what the mark is for. Taken
+        // back whole, and said; the message is the person's to send again.
+        // A standard turn goes on as ever.
+        if access == .full, !written {
+            messages.removeAll { $0.id == userMessage.id || $0.id == loadingID }
+            events.removeAll { $0.turn == userMessage.id }
+            loadingMessageID = nil
+            currentTurn = nil
+            endedTurn = nil
+            runningTurnAccess = .standard
+            runningTurnKey = nil
+            isRunning = false
+            let why = errorMessage.map { " (\($0))" } ?? ""
+            errorMessage = "\(provider.shortName) wasn’t started with full access: Lamp couldn’t save this message to the chat first\(why). Send it again."
+            return false
+        }
 
         streamTask?.cancel()
         streamTask = showReplyAsItArrives()
@@ -3840,31 +3867,9 @@ final class NativeAgentChatModel: ObservableObject {
         async let snapshots = Task.detached {
             asksSnapshots ? runner.helpLists("--system-prompt-snapshot", executableNamed: executable) ?? true : true
         }.value
-        // An OpenCode turn sent with full access runs with `--auto`, which
-        // only an OpenCode whose `run --help` lists it takes: an unknown flag
-        // prints usage instead of answering. Asked once per program and kept.
-        let asksAuto = wire == .openCode && access == .full
-        async let takesAuto = Task.detached {
-            asksAuto ? runner.helpLists("--auto ", executableNamed: executable, asking: ["run", "--help"]) ?? false : true
-        }.value
         let providerMajorVersion = await majorVersion
         let codexIgnoresRules = await ignoresRules
         let claudeSnapshots = await snapshots
-        // Not started without it: the turn was sent with full access, and
-        // running it with less is not what was asked. Said, as a missing
-        // instructions file is.
-        guard await takesAuto else {
-            lines.finish()
-            await absorbing.value
-            return RunOutcome(
-                result: AgentCLIProcessResult(
-                    exitCode: -1, output: "",
-                    launchError: "OpenCode wasn’t started: full access is on for this chat, and this OpenCode has no --auto to run with it. Update OpenCode, or turn full access off and send again."
-                ),
-                proposedSessionID: proposedSessionID,
-                resumedSessionID: resumedSessionID
-            )
-        }
         // Read as the run starts rather than held on the model: the picker
         // writes straight to this chat's own choices, and a chat left open
         // while they changed would otherwise keep launching the old one. This
@@ -4005,9 +4010,7 @@ final class NativeAgentChatModel: ObservableObject {
                     writingServer: mode == .writing ? WritingChatTurns.mcpConfiguration(forWorkspace: workspace) : nil,
                     writingInstructionsFile: writingInstructionsFile,
                     claudeSnapshots: claudeSnapshots,
-                    access: access,
-                    // Full access for OpenCode was only kept where it does.
-                    openCodeTakesAuto: access == .full
+                    access: access
                 ),
                 workingDirectory: workspace,
                 onLine: onLine
@@ -5604,7 +5607,6 @@ struct NativeAgentChatView: View {
             + "not only in this writing: your other writings, Lamp’s library, and the settings other chats start from. "
             + "Each message sent this way is marked in the chat. It applies from your next message, and lasts until "
             + "you turn it off, start a new chat, or quit Lamp; turning it off stops a reply sent with it. "
-            + (provider == .openCode ? "OpenCode already allows most things by its own settings; this also approves what it would ask about. " : "")
             + "Messages sent from a paired device still ask."
     }
 

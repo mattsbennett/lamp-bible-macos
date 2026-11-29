@@ -35,10 +35,15 @@ public enum AgentChatAccessRule {
         return .full
     }
 
-    /// Whether a writing chat with this provider offers full access.
+    /// Whether a writing chat with this provider offers full access. Not
+    /// OpenCode: its `opencode run` is a client of a shared OpenCode service
+    /// that Lamp leaves running, so stopping the client does not stop the
+    /// session's work, and Turn Off could not stop a reply it had let act
+    /// unasked. Its own default policy already allows most things.
     public static func isOffered(provider: AgentChatWireProvider) -> Bool {
         switch provider {
-        case .claude, .codex, .openCode, .antigravity: true
+        case .claude, .codex, .antigravity: true
+        case .openCode: false
         }
     }
 

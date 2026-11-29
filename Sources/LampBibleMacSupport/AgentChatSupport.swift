@@ -447,8 +447,7 @@ public enum AgentChatLaunchArguments {
         writingServer: LampAgentMCPConfiguration? = nil,
         writingInstructionsFile: URL? = nil,
         claudeSnapshots: Bool = true,
-        access: AgentChatAccess = .standard,
-        openCodeTakesAuto: Bool = false
+        access: AgentChatAccess = .standard
     ) -> [String] {
         // Full access is a writing chat's alone: a reader chat's arguments
         // are the same whatever it says (`AgentChatAccessRule`).
@@ -553,12 +552,6 @@ public enum AgentChatLaunchArguments {
                     arguments += ["--pure"]
                 }
                 arguments += ["--agent", "lamp-reader"]
-            } else if full, openCodeTakesAuto {
-                // "Auto-approve permissions that are not explicitly denied":
-                // only where this OpenCode's `run --help` lists it, since an
-                // unknown flag prints usage instead of answering. Nothing is
-                // written into `opencode.json`, which 0043 vouches for.
-                arguments += ["--auto"]
             }
             if let sessionID { arguments += ["--session", sessionID] }
             arguments += ["--", prompt]

@@ -46,8 +46,7 @@ struct AgentChatAccessTests {
             func arguments(_ access: AgentChatAccess) -> [String] {
                 AgentChatLaunchArguments.make(
                     provider: provider, prompt: "Explain John 1", sessionID: session, proposedSessionID: "p1",
-                    mode: .reader(reader), model: "m", effort: "high", providerMajorVersion: 2, access: access,
-                    openCodeTakesAuto: true
+                    mode: .reader(reader), model: "m", effort: "high", providerMajorVersion: 2, access: access
                 )
             }
             #expect(arguments(.full) == arguments(.standard), "\(provider)")
@@ -87,17 +86,22 @@ struct AgentChatAccessTests {
         #expect(AgentACPRun.decide(permission: alwaysOnly, readOnly: false, workspace: workspace, home: workspace, sessionID: "s1", access: .full) == "deny")
     }
 
-    @Test func anOpenCodeWritingWithFullAccessAutoApprovesOnlyWhereItCan() {
-        func arguments(_ access: AgentChatAccess, auto: Bool) -> [String] {
+    /// OpenCode is not offered full access in this release, and its writing
+    /// chat's arguments are the same whatever the access says: stopping
+    /// `opencode run` leaves its shared service's work going.
+    @Test func anOpenCodeWritingIsNotOfferedFullAccess() {
+        #expect(!AgentChatAccessRule.isOffered(provider: .openCode))
+        for provider in [AgentChatWireProvider.claude, .codex, .antigravity] {
+            #expect(AgentChatAccessRule.isOffered(provider: provider))
+        }
+        func arguments(_ access: AgentChatAccess) -> [String] {
             AgentChatLaunchArguments.make(
                 provider: .openCode, prompt: "Build", sessionID: "s1", proposedSessionID: nil,
-                providerMajorVersion: 2, access: access, openCodeTakesAuto: auto
+                providerMajorVersion: 2, access: access
             )
         }
-        #expect(arguments(.full, auto: true).contains("--auto"))
-        #expect(!arguments(.full, auto: false).contains("--auto"))
-        #expect(!arguments(.standard, auto: true).contains("--auto"))
-        #expect(arguments(.full, auto: true).filter { $0 != "--auto" } == arguments(.standard, auto: true))
+        #expect(arguments(.full) == arguments(.standard))
+        #expect(!arguments(.full).contains("--auto"))
     }
 
     @Test func aClaudeWritingWithFullAccessBypassesPermissionsAndKeepsLampsSettings() {

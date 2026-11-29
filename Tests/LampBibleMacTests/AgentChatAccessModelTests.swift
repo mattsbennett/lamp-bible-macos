@@ -61,9 +61,10 @@ struct AgentChatAccessModelTests {
     }
 }
 
-/// The chat model driving a fake OpenCode through a whole turn sent with
-/// full access: one decision at send, ended by Turn Off or a conversation
-/// replaced, which stop the turn; the mark saved with the question.
+/// The chat model driving a fake Codex app-server through a whole turn sent
+/// with full access: one decision at send, ended by Turn Off or a
+/// conversation replaced, which stop the turn; the mark saved with the
+/// question, and never launched without it.
 @MainActor
 @Suite(.serialized)
 struct AgentChatFullAccessTurnTests {
@@ -82,27 +83,38 @@ struct AgentChatFullAccessTurnTests {
 
     private func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
 
-    /// A fake `opencode`: `run --help` after `helpDelay` seconds, listing
-    /// `--auto` or not; a turn logs its arguments, copies the chat's saved
-    /// transcript as it stands at launch, says it began, and works for
-    /// `workSeconds`.
-    private func fakeOpenCode(
-        in folder: URL, helpListsAuto: Bool = true, helpDelay: Double = 0, workSeconds: Double = 0
+    /// A fake `codex`: `--version` after `versionDelay` seconds; its app
+    /// server logs that it was launched and what Lamp sent, copies the chat's
+    /// saved transcript as it stands at launch, opens the thread and turn,
+    /// says "Working", and, if `works`, keeps working until interrupted.
+    private func fakeCodex(
+        in folder: URL, versionDelay: Double = 0, works: Bool = false
     ) throws -> (script: URL, launched: URL, savedAtLaunch: URL) {
         let launched = folder.appendingPathComponent("launched.log")
         let savedAtLaunch = folder.appendingPathComponent("saved-at-launch.json")
-        let script = folder.appendingPathComponent("opencode")
-        let lines = [
+        let script = folder.appendingPathComponent("codex")
+        var lines = [
             "#!/bin/sh",
             "log=\(quoted(launched.path)); saved=\(quoted(savedAtLaunch.path))",
-            #"if [ "$1" = "--version" ]; then echo "opencode 2.0.32"; exit 0; fi"#,
-            #"if [ "$1" = "run" ] && [ "$2" = "--help" ]; then sleep \#(helpDelay); echo "  --format choice"; \#(helpListsAuto ? #"echo "  --auto                  Auto-approve permissions";"# : "") exit 0; fi"#,
-            #"printf '%s\n' "$*" >> "$log""#,
-            #"cp .lamp/native-chat-openCode.json "$saved" 2>/dev/null"#,
-            #"echo '{"type":"step_start","timestamp":1,"sessionID":"s1"}'"#,
-            "sleep \(workSeconds)",
-            #"echo '{"type":"text","timestamp":2,"sessionID":"s1","part":{"text":"Done."}}'"#,
-            "exit 0",
+            #"if [ "$1" = "--version" ]; then sleep \#(versionDelay); echo "codex-cli 0.170.0"; exit 0; fi"#,
+            #"[ "$1" = "app-server" ] || exit 0"#,
+            #"echo "launched $*" >> "$log""#,
+            #"cp .lamp/native-chat-codex.json "$saved" 2>/dev/null"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":1,"result":{}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log""#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":2,"result":{"thread":{"id":"t1"}}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
+            #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Working"}}'"#,
+        ]
+        if works {
+            lines.append(#"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/interrupt"'*) break;; esac; done"#)
+        }
+        lines += [
+            #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Working","phase":"final_answer"}}}'"#,
+            #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
+            #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
         ]
         try lines.joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -110,27 +122,26 @@ struct AgentChatFullAccessTurnTests {
     }
 
     private func chat(in workspace: URL, running script: URL) throws -> NativeAgentChatModel {
-        let model = NativeAgentChatModel(provider: .openCode, workspace: workspace, mode: .writing)
+        let model = NativeAgentChatModel(provider: .codex, workspace: workspace, mode: .writing)
         model.load()
         model.executableForTesting = script.path
         #expect(model.turnOnFullAccess(askedFor: try #require(model.chatGrantKey)))
         return model
     }
 
-    private func send(_ model: NativeAgentChatModel, in workspace: URL) -> Task<Bool, Never> {
-        KeptAgentChats.noteOpenCodeChecked(in: workspace, at: KeptAgentChats.turnsBegun(in: workspace))
-        return Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+    private func send(_ model: NativeAgentChatModel) -> Task<Bool, Never> {
+        Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
     }
 
     /// Turn Off pressed while a turn sent with full access is still being
-    /// prepared (OpenCode's `run --help` asked for the first time) stops it:
+    /// prepared (the provider's version asked for the first time) stops it:
     /// it is never launched, rather than launched with less.
     @Test func turnOffWhileATurnIsPreparedStopsItNeverLaunched() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeOpenCode(in: root(of: workspace), helpDelay: 1.5)
+        let fake = try fakeCodex(in: root(of: workspace), versionDelay: 1.5)
         let model = try chat(in: workspace, running: fake.script)
-        let sending = send(model, in: workspace)
+        let sending = send(model)
         try await Task.sleep(for: .milliseconds(500))
         #expect(model.isRunning)
         #expect(model.turnOffStopsTheReply)
@@ -146,18 +157,19 @@ struct AgentChatFullAccessTurnTests {
     @Test func turnOffDuringARunningTurnStopsIt() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeOpenCode(in: root(of: workspace), workSeconds: 30)
+        let fake = try fakeCodex(in: root(of: workspace), works: true)
         let model = try chat(in: workspace, running: fake.script)
-        let started = Date()
-        let sending = send(model, in: workspace)
-        for _ in 0..<100 where read(fake.launched).isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(read(fake.launched).contains("--auto"))
+        let sending = send(model)
+        // The runner has the turn's id once the reply's first words come.
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(model.arrivingReply == "Working")
+        #expect(read(fake.launched).contains(#""sandbox":"danger-full-access""#))
         #expect(model.fullAccessStrip(settingOn: model.isFullAccessOn) == .on)
         model.turnOffFullAccess()
         #expect(model.isStopping)
         #expect(model.fullAccessStrip(settingOn: model.isFullAccessOn) == .stopping)
         #expect(await sending.value)
-        #expect(Date().timeIntervalSince(started) < 20)
+        #expect(read(fake.launched).contains(#""method":"turn/interrupt""#))
         #expect(model.fullAccessStrip(settingOn: model.isFullAccessOn) == nil)
         #expect(model.stoppedNotice != nil)
     }
@@ -169,8 +181,8 @@ struct AgentChatFullAccessTurnTests {
     @Test func aConversationReplacedAsTheTurnIsSentStopsIt() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeOpenCode(in: root(of: workspace))
-        let provider = AIProviderCLI.openCode.rawValue
+        let fake = try fakeCodex(in: root(of: workspace))
+        let provider = AIProviderCLI.codex.rawValue
         let here = AgentChatTranscript(
             conversationID: UUID(), startedAt: Date(timeIntervalSince1970: 1_000),
             messages: [.init(role: .user, text: "Outline it", date: Date(timeIntervalSince1970: 1_000)),
@@ -191,7 +203,7 @@ struct AgentChatFullAccessTurnTests {
         try AgentChatTranscriptStore.save(there, providerID: provider, in: workspace)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
 
-        #expect(await send(model, in: workspace).value)
+        #expect(await send(model).value)
         #expect(model.conversationID == there.conversationID)
         #expect(!AgentChatFullAccess.shared.isOn(for: oldKey))
         #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
@@ -202,9 +214,9 @@ struct AgentChatFullAccessTurnTests {
     @Test func theMarkIsSavedWithTheQuestionBeforeTheTurnStarts() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeOpenCode(in: root(of: workspace))
+        let fake = try fakeCodex(in: root(of: workspace))
         let model = try chat(in: workspace, running: fake.script)
-        #expect(await send(model, in: workspace).value)
+        #expect(await send(model).value)
         let saved = try AgentChatTranscriptStore.decode(Data(contentsOf: fake.savedAtLaunch))
         let question = try #require(saved.events?.first { $0.kind == AgentChatTranscript.Event.said && $0.role == .user })
         #expect(question.text == "Build the deck")
@@ -213,16 +225,25 @@ struct AgentChatFullAccessTurnTests {
         model.turnOffFullAccess()
     }
 
-    /// An OpenCode without `--auto` is not started for a turn sent with full
-    /// access, and says why: never run with less than was asked.
-    @Test func anOpenCodeWithoutAutoFailsTheTurn() async throws {
+    /// A turn sent with full access whose first save fails (the chat's folder
+    /// can't be written) is never launched: it is taken back, said, and the
+    /// message is left to send again.
+    @Test func aFullAccessTurnWhoseFirstSaveFailsIsNotLaunched() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeOpenCode(in: root(of: workspace), helpListsAuto: false)
+        let fake = try fakeCodex(in: root(of: workspace))
         let model = try chat(in: workspace, running: fake.script)
-        #expect(await send(model, in: workspace).value)
+        let folder = AgentChatTranscriptStore.directory(in: workspace)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+
+        #expect(await send(model).value == false)
         #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
-        #expect(model.errorMessage?.contains("--auto") == true, "\(String(describing: model.errorMessage))")
+        #expect(!model.isRunning)
+        #expect(model.errorMessage?.contains("full access") == true, "\(String(describing: model.errorMessage))")
+        #expect(!model.messages.contains { $0.text == "Build the deck" })
+        #expect(model.events.isEmpty)
         model.turnOffFullAccess()
     }
 }
