@@ -386,7 +386,7 @@ public enum LampDeckTools {
     // MARK: - Survey
 
     /// Where words need no cover over a slide's picture, in each of its
-    /// theme's two inks (record PPPP), as `survey_backdrop` reports it.
+    /// theme's two inks (record 0078), as `survey_backdrop` reports it.
     public struct BackdropSurveyReport: Codable, Sendable, Equatable {
         public struct Rect: Codable, Sendable, Equatable {
             public var x: Double
