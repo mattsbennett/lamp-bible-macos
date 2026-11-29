@@ -159,6 +159,38 @@ struct CommentaryDocumentTests {
         #expect(string.range(of: "B. Freedom from sin").location > document.anchorLocations[0])
     }
 
+    /// A passage keeps the range of every unit starting at its verse, a
+    /// section folded into a later verse's sub-heading among them: the 2:1
+    /// passage under a section over 2:1–11 is 2:1–11, though the section is
+    /// drawn at 2:3.
+    @Test func aPassageKeepsTheRangeOfASectionFoldedIntoALaterVerse() {
+        let document = build("John 2", [
+            unit("n", start: 43_002_001, order: 1, commentary: "On the third day there was a wedding."),
+            unit("s", start: 43_002_001, end: 43_002_011, order: 2, hasChildren: true, title: "The wedding at Cana"),
+            unit("h", start: 43_002_003, order: 3, parent: "s", title: "Text, Exposition, and Notes"),
+            unit("c", start: 43_002_003, order: 4, parent: "s", commentary: "They have no wine."),
+        ])
+        #expect(outlinePaths(in: document) == ["The wedding at Cana  ›  Text, Exposition, and Notes"])
+        #expect(document.anchors.map(\.reference) == [43_002_001, 43_002_003])
+        #expect(document.anchors.first?.endReference == 43_002_011)
+        let string = document.text.string as NSString
+        let heading = string.substring(with: string.paragraphRange(for: NSRange(location: document.anchorLocations[0], length: 0)))
+        #expect(heading.trimmingCharacters(in: .newlines) == "JOHN 2:1–11")
+    }
+
+    /// A section a page lacks is named above the first row under it as the
+    /// pane draws them, in verse order, though the commentary prints a later
+    /// verse's note first (found by Codex).
+    @Test func aCarriedSectionIsNamedAboveItsFirstRowInVerseOrder() {
+        let document = build("John 2", [
+            unit("m", start: 43_002_009, order: 21, parent: "S", commentary: "The steward did not know whence it was."),
+            unit("n", start: 43_002_001, order: 22, parent: "S", commentary: "On the third day there was a wedding."),
+        ], ancestors: [ancestor("S", order: 20, title: "The wedding at Cana")])
+        #expect(outlinePaths(in: document) == ["The wedding at Cana"])
+        let string = document.text.string as NSString
+        #expect(string.range(of: "The wedding at Cana").location < string.range(of: "On the third day").location)
+    }
+
     /// A chapter that opens inside a section the page does not hold names it
     /// once, over the first row under it and before that row's own trail,
     /// outermost first. A later row under the same section is not told it

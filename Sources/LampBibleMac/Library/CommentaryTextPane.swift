@@ -162,7 +162,7 @@ struct CommentaryDocument: @unchecked Sendable {
 /// A row opens with the titles of its ancestors by `parent_id`, walked
 /// through the page's units and then `page.ancestors`, that are not units
 /// of the page and that no earlier row of the page opened with, asked in
-/// the page's order as core's `rows(of:)` is, outermost first; it draws them
+/// the order the rows are drawn, as core's `rows(of:)` is, outermost first; it draws them
 /// before its own trail. Compared by unit id:
 /// a commentary repeats titles, and two units of one title are two sections.
 /// No heading is asked for: `sections(above:)` also names the heading before
@@ -226,31 +226,37 @@ struct CommentaryGroup: Identifiable {
     /// that a verse the reader is sitting on is one place in this panel even when
     /// three commentaries have something to say about it.
     ///
-    /// Each page's rows are read whole, in the page's order, and only then
-    /// grouped: core folds a title-only unit into a descendant's trail and
+    /// Each page's rows are read whole, in the order the pane draws them
+    /// (`interimDisplayOrder`), and only then grouped: core folds a title-only unit into a descendant's trail and
     /// opens each section once across the list it is given, so read a group
     /// at a time a section at verse 1 over a sub-heading at verse 3 was a
     /// stray path of its own, and a section drawn as a row at its first verse
     /// was named again over its first unit at a later one. A folded row is
     /// grouped by its own unit's verse, its trail with it.
+    ///
+    /// A passage ends where the furthest unit starting at its verse ends,
+    /// whether that unit is drawn there or folded into a trail at a later
+    /// verse: a section over John 2:1–11 folded into its sub-heading at 2:3
+    /// still makes the 2:1 passage 2:1–11 (found by Codex). A verse whose
+    /// units all fold away has no group.
     static func groups(of pages: [LampCommentaryPage]) -> [CommentaryGroup] {
+        var ends: [Int: Int] = [:]
+        for unit in pages.lazy.flatMap(\.units) {
+            guard let end = unit.endReference else { continue }
+            ends[unit.startReference] = max(ends[unit.startReference] ?? end, end)
+        }
         var rows: [(row: Row, module: (name: String, id: String), position: Int)] = []
         for page in pages {
             guard let unit = page.units.first else { continue }
             var openings = InterimCommentaryOpenings(page)
-            for (position, row) in LampCommentaryOutline(page).rows(of: page.units).enumerated() {
+            let units = interimDisplayOrder(page.units)
+            for (position, row) in LampCommentaryOutline(page).rows(of: units).enumerated() {
                 rows.append((Row(row: row, opening: openings.opening(of: row.unit)), (unit.moduleName, unit.moduleID), position))
             }
         }
         return Dictionary(grouping: rows, by: \.row.row.unit.startReference)
             .map { startReference, rows -> CommentaryGroup in
-                // The passage's end, as every unit starting at its verse gives
-                // it, those folded into a trail too.
-                let endReference = rows
-                    .flatMap { [$0.row.row.unit] + $0.row.row.trail }
-                    .filter { $0.startReference == startReference }
-                    .compactMap(\.endReference)
-                    .max()
+                let endReference = ends[startReference]
                 return CommentaryGroup(
                     id: startReference,
                     endReference: endReference,
@@ -258,14 +264,30 @@ struct CommentaryGroup: Identifiable {
                         from: startReference,
                         to: endReference ?? startReference
                     ),
-                    // A module's rows together, in its page's order; by module
-                    // ID after its name, so two modules of one name are apart.
+                    // A module's rows together, in the order they are drawn; by
+                    // module ID after its name, so two modules of one name are
+                    // apart.
                     rows: rows.sorted {
                         ($0.module.name, $0.module.id, $0.position) < ($1.module.name, $1.module.id, $1.position)
                     }.map(\.row)
                 )
             }
             .sorted { $0.id < $1.id }
+    }
+
+    /// A page's units in the order the pane draws them: by book, verse,
+    /// `order_index`, then id by its bytes. Core's `rows(of:)` folds and
+    /// opens sections in the order it is given, so it is given this one:
+    /// in printed order, a section was named over a 2:9 note printed before
+    /// a 2:1 note, and so drawn under it (found by Codex). Interim, until
+    /// core 6.2b's `LampCommentaryOutline.inDisplayOrder(_:)`.
+    static func interimDisplayOrder(_ units: [LampCommentaryUnit]) -> [LampCommentaryUnit] {
+        units.sorted { a, b in
+            if (a.bookNumber, a.startReference, a.orderIndex) != (b.bookNumber, b.startReference, b.orderIndex) {
+                return (a.bookNumber, a.startReference, a.orderIndex) < (b.bookNumber, b.startReference, b.orderIndex)
+            }
+            return Array(a.id.utf8).lexicographicallyPrecedes(Array(b.id.utf8))
+        }
     }
 }
 
