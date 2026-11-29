@@ -819,4 +819,20 @@ struct DeckToolTests {
         #expect(!notes.contains { $0.contains("kept it") }, "\(notes)")
         #expect(notes.contains { $0.contains("'silver', which isn't a colour Lamp knows; Lamp's own #F9FAFB reaches only 4.") }, "\(notes)")
     }
+
+    /// A rule short of 3:1 in every colour is named, so the slide is listed
+    /// with a problem (core's record 0068).
+    @MainActor @Test func aShortRuleIsNamed() {
+        func frame(rule: Double?) -> LampPresentationFrameTreatment {
+            .init(
+                name: "f", text: "#F9FAFB", accent: "#F59E0B", scrim: "#111827", cover: 0, form: .auto,
+                contrast: 9, askedInk: nil, askedColor: nil, usedPreferred: false, treatment: nil, ruleContrast: rule
+            )
+        }
+        #expect(LampDeckPreview.shortRuleNotes([frame(rule: 1.7)]) == [
+            "Frame 'f''s rule reaches only 1.7:1 where it stands, in every colour Lamp has; move the frame, "
+                + "give it a backing, or take the rule away.",
+        ])
+        #expect(LampDeckPreview.shortRuleNotes([frame(rule: 3.2), frame(rule: nil)]).isEmpty)
+    }
 }

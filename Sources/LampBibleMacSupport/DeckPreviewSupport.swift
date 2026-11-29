@@ -125,6 +125,15 @@ enum LampDeckPreview {
         }
     }
 
+    /// What `render_deck` says of a frame whose rule reaches 3:1 in no
+    /// colour Lamp has where it stands (core's record 0068).
+    static func shortRuleNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
+        frames.filter(\.ruleIsShort).map { frame in
+            "Frame '\(frame.name)''s rule reaches only \(String(format: "%.1f", frame.ruleContrast ?? 0)):1 where it "
+                + "stands, in every colour Lamp has; move the frame, give it a backing, or take the rule away."
+        }
+    }
+
     struct BackgroundReport: Codable {
         var text: String
         var accent: String
@@ -303,6 +312,7 @@ enum LampDeckPreview {
             }
             // A colour a frame named that Lamp couldn't use (record 0071).
             notes.append(contentsOf: Self.overruledNotes(frameTreatments))
+            notes.append(contentsOf: Self.shortRuleNotes(frameTreatments))
             // A composed slide's frames may stand at the slide's edge, so ink
             // there proves nothing; whether its words were cut is its
             // frames' to say (record 0058).
