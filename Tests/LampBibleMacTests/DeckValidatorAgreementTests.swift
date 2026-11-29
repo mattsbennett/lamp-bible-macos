@@ -975,6 +975,20 @@ struct DeckValidatorAgreementTests {
             slide(frames: [words, picture, .init(name: "ruled", x: 0.2, y: 0.5, width: 0.33, height: 0.3, rule: .init(weight: 16))]),
             slide(frames: [words, picture, .init(name: "ruled", x: 0.2, y: 0.5, width: 0.33, height: 0.3, rule: .init(weight: 16))],
                   extra: [.init(kind: .body, text: "More words.", frame: "ruled")]),
+            // Edges that meet after 0.1 + 0.2 only touch; a design unit
+            // over still overlaps (Codex, round 3).
+            slide(frames: [.init(name: "words", x: 0.1, y: 0.1, width: 0.2, height: 0.35),
+                           .init(name: "picture", x: 0.3, y: 0.1, width: 0.35, height: 0.35)]),
+            slide(frames: [.init(name: "words", x: 0.1, y: 0.1, width: 0.2 + 1.0 / 1_600, height: 0.35),
+                           .init(name: "picture", x: 0.3, y: 0.1, width: 0.35, height: 0.35)]),
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background),
+                .init(kind: .title, text: "A", frame: "a"),
+                .init(kind: .body, text: "B", frame: "b"),
+            ], composition: .init(frames: [
+                .init(name: "a", x: 0.1, y: 0.1, width: 0.2, height: 0.35),
+                .init(name: "b", x: 0.3, y: 0.1, width: 0.35, height: 0.35),
+            ])),
             // A framed picture on a title slide with no frame drawn.
             slide(.title, frames: [.init(name: "off", x: 0.9, y: 0.1, width: 0.5, height: 0.3)]),
             slide(),

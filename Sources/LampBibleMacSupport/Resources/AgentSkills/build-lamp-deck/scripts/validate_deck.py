@@ -1085,13 +1085,15 @@ def frame_color(theme: object, named: object):
 
 
 def frames_overlap(a: dict, b: dict) -> bool:
-    """Whether two frames share any area; frames that only touch don't.
-    Mirrors core's `LampPresentationFrame.overlaps`."""
+    """Whether two frames share any area; frames that only touch don't,
+    edges within FRAME_TOLERANCE counting as touching, so 0.1 + 0.2 meets
+    0.3. Mirrors core's `LampPresentationFrame.overlaps`."""
     ax, ay, aw, ah = (frame_number(a, key) for key in ("x", "y", "width", "height"))
     bx, by, bw, bh = (frame_number(b, key) for key in ("x", "y", "width", "height"))
     if None in (ax, ay, aw, ah, bx, by, bw, bh):
         return False
-    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+    t = FRAME_TOLERANCE
+    return ax < bx + bw - t and bx < ax + aw - t and ay < by + bh - t and by < ay + ah - t
 
 
 def plain_number(value) -> str:
