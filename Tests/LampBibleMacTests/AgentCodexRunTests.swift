@@ -232,10 +232,12 @@ struct AgentCodexRunnerTests {
         var ran: Bool { FileManager.default.fileExists(atPath: marker.path) }
     }
 
-    /// `threadReply` answers thread/start or thread/resume; `requests` are
-    /// asked after the turn starts, each awaiting Lamp's answer.
+    /// `threadReply` answers thread/start or thread/resume, by default with
+    /// the sandbox and approval policy asked for, as Codex 0.170 does;
+    /// `requests` are asked after the turn starts, each awaiting Lamp's
+    /// answer.
     private func fake(
-        threadReply: String = #"{"id":2,"result":{"thread":{"id":"t1"}}}"#,
+        threadReply: String? = nil,
         requests: [String] = [#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","command":"/bin/zsh -lc 'blender -b'","cwd":"/w","reason":"GPU"}}"#]
     ) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-fake-\(UUID().uuidString)", isDirectory: true)
@@ -247,10 +249,10 @@ struct AgentCodexRunnerTests {
             "log=\(quoted(fake.log.path)); marker=\(quoted(fake.marker.path))",
             #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":1,"result":{}}'"#,
             #"read -r l; printf '%s\n' "$l" >> "$log""#,
-            #"read -r l; printf '%s\n' "$l" >> "$log"; echo \#(quoted(threadReply))"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; "# + (threadReply.map { "echo \(quoted($0))" } ?? Self.statedAsAsked),
             #"case "$(tail -n 1 "$log")" in *'"error"'*) ;; esac"#,
         ]
-        if threadReply.contains("\"error\"") {
+        if let threadReply, threadReply.contains("\"error\"") {
             lines.append(#"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#)
         } else {
             lines += [
@@ -280,6 +282,9 @@ struct AgentCodexRunnerTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.script.path)
         return fake
     }
+
+    /// A thread response stating the policy its request asked for.
+    static let statedAsAsked = #"case "$l" in *'"danger-full-access"'*) echo '{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never"}}';; *) echo '{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":false,"excludeSlashTmp":false},"approvalPolicy":"on-request"}}';; esac"#
 
     private func run(
         _ fake: Fake, runner: AgentCLIProcessRunner = AgentCLIProcessRunner(), threadID: String? = nil,
@@ -459,6 +464,30 @@ struct AgentCodexRunnerTests {
         #expect(fake.sent.contains(#""id":6"#) && fake.sent.contains("Lamp does not provide item/tool/call."))
         #expect(fake.sent.contains(#""id":7"#))
     }
+
+    /// A standard turn on a thread whose resume still states full access,
+    /// or no policy at all, isn't started: Lamp says why and sends nothing.
+    @Test func aThreadResumedUnderAnotherPolicyTakesNoTurn() async throws {
+        let stillFull = #"{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never"}}"#
+        let unstated = #"{"id":2,"result":{"thread":{"id":"t1"}}}"#
+        let granular = #"{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"workspaceWrite"},"approvalPolicy":{"granular":{"mcp_elicitations":true,"rules":true,"sandbox_approval":true}}}}"#
+        for (reply, access, said) in [
+            (stillFull, AgentChatAccess.standard, "sandbox dangerFullAccess, approvals never"),
+            (unstated, .standard, "sandbox unstated, approvals unstated"),
+            (granular, .standard, "sandbox workspaceWrite, approvals granular"),
+            (statedStandard, .full, "sandbox workspaceWrite, approvals on-request"),
+        ] {
+            let fake = try fake(threadReply: reply, requests: [])
+            defer { try? FileManager.default.removeItem(at: fake.folder) }
+            let result = await run(fake, threadID: "t1", access: access)
+            #expect(result.exitCode == 1)
+            #expect(result.launchError?.contains(said) == true, "\(String(describing: result.launchError))")
+            #expect(fake.sent.contains(#""method":"thread/resume""#))
+            #expect(!fake.sent.contains("turn/start"))
+        }
+    }
+
+    private let statedStandard = #"{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"workspaceWrite"},"approvalPolicy":"on-request"}}"#
 
     @Test func aThreadCodexNoLongerHasReachesTheResumePath() async throws {
         let fake = try fake(threadReply: #"{"error":{"code":-32600,"message":"no rollout found for thread id gone"},"id":2}"#)

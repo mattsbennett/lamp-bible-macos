@@ -2372,6 +2372,29 @@ public enum AgentCodexRun {
         return ("thread/resume", params)
     }
 
+    /// Why an opened thread can't take the turn, or nil: the sandbox and
+    /// approval policy Codex says the thread now holds, in the
+    /// `thread/start` or `thread/resume` response, must be the ones `open`
+    /// asked for (`workspaceWrite` asking `on-request`, or with full access
+    /// `dangerFullAccess` asking `never`), or the turn would run under a
+    /// policy nobody chose. Read from `sandbox`, which the schema calls
+    /// legacy, since `activePermissionProfile`, its successor, came back
+    /// null from Codex 0.170.
+    public static func refusal(opened result: [String: Any], access: AgentChatAccess) -> String? {
+        let full = access == .full
+        let wanted = (sandbox: full ? "dangerFullAccess" : "workspaceWrite", approval: full ? "never" : "on-request")
+        let sandbox = (result["sandbox"] as? [String: Any])?["type"] as? String
+        let approval: String? = switch result["approvalPolicy"] {
+        case let policy as String: policy
+        case is [String: Any]: "granular"
+        default: nil
+        }
+        if sandbox == wanted.sandbox, approval == wanted.approval { return nil }
+        let said = "sandbox \(sandbox ?? "unstated"), approvals \(approval ?? "unstated")"
+        let asked = full ? "full access, never asking" : "its workspace sandbox, asking first"
+        return "Codex opened this chat with \(said), not \(asked) as Lamp asked, so Lamp didn’t send the message."
+    }
+
     public static func turn(threadID: String, text: String) -> [String: Any] {
         ["threadId": threadID, "input": [["type": "text", "text": text]]]
     }

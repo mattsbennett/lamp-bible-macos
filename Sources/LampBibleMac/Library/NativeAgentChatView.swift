@@ -1111,6 +1111,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             var failed = false
             // Whether Codex said what went wrong, in the protocol.
             var explained = false
+            // Why Lamp ended the run itself, before the turn.
+            var refusal: String?
             var commentary = AgentCodexRun.Commentary()
 
             let handle = output.fileHandleForReading
@@ -1229,6 +1231,13 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             failed = true
                             break reading
                         }
+                        // Opened under the policy asked for, or no turn.
+                        if let reason = AgentCodexRun.refusal(opened: result, access: access) {
+                            refusal = reason
+                            failed = true
+                            explained = true
+                            break reading
+                        }
                         stateLock.lock(); thread = id; stateLock.unlock()
                         if isCancelled { break reading }
                         request("turn/start", AgentCodexRun.turn(threadID: id, text: prompt))
@@ -1271,7 +1280,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             return AgentCLIProcessResult(
                 exitCode: answered && !failed ? 0 : 1,
                 output: String(decoding: collected, as: UTF8.self),
-                launchError: unexplained && !printed.isEmpty ? "Codex stopped before answering: \(printed)" : nil,
+                launchError: refusal ?? (unexplained && !printed.isEmpty ? "Codex stopped before answering: \(printed)" : nil),
                 stalled: wasStalled
             )
         } catch {
