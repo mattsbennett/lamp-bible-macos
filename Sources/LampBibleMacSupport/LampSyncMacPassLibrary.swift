@@ -42,6 +42,9 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         /// Something other than a file is where it goes: a folder, whose
         /// contents installing would delete, or a link.
         case occupied(String)
+        /// Another picture is already where it goes, which a picture's path,
+        /// fixed at its bytes, never replaces.
+        case anotherPictureIsHere(String)
 
         public var errorDescription: String? {
             switch self {
@@ -55,6 +58,8 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 "\(path) was deleted on this Mac while sync was running, so it was left deleted."
             case .occupied(let path):
                 "\(path) was not installed: a folder or a link is where it goes on this Mac, so it was left alone."
+            case .anotherPictureIsHere(let path):
+                "\(path) was not installed: a different picture is already where it goes on this Mac, so it was left alone."
             }
         }
     }
@@ -103,6 +108,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     private let highlightSetIDsByModule: [String: String]
     private let readRemote: (String) async throws -> Data
     private let serverMembers: ServerMembers
+    private let beforePlacingAPicture: ((URL) -> Void)?
 
     /// `workspace` is a scratch directory for this pass; `readRemote` fetches
     /// a path's bytes, which only writing attachments need.
@@ -113,9 +119,11 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         learned: Learned = Learned(),
         highlightSetIDsByModule: [String: String] = [:],
         serverMembers: ServerMembers = ServerMembers(),
+        beforePlacingAPicture: ((URL) -> Void)? = nil,
         readRemote: @escaping (String) async throws -> Data
     ) {
         self.serverMembers = serverMembers
+        self.beforePlacingAPicture = beforePlacingAPicture
         self.highlightSetIDsByModule = highlightSetIDsByModule
         self.library = library
         self.workspace = workspace
@@ -350,15 +358,48 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             forCommentaryRemotePath: remotePath,
             folders: commentaryFolders(among: try await library.installedModules())
         ) else { throw PassError.unsupported(remotePath) }
-        // `place` removes what is there first. A picture's own copy may go,
-        // but a folder in its place holds files of the person's, which are
-        // left alone (`decisions/0013`); the gather refuses the path as
-        // well, so a pass does not fetch it at all.
-        if let type = try? fileManager.attributesOfItem(atPath: destination.path)[.type] as? FileAttributeType,
-           type != .typeRegular {
-            throw PassError.occupied(remotePath)
+        try placeIfAbsent(url, at: destination, remotePath: remotePath)
+    }
+
+    /// Puts a picture where nothing is, and never over anything.
+    ///
+    /// What is already there may be the person's: a picture of another
+    /// spelling the volume takes for this one (`Map.png` for `map.png`), one
+    /// put there while the download ran, or a folder. So the picture is
+    /// written beside it under a hidden name and moved in only where the
+    /// place is still empty (`RENAME_EXCL`), and nothing at the destination
+    /// is ever removed. The same bytes already there are the install done;
+    /// other bytes, or anything but a file, are left alone and reported
+    /// (`decisions/0013`), and the pass records nothing.
+    ///
+    /// `beforePlacingAPicture` runs between the copy and the move, for a
+    /// test to put something in the place mid-install.
+    private func placeIfAbsent(_ url: URL, at destination: URL, remotePath: String) throws {
+        if try isHeld(url, at: destination, remotePath: remotePath) { return }
+        let folder = destination.deletingLastPathComponent()
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let incoming = folder.appendingPathComponent(".lamp-incoming-\(UUID().uuidString)")
+        try fileManager.copyItem(at: url, to: incoming)
+        defer { try? fileManager.removeItem(at: incoming) }
+        beforePlacingAPicture?(destination)
+        guard renamex_np(incoming.path, destination.path, UInt32(RENAME_EXCL)) != 0 else { return }
+        let failure = errno
+        guard failure == EEXIST, try isHeld(url, at: destination, remotePath: remotePath) else {
+            throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
         }
-        try place(url, at: destination)
+    }
+
+    /// Whether what is at `destination` is already this picture: true for
+    /// the same bytes, false for nothing there, and a refusal for anything
+    /// else.
+    private func isHeld(_ url: URL, at destination: URL, remotePath: String) throws -> Bool {
+        guard let type = try? fileManager.attributesOfItem(atPath: destination.path)[.type] as? FileAttributeType
+        else { return false }
+        guard type == .typeRegular else { throw PassError.occupied(remotePath) }
+        guard try LampSyncContentRevision.digest(forFileAt: destination)
+            == LampSyncContentRevision.digest(forFileAt: url)
+        else { throw PassError.anotherPictureIsHere(remotePath) }
+        return true
     }
 
     /// The pictures a commentary just installed names in its volumes'

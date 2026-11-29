@@ -253,6 +253,67 @@ struct LampSyncMacPassLibraryTests {
         #expect(try Data(contentsOf: mine) == Data("mine".utf8))
     }
 
+    /// A picture already where one goes is never replaced: the same bytes
+    /// are the install done, and other bytes are left alone and reported,
+    /// whether they were there before, are another spelling the volume
+    /// takes for this one, or arrived while the download ran.
+    @Test func aPictureAlreadyThereIsNeverReplaced() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Media/Commentaries/R", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let incoming = workspace.appendingPathComponent("incoming")
+        try Data("theirs".utf8).write(to: incoming)
+        let pass = passLibrary(library, workspace: workspace)
+
+        // A different picture there already.
+        try Data("mine".utf8).write(to: folder.appendingPathComponent("one.png"))
+        await #expect(throws: LampSyncMacPassLibrary.PassError.anotherPictureIsHere("CommentaryMedia/R/one.png")) {
+            try await pass.install("CommentaryMedia/R/one.png", from: incoming)
+        }
+        #expect(try Data(contentsOf: folder.appendingPathComponent("one.png")) == Data("mine".utf8))
+
+        // The same one.
+        try Data("theirs".utf8).write(to: folder.appendingPathComponent("two.png"))
+        try await pass.install("CommentaryMedia/R/two.png", from: incoming)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("two.png")) == Data("theirs".utf8))
+
+        // Another spelling, which a volume that folds case takes for it.
+        try Data("mine".utf8).write(to: folder.appendingPathComponent("Map.png"))
+        let folds = FileManager.default.fileExists(atPath: folder.appendingPathComponent("map.png").path)
+        if folds {
+            await #expect(throws: LampSyncMacPassLibrary.PassError.anotherPictureIsHere("CommentaryMedia/R/map.png")) {
+                try await pass.install("CommentaryMedia/R/map.png", from: incoming)
+            }
+        } else {
+            try await pass.install("CommentaryMedia/R/map.png", from: incoming)
+        }
+        #expect(try Data(contentsOf: folder.appendingPathComponent("Map.png")) == Data("mine".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).allSatisfy { !$0.hasPrefix(".") },
+                "nothing hidden is left behind")
+    }
+
+    /// One put there while the download ran survives it.
+    @Test func aPictureArrivingMidInstallSurvivesIt() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let incoming = workspace.appendingPathComponent("incoming")
+        try Data("theirs".utf8).write(to: incoming)
+        let pass = LampSyncMacPassLibrary(
+            library: library, workspace: workspace,
+            beforePlacingAPicture: { destination in
+                try? Data("mine".utf8).write(to: destination)
+            }
+        ) { _ in Data() }
+
+        await #expect(throws: LampSyncMacPassLibrary.PassError.anotherPictureIsHere("CommentaryMedia/R/one.png")) {
+            try await pass.install("CommentaryMedia/R/one.png", from: incoming)
+        }
+        let folder = root.appendingPathComponent("Media/Commentaries/R", isDirectory: true)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("one.png")) == Data("mine".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["one.png"])
+    }
+
     /// A removed commentary's folder is not another's of its spelling: a
     /// picture for `Study` is not put over `study`'s.
     @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {
