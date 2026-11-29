@@ -14,11 +14,25 @@ struct BookTableBlockView: View {
     let lineSpacing: Double
     let typeface: ProseTypeface
     let selectFootnote: (BookReaderFootnote) -> Void
+    /// The table's own legend, drawn as a key under it.
+    var legend: [LampBookLegendEntry] = []
     /// The legend of the block the table sits in, for a table with none of
-    /// its own. Nothing passes or draws one yet.
+    /// its own: a figure's, whose key the figure draws.
     var inheritedLegend: [LampBookLegendEntry] = []
 
     var body: some View {
+        let slots = BookTableGeometry.slots(of: rows, columnCount: resolvedColumnCount)
+        let tableLegend = BookTableLegend(own: legend, inherited: inheritedLegend)
+        VStack(alignment: .leading, spacing: 10) {
+            table(slots: slots, legend: tableLegend)
+            if !legend.isEmpty {
+                BookLegendKeyView(entries: legend)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func table(slots: [BookTableGeometry.Slot], legend: BookTableLegend) -> some View {
         Group {
             if rows.isEmpty {
                 Label("Empty table", systemImage: "tablecells")
@@ -26,11 +40,11 @@ struct BookTableBlockView: View {
                     .padding(12)
             } else if usesHorizontalScrolling {
                 ScrollView(.horizontal, showsIndicators: true) {
-                    tableGrid
+                    tableBody(slots: slots, legend: legend)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             } else {
-                tableGrid
+                tableBody(slots: slots, legend: legend)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -42,39 +56,65 @@ struct BookTableBlockView: View {
         .accessibilityLabel("Table")
     }
 
-    private var tableGrid: some View {
-        let columnCount = resolvedColumnCount
-        let widths = columnWidths
+    /// A `Grid` unless a cell reaches down over another row, which a `Grid`
+    /// cannot draw. Both are fed the same slots, so a table without row
+    /// spans draws as it always has.
+    @ViewBuilder
+    private func tableBody(slots: [BookTableGeometry.Slot], legend: BookTableLegend) -> some View {
+        if BookTableGeometry.spansRows(slots) {
+            spanningTable(slots: slots, legend: legend)
+        } else {
+            tableGrid(slots: slots, legend: legend)
+        }
+    }
+
+    private func tableGrid(slots: [BookTableGeometry.Slot], legend: BookTableLegend) -> some View {
+        let widths = scrollingColumnWidths
+        let slotsByRow = Dictionary(grouping: slots, by: \.row)
         return Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+            ForEach(rows.indices, id: \.self) { rowIndex in
                 GridRow(alignment: .top) {
-                    let placements = LampBookTableLayout.placements(
-                        of: row, columnCount: columnCount
-                    )
-                    ForEach(placements, id: \.column) { placement in
-                        if let cell = placement.cell {
-                            BookTableCellView(
-                                cell: cell,
-                                document: document,
-                                width: width(for: placement, in: widths),
-                                rowIndex: rowIndex,
-                                fontSize: fontSize,
-                                lineSpacing: lineSpacing,
-                                typeface: typeface,
-                                selectFootnote: selectFootnote
-                            )
-                            .gridCellColumns(placement.span)
-                        } else {
-                            BookTableEmptyCell(
-                                width: width(for: placement, in: widths)
-                            )
-                            .gridCellColumns(placement.span)
-                        }
+                    ForEach(slotsByRow[rowIndex] ?? [], id: \.column) { slot in
+                        slotView(slot, legend: legend, width: widths.map { BookTableGeometry.width(of: slot, in: $0) })
+                            .gridCellColumns(slot.columnSpan)
                     }
                 }
             }
         }
         .padding(1)
+    }
+
+    private func spanningTable(slots: [BookTableGeometry.Slot], legend: BookTableLegend) -> some View {
+        BookTableSpanLayout(rows: rows, columnCount: resolvedColumnCount, slots: slots) {
+            // The layout offers each slot its exact frame, so no slot sets a
+            // width of its own.
+            ForEach(slots.indices, id: \.self) { index in
+                slotView(slots[index], legend: legend, width: nil)
+            }
+        }
+        .padding(1)
+    }
+
+    @ViewBuilder
+    private func slotView(_ slot: BookTableGeometry.Slot, legend: BookTableLegend, width: CGFloat?) -> some View {
+        let row = rows.indices.contains(slot.row) ? rows[slot.row] : nil
+        let shade = legend.step(of: slot.cell, in: row).map { BookLegendShade(legend: legend, step: $0) }
+        if let cell = slot.cell {
+            BookTableCellView(
+                cell: cell,
+                document: document,
+                width: width,
+                rowIndex: slot.row,
+                shade: shade,
+                fontSize: fontSize,
+                lineSpacing: lineSpacing,
+                typeface: typeface,
+                selectFootnote: selectFootnote
+            )
+            .bookLegendTitle(shade.flatMap { legend.title(of: $0.step) })
+        } else {
+            BookTableEmptyCell(width: width, shade: shade)
+        }
     }
 
     private var resolvedColumnCount: Int {
@@ -84,25 +124,13 @@ struct BookTableBlockView: View {
     /// Only the scrolling table sets its own widths. The Grid sizes its columns
     /// to what they hold, which is already what the weights are for; a table
     /// too wide to fit gave every column the same width whatever was in it.
-    private var columnWidths: [CGFloat] {
-        let total = CGFloat(resolvedColumnCount) * 165
-        return LampBookTableLayout
-            .columnWeights(rows: rows, columnCount: resolvedColumnCount)
-            .map { max(total * CGFloat($0), 96) }
+    private var scrollingColumnWidths: [CGFloat]? {
+        guard usesHorizontalScrolling else { return nil }
+        return BookTableGeometry.scrollingColumnWidths(rows: rows, columnCount: resolvedColumnCount)
     }
 
     private var usesHorizontalScrolling: Bool {
-        resolvedColumnCount > 4
-    }
-
-    private func width(
-        for placement: LampBookTableLayout.Placement,
-        in widths: [CGFloat]
-    ) -> CGFloat? {
-        guard usesHorizontalScrolling else { return nil }
-        let columns = placement.column..<min(placement.column + placement.span, widths.count)
-        guard !columns.isEmpty else { return nil }
-        return columns.reduce(0) { $0 + widths[$1] }
+        BookTableGeometry.usesHorizontalScrolling(columnCount: resolvedColumnCount)
     }
 }
 
@@ -111,6 +139,8 @@ struct BookTableCellView: View {
     let document: BookSectionReaderDocument
     let width: CGFloat?
     let rowIndex: Int
+    /// The shade of the legend label the cell or its row carries.
+    var shade: BookLegendShade?
     let fontSize: Double
     let lineSpacing: Double
     let typeface: ProseTypeface
@@ -119,12 +149,12 @@ struct BookTableCellView: View {
     var body: some View {
         Group {
             if let width {
-                cellContent.frame(width: width, alignment: .topLeading)
+                cellContent.frame(width: width, alignment: frameAlignment)
             } else {
-                cellContent.frame(maxWidth: .infinity, alignment: .topLeading)
+                cellContent.frame(maxWidth: .infinity, alignment: frameAlignment)
             }
         }
-        .frame(minHeight: 42, maxHeight: .infinity, alignment: .topLeading)
+        .frame(minHeight: BookTableGeometry.minimumRowHeight, maxHeight: .infinity, alignment: frameAlignment)
         .background(background)
         .overlay { Rectangle().stroke(.separator.opacity(0.7), lineWidth: 0.5) }
     }
@@ -141,12 +171,36 @@ struct BookTableCellView: View {
             design: typeface.design
         ))
         .lineSpacing(max(lineSpacing - 1, 0))
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .multilineTextAlignment(textAlignment)
+        .frame(maxWidth: .infinity, alignment: frameAlignment)
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
     }
 
+    /// A cell's `align`, read as a picture's is: `right` the trailing edge,
+    /// `center` the middle, anything else the leading edge.
+    private var frameAlignment: Alignment {
+        switch cell.alignment {
+        case "right": .topTrailing
+        case "center": .top
+        default: .topLeading
+        }
+    }
+
+    private var textAlignment: TextAlignment {
+        switch cell.alignment {
+        case "right": .trailing
+        case "center": .center
+        default: .leading
+        }
+    }
+
     private var background: Color {
+        // A label is what the author marked the cell as, so its shade is
+        // drawn over a header's ground or a row's stripe.
+        if let shade {
+            return shade.color
+        }
         if cell.isHeader {
             return Color.accentColor.opacity(0.14)
         }
@@ -156,8 +210,24 @@ struct BookTableCellView: View {
     }
 }
 
+private extension View {
+    /// What a labelled cell's shade stands for, read out with its words: the
+    /// shade alone says nothing to someone who cannot see it.
+    @ViewBuilder
+    func bookLegendTitle(_ title: String?) -> some View {
+        if let title {
+            accessibilityValue(title)
+        } else {
+            self
+        }
+    }
+}
+
 struct BookTableEmptyCell: View {
     let width: CGFloat?
+    /// A gap in a labelled row is drawn in the row's shade, so the row reads
+    /// as one.
+    var shade: BookLegendShade?
 
     var body: some View {
         Group {
@@ -167,7 +237,8 @@ struct BookTableEmptyCell: View {
                 Color.clear.frame(maxWidth: .infinity)
             }
         }
-        .frame(minHeight: 42, maxHeight: .infinity)
+        .frame(minHeight: BookTableGeometry.minimumRowHeight, maxHeight: .infinity)
+        .background(shade?.color ?? .clear)
         .overlay { Rectangle().stroke(.separator.opacity(0.7), lineWidth: 0.5) }
     }
 }
