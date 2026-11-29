@@ -129,7 +129,7 @@ enum LampDeckPreview {
     }
 
     /// What `render_deck` says of a frame whose rule reaches 3:1 in no
-    /// colour Lamp has where it stands (core's record 0068).
+    /// colour Lamp has where it stands (core's record 0071).
     static func shortRuleNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
         frames.filter(\.ruleIsShort).map { frame in
             "Frame '\(frame.name)''s rule reaches only \(String(format: "%.1f", frame.ruleContrast ?? 0)):1 where it "

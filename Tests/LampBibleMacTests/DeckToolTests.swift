@@ -821,7 +821,7 @@ struct DeckToolTests {
     }
 
     /// A rule short of 3:1 in every colour is named, so the slide is listed
-    /// with a problem (core's record 0068).
+    /// with a problem (core's record 0071).
     @MainActor @Test func aShortRuleIsNamed() {
         func frame(rule: Double?) -> LampPresentationFrameTreatment {
             .init(
