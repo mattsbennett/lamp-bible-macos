@@ -1794,7 +1794,7 @@ struct DevotionalEditorView: View {
         // still waiting on the page's text does not then choose where the
         // editor lands.
         if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
-        afterPageText { closeOnceThePageHasAnswered(id, triesLeft: 40) }
+        afterPageText { closeOnceThePageHasAnswered(id, until: Date().addingTimeInterval(2)) }
     }
 
     /// Text going to the page, from the host or a file taken from disk,
@@ -1802,16 +1802,17 @@ struct DevotionalEditorView: View {
     /// typing it held reaches the document only once that text's answer is
     /// in. So the close waits for it before asking whether anything was
     /// typed.
-    /// A page that never answers leaves the tab open after about two seconds,
-    /// to be closed again, rather than closing it unread.
-    private func closeOnceThePageHasAnswered(_ id: String, triesLeft: Int) {
+    /// A page that never answers leaves the tab open, to be closed again,
+    /// rather than closing it unread; and a click is not acted on long after
+    /// it, once the page does answer.
+    private func closeOnceThePageHasAnswered(_ id: String, until deadline: Date) {
+        guard Date() < deadline else { return }
         guard holdsPage(for: id), let coordinator = tipTapCoordinator, coordinator.awaitingReadBack else {
             closeUntouchedWorkspaceDocument(id)
             return
         }
-        guard triesLeft > 0 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            afterPageText { closeOnceThePageHasAnswered(id, triesLeft: triesLeft - 1) }
+            afterPageText { closeOnceThePageHasAnswered(id, until: deadline) }
         }
     }
 
@@ -5521,6 +5522,9 @@ struct DevotionalEditorView: View {
         if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
             saveDirtyWorkspaceDocuments()
         }
+        // Before anything is waited on, as the companion files are: quitting
+        // gives up after five seconds.
+        await fileConflictedEditsInHistory()
         for _ in 0..<1_200 where saveState == .saving || isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -5534,14 +5538,16 @@ struct DevotionalEditorView: View {
                 guard isDirty, hasSavableContent, newerCopy == nil, await saveAndWait() else { break }
             }
             // A save that found a newer stored copy as it landed tries to keep
-            // the edits as a copy; one that failed is tried once more, and
-            // waited for, since keeping reads the page and may bring text.
+            // the edits as a copy; one that failed is tried once more.
             if let newer = newerCopy, keepingFailed != nil { keepEdits(over: newer) }
-            for _ in 0..<1_200 where isKeepingEdits {
-                try? await Task.sleep(for: .milliseconds(100))
-            }
         }
-        // And companion text that came in while the writing was saving.
+        // A keep retried in either branch is waited for, since keeping reads
+        // the page and may bring text.
+        for _ in 0..<1_200 where isKeepingEdits {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // And companion text that came in while the writing was saving, and
+        // a conflict that came in meanwhile (history keeps one of a pair).
         if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
             saveDirtyWorkspaceDocuments()
         }
