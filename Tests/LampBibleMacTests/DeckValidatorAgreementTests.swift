@@ -883,6 +883,55 @@ struct DeckValidatorAgreementTests {
         ])
     }
 
+    /// Generated arranged slides, as core's attribution property test makes
+    /// them (record 0070): any framed kinds, in any order, in two or three
+    /// frames, some naming none or one that isn't drawn, on any layout and
+    /// form. Both validators warn of each frame that contradicts the stored
+    /// order's pairing at the same places.
+    @Test func bothValidatorsWarnAlikeWhereFramesContradictAttribution() throws {
+        var state: UInt64 = 0x5EED
+        func next(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+        let kinds: [LampPresentationBlockKind] = [
+            .title, .subtitle, .body, .scripture, .quotation, .citation, .citation, .scripture, .caption,
+        ]
+        let layouts: [LampPresentationSlideLayout] = [.title, .titleAndBody, .scripture, .quotation, .twoColumn, .closing, .blank]
+        let variants: [LampPresentationSlideVariant?] = [nil, nil, .word, .statement]
+        var decks: [LampPresentationDeck] = []
+        for deckIndex in 0..<4 {
+            let slides = (0..<30).map { slideIndex -> LampPresentationSlide in
+                let frameCount = 2 + next(2)
+                let frames = (0..<frameCount).map { index in
+                    LampPresentationFrame(name: "f\(index)", x: 0.05 + 0.3 * Double(index), y: 0.1, width: 0.28, height: 0.8)
+                }
+                let blocks = (0..<(2 + next(7))).map { index -> LampPresentationBlock in
+                    let kind = kinds[next(kinds.count)]
+                    let pick = next(frameCount + 2)
+                    let frame = pick < frameCount ? "f\(pick)" : (pick == frameCount ? nil : "missing")
+                    return .init(id: "d\(deckIndex)s\(slideIndex)b\(index)", kind: kind, text: "\(kind.rawValue) \(index)", frame: frame)
+                }
+                return LampPresentationSlide(
+                    id: "d\(deckIndex)s\(slideIndex)", layout: layouts[next(layouts.count)], blocks: blocks,
+                    variant: variants[next(variants.count)], composition: .init(frames: frames)
+                )
+            }
+            decks.append(LampPresentationDeck(title: "Generated \(deckIndex)", slides: slides))
+        }
+        var attributionWarnings = 0
+        for deck in decks {
+            let fromPython = try pythonWarningPaths(for: deck)
+            let fromSwift = swiftWarningPaths(for: deck)
+            #expect(fromPython == fromSwift, "\(deck.title): python said \(fromPython.subtracting(fromSwift).sorted()), swift said \(fromSwift.subtracting(fromPython).sorted())")
+            attributionWarnings += LampPresentationDeckValidator.validate(deck)
+                .filter { $0.message.contains("Reorder the blocks") }.count
+        }
+        // The corpus holds frames that contradict attribution, or the test
+        // proves nothing.
+        #expect(attributionWarnings > 20)
+    }
+
     /// A slide's theme and a type of shapes Lamp doesn't read: Lamp opens
     /// the deck and reads each as absent, and both validators say so in the
     /// same places (records 0065, 0066).

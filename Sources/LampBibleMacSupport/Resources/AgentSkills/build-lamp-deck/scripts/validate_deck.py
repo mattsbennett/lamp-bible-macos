@@ -1240,6 +1240,161 @@ def drawn_theme(theme: object, slide: dict) -> dict:
     return merged
 
 
+def layout_groups(layout: str, variant, items: list[tuple[int, str]]) -> list[tuple[list[int], int | None]]:
+    """(passages, citation) per group as `layout` reads `items`, each an
+    (index, kind) in stored order with any picture behind left out. Mirrors
+    core's plan: the blocks a layout takes as prose, closed at each citation."""
+    if layout == "two-column":
+        return column_attribution(items)
+    taken: set[int] = set()
+
+    def first(kinds: set) -> None:
+        for index, kind in items:
+            if index not in taken and kind in kinds:
+                taken.add(index)
+                return
+
+    word = variant == "word" and layout in {"title", "closing"}
+    if word:
+        first({"title"}); first({"subtitle"}); first({"body"})
+        prose_kinds = {"scripture", "quotation"}
+    elif layout in {"title", "closing"}:
+        first({"title"}); first({"subtitle", "body"})
+        prose_kinds = {"scripture", "quotation"}
+    elif layout == "title-and-body":
+        first({"title"})
+        prose_kinds = {"subtitle", "body", "scripture", "quotation"}
+    elif layout == "blank":
+        prose_kinds = {"title", "subtitle", "body", "scripture", "quotation"}
+    elif layout in {"scripture", "quotation"}:
+        prose_kinds = {"scripture", "quotation", "body"}
+    else:
+        prose_kinds = set()
+    groups: list[tuple[list[int], int | None]] = []
+    pending: list[int] = []
+    for index, kind in items:
+        if index not in taken and kind in prose_kinds:
+            pending.append(index)
+        elif kind == "citation":
+            groups.append((pending, index))
+            pending = []
+    if pending:
+        groups.append((pending, None))
+    return groups
+
+
+def column_attribution(items: list[tuple[int, str]]) -> list[tuple[list[int], int | None]]:
+    """Mirrors core's `columnGroups`: each column's passages and their
+    citations, the first four columns."""
+    title_taken = False
+    rest = []
+    for index, kind in items:
+        if kind == "title" and not title_taken:
+            title_taken = True
+            continue
+        rest.append((index, kind))
+    uses_headings = any(kind == "subtitle" for _, kind in rest)
+    columns: list[list[tuple[list[int], int | None]]] = []
+    pending: list[int] = []
+
+    def close(citation) -> None:
+        nonlocal pending
+        if pending and columns:
+            columns[-1].append((pending, citation))
+            pending = []
+
+    for index, kind in rest:
+        if kind == "subtitle":
+            close(None)
+            columns.append([])
+        elif kind in {"body", "scripture", "quotation"}:
+            if uses_headings and columns:
+                pending.append(index)
+            else:
+                columns.append([([index], None)])
+        elif kind == "citation":
+            if uses_headings:
+                close(index)
+            elif columns and columns[-1] and columns[-1][-1][1] is None and columns[-1][-1][0]:
+                columns[-1][-1] = (columns[-1][-1][0], index)
+    close(None)
+    return [group for column in columns[:4] for group in column]
+
+
+def attribution(slide: dict, blocks: list, composed) -> list[tuple[list[int], int | None]]:
+    """Mirrors core's `LampPresentationSlide.attribution` for an arranged
+    slide (record 0070): the stored order, less what the arrangement leaves
+    out, a caption in a frame read as words; read as title and body, a
+    heading after the first as a subtitle, where the layout would drop
+    framed words."""
+    members = {index for _, _, framed in composed["frames"] for index in framed}
+    drawn = set(composed["drawn"])
+    credits = drawn - members
+    order = sorted(drawn)
+    kinds = {}
+    for index in order:
+        kind = blocks[index].get("kind")
+        kinds[index] = "body" if kind == "caption" and index not in credits else kind
+    layout = slide.get("layout", "")
+    variant = slide.get("variant")
+    variant = variant if isinstance(variant, str) and VARIANTS.get(variant) is not None and layout in VARIANTS[variant] else None
+    reading = [dict(blocks[index], kind=kinds[index]) for index in order]
+    background = composed["background"]
+    if background is not None:
+        reading.insert(sorted(order + [background]).index(background), blocks[background])
+    if any(kind in FRAMED_KINDS for _, kind in undrawn_blocks(layout, reading, variant)):
+        layout, variant = "title-and-body", None
+        titled = False
+        for index in order:
+            if kinds[index] == "title":
+                if titled:
+                    kinds[index] = "subtitle"
+                titled = True
+    return layout_groups(layout, variant, [(index, kinds[index]) for index in order])
+
+
+def attribution_warnings(slide: dict, blocks: list, composed, path: str) -> list[str]:
+    """Mirrors core's `attributionIssues`: where frames contradict the
+    stored order's pairing, which a reorder always fixes."""
+    warnings: list[str] = []
+    groups = attribution(slide, blocks, composed)
+    frame_of = {}
+    for _, name, framed in composed["frames"]:
+        for index in framed:
+            frame_of.setdefault(index, name)
+    credited = {}
+    for passages, citation in groups:
+        for index in passages:
+            credited.setdefault(index, citation)
+    for passages, citation in groups:
+        if citation is None:
+            continue
+        frames: list[str] = []
+        for index in passages:
+            name = frame_of.get(index)
+            if name is not None and name not in frames:
+                frames.append(name)
+        if len(frames) > 1:
+            named = " and ".join(f"'{name}'" for name in frames)
+            warnings.append(
+                f"{path}.blocks[{citation}]: this citation credits passages in frames {named}, as the "
+                "blocks' order pairs them: a citation credits every passage before it back to the last "
+                "citation. Reorder the blocks so it directly follows only the passages it credits"
+            )
+    for _, name, framed in composed["frames"]:
+        for position, index in enumerate(framed):
+            if index not in credited:
+                continue
+            following = next((j for j in framed[position + 1:] if blocks[j].get("kind") == "citation"), None)
+            if following is not None and credited[index] != following:
+                warnings.append(
+                    f"{path}.blocks[{index}]: in frame '{name}' this passage is followed by a citation that "
+                    "the blocks' order gives to other words, so a Lamp that draws the layout credits it "
+                    "differently. Reorder the blocks so the passage directly precedes its own citation"
+                )
+    return warnings
+
+
 def composition_issues(
     slide: dict, composed, path: str, theme: object = None, grounds: object = None
 ) -> tuple[list[str], list[str]]:
@@ -2613,6 +2768,20 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     for advice in video_advice(video, deck_directory, limit, use):
                         warnings.append(f"{path}.blocks[{index}].{field}: {advice}")
 
+        # Several passages sharing one attribution read as one passage with
+        # a list of sources under it; on an arranged slide too, whose
+        # passages are paired by the stored order (record 0070).
+        if isinstance(blocks, list) and slide.get("layout") in QUOTE_GROUP_LAYOUTS:
+            groups = [g for g in quote_groups(blocks) if g[0] > 0]
+            if len(groups) == 1 and groups[0][0] > 1 and groups[0][1] == 1:
+                warnings.append(
+                    f"{path}.blocks: {groups[0][0]} quotations share one citation; "
+                    "give each its own, directly after it"
+                )
+        # Frames place words and never pair them (record 0070).
+        if isinstance(blocks, list) and composed is not None:
+            warnings.extend(attribution_warnings(slide, blocks, composed, path))
+
         # Blocks the layout will never draw. Saying nothing here is what sent
         # deck authors to read the renderer to find out why a slide was bare.
         if isinstance(blocks, list) and composed is None:
@@ -2631,16 +2800,6 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     f"{kind} content{ignored_hint(layout, kind)}. "
                     "Move it to another slide or change the layout."
                 )
-
-            # Several passages sharing one attribution read as one passage with
-            # a list of sources under it.
-            if slide.get("layout") in QUOTE_GROUP_LAYOUTS:
-                groups = [g for g in quote_groups(blocks) if g[0] > 0]
-                if len(groups) == 1 and groups[0][0] > 1 and groups[0][1] == 1:
-                    warnings.append(
-                        f"{path}.blocks: {groups[0][0]} quotations share one citation; "
-                        "give each its own, directly after it"
-                    )
 
             under_title = slide.get("layout") in UNDER_TITLE_LAYOUTS
             # A title's body block is the line under its heading, not prose.

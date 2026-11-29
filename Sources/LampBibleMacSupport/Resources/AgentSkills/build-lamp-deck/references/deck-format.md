@@ -353,6 +353,13 @@ each block the `frame` it is drawn in.
   the block before it, else the first frame, so a citation needs no `frame`
   after the passage it credits. A `caption` that names no frame, under a picture
   behind the slide, stays that picture's credit in the lower right corner.
+- **Frames place words; the order of the blocks pairs them.** A citation
+  credits the passages before it in the order the blocks are stored, back to
+  the previous citation, whatever frames they stand in, as a Lamp that draws
+  the layout pairs them. So keep each citation directly after the passage it
+  credits in the blocks list, in the same frame. Lamp warns where a citation
+  credits passages in two frames, or a passage is followed in its frame by a
+  citation that isn't its own; the fix is always to reorder the blocks.
 - **What a composed slide draws:** words in its frames and one picture behind
   them, and nothing else. A chart or a picture beside the words is not drawn,
   so don't put one on a composed slide: Lamp warns of it, and a phone that
