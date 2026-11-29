@@ -2803,8 +2803,11 @@ private struct LampSlideBlockEditor: View {
                                     ? [.init(value: .background, title: "Behind the slide", systemImage: "rectangle.inset.filled")]
                                     : [])
                         )
-                        if let undrawnReason {
-                            Text(undrawnReason)
+                        // Why it isn't drawn; else why a place it could go
+                        // isn't offered, so the author knows what to move or
+                        // remove first (record 0082).
+                        ForEach(SlideStudioPictureChoices.placementLines(offers: offers, undrawnReason: undrawnReason), id: \.self) {
+                            Text($0)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

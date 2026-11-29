@@ -133,10 +133,7 @@ struct SlideStudioPictureChoicesTests {
             Issue.record("The import was attached to a held still")
             return
         }
-        var moving = now
-        moving.blocks[1] = finished
-        #expect(reason == moving.composedPlan?.undrawnMessage(for: finished))
-        #expect(reason.contains(LampPresentationComposedPlan.Refusal.moving.reason))
+        #expect(reason == Self.heldVideoReason, "\(reason)")
         // Onto the picture behind, it is attached in place.
         var behind = finished
         behind.placement = .background
@@ -208,12 +205,47 @@ struct SlideStudioPictureChoicesTests {
         var slide = Self.held()
         let offers = Choices.offers(for: "held", on: slide)
         #expect(!offers.offers(.video) && !offers.offers(.clip))
-        #expect(offers.reason(.video)?.contains(LampPresentationComposedPlan.Refusal.moving.reason) == true)
+        // Said as what adding one would do, not as the slide it would make
+        // (Codex, round 4).
+        #expect(offers.reason(.video) == Self.heldVideoReason)
+        #expect(offers.reason(.video)?.contains("is not drawn") == false)
         #expect(offers.offers(.beside) && offers.offers(.behind))
         slide.blocks[1].placement = .background
         #expect(Choices.offers(for: "held", on: slide).offers(.beside))
         slide.blocks[1].placement = nil
         #expect(slide.composedPlan?.frames.contains { $0.picture?.id == "held" } == true)
+    }
+
+    static let heldVideoReason =
+        "Adding a video here would hide this picture: a frame draws its picture still. Move it behind the slide to play one."
+
+    /// A place withheld while both pictures are shown is explained under
+    /// the Placement, with what to move or remove first, though the slide
+    /// draws the picture (Codex, round 4).
+    @Test func aWithheldPlacementIsExplained() {
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(id: "t", kind: .title, text: "Heading"),
+            .init(id: "side", kind: .image, assetPath: "Assets/s.jpg", altText: "S"),
+            .init(id: "behind", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background),
+        ])
+        #expect(Choices.reason(for: "behind", on: slide) == nil)
+        let lines = Choices.placementLines(offers: Choices.offers(for: "behind", on: slide), undrawnReason: nil)
+        #expect(lines == [
+            "Putting it beside the text would hide this picture: this slide shows one picture there already. Move or "
+                + "remove that one first.",
+        ])
+        let side = Choices.placementLines(offers: Choices.offers(for: "side", on: slide), undrawnReason: nil)
+        // Behind, the other is the one hidden, and named.
+        #expect(side == ["Putting it behind the slide would hide this slide's other picture (“B”); move or remove that one first."])
+        // On a layout with no room beside the words, it says so.
+        var title = slide
+        title.layout = .title
+        title.blocks.removeAll { $0.id == "side" }
+        #expect(Choices.placementLines(offers: Choices.offers(for: "behind", on: title), undrawnReason: nil)
+            == ["Putting it beside the text would hide this picture: this slide's layout shows no picture beside its "
+                + "words. Choose a layout with room for one."])
+        // Where the slide doesn't draw it, why is said instead.
+        #expect(Choices.placementLines(offers: .init(), undrawnReason: "Not drawn.") == ["Not drawn."])
     }
 
     // MARK: - Laid out: one rule

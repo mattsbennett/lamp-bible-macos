@@ -24,12 +24,30 @@ enum SlideStudioPictureChoices {
     /// doesn't draw. A block `edited` no longer carries was removed, not
     /// lost.
     static func lost(from slide: LampPresentationSlide, to edited: LampPresentationSlide) -> [Loss] {
+        lost(from: slide, undrawn: undrawnIDs(of: slide), to: edited)
+    }
+
+    /// As `lost(from:to:)`, with what `slide` leaves undrawn already worked
+    /// out, so a row's probes share it: each probe then works out one plan,
+    /// its edited slide's (Codex: a plan a block, on the main thread, was
+    /// over a second for thirty pictures).
+    static func lost(
+        from slide: LampPresentationSlide, undrawn before: Set<String>, to edited: LampPresentationSlide
+    ) -> [Loss] {
         let composed = edited.composedPlan
+        let after = Set((composed?.ignored ?? edited.plan.ignored).map(\.id))
+        let carried = Dictionary(edited.blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return slide.blocks.compactMap { block -> Loss? in
-            guard block.kind == .image || block.kind == .chart, slide.draws(block),
-                  let after = edited.blocks.first(where: { $0.id == block.id }), !edited.draws(after) else { return nil }
-            return Loss(block: after, refusal: composed?.refusals[after.id], message: composed?.undrawnMessage(for: after))
+            guard block.kind == .image || block.kind == .chart, !before.contains(block.id),
+                  let kept = carried[block.id], after.contains(kept.id) else { return nil }
+            return Loss(block: kept, refusal: composed?.refusals[kept.id], message: composed?.undrawnMessage(for: kept))
         }
+    }
+
+    /// The ids of what `slide` carries and doesn't draw, from one plan:
+    /// what `draws(_:)` asks of each block (`undrawn`).
+    static func undrawnIDs(of slide: LampPresentationSlide) -> Set<String> {
+        Set(slide.undrawn.map(\.id))
     }
 
     /// A choice on a picture's row.
@@ -53,13 +71,20 @@ enum SlideStudioPictureChoices {
         guard let index = slide.blocks.firstIndex(where: { $0.id == blockID }),
               slide.blocks[index].kind == .image else { return Offers() }
         let block = slide.blocks[index]
+        let before = undrawnIDs(of: slide)
+        // Whether the slide's layout, arranged or not, has a place beside
+        // the words at all.
+        let layoutHasRoomBeside = slide.composedPlan == nil
+            ? slide.drawsPictureBeside : slide.removingArrangement().drawsPictureBeside
         var offers = Offers()
         func judge(_ choice: Choice, current: Bool, _ change: (inout LampPresentationBlock) -> Void) {
             guard !current else { return }
             var edited = slide
             change(&edited.blocks[index])
-            if let loss = lost(from: slide, to: edited).first {
-                offers.withheld[choice] = sentence(for: loss, choosing: choice, on: blockID)
+            if let loss = lost(from: slide, undrawn: before, to: edited).first {
+                offers.withheld[choice] = sentence(
+                    for: loss, choosing: choice, on: blockID, layoutHasRoomBeside: layoutHasRoomBeside
+                )
             }
         }
         judge(.beside, current: block.placement != .background) { $0.placement = nil }
@@ -71,16 +96,45 @@ enum SlideStudioPictureChoices {
         return offers
     }
 
-    /// Why `loss` withholds `choice`, said of the picture chosen on.
-    private static func sentence(for loss: Loss, choosing choice: Choice, on blockID: String) -> String {
-        let movie = choice == .video || choice == .clip
-        if loss.block.id == blockID {
-            if let message = loss.message { return message }
-            return movie ? "This picture would no longer be shown with a video." : "This picture would no longer be shown there."
+    /// Why `loss` withholds `choice`, said as what the choice would do,
+    /// not as the slide it would make (Codex): what would stop being shown,
+    /// and what to move or remove first.
+    static func sentence(
+        for loss: Loss, choosing choice: Choice, on blockID: String, layoutHasRoomBeside: Bool = true
+    ) -> String {
+        let doing = switch choice {
+        case .beside: "Putting it beside the text"
+        case .behind: "Putting it behind the slide"
+        case .video: "Adding a video here"
+        case .clip: "Adding a clip here"
         }
-        return movie
-            ? "A video here would leave this slide's other picture unshown."
-            : "That would leave this slide's other picture unshown."
+        guard loss.block.id == blockID else {
+            let named = loss.block.altText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return "\(doing) would hide this slide's other picture\(named.isEmpty ? "" : " (“\(named)”)"); "
+                + "move or remove that one first."
+        }
+        switch loss.refusal {
+        case .moving?:
+            return "\(doing) would hide this picture: a frame draws its picture still. Move it behind the slide "
+                + "to play one."
+        case let refusal?:
+            return "\(doing) would hide this picture: \(refusal.reason)."
+        case nil:
+            if choice == .beside, !layoutHasRoomBeside {
+                return "\(doing) would hide this picture: this slide's layout shows no picture beside its words. "
+                    + "Choose a layout with room for one."
+            }
+            return "\(doing) would hide this picture: this slide shows one picture there already. Move or remove "
+                + "that one first."
+        }
+    }
+
+    /// The lines under a picture's Placement: why the slide doesn't draw it,
+    /// where it doesn't; else why each place it isn't offered is withheld,
+    /// so an option never goes missing unexplained (Codex).
+    static func placementLines(offers: Offers, undrawnReason: String?) -> [String] {
+        if let undrawnReason { return [undrawnReason] }
+        return [Choice.beside, .behind].compactMap { offers.reason($0) }
     }
 
     /// What is said of the picture or chart `blockID` that `slide` carries

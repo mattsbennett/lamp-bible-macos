@@ -867,10 +867,7 @@ def refusal_reason(refusal: tuple) -> str:
             "to play it, or take its video away"
         )
     if kind == "chart":
-        return (
-            "a frame holds a still picture, not yet a chart. Give the chart a slide of its own, or remove the "
-            "slide's composition"
-        )
+        return "a frame holds a still picture, not yet a chart. Give the chart a slide of its own"
     if kind == "not-beside":
         return (
             "a frame holds only the picture or chart the slide's layout draws beside its words, and this is "
@@ -2790,17 +2787,26 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 "a composed slide draws words in its frames, one picture behind them, and the picture its "
                 "layout draws beside the words where a frame holds it"
             )
+            # Removing the composition is suggested only where the stored
+            # layout would draw the block. Mirrors core's `layoutDrawn`.
+            stored_variant = slide.get("variant")
+            stored_variant = (
+                stored_variant if isinstance(stored_variant, str) and VARIANTS.get(stored_variant) is not None
+                and slide.get("layout") in VARIANTS[stored_variant] else None
+            )
+            layout_omits = {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, stored_variant)}
             for index in composed["ignored"]:
                 refusal = composed["refusals"].get(index)
+                removal = ", or remove the slide's composition, whose layout draws it" if index not in layout_omits else ""
                 if refusal is not None:
                     warnings.append(
                         f"{path}.blocks[{index}]: {draws}. This {blocks[index].get('kind')} is not drawn: "
-                        f"{refusal_reason(refusal)}"
+                        f"{refusal_reason(refusal)}{removal}"
                     )
                 else:
                     warnings.append(
                         f"{path}.blocks[{index}]: {draws}; this {blocks[index].get('kind')} is not drawn. Move it "
-                        "to another slide, or remove the slide's composition"
+                        f"to another slide{removal}"
                     )
         # One video plays on a slide: the picture behind it's, else the first
         # that has one, of those Lamp can play. Mirrors core.
