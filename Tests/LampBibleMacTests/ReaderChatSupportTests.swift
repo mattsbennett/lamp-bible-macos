@@ -294,6 +294,82 @@ struct ReaderChatSupportTests {
         #expect(!AgentChatCLIVersion.openCodeTakesPure(major: 3))
     }
 
+    @Test(arguments: [true, false])
+    func openCodeRunsOnAPrivateServerWhereItListsOne(reader: Bool) {
+        // A run on OpenCode's shared background service leaves the turn's
+        // work going after Stop; `--standalone` gives it a server of its
+        // own. Only where the CLI lists it: an unknown flag makes OpenCode
+        // print its usage instead of answering.
+        let mode: AgentChatMode = reader ? .reader(configuration) : .writing
+        let listed = AgentChatLaunchArguments.make(
+            provider: .openCode, prompt: "Read", sessionID: "ses_1", proposedSessionID: nil,
+            mode: mode, providerMajorVersion: 2, openCodeStandalone: true
+        )
+        #expect(listed.filter { $0 == "--standalone" }.count == 1)
+        // A flag of `run`'s, so after it and before the prompt.
+        #expect(listed.first == "run")
+        if let flag = listed.firstIndex(of: "--standalone"), let end = listed.firstIndex(of: "--") {
+            #expect(flag < end)
+        }
+        #expect(value(after: "--session", in: listed) == "ses_1")
+        #expect(listed.last == "Read")
+        let absent = AgentChatLaunchArguments.make(
+            provider: .openCode, prompt: "Read", sessionID: "ses_1", proposedSessionID: nil,
+            mode: mode, providerMajorVersion: 2, openCodeStandalone: false
+        )
+        #expect(!absent.contains("--standalone"))
+        // Otherwise the same run.
+        #expect(listed.filter { $0 != "--standalone" } == absent)
+        // Nothing else is sent it.
+        for provider in [AgentChatWireProvider.claude, .codex] {
+            #expect(!AgentChatLaunchArguments.make(
+                provider: provider, prompt: "Read", sessionID: nil, proposedSessionID: nil,
+                mode: mode, openCodeStandalone: true
+            ).contains("--standalone"))
+        }
+    }
+
+    @Test func onlyAListedFlagCountsAsTaken() throws {
+        // OpenCode 2.0.32's `run --help`, as it prints it.
+        let openCode = """
+        FLAGS
+          --standalone            Run with a private server instead of the background service
+          --session, -s string    Session ID to continue, or to create if it does not exist
+          --model, -m string      Model to use in the format provider/model#variant
+
+        GLOBAL FLAGS
+          --print-logs                                                        Print logs to stderr (server logs require --standalone)
+        """
+        #expect(AgentChatCLIHelp.lists("--standalone", in: openCode))
+        #expect(AgentChatCLIHelp.lists("--session", in: openCode))
+        #expect(AgentChatCLIHelp.lists("-s", in: openCode))
+        // A release without the flag whose help still names it in another
+        // flag's description doesn't take it.
+        let dropped = openCode.split(separator: "\n").filter { !$0.contains("Run with a private server") }
+            .joined(separator: "\n")
+        #expect(dropped.contains("--standalone"))
+        #expect(!AgentChatCLIHelp.lists("--standalone", in: dropped))
+        // Nor a word that only starts with the flag's name.
+        #expect(!AgentChatCLIHelp.lists("--stand", in: openCode))
+        // The shapes the other probes read, from Claude Code's and Codex's help.
+        #expect(AgentChatCLIHelp.lists(
+            "--system-prompt-snapshot", in: "  --system-prompt-snapshot <on|off>     Record the system prompt once per"
+        ))
+        #expect(AgentChatCLIHelp.lists("--ignore-rules", in: "      --ignore-rules\n          Don't load rules"))
+        #expect(AgentChatCLIHelp.lists("--sandbox", in: "  -s, --sandbox <SANDBOX_MODE>"))
+        #expect(AgentChatCLIHelp.lists("--color", in: "      --color=<WHEN>  Colour"))
+    }
+
+    @Test func stopLeavesOpenCodesWorkRunningOnlyOnTheSharedService() {
+        #expect(AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: 2, standalone: false))
+        #expect(!AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: 2, standalone: true))
+        // Version 1 had no background service.
+        #expect(!AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: 1, standalone: false))
+        // An unknown version is read as the current one.
+        #expect(AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: nil, standalone: false))
+        #expect(!AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: nil, standalone: true))
+    }
+
     @Test func aVersionIsReadOutOfWhatACLIPrints() {
         #expect(AgentChatCLIVersion.major(fromVersionOutput: "opencode v2.0.32") == 2)
         #expect(AgentChatCLIVersion.major(fromVersionOutput: "1.0.5\n") == 1)

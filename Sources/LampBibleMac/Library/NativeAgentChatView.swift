@@ -1392,7 +1392,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         AgentHelperProcesses.untrack(process)
         process.release()
         let text = String(decoding: data, as: UTF8.self)
-        let takes: Bool? = text.isEmpty ? nil : text.contains(flag)
+        let takes: Bool? = text.isEmpty ? nil : AgentChatCLIHelp.lists(flag, in: text)
         Self.versionLock.lock()
         Self.flagsByKey[key] = takes
         Self.versionLock.unlock()
@@ -3674,6 +3674,10 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// Why Lamp, rather than the person, stopped the running reply.
     private var stoppedByLamp: String?
+    /// Whether stopping the run now leaves its work going on elsewhere: an
+    /// OpenCode turn on the shared background service, where the installed
+    /// OpenCode has no `--standalone`.
+    private var stopLeavesWorkRunning = false
     /// Counts runs, so an answer that arrives late is applied only to the
     /// run that asked for it.
     private var runGeneration = 0
@@ -3915,7 +3919,17 @@ final class NativeAgentChatModel: ObservableObject {
         async let snapshots = Task.detached {
             asksSnapshots ? runner.helpLists("--system-prompt-snapshot", executableNamed: executable) ?? true : true
         }.value
+        // An OpenCode that doesn't list `--standalone` runs on its shared
+        // service as before; unknown is taken as not listed, because an
+        // unknown flag makes OpenCode print its usage instead of answering.
+        let asksStandalone = wire == .openCode
+        async let standalone = Task.detached {
+            asksStandalone ? runner.helpLists("--standalone", executableNamed: executable, asking: ["run", "--help"]) ?? false : false
+        }.value
         let providerMajorVersion = await majorVersion
+        let openCodeStandalone = await standalone
+        stopLeavesWorkRunning = wire == .openCode
+            && AgentChatCLIVersion.openCodeStopLeavesWorkRunning(major: providerMajorVersion, standalone: openCodeStandalone)
         let codexIgnoresRules = await ignoresRules
         let claudeSnapshots = await snapshots
         // Read as the run starts rather than held on the model: the picker
@@ -4052,6 +4066,7 @@ final class NativeAgentChatModel: ObservableObject {
                     model: chosenModel,
                     effort: chosenEffort,
                     providerMajorVersion: providerMajorVersion,
+                    openCodeStandalone: openCodeStandalone,
                     codexIgnoresRules: codexIgnoresRules,
                     // Made by Lamp from the workspace's path, never read
                     // from a file the agent can change.
@@ -4328,9 +4343,12 @@ final class NativeAgentChatModel: ObservableObject {
                 errorMessage = lampReason
                 queueHeld = true
             } else {
-                stoppedNotice = partialReply.isEmpty
+                stoppedNotice = (partialReply.isEmpty
                     ? "That reply was stopped. \(provider.shortName) still has the conversation, so your next message carries on from it."
-                    : "That reply was stopped partway through."
+                    : "That reply was stopped partway through.")
+                    + (stopLeavesWorkRunning
+                        ? " \(provider.shortName) may still finish the step it was on: this version runs every reply on its shared background service."
+                        : "")
             }
         case .failed(let failure):
             record(AgentChatTranscript.Event.failed, text: failure)

@@ -420,6 +420,37 @@ public enum AgentChatCLIVersion {
         guard let major else { return false }
         return major < 2
     }
+
+    /// Whether Stop leaves an OpenCode turn's work running. From version 2,
+    /// `opencode run` is only a client of a background service shared by
+    /// every session, `opencode serve --service`, which goes on with the
+    /// turn's step and its tools after the client is ended — unless the run
+    /// is `--standalone`, on a private server that ends with it. An unknown
+    /// version is read as the current one.
+    public static func openCodeStopLeavesWorkRunning(major: Int?, standalone: Bool) -> Bool {
+        !standalone && (major ?? 2) >= 2
+    }
+}
+
+/// What a CLI's help says it takes.
+public enum AgentChatCLIHelp {
+    /// Whether `help` lists `flag` as an option: a line that starts, after
+    /// its indent, with option names (`--session, -s string`), one of them
+    /// `flag`. Not anywhere in the text: OpenCode 2.0.32's help names
+    /// `--standalone` in another flag's description too ("server logs
+    /// require --standalone"), which would still be there in a CLI that
+    /// dropped the flag, and an unknown flag makes OpenCode print its usage
+    /// instead of answering.
+    public static func lists(_ flag: String, in help: String) -> Bool {
+        help.split(whereSeparator: \.isNewline).contains { line in
+            for token in line.split(whereSeparator: \.isWhitespace) {
+                guard token.hasPrefix("-") else { return false }
+                let name = token.split(separator: "=", maxSplits: 1).first ?? token
+                if name.trimmingCharacters(in: CharacterSet(charactersIn: ",")) == flag { return true }
+            }
+            return false
+        }
+    }
 }
 
 public enum AgentChatMode: Equatable, Sendable {
@@ -443,6 +474,7 @@ public enum AgentChatLaunchArguments {
         model: String? = nil,
         effort: String? = nil,
         providerMajorVersion: Int? = nil,
+        openCodeStandalone: Bool = false,
         codexIgnoresRules: Bool = true,
         writingServer: LampAgentMCPConfiguration? = nil,
         writingInstructionsFile: URL? = nil,
@@ -542,6 +574,12 @@ public enum AgentChatLaunchArguments {
             return arguments
         case .openCode:
             var arguments = ["run", "--format", "json"]
+            // On a private server of the run's own rather than the shared
+            // background service, so stopping the run ends the turn's work:
+            // the service goes on with it after its client is ended. Only
+            // where `opencode run --help` lists the flag; elsewhere the run
+            // is as before, and Stop says what it may leave running.
+            if openCodeStandalone { arguments += ["--standalone"] }
             arguments += modelArguments
             if mode.isReadOnly {
                 // `--pure` went in version 2, and an unknown flag makes
@@ -2559,7 +2597,10 @@ public enum AgentCodexRun {
 /// start and which serves every OpenCode session, not this run — a process
 /// leading its own group whose program is `opencode` and whose arguments
 /// are `serve --service`, as OpenCode 2 starts it. Only that: a detached
-/// `opencode run`, `codex` or `claude` a tool started is this run's work.
+/// `opencode run`, `codex` or `claude` a tool started is this run's work,
+/// and so is the private server of an `opencode run --standalone`, which
+/// leads a group of its own too but is `serve --stdio --port 0` (2.0.32),
+/// the run's child, with the turn's tools in groups of their own below it.
 ///
 /// Sampling narrows rather than closes the gap: a command started and
 /// orphaned between two samples is never seen. Closing it would take
