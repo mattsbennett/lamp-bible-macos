@@ -992,22 +992,35 @@ def composed_plan(slide: dict, blocks: list):
             frame = next(all_frames[i] for i, name in frames if name == named)
             rest = [(i, name) for i, name in frames if name != named]
             overlapping = next((name for i, name in rest if frames_overlap(frame, all_frames[i])), None)
-            reaching = next((name for i, name in rest if frames_overlap(frame, with_rule_reach(all_frames[i]))), None)
-            # Its own rule, by its caption, reaching another frame.
-            reached = next((name for i, name in rest if frames_overlap(with_rule_reach(frame), all_frames[i])), None)
             if block.get("video") is not None or block.get("clip") is not None:
                 refusals[index] = ("moving", None)
             elif overlapping is not None:
                 refusals[index] = ("overlaps", overlapping)
-            elif reaching is not None:
-                refusals[index] = ("within-rule-reach", reaching)
-            elif reached is not None:
-                refusals[index] = ("rule-reaches", reached)
             else:
                 holding = named
     placing = place(holding)
     if placing is None and holding is not None:
         refusals[side] = ("words-in-frame", holding)
+    # A rule is drawn only beside words, so its reach counts only where its
+    # frame draws some, as the blocks are placed with the picture held.
+    # Mirrors core (record 0080).
+    if placing is not None and holding is not None:
+        placed_words = placing[0]
+        frame = next(all_frames[i] for i, name in frames if name == holding)
+        rest = [(i, name) for i, name in frames if name != holding]
+        reaching = next(
+            (name for i, name in rest if placed_words[name] and frames_overlap(frame, with_rule_reach(all_frames[i]))),
+            None,
+        )
+        reached = next(
+            (name for i, name in rest if frames_overlap(with_rule_reach(frame), all_frames[i])), None
+        ) if placed_words[holding] else None
+        if reaching is not None:
+            refusals[side] = ("within-rule-reach", reaching)
+            placing = None
+        elif reached is not None:
+            refusals[side] = ("rule-reaches", reached)
+            placing = None
     held = holding if placing is not None else None
     if placing is None:
         placing = place(None)
@@ -3073,9 +3086,14 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     continue
                 asset = block.get("assetPath")
                 if isinstance(asset, str) and safe_asset_path(asset) and not (deck_directory / asset).is_file():
+                    # A held picture's placeholder takes only the room its
+                    # caption leaves (record 0080). Mirrors core.
+                    held = composed is not None and composed["held"] is not None and composed["held"][2] == index
                     warnings.append(missing(
                         index, "assetPath", asset, "shows a placeholder for it",
-                        "the slide renders a placeholder until the image is delivered beside the deck",
+                        "the picture a frame holds can't be shown until the image is delivered beside the deck; "
+                        "Lamp draws a placeholder where the frame leaves it room"
+                        if held else "the slide renders a placeholder until the image is delivered beside the deck",
                     ))
                 clip = block.get("clip")
                 origin = clip_origin(clip.get("source")) if isinstance(clip, dict) else None

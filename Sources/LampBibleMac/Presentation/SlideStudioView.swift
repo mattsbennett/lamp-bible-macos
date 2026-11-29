@@ -915,7 +915,8 @@ struct SlideStudioView: View {
                                             chooseClip: { chooseMovie(for: block.id, as: .clip) },
                                             addClipLink: { addClipLink(for: block.id) },
                                             isPreparingVideo: preparingVideos["\(selectedSlide?.id ?? "")/\(block.id)"] != nil,
-                                            besideWords: slideBinding.wrappedValue.drawsPictureBeside,
+                                            besideWords: Self.offersBeside(block.id, on: slideBinding.wrappedValue),
+                                            isHeld: !Self.addsVideo(to: block.id, on: slideBinding.wrappedValue),
                                             isShown: slideBinding.wrappedValue.draws(block),
                                             isArranged: slideBinding.wrappedValue.composedPlan != nil,
                                             layoutName: slideBinding.wrappedValue.layout.displayName,
@@ -2212,6 +2213,29 @@ struct SlideStudioView: View {
         if let purpose { chooseMovie(for: nil, as: purpose) } else { addClipLink(for: nil) }
     }
 
+    /// Whether the Placement control offers "Beside the text" for the
+    /// picture `blockID`: where the slide draws a picture beside its words,
+    /// and on an arranged slide where a frame would hold this one once it
+    /// is put beside them again (core record 0080), so a held picture moved
+    /// behind the slide can be moved back. Asked of core with the placement
+    /// flipped, not worked out here.
+    static func offersBeside(_ blockID: String, on slide: LampPresentationSlide) -> Bool {
+        if slide.drawsPictureBeside { return true }
+        guard slide.composedPlan != nil, let index = slide.blocks.firstIndex(where: { $0.id == blockID }),
+              slide.blocks[index].kind == .image else { return false }
+        var beside = slide
+        beside.blocks[index].placement = nil
+        return beside.composedPlan?.heldPicture?.id == blockID
+    }
+
+    /// Whether the picture `blockID` offers a video or clip of its own: not
+    /// where a frame holds it, since a frame draws its picture still and the
+    /// movie would leave the slide drawing neither (core record 0080). The
+    /// movie goes behind the slide instead.
+    static func addsVideo(to blockID: String, on slide: LampPresentationSlide) -> Bool {
+        slide.composedPlan?.heldPicture?.id != blockID
+    }
+
     /// Whether a new picture goes behind `slide` rather than beside its
     /// words: where it draws none beside them, as an arranged slide never
     /// does. Asked of core, which says what a slide draws in one place
@@ -2592,9 +2616,13 @@ private struct LampSlideBlockEditor: View {
     let chooseClip: () -> Void
     let addClipLink: () -> Void
     var isPreparingVideo = false
-    /// Whether this slide draws a picture beside its words; where it does
-    /// not, the picture can only go behind the slide.
+    /// Whether this picture may go beside the words: where the slide draws
+    /// one there, or a frame would hold this one (`offersBeside`); else it
+    /// can only go behind the slide.
     var besideWords = true
+    /// Whether a frame holds this picture, which it draws still: its own
+    /// video and clip are not offered (`addsVideo`).
+    var isHeld = false
     /// Whether the slide draws this block at all.
     var isShown = true
     /// Whether the slide is arranged in frames, which draw a picture only
@@ -2732,6 +2760,11 @@ private struct LampSlideBlockEditor: View {
                                     .buttonStyle(.borderless)
                                     .help("Show the picture alone")
                             }
+                        } else if isHeld {
+                            Text("A frame holds this picture, so it is drawn still. To show a movie, add it behind the slide.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Menu {
                                 Button("Looping Video…", systemImage: "film", action: chooseVideo)

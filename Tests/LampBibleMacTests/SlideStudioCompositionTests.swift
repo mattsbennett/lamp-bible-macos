@@ -148,6 +148,51 @@ extension SlideStudioCompositionTests {
         #expect(placed.slide.composedPlan?.heldPicture?.id == held.id)
     }
 
+    /// A held picture moved behind the slide with the Placement control can
+    /// be moved back with it, and is held again; the slide meanwhile draws
+    /// no picture beside its words (Codex, round 2).
+    @Test func aHeldPicturesPlacementGoesBehindAndBack() throws {
+        let held = LampPresentationBlock(kind: .image, assetPath: "Assets/held.jpg", altText: "Held", frame: "picture")
+        var slide = LampPresentationSlide(layout: .titleAndBody, blocks: [Self.words, held])
+        slide.composition = .init(frames: [
+            .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5),
+            .init(name: "picture", x: 0.55, y: 0.1, width: 0.4, height: 0.5),
+        ])
+        #expect(SlideStudioView.offersBeside(held.id, on: slide))
+        // Behind, as the control sets it.
+        slide.blocks[1].placement = .background
+        #expect(!slide.drawsPictureBeside && slide.pictureBehind?.id == held.id)
+        #expect(SlideStudioView.offersBeside(held.id, on: slide))
+        // And back.
+        slide.blocks[1].placement = nil
+        #expect(slide.composedPlan?.heldPicture?.id == held.id)
+        // A picture no frame would hold is offered behind alone.
+        var unframed = slide
+        unframed.blocks[1].frame = nil
+        unframed.blocks[1].placement = .background
+        #expect(!SlideStudioView.offersBeside(held.id, on: unframed))
+    }
+
+    /// A held still offers no video or clip of its own: the movie would
+    /// stop the frame holding it, and the slide would draw neither (Codex,
+    /// round 2). A picture behind, or one a layout draws, still does.
+    @Test func aHeldStillOffersNoVideoOfItsOwn() throws {
+        let held = LampPresentationBlock(kind: .image, assetPath: "Assets/held.jpg", altText: "Held", frame: "picture")
+        let behind = LampPresentationBlock(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background)
+        var slide = LampPresentationSlide(layout: .titleAndBody, blocks: [Self.words, held, behind])
+        slide.composition = .init(frames: [
+            .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5),
+            .init(name: "picture", x: 0.55, y: 0.1, width: 0.4, height: 0.5),
+        ])
+        #expect(!SlideStudioView.addsVideo(to: held.id, on: slide))
+        #expect(SlideStudioView.addsVideo(to: behind.id, on: slide))
+        #expect(SlideStudioView.addsVideo(to: held.id, on: slide.removingArrangement()))
+        // What the action would have done: the picture undrawn, nothing played.
+        var moved = slide
+        moved.blocks[1].video = "Assets/loop.mp4"
+        #expect(!moved.draws(moved.blocks[1]))
+    }
+
     /// The caption a replaced picture leaves behind is found, so Studio can
     /// show it to the author: the composed slide's credit of the picture
     /// behind it, and a layout's caption under its picture.

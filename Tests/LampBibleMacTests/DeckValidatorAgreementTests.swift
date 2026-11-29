@@ -897,6 +897,31 @@ struct DeckValidatorAgreementTests {
         )
     }
 
+    /// A held picture's missing file is said, by both, to be drawn as a
+    /// placeholder only where its frame leaves it room, since its caption
+    /// may leave none (Codex, round 2).
+    @Test func bothValidatorsQualifyAHeldPicturesPlaceholder() throws {
+        let deck = LampPresentationDeck(title: "Held", slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading", frame: "words"),
+                .init(kind: .body, text: "Words."),
+                .init(kind: .image, assetPath: "Assets/p.jpg", altText: "P", frame: "picture"),
+                .init(kind: .caption, text: "Photo: someone"),
+            ], composition: .init(frames: [
+                .init(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.35),
+                .init(name: "picture", x: 0.55, y: 0.1, width: 0.35, height: 0.35),
+            ])),
+        ])
+        #expect(deck.slides[0].composedPlan?.heldPicture?.assetPath == "Assets/p.jpg")
+        let held = "slides[0].blocks[2].assetPath"
+        let python = try pythonWarnings(forJSON: try JSONEncoder().encode(deck)).first { $0.hasPrefix(held) }
+        let swift = LampPresentationDeckValidator.validate(deck, assetExists: { _ in false }).first { $0.path == held }
+        for message in [python, swift?.message] {
+            #expect(message?.contains("where the frame leaves it room") == true, "\(String(describing: message))")
+            #expect(message?.contains("renders a placeholder") == false, "\(String(describing: message))")
+        }
+    }
+
     /// A held picture, and a slide for each reason a frame can't hold one:
     /// words in its frame, a frame overlapping it or within a rule's reach,
     /// a video or clip, a chart, a second picture, a frame not drawn, no
@@ -943,6 +968,13 @@ struct DeckValidatorAgreementTests {
             // Strays told where they went: a held caption naming a missing
             // frame, and words with the picture's frame listed first.
             slide(frames: [picture, words], extra: [.init(kind: .body, text: "Stray.", frame: "nowhere")], caption: "missing"),
+            // Rules no words stand beside refuse nothing: the picture
+            // frame's own with no caption, and an empty neighbour's.
+            slide(frames: [words, .init(name: "picture", x: 0.42, y: 0.1, width: 0.35, height: 0.35, rule: .init(weight: 16))],
+                  caption: nil),
+            slide(frames: [words, picture, .init(name: "ruled", x: 0.2, y: 0.5, width: 0.33, height: 0.3, rule: .init(weight: 16))]),
+            slide(frames: [words, picture, .init(name: "ruled", x: 0.2, y: 0.5, width: 0.33, height: 0.3, rule: .init(weight: 16))],
+                  extra: [.init(kind: .body, text: "More words.", frame: "ruled")]),
             // A framed picture on a title slide with no frame drawn.
             slide(.title, frames: [.init(name: "off", x: 0.9, y: 0.1, width: 0.5, height: 0.3)]),
             slide(),

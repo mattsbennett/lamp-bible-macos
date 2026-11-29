@@ -731,6 +731,14 @@ struct DeckToolTests {
             let slides = try #require(report["slides"] as? [[String: Any]])
             return slides.map { ($0["notes"] as? [String]) ?? [] }
         }
+        // The deck's issues qualify it as the note does (Codex, round 2).
+        let drawn = try await LampDeckTools.render(
+            deckJSON: json, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let issues = try #require(report["issues"] as? [String])
+        let held = try #require(issues.first { $0.contains("slides[0].blocks[1].assetPath") }, "\(issues)")
+        #expect(held.contains("where the frame leaves it room") && !held.contains("renders a placeholder"), "\(held)")
         let composed = try await notes(plain: false)
         // Said missing, never said drawn: the caption may leave the
         // placeholder no room (Codex).

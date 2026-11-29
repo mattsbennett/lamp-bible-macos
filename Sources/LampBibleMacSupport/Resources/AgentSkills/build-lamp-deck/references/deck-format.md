@@ -390,7 +390,8 @@ each block the `frame` it is drawn in.
   - its frame overlaps no other frame, nor comes within a frame's `rule`
     reach, nor reaches another with its own (the rule's weight and 32
     design units, taken on a standard slide's 1,200 across, so it holds at
-    either ratio);
+    either ratio); a rule counts only where its frame draws words, so the
+    picture frame's rule with no caption there, or an empty frame's, doesn't;
   - it plays no `video` or `clip` (a frame's picture is drawn still: put a
     moving picture behind the slide);
   - it is a picture, not a chart.
