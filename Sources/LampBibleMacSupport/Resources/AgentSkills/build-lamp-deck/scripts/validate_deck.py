@@ -1408,17 +1408,22 @@ def attribution_warnings(slide: dict, blocks: list, composed, path: str) -> list
                 f"citation in each frame, or put the passages in one frame. {inherited}"
             )
     for _, name, framed in composed["frames"]:
-        for position, index in enumerate(framed):
-            if index not in credited:
-                continue
-            following = next((j for j in framed[position + 1:] if blocks[j].get("kind") == "citation"), None)
-            if following is not None and credited[index] != following:
-                warnings.append(
-                    f"{path}.blocks[{index}]: in frame '{name}' this passage is followed by a citation that "
-                    f"the blocks' order gives to other words ({closes}), so a Lamp that draws the layout "
-                    f"credits it differently. Reorder the blocks so the passage directly precedes its own "
-                    f"citation. {inherited}"
-                )
+        # Each frame walked once, from its end, knowing the next citation.
+        following = None
+        found: list[int] = []
+        for index in reversed(framed):
+            if blocks[index].get("kind") == "citation":
+                following = index
+            elif index in credited and following is not None and credited[index] != following:
+                found.append(index)
+        for index in reversed(found):
+            warnings.append(
+                f"{path}.blocks[{index}]: in frame '{name}' this passage is followed by a citation that "
+                f"the blocks' order gives to other words ({closes}), so a Lamp that draws the layout "
+                f"credits it differently. Reorder the blocks so the passage directly precedes its own "
+                f"citation; where its own citation stands in another frame, move that citation into this "
+                f"passage's frame. {inherited}"
+            )
     # A column runs from its heading to the next in the blocks' order: a
     # passage in a frame with a heading of its own belongs under one of them.
     if headed:
@@ -2813,10 +2818,16 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
         # Several passages sharing one attribution read as one passage with
         # a list of sources under it; on an arranged slide too, whose
         # passages are paired by the stored order (record 0070).
-        if isinstance(blocks, list) and slide.get("layout") in QUOTE_GROUP_LAYOUTS:
+        # An arranged slide is read as its projection is, by the layout it
+        # is projected as.
+        read_layout, read_blocks = slide.get("layout"), blocks
+        if isinstance(blocks, list) and composed is not None:
+            read_layout, _, items = layout_reading(slide, blocks, composed)
+            read_blocks = [dict(blocks[index], kind=kind) for index, kind in items]
+        if isinstance(blocks, list) and read_layout in QUOTE_GROUP_LAYOUTS:
             # A block with no words is drawn by no layout, a citation included.
             groups = [
-                g for g in quote_groups([b for b in blocks if isinstance(b, dict) and nonempty(b.get("text"))])
+                g for g in quote_groups([b for b in read_blocks if isinstance(b, dict) and nonempty(b.get("text"))])
                 if g[0] > 0
             ]
             if len(groups) == 1 and groups[0][0] > 1 and groups[0][1] == 1:

@@ -851,6 +851,20 @@ struct DeckValidatorAgreementTests {
                 .init(kind: .scripture, text: "Second verse"),
                 .init(kind: .citation, text: "   "),
             ]),
+            // An arranged image slide, read as its projection, title and
+            // body: two quotations sharing one citation.
+            .init(layout: .image, blocks: [
+                .init(kind: .quotation, text: "First", frame: "a"),
+                .init(kind: .quotation, text: "Second", frame: "a"),
+                .init(kind: .citation, text: "Source", frame: "a"),
+            ], composition: two),
+            // Each passage's citation in the other's frame.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .quotation, text: "First", frame: "a"),
+                .init(kind: .citation, text: "First source", frame: "b"),
+                .init(kind: .quotation, text: "Second", frame: "b"),
+                .init(kind: .citation, text: "Second source", frame: "a"),
+            ], composition: two),
         ])
     }
 

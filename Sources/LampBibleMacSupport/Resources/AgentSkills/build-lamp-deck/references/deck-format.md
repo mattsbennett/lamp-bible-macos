@@ -363,9 +363,11 @@ each block the `frame` it is drawn in.
   before its own passages. Lamp warns where a citation credits passages in
   two frames, where a passage is followed in its frame by a citation that
   isn't its own, and where a passage falls under another frame's heading.
-  Reordering the blocks fixes each; where one source is meant for passages
-  in two frames, repeat the citation in each frame, or put the passages in
-  one frame. A block that names no frame takes the frame of the block
+  Reordering the blocks fixes most of these. Two it can't: where a
+  passage's own citation stands in another frame, move that citation into
+  the passage's frame; and where one source is meant for passages in two
+  frames, repeat the citation in each frame, or put the passages in one
+  frame. A block that names no frame takes the frame of the block
   before it, so name its frame before moving it.
 - **What a composed slide draws:** words in its frames and one picture behind
   them, and nothing else. A chart or a picture beside the words is not drawn,
