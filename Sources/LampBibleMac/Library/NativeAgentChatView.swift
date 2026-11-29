@@ -2478,13 +2478,16 @@ private struct TerminalHoldNotice: View {
 /// Shown rather than merely held: a message the reader cannot see is one
 /// they cannot change their mind about, and the commonest thing to want
 /// with a queued thought is to reword it once the reply has arrived.
-private struct QueuedMessagesView: View {
+struct QueuedMessagesView: View {
     let messages: [AgentChatQueue.Message]
     /// Whether a message has been handed over and can no longer be changed.
     let isReserved: (UUID) -> Bool
     let edit: (UUID, String) -> Void
     let remove: (UUID) -> Void
     let moveUp: (UUID) -> Void
+    /// Whether each may be sent now, stopping the reply (Stop and Send).
+    var canSendNow: (AgentChatQueue.Message) -> Bool = { _ in false }
+    var sendNow: (UUID) -> Void = { _ in }
 
     var body: some View {
         if !messages.isEmpty {
@@ -2497,9 +2500,11 @@ private struct QueuedMessagesView: View {
                         message: message,
                         sending: isReserved(message.id),
                         canMoveUp: index > 0,
+                        canSendNow: canSendNow(message),
                         edit: { edit(message.id, $0) },
                         remove: { remove(message.id) },
-                        moveUp: { moveUp(message.id) }
+                        moveUp: { moveUp(message.id) },
+                        sendNow: { sendNow(message.id) }
                     )
                 }
             }
@@ -2510,13 +2515,16 @@ private struct QueuedMessagesView: View {
     }
 }
 
-private struct QueuedMessageRow: View {
+struct QueuedMessageRow: View {
     let message: AgentChatQueue.Message
     let sending: Bool
     let canMoveUp: Bool
+    /// Stop and Send, while a reply runs.
+    var canSendNow = false
     let edit: (String) -> Void
     let remove: () -> Void
     let moveUp: () -> Void
+    var sendNow: () -> Void = {}
 
     @State private var draft = ""
     @State private var isEditing = false
@@ -2560,6 +2568,12 @@ private struct QueuedMessageRow: View {
                     .buttonStyle(.plain)
                     .font(.caption)
             } else {
+                if canSendNow {
+                    Button(AgentChatSteering.label, action: sendNow)
+                        .buttonStyle(.lampSecondary)
+                        .controlSize(.small)
+                        .help(AgentChatSteering.help)
+                }
                 if canMoveUp {
                     Button("Send Sooner", systemImage: "arrow.up", action: moveUp)
                         .labelStyle(.iconOnly)
@@ -3083,7 +3097,8 @@ final class NativeAgentChatModel: ObservableObject {
         }
     }
     private var knownModificationDate: Date?
-    private var cancelRequested = false
+    /// Published, so a waiting message's button goes as Stop is pressed.
+    @Published private var cancelRequested = false
     private var loadingMessageID: UUID?
     private var approvalChannel: AgentToolApprovalChannel?
     /// The message being prepared and its loader, shown as Send is pressed
@@ -4476,6 +4491,32 @@ final class NativeAgentChatModel: ObservableObject {
     }
     func sendQueuedSooner(_ id: UUID) { changeQueue { $0.sendSooner(id) } }
 
+    // MARK: - Stop and Send
+
+    /// The AI-features switch as it is now; a test sets its own.
+    var isAIFeaturesOn: () -> Bool = { AIFeatures.isEnabledNow }
+
+    /// Whether a waiting message may be sent now by stopping the reply
+    /// (`AgentChatSteering`).
+    func offersStopAndSend(for message: AgentChatQueue.Message) -> Bool {
+        AgentChatSteering.isOffered(AgentChatSteering.Conditions(
+            running: isRunning, stopping: cancelRequested, quitting: KeptAgentChats.isQuitting,
+            aiFeaturesOn: isAIFeaturesOn(), heldByTerminal: AgentTerminalHolds.shared.isHeld(in: workspace),
+            sameConversation: stillBelongs(message), anotherBeingSent: reservedQueued != nil
+        ))
+    }
+
+    /// Stop and Send: the message goes to the front of the queue and the
+    /// reply is stopped, as Stop stops it, so a writing turn is collected as
+    /// ever; the queue, let go, sends it first when the reply has ended.
+    /// Nothing is written to the running provider.
+    func stopAndSend(_ id: UUID) {
+        guard let message = queued.first(where: { $0.id == id }), offersStopAndSend(for: message) else { return }
+        changeQueue { $0.sendFirst(id) }
+        releaseQueue()
+        cancel()
+    }
+
     /// The next message waiting, **reserved rather than removed**.
     ///
     /// It stays on disk until it is in the transcript. Taken out first, a
@@ -4825,6 +4866,11 @@ struct NativeAgentChatView: View {
         startSending(next.text, queued: next.id)
     }
 
+    /// A waiting message's one button, Stop and Send.
+    private func sendWaitingNow(_ id: UUID) {
+        model.stopAndSend(id)
+    }
+
     /// Sends a message now, which is also how a message that was waiting is
     /// sent when the reply before it lands.
     @discardableResult
@@ -5060,7 +5106,9 @@ struct NativeAgentChatView: View {
                 isReserved: { model.isReserved($0) },
                 edit: { model.updateQueued($0, text: $1) },
                 remove: { model.removeQueued($0) },
-                moveUp: { model.sendQueuedSooner($0) }
+                moveUp: { model.sendQueuedSooner($0) },
+                canSendNow: { model.offersStopAndSend(for: $0) },
+                sendNow: { sendWaitingNow($0) }
             )
             ZStack {
                 ChatView(messages: shownMessages, scrollToBottom: $scrollToBottom) {

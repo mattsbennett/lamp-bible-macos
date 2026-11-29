@@ -574,6 +574,13 @@ public struct AgentChatQueue: Codable, Equatable, Sendable {
         messages.swapAt(index, index - 1)
     }
 
+    /// Moves one message to the front, for Stop and Send: it is the next
+    /// one sent when the stopped turn ends.
+    public mutating func sendFirst(_ id: UUID) {
+        guard let index = messages.firstIndex(where: { $0.id == id }), index > 0 else { return }
+        messages.insert(messages.remove(at: index), at: 0)
+    }
+
 }
 
 public enum AgentChatQueueStore {
