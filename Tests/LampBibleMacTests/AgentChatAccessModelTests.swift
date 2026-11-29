@@ -413,7 +413,8 @@ struct AgentChatFullAccessTurnTests {
         #expect(await send(model).value == false)
         #expect(model.unsentPrompt == "Build the deck")
         // As the pane keeps it, refused with a reason.
-        #expect(model.keepRefusedMessage("Build the deck"))
+        // The composer's words, with the space the person left after them.
+        #expect(model.keepRefusedMessage("Build the deck  "))
         #expect(model.queued.map(\.text) == ["Build the deck"])
         #expect(model.unsentPrompt == nil)
         model.turnOffFullAccess()

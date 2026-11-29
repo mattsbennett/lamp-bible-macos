@@ -4664,7 +4664,8 @@ final class NativeAgentChatModel: ObservableObject {
     func keepRefusedMessage(_ prompt: String) -> Bool {
         guard enqueue(prompt) != nil else { return false }
         holdQueue()
-        if unsentPrompt == prompt { unsentPrompt = nil }
+        let kept = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if unsentPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) == kept { unsentPrompt = nil }
         return true
     }
 
@@ -5123,7 +5124,16 @@ struct NativeAgentChatView: View {
     }
 
     /// Whether this pane could send a message now.
-    private var paneCanSendNow: Bool { canSend && connectionState == .connected }
+    private var paneCanSendNow: Bool {
+        Self.paneCanSend(canSend: canSend, connected: connectionState == .connected, preparing: isPreparing)
+    }
+
+    /// Whether a pane could send a message now: one still preparing another
+    /// can't (its composer and its queue both wait), so Stop and Send there
+    /// would stop the reply for the wrong message to go first.
+    static func paneCanSend(canSend: Bool, connected: Bool, preparing: Bool) -> Bool {
+        canSend && connected && !preparing
+    }
 
     /// Sends a message now, which is also how a message that was waiting is
     /// sent when the reply before it lands.

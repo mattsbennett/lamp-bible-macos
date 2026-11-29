@@ -40,6 +40,15 @@ struct AgentChatSteeringTests {
         }
     }
 
+    /// A pane still preparing a message can't send another, so it doesn't
+    /// offer to stop the reply for one.
+    @Test func aPanePreparingAMessageCantSendAnother() {
+        #expect(NativeAgentChatView.paneCanSend(canSend: true, connected: true, preparing: false))
+        #expect(!NativeAgentChatView.paneCanSend(canSend: true, connected: true, preparing: true))
+        #expect(!NativeAgentChatView.paneCanSend(canSend: false, connected: true, preparing: false))
+        #expect(!NativeAgentChatView.paneCanSend(canSend: true, connected: false, preparing: false))
+    }
+
     @Test func stopAndSendPutsTheMessageFirst() {
         var queue = AgentChatQueue()
         queue.add("one")
