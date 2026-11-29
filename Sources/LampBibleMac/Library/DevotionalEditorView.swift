@@ -800,10 +800,6 @@ struct DevotionalEditorView: View {
     /// left alone is open while it holds something and folded while empty.
     @State private var foldedOpen: [String: Bool] = [:]
     @State private var tipTapCoordinator: TipTapEditorCoordinator?
-    /// The document `tipTapCoordinator`'s page was made for. Just after a
-    /// switch, until the next page reports ready, the coordinator held is
-    /// still the last document's.
-    @State private var tipTapCoordinatorDocumentID: String??
     /// The copy of the writing this editor holds, said to a phone's turn
     /// (`WritingChatTurns.watched`).
     @State private var writingHold: WritingHold?
@@ -1773,11 +1769,9 @@ struct DevotionalEditorView: View {
             if let reveal = bodyReveal, reveal.documentID != selected { bodyReveal = nil }
         }
         .onChange(of: editorMode) { _, _ in
-            // Nor in a view made again for another mode, nor in a page kept
-            // out of sight.
+            // Nor in a view made again for another mode.
             pendingChatReveal = nil
             bodyReveal = nil
-            tipTapCoordinator?.cancelReveal()
         }
     }
 
@@ -1789,10 +1783,7 @@ struct DevotionalEditorView: View {
     // MARK: - Panes
 
     private var visualEditorPane: some View {
-        // The document this page is made for: `onCoordinatorReady` is kept
-        // from when the page was made, so it names that document.
-        let pageDocumentID = selectedWorkspaceDocumentID
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             if editorMode == .visual {
                 visualFormattingToolbar
                 Divider()
@@ -1812,7 +1803,6 @@ struct DevotionalEditorView: View {
                 proseTypeface: writingTypeface,
                 onCoordinatorReady: { coordinator in
                     tipTapCoordinator = coordinator
-                    tipTapCoordinatorDocumentID = .some(pageDocumentID)
                     visualEditorIsReady = true
                     if let pending = pendingChatReveal, pending.documentID == selectedWorkspaceDocumentID {
                         pendingChatReveal = nil
@@ -1852,7 +1842,6 @@ struct DevotionalEditorView: View {
                     coordinator.onDetached = { [weak coordinator] in
                         guard let coordinator, tipTapCoordinator === coordinator else { return }
                         tipTapCoordinator = nil
-                        tipTapCoordinatorDocumentID = nil
                         visualEditorIsReady = false
                         tipTapSelection = TipTapSelectionState()
                     }
@@ -3539,11 +3528,7 @@ struct DevotionalEditorView: View {
     /// as "Main Prose", the rest by their tabs' names.
     private var chatDocuments: WritingChatDocuments {
         var tabs = [LampWritingWorkspace.draftFilename: "Main Prose"]
-        let titles = workspaceDocumentTitles
-        for document in workspaceDocuments {
-            tabs[document.relativePath] = titles[document.relativePath]
-                ?? WorkspaceDocumentTitle.formatted(document.relativePath)
-        }
+        for document in workspaceDocuments { tabs[document.relativePath] = title(of: document) }
         return WritingChatDocuments(workspace: workspaceURL, tabs: tabs)
     }
 
@@ -3565,8 +3550,6 @@ struct DevotionalEditorView: View {
     }
 
     private func showCollectedChatPlace(_ place: WritingChatDocuments.Place, in id: String?, words: String?) {
-        // Closed while the page's text was read.
-        if let id, !workspaceDocuments.contains(where: { $0.id == id }) { return }
         workspaceDocumentError = nil
         let switches = selectedWorkspaceDocumentID != id
         if switches { selectedWorkspaceDocumentID = id }
@@ -3581,10 +3564,9 @@ struct DevotionalEditorView: View {
         if activeEditorMode == .visual,
            let marked = LampWritingReview.markedMarkdown(text, ranges: [found]) {
             // A switch gives the document a page of its own (`editorPane`),
-            // which takes the place when it reports ready; so does a page
-            // for it still being made.
+            // which takes the place when it reports ready.
             pendingChatReveal = nil
-            if !switches, let tipTapCoordinator, tipTapCoordinatorDocumentID == .some(id) {
+            if !switches, let tipTapCoordinator {
                 tipTapCoordinator.reveal(marked)
             } else {
                 pendingChatReveal = PendingChatReveal(documentID: id, marked: marked)
@@ -3655,11 +3637,7 @@ struct DevotionalEditorView: View {
     /// `then` runs once the page's text is in, or at once if no page is
     /// being edited.
     private func collectVisualEditorText(then: (() -> Void)? = nil) {
-        // Only a page made for the document selected: one still held from
-        // the last would put that document's text into this one.
-        guard isEditingVisually, let coordinator = tipTapCoordinator,
-              tipTapCoordinatorDocumentID == .some(selectedWorkspaceDocumentID)
-        else {
+        guard isEditingVisually, let coordinator = tipTapCoordinator else {
             then?()
             return
         }
