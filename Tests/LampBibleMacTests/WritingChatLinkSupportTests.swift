@@ -70,6 +70,10 @@ struct WritingChatLinkSupportTests {
                 + "and [the legend](\(workspace)/draft.md#L40); see [L3 of the source](\(workspace)/context/a.md#L3)."
         ), bodyFont: .systemFont(ofSize: 14))
         #expect(drawn.string == "Applied in Main Prose. Trimmed (¶) and the legend; see L3 of the source.")
+        // Lamp's words are marked as Lamp's; the agent's are not.
+        let text = drawn.string as NSString
+        #expect(drawn.attribute(WritingChatDocuments.redrawnLabel, at: text.range(of: "Main Prose").location, effectiveRange: nil) != nil)
+        #expect(drawn.attribute(WritingChatDocuments.redrawnLabel, at: text.range(of: "the legend").location, effectiveRange: nil) == nil)
         let mark = (drawn.string as NSString).range(of: "¶")
         #expect(drawn.attribute(.toolTip, at: mark.location, effectiveRange: nil) as? String == "Show in Main Prose")
         #expect(drawn.attribute(.link, at: mark.location, effectiveRange: nil) != nil)

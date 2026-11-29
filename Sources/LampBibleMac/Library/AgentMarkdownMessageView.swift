@@ -133,9 +133,9 @@ private struct SelectableProseView: NSViewRepresentable {
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             // One of this writing's own documents: its tab, and the place in
             // it. Decided by the link's path alone; nothing is opened outside
-            // Lamp. The label's words, as drawn, are what is looked for, unless
-            // they are ¶ or the document's name with a line to go by: those are
-            // Lamp's words, not the passage's, and the cited line decides.
+            // Lamp. The label's words are what is looked for, unless Lamp drew
+            // them, ¶ or a tab's name: those are Lamp's, not the passage's, and
+            // the cited line decides.
             if let documents, let opener, let place = documents.place(linkedBy: link) {
                 var words: String?
                 if let storage = textView.textStorage, charIndex < storage.length {
@@ -143,12 +143,9 @@ private struct SelectableProseView: NSViewRepresentable {
                     // The whole link: a style inside it splits a plain effective range.
                     _ = storage.attribute(.link, at: charIndex, longestEffectiveRange: &range,
                                           in: NSRange(location: 0, length: storage.length))
-                    let label = (storage.string as NSString).substring(with: range)
-                    // The tab's name is the passage's words only where there is
-                    // no line to go by: a heading that reads "Outline".
-                    let isLampsName = label == LampWritingChatLink.placeMark
-                        || (label == documents.tabs[place.relativePath] && place.lines != nil)
-                    if !isLampsName { words = label }
+                    if storage.attribute(WritingChatDocuments.redrawnLabel, at: charIndex, effectiveRange: nil) == nil {
+                        words = (storage.string as NSString).substring(with: range)
+                    }
                 }
                 opener.open?(place, words)
                 return true

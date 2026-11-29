@@ -67,6 +67,10 @@ public struct WritingChatDocuments: Equatable, Sendable {
     /// with a tooltip saying where it leads. A code span that is exactly a
     /// tab's file name is drawn as that tab's name and linked to it. Links
     /// elsewhere, and labels that say more, are left as written.
+    /// On a label Lamp drew in place of the agent's: a tab's name or ¶. Its
+    /// words are Lamp's, not the passage's, so a click looks for none.
+    public static let redrawnLabel = NSAttributedString.Key("LampWritingChatRedrawnLabel")
+
     public func relabel(_ text: NSAttributedString, bodyFont: NSFont) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: text)
         let whole = NSRange(location: 0, length: result.length)
@@ -81,8 +85,10 @@ public struct WritingChatDocuments: Equatable, Sendable {
             case .asWritten:
                 return
             case .documentName(let name):
+                redrawn[Self.redrawnLabel] = true
                 edits.append((range, NSAttributedString(string: name, attributes: redrawn)))
             case .place(let name):
+                redrawn[Self.redrawnLabel] = true
                 redrawn[.toolTip] = "Show in \(name)"
                 edits.append((range, NSAttributedString(string: LampWritingChatLink.placeMark, attributes: redrawn)))
             }
@@ -95,7 +101,9 @@ public struct WritingChatDocuments: Equatable, Sendable {
                 var redrawn = attributes
                 redrawn[.font] = bodyFont
                 redrawn[.backgroundColor] = nil
-                redrawn[.link] = URL(fileURLWithPath: workspacePath).appendingPathComponent(relative)
+                redrawn[.link] = URL(fileURLWithPath: workspacePath, isDirectory: true)
+                    .appendingPathComponent(relative, isDirectory: false)
+                redrawn[Self.redrawnLabel] = true
                 edits.append((range, NSAttributedString(string: tab, attributes: redrawn)))
             }
         }
