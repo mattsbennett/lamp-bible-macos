@@ -365,6 +365,9 @@ struct BookModulesView: View {
             }
         }
         .onAppear { if initialBookID != nil { isShowingShelf = false } }
+        // Gone to another part of the Library, or its window closed: a link
+        // still looked up then opened its web address in the browser.
+        .onDisappear { placeLookups.supersede() }
         .onChange(of: initialSectionID) { _, newSectionID in
             // Only the asked-for book's: asked for with another book, the
             // open one's section of the same name was taken, and the anchor
@@ -563,8 +566,8 @@ struct BookModulesView: View {
     /// a book, opened here, in this window, standalone or not. What it cannot
     /// show — a book not installed, or a section it does not have
     /// (`BookPlaceRoute.opening`) — calls `otherwise`, and the text opens it
-    /// its own way. Only the last link followed does either
-    /// (`BookPlaceLookups`).
+    /// its own way. Only the last link followed does either, and none once
+    /// the view has gone (`BookPlaceLookups`).
     private func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
         let lookup = placeLookups.begin()
         guard let route = BookPlaceRoute(link: link, bookIDs: books.map(\.id)) else { return otherwise() }
@@ -1226,6 +1229,23 @@ private final class BookReadingPositionTracker: ObservableObject {
         isRestoring = false
     }
 
+    /// The block scrolled to on opening, kept in view as the section's
+    /// pictures arrive (`BookLandingHold`). Here rather than in `@State`, so
+    /// that a scroll by hand releasing it does not draw the reader again.
+    private var landingHold = BookLandingHold()
+
+    func hold(_ landing: BookAnchorLanding) {
+        landingHold.hold(landing, at: Date())
+    }
+
+    func releaseLanding() {
+        landingHold.release()
+    }
+
+    func heldLanding() -> BookAnchorLanding? {
+        landingHold.landing(afterLayoutChangeAt: Date())
+    }
+
     func flush() {
         guard let moduleID, let sectionID,
               let blockIndex = position.takeChangedBlockIndex() else { return }
@@ -1496,9 +1516,14 @@ private struct BookSectionReaderView: View {
                 positionTracker.observe(visibleBlockIndices: visibleBlockIndices)
             }
             .onScrollPhaseChange { _, newPhase in
+                if newPhase.isUserDriven { positionTracker.releaseLanding() }
                 if newPhase == .idle {
                     positionTracker.flush()
                 }
+            }
+            // A picture above the landing has been read and grown.
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+                if let landing = positionTracker.heldLanding() { scroll(proxy, to: landing, holds: false) }
             }
             .task(id: document.sectionID) {
                 // A link's block wins over where the section was left.
@@ -1510,8 +1535,7 @@ private struct BookSectionReaderView: View {
                     landing: landing?.blockIndex
                 )
                 await Task.yield()
-                proxy.scrollTo(blockIndex, anchor: .top)
-                if let child = landing?.child { proxy.scrollTo(child, anchor: .top) }
+                scroll(proxy, to: landing ?? BookAnchorLanding(blockIndex: blockIndex))
                 await Task.yield()
                 positionTracker.finishRestoring()
             }
@@ -1519,14 +1543,22 @@ private struct BookSectionReaderView: View {
             .onChange(of: anchorRequest) { _, _ in
                 guard let landing = takeLanding(document) else { return }
                 positionTracker.land(at: landing.blockIndex)
-                proxy.scrollTo(landing.blockIndex, anchor: .top)
-                if let child = landing.child { proxy.scrollTo(child, anchor: .top) }
+                scroll(proxy, to: landing)
                 Task {
                     await Task.yield()
                     positionTracker.finishRestoring()
                 }
             }
         }
+    }
+
+    /// Scrolls to `landing`, its block then the figure's child it names, and
+    /// holds it there while the section's pictures arrive — from the first
+    /// scroll only, so scrolling back does not stretch the hold.
+    private func scroll(_ proxy: ScrollViewProxy, to landing: BookAnchorLanding, holds: Bool = true) {
+        proxy.scrollTo(landing.blockIndex, anchor: .top)
+        if let child = landing.child { proxy.scrollTo(child, anchor: .top) }
+        if holds { positionTracker.hold(landing) }
     }
 
     /// Where this section's reader lands for the request waiting, which it

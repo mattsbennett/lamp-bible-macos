@@ -43,16 +43,34 @@ struct BookMediaBlockView: View {
         BookFigureParts.drawn(caption).map(document.attributedText(for:))
     }
 
+    /// The styled caption as a view, its links and markers live.
+    private var styledCaptionView: BookInlineText? {
+        styledCaption.map {
+            BookInlineText(attributedText: $0, footnotes: document.footnotes, selectFootnote: selectFootnote)
+        }
+    }
+
     /// A picture's view, its caption styled where it has one.
     func imageView(url: URL) -> BookImageView {
         BookImageView(
             url: url,
             alt: media.alt,
             caption: captionText,
-            styledCaption: styledCaption.map {
-                BookInlineText(attributedText: $0, footnotes: document.footnotes, selectFootnote: selectFootnote)
-            },
+            styledCaption: styledCaptionView,
             presentImage: presentImage
+        )
+    }
+
+    /// What stands in for media that cannot be shown: its caption styled
+    /// under it where it has one, as under a picture that was read, and
+    /// the box labelled `fallback` then rather than with the caption's
+    /// plain words, which lost its links and footnote markers.
+    func unavailable(fallback: String, systemImage: String, detail: String) -> BookUnavailableMediaView {
+        BookUnavailableMediaView(
+            label: styledCaption == nil && !captionText.isEmpty ? captionText : fallback,
+            systemImage: systemImage,
+            detail: detail,
+            styledCaption: styledCaptionView
         )
     }
 
@@ -71,8 +89,8 @@ struct BookMediaBlockView: View {
                         autoplay: autoplay
                     )
                 } else {
-                    BookUnavailableMediaView(
-                        label: captionText.isEmpty ? "Media" : captionText,
+                    unavailable(
+                        fallback: "Media",
                         systemImage: "questionmark.square.dashed",
                         detail: "This version of Lamp does not recognize media type \(media.type)."
                     )
@@ -91,8 +109,8 @@ struct BookMediaBlockView: View {
                 .frame(maxWidth: .infinity, alignment: frameAlignment)
             }
         } else {
-            BookUnavailableMediaView(
-                label: captionText.isEmpty ? media.filename : captionText,
+            unavailable(
+                fallback: media.filename,
                 systemImage: media.type == "image" ? "photo" : "waveform",
                 detail: "The referenced file \(media.filename) is not available on this Mac."
             )
@@ -152,16 +170,23 @@ struct BookImageView: View {
         }
     }
 
+    /// The picture that could not be read, its caption still drawn under it
+    /// with its links and markers.
+    func unreadable() -> BookUnavailableMediaView {
+        BookUnavailableMediaView(
+            label: styledCaption == nil && !caption.isEmpty ? caption : "Image",
+            systemImage: "photo",
+            detail: "The image could not be opened.",
+            styledCaption: styledCaption
+        )
+    }
+
     var body: some View {
         Group {
             if let image {
                 loaded(image)
             } else if didFail {
-                BookUnavailableMediaView(
-                    label: caption.isEmpty ? "Image" : caption,
-                    systemImage: "photo",
-                    detail: "The image could not be opened."
-                )
+                unreadable()
             } else {
                 ProgressView(caption.isEmpty ? "Loading image…" : "Loading \(caption)…")
                     .controlSize(.small)
@@ -360,18 +385,28 @@ struct BookUnavailableMediaView: View {
     let label: String
     let systemImage: String
     let detail: String?
+    /// The media's caption, drawn under the box as under a picture that was
+    /// read, so its passage links and footnote markers stay.
+    var styledCaption: BookInlineText? = nil
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: systemImage).font(.title3)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(label).font(.headline)
-                if let detail { Text(detail).font(.caption) }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: systemImage).font(.title3)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(label).font(.headline)
+                    if let detail { Text(detail).font(.caption) }
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 9))
+            if let styledCaption {
+                styledCaption
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
-        .foregroundStyle(.secondary)
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 9))
     }
 }

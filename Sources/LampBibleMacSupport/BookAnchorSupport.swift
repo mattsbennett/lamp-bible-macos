@@ -118,6 +118,47 @@ public struct BookAnchorLanding: Equatable, Sendable {
     public let blockIndex: Int
     /// The child scrolled to after its figure, when the anchor is one.
     public let child: BookAnchorChildScrollID?
+
+    public init(blockIndex: Int, child: BookAnchorChildScrollID? = nil) {
+        self.blockIndex = blockIndex
+        self.child = child
+    }
+}
+
+/// The block a section's reader scrolled to on opening — a link's, or where
+/// the section was left — kept in view while the section is still laying
+/// out. A section's pictures are read after it is drawn, each first a line
+/// tall, and the scroll offset stays as one above the landing grows, so the
+/// landing slid down out of view. Each time the section's height changes
+/// the reader scrolls back to it, until the reader scrolls by hand or
+/// `length` has passed, after which a change is the reader's own doing
+/// (a resized window, a footnote list opened) and moves nothing.
+public struct BookLandingHold: Equatable, Sendable {
+    /// Long enough for a section's pictures to be read from the disk.
+    public static let length: TimeInterval = 3
+
+    private var landing: BookAnchorLanding?
+    private var since = Date.distantPast
+
+    public init() {}
+
+    /// The reader has just scrolled to `landing`.
+    public mutating func hold(_ landing: BookAnchorLanding, at now: Date) {
+        self.landing = landing
+        since = now
+    }
+
+    /// The reader scrolled by hand: its place is its own.
+    public mutating func release() {
+        landing = nil
+    }
+
+    /// Where to scroll back to after the section's height changed at `now`;
+    /// nil once released or `length` after the landing.
+    public func landing(afterLayoutChangeAt now: Date) -> BookAnchorLanding? {
+        guard let landing, now.timeIntervalSince(since) < Self.length else { return nil }
+        return landing
+    }
 }
 
 /// Where a link in a book's text that names a place in the app goes, given
@@ -180,7 +221,8 @@ extension BookPlaceRoute {
 /// sections already read and lands at once, so a link to another book
 /// followed just before it, still reading that book, finished after it and
 /// took the reader there anyway, or opened its web address. A newer link,
-/// or the reader moving by hand, makes an older lookup land nowhere.
+/// the reader moving by hand, or the reader leaving the books makes an older
+/// lookup land nowhere.
 public struct BookPlaceLookups: Equatable, Sendable {
     public struct Lookup: Equatable, Sendable {
         fileprivate let serial: Int
@@ -205,7 +247,8 @@ public struct BookPlaceLookups: Equatable, Sendable {
         return Lookup(serial: latest)
     }
 
-    /// The reader moved by hand: every lookup still running lands nowhere.
+    /// The reader moved by hand, or left the books: every lookup still
+    /// running lands nowhere.
     public mutating func supersede() {
         latest += 1
     }

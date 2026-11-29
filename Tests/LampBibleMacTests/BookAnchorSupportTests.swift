@@ -73,6 +73,29 @@ struct BookAnchorSupportTests {
             == BookAnchorLanding(blockIndex: 1, child: BookAnchorChildScrollID(block: 1, child: 0)))
     }
 
+    /// A landing is scrolled back to as the section's pictures grow, until
+    /// the reader scrolls by hand or the hold runs out; a later landing
+    /// starts its own.
+    @Test func aLandingIsHeldUntilAScrollByHandOrTheHoldRunsOut() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        let link = BookAnchorLanding(blockIndex: 3, child: BookAnchorChildScrollID(block: 3, child: 1))
+        var hold = BookLandingHold()
+        #expect(hold.landing(afterLayoutChangeAt: start) == nil, "nothing landed yet")
+        hold.hold(link, at: start)
+        #expect(hold.landing(afterLayoutChangeAt: start.addingTimeInterval(0.4)) == link)
+        #expect(hold.landing(afterLayoutChangeAt: start.addingTimeInterval(BookLandingHold.length - 0.01)) == link)
+        // Run out: a resized window later leaves the reader where it is.
+        #expect(hold.landing(afterLayoutChangeAt: start.addingTimeInterval(BookLandingHold.length)) == nil)
+        // A later landing — a second link, a restored position — holds anew.
+        let later = start.addingTimeInterval(10)
+        let restored = BookAnchorLanding(blockIndex: 7)
+        hold.hold(restored, at: later)
+        #expect(hold.landing(afterLayoutChangeAt: later.addingTimeInterval(1)) == restored)
+        // Scrolled by hand: the place is the reader's.
+        hold.release()
+        #expect(hold.landing(afterLayoutChangeAt: later.addingTimeInterval(1)) == nil)
+    }
+
     /// Two children whose ids are the two spellings of "Café" are two
     /// anchors, as `find` tells them apart, so each scrolls to its own: a
     /// scroll id keyed by the `String` took them as one.

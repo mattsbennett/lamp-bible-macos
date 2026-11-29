@@ -568,6 +568,87 @@ struct BookFigureTests {
         #expect(bare.imageView(url: url).caption == "")
     }
 
+    /// A picture that cannot be shown — its file not on this Mac, its file
+    /// not a picture, or no such item in the book — still draws its caption
+    /// with its passage link and footnote marker, under the box saying so:
+    /// the box alone showed the caption's plain words.
+    @Test @MainActor func aPictureThatCannotBeShownKeepsItsStyledCaption() throws {
+        let document = BookSectionReaderDocument(
+            sectionID: "section-1",
+            moduleID: "kings-book",
+            contentJSON: Self.captionedSectionJSON,
+            footnotesJSON: #"[{"id": "fn-map", "content": "After Thiele."}]"#,
+            mediaJSON: Self.mediaJSON
+        )
+        // An empty library: no picture's file is there.
+        let library = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        func blockView(_ block: LampBookContentBlock) -> BookContentBlockView {
+            BookContentBlockView(
+                block: block,
+                document: document,
+                moduleID: "kings-book",
+                libraryRootURL: library,
+                fontSize: 16,
+                lineSpacing: 5,
+                typeface: .serif,
+                selectFootnote: { _ in },
+                presentImage: { _, _ in }
+            )
+        }
+        let figureView = BookFigureView(
+            figure: try #require(document.decoded.blocks.first),
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: library,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+        let styled = "See 1 Kings 15.[1]"
+        for view in [figureView.childView(at: 0), blockView(document.decoded.blocks[1])] {
+            let media = try #require(view.mediaBlockView())
+            // Not on this Mac.
+            #expect(Reflected(media.body).texts == [styled])
+            // On it, but no picture.
+            let unreadable = media.imageView(url: library.appendingPathComponent("map-1.png")).unreadable()
+            #expect(Reflected(unreadable).texts == [styled])
+            #expect(unreadable.label == "Image", "the caption is under the box, not its plain words in it")
+        }
+        // None of its own: the box names the file, and nothing is drawn under it.
+        let bare = try #require(figureView.childView(at: 1).mediaBlockView())
+        #expect(Reflected(bare.body).texts.isEmpty)
+        // No such item in the book.
+        let missingJSON = #"""
+        [{"type": "image", "mediaId": "gone", "caption": {"text": "See 1 Kings 15.",
+          "annotations": [{"type": "scripture", "start": 4, "end": 14, "data": {"sv": 11015001, "ev": 11015024}}],
+          "footnote_refs": [{"id": "fn-map", "offset": 15}]}}]
+        """#
+        let missing = BookSectionReaderDocument(
+            sectionID: "section-2",
+            moduleID: "kings-book",
+            contentJSON: missingJSON,
+            footnotesJSON: #"[{"id": "fn-map", "content": "After Thiele."}]"#,
+            mediaJSON: Self.mediaJSON
+        )
+        let missingView = BookContentBlockView(
+            block: try #require(missing.decoded.blocks.first),
+            document: missing,
+            moduleID: "kings-book",
+            libraryRootURL: library,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+        #expect(missingView.mediaBlockView() == nil)
+        let placeholder = missingView.missingMedia()
+        #expect(Reflected(placeholder).texts == [styled])
+        #expect(placeholder.styledCaption.map { $0.attributedText.runs.compactMap { $0.link }.count } == 2)
+    }
+
     @Test func aFigureGivesItsChildrenItsLegend() throws {
         let document = Self.document()
         let index = try #require(document.decoded.blocks.firstIndex { $0.type == "figure" })

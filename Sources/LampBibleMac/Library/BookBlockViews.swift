@@ -107,12 +107,7 @@ struct BookContentBlockView: View {
             if let mediaBlock = mediaBlockView() {
                 mediaBlock
             } else {
-                BookUnavailableMediaView(
-                    label: block.caption?.annotatedText.text
-                        ?? (block.type == "image" ? "Image" : "Audio"),
-                    systemImage: block.type == "image" ? "photo" : "waveform",
-                    detail: block.mediaID.map { "Media item \($0) is missing from this module." }
-                )
+                missingMedia()
             }
         default:
             prose(block.content)
@@ -153,6 +148,24 @@ struct BookContentBlockView: View {
             selectFootnote: selectFootnote,
             presentImage: presentImage,
             showsAltAsCaption: showsAltAsCaption
+        )
+    }
+
+    /// A picture or recording block whose `mediaId` the book has no item
+    /// for: said so, its caption styled under it, links and markers live.
+    func missingMedia() -> BookUnavailableMediaView {
+        // A caption with words always draws, so the label is never them.
+        BookUnavailableMediaView(
+            label: block.type == "image" ? "Image" : "Audio",
+            systemImage: block.type == "image" ? "photo" : "waveform",
+            detail: block.mediaID.map { "Media item \($0) is missing from this module." },
+            styledCaption: BookFigureParts.drawn(block.caption?.annotatedText).map {
+                BookInlineText(
+                    attributedText: document.attributedText(for: $0),
+                    footnotes: document.footnotes,
+                    selectFootnote: selectFootnote
+                )
+            }
         )
     }
 
