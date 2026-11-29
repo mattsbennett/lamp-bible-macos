@@ -1268,6 +1268,13 @@ struct DevotionalEditorView: View {
                                 // — undoing the undo.
                                 save()
                             },
+                            // Asked before a draft, an undo or a restore
+                            // replaces the writing, so typing the page has
+                            // not reported yet is in `content` first, and
+                            // is read from it directly rather than after
+                            // SwiftUI hands the pane `draftMarkdown`.
+                            readEditorPage: { await readPage() },
+                            editorWriting: { content },
                             chatTurn: Binding(
                                 get: { agentChatTurn },
                                 set: { turn in

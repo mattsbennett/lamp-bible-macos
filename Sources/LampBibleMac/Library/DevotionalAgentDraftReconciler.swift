@@ -60,6 +60,17 @@ struct DevotionalAgentDraftReconciler {
         /// Keep the writing as it is. The draft that arrived is in the
         /// history instead, and this says so.
         case keep(note: String)
+
+        /// Whether taking this up puts other text in the writing. The
+        /// caller reads the editor's page first then, since the page
+        /// reports typing only after a pause and the text replaced could
+        /// be a burst behind it.
+        var replacesWriting: Bool {
+            switch self {
+            case .take, .adopt: return true
+            case .unchanged, .keep: return false
+            }
+        }
     }
 
     /// What an undo did, or why it did nothing.

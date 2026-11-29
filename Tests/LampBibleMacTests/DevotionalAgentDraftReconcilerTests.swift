@@ -482,4 +482,60 @@ struct DevotionalAgentDraftReconcilerTests {
         try await reconciler(workspace).synchronize(writing: "Mine")
         #expect(await reconciler(workspace).marker() == "Mine")
     }
+
+    // MARK: - Typing the page had not reported
+
+    /// The pane drops a take once reading the page shows the writer typed
+    /// (`WritingWorkspaceWork.settle`), and counts on what follows to keep
+    /// their text and leave the draft in the history. This is what follows:
+    /// a poll still holding the older text, then the typing's synchronise.
+    @Test func aTakeDroppedForUnreportedTypingKeepsTheTypingAndFilesTheDraft() async throws {
+        let workspace = try workspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try await writeDraft("Mine", to: workspace)
+        try await reconciler(workspace).synchronize(writing: "Mine")
+        try await writeDraft("The agent's", to: workspace)
+
+        let taking = try await reconciler(workspace).reconcile(writing: "Mine", lastKnownMarker: "Mine")
+        #expect(taking.outcome == .take("The agent's"))
+        // Dropped: the pane keeps only the marker the pass left.
+        let marker = taking.markerLeft
+
+        // A poll before SwiftUI has told the box of the typing does not
+        // take the draft a second time.
+        let stale = try await reconciler(workspace).reconcile(writing: "Mine", lastKnownMarker: marker)
+        #expect(stale.outcome == .unchanged)
+
+        _ = try await reconciler(workspace).synchronize(writing: "Mine, typed", lastKnownMarker: marker)
+        #expect(try await draft(in: workspace) == "Mine, typed", "the writer's text stays")
+        #expect(
+            try history(in: workspace).contains { $0.afterMarkdown == "The agent's" },
+            "and the draft is in the history"
+        )
+    }
+
+    /// An undo begins by synchronising what the page had not reported
+    /// (`takeInPageText`), so the restore records the typing as what it
+    /// replaced. Undone against the older copy, the typing was in no file
+    /// and no history.
+    @Test func typingSynchronisedBeforeAnUndoIsFiledAsWhatItReplaced() async throws {
+        let workspace = try workspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try await writeDraft("Mine", to: workspace)
+        try await reconciler(workspace).synchronize(writing: "Mine")
+        let turn = UUID()
+        try await writeDraft("The agent's", to: workspace)
+        let marker = try await reconciler(workspace).reconcile(writing: "Mine", turnID: turn).markerLeft
+
+        _ = try await reconciler(workspace).synchronize(writing: "The agent's, typed", lastKnownMarker: marker)
+        let outcome = try await reconciler(workspace).undo(turns: [turn], writing: "The agent's, typed").outcome
+
+        #expect(outcome == .restored("Mine"))
+        #expect(
+            try history(in: workspace).contains {
+                $0.kind == .restoration && $0.beforeMarkdown == "The agent's, typed"
+            },
+            "the typing is in the history, as what the undo replaced"
+        )
+    }
 }

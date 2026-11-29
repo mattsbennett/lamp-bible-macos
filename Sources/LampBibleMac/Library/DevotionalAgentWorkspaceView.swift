@@ -1218,6 +1218,45 @@ final class WritingWorkspaceWork {
         tail = Task { @MainActor in _ = await work.value }
         return await work.value
     }
+
+    /// Whether a pass reconciled against `writing` is still about the
+    /// writer's text. Both copies are asked: this box, and the editor's own
+    /// text (`live`), which takes the page's typing in the turn it arrives
+    /// while this box hears of it only a SwiftUI update later.
+    func stillHolds(_ writing: String, live: String) -> Bool {
+        editorText == writing && live == writing
+    }
+
+    /// Hands `apply` whether a pass is still about the writer's text, once
+    /// the editor's page has given up what it holds where the pass would
+    /// replace the writing.
+    ///
+    /// The page reports typing only after a 300 ms pause, so this box and
+    /// the editor can both trail it by a burst, and a take decided against
+    /// them would put the draft over that typing. The page is read first,
+    /// and the read is the only thing awaited: the check and `apply` run in
+    /// one stretch after it, so the marks and the text a take makes in
+    /// `apply` still have nothing awaited between them
+    /// (`DevotionalAgentDraftReconciler.ReviewChange`).
+    func settle(
+        _ outcome: DevotionalAgentDraftReconciler.Outcome,
+        reconciledWith writing: String,
+        readPage: () async -> Void,
+        liveWriting: () -> String,
+        apply: (_ stillHolds: Bool) -> Void
+    ) async {
+        if outcome.replacesWriting { await readPage() }
+        apply(stillHolds(writing, live: liveWriting()))
+    }
+
+    /// Brings the page's typing into the editor and this box, for a job
+    /// about to replace the writing with a version of its own: an undo or
+    /// a restore. The box can be a burst behind the page, and a job that
+    /// replaced the box's copy would lose that burst.
+    func takeInPageText(readPage: () async -> Void, liveWriting: () -> String) async {
+        await readPage()
+        editorText = liveWriting()
+    }
 }
 
 /// The small shared surface the writing editor needs in order to discover companion
@@ -1367,6 +1406,15 @@ struct DevotionalAgentWorkspaceView: View {
     /// each message as a Chat message is. Nil while marks are off.
     var reviewNote: String? = nil
     let importDraft: (String) -> Void
+    /// Returns once the editor's page has given its text to its document.
+    /// The page reports typing only after a pause, so before a draft, an
+    /// undo or a restore replaces the writing, this is what brings in the
+    /// typing it would otherwise replace.
+    let readEditorPage: () async -> Void
+    /// The writing's text as the editor holds it at the moment of asking.
+    /// `draftMarkdown` and `work.editorText` both reach it only a SwiftUI
+    /// update later, which is too late to see what a page read just brought.
+    let editorWriting: () -> String
     /// The chat turn running now, so what the agent changes is marked with
     /// the question that asked for it.
     ///
@@ -2479,7 +2527,7 @@ struct DevotionalAgentWorkspaceView: View {
             // property back here erased them, and the pass that followed took
             // the draft over text the writer had just typed.
             let opening = work.editorText
-            apply(try await reconciler(for: workspace).prepare(
+            let pass = try await reconciler(for: workspace).prepare(
                 writing: opening,
                 provider: activeProvider?.shortName,
                 // A run outlives its pane, so reopening is when its work
@@ -2494,7 +2542,13 @@ struct DevotionalAgentWorkspaceView: View {
                     ?? KeptAgentChats.existing(
                         provider: selectedProvider, workspace: workspace
                     )?.currentTurn
-            ), reconciledWith: opening)
+            )
+            // Against the editor's own text as well as the box. The page is
+            // not read first, as a poll does before a take: this pass runs
+            // outside the queue of jobs, so a keystroke's synchronise can run
+            // during any wait here, and this apply would then put back the
+            // marker from before it.
+            apply(pass, stillHolds: work.stillHolds(opening, live: editorWriting()))
             await refreshWorkspaceMetadata(in: workspace)
             Task { await importPresentationArtifactIfNeeded(in: workspace) }
         } catch {
@@ -2539,27 +2593,34 @@ struct DevotionalAgentWorkspaceView: View {
             // Read when the job runs, not when it was asked for: the
             // writer may have typed through a long import since.
             let writing = work.editorText
-            apply(
-                try await reconciler(for: workspaceURL).reconcile(
-                    writing: writing,
-                    // Where this pane last saw the two agree. Without it a
-                    // poll that ran while a keystroke's synchronise was
-                    // still queued read the editor being ahead of the draft
-                    // as another window's work, and took the draft back
-                    // over the writer's unsynced typing.
-                    lastKnownMarker: lastSyncedDraft,
-                    provider: activeProvider?.shortName,
-                    // Asked for, not waited for. What this pane was last
-                    // told can be a change SwiftUI never delivered — two
-                    // turn changes in one update cycle arrive as one — and
-                    // a run's last write lands exactly then.
-                    turnID: chatTurn
-                        ?? KeptAgentChats.existing(
-                            provider: selectedProvider, workspace: workspaceURL
-                        )?.takeTurnForAttribution()
-                ),
-                reconciledWith: writing
+            let pass = try await reconciler(for: workspaceURL).reconcile(
+                writing: writing,
+                // Where this pane last saw the two agree. Without it a
+                // poll that ran while a keystroke's synchronise was
+                // still queued read the editor being ahead of the draft
+                // as another window's work, and took the draft back
+                // over the writer's unsynced typing.
+                lastKnownMarker: lastSyncedDraft,
+                provider: activeProvider?.shortName,
+                // Asked for, not waited for. What this pane was last
+                // told can be a change SwiftUI never delivered — two
+                // turn changes in one update cycle arrive as one — and
+                // a run's last write lands exactly then.
+                turnID: chatTurn
+                    ?? KeptAgentChats.existing(
+                        provider: selectedProvider, workspace: workspaceURL
+                    )?.takeTurnForAttribution()
             )
+            // A take or an adopt waits for the page's typing first: the
+            // pass was given this box's copy, which can trail the page by
+            // a burst, and the draft would replace that burst. Typed, the
+            // pass is dropped by `apply` and the next one settles it.
+            await work.settle(
+                pass.outcome, reconciledWith: writing,
+                readPage: readEditorPage, liveWriting: editorWriting
+            ) { stillHolds in
+                apply(pass, stillHolds: stillHolds)
+            }
             Task { await refreshWorkspaceMetadata(in: workspaceURL) }
             Task { await importPresentationArtifactIfNeeded(in: workspaceURL) }
             collectTerminalTurns(in: workspaceURL)
@@ -2577,10 +2638,12 @@ struct DevotionalAgentWorkspaceView: View {
 
     /// Takes up what a pass decided, on the main actor.
     ///
-    /// `reconciledWith` is the text the pass was given. The writer can have
-    /// typed on while it ran, and an outcome reached about text they have
-    /// moved past would put those keystrokes back if it were applied — so
-    /// it is dropped and another pass asked for instead. Only what the pass
+    /// `stillHolds` says whether the writing is still the text the pass was
+    /// given (`WritingWorkspaceWork.stillHolds`). The writer can have typed
+    /// on while it ran, or before it in a burst the page had not reported,
+    /// and an outcome reached about text they have moved past would put
+    /// those keystrokes back if it were applied — so it is dropped and
+    /// another pass asked for instead. Only what the pass
     /// *left* is taken either way: those are facts about the files it
     /// wrote, and reading them back here instead would read whatever
     /// another window had written in the meantime.
@@ -2595,12 +2658,13 @@ struct DevotionalAgentWorkspaceView: View {
     /// reads when the listing says it has moved.
     private func apply(
         _ pass: DevotionalAgentDraftReconciler.Pass<DevotionalAgentDraftReconciler.Outcome>,
-        reconciledWith writing: String
+        stillHolds: Bool
     ) {
         if let draft = pass.draftLeft, draft != workspaceDraft { workspaceDraft = draft }
         if let marker = pass.markerLeft, marker != lastSyncedDraft { lastSyncedDraft = marker }
-        guard work.editorText == writing else {
-            // The writer typed while the pass ran, so its answer is about
+        guard stillHolds else {
+            // The writer typed while the pass ran, or just before it in a
+            // burst the page had not yet reported, so its answer is about
             // text they have moved past and applying it would put those
             // keystrokes back. The next pass settles it — and for a draft
             // the agent wrote, that settling is the writer's text staying
@@ -2744,11 +2808,13 @@ struct DevotionalAgentWorkspaceView: View {
     ///
     /// Behind everything this pane has already asked for: an undo that
     /// overtook a queued synchronise would put back text the writer has
-    /// since typed over.
+    /// since typed over. For the same reason it begins by taking in what
+    /// the page has not reported (`takeInPageText`).
     @discardableResult
     private func undoTurn(_ turns: [UUID]) async -> Bool {
         guard let workspaceURL else { return false }
         return await work.afterEverything {
+            await takeInPageText(in: workspaceURL)
             do {
                 let pass = try await reconciler(for: workspaceURL).undo(
                     turns: turns,
@@ -2779,10 +2845,14 @@ struct DevotionalAgentWorkspaceView: View {
         }
     }
 
+    /// Puts a version from the history back, behind everything this pane
+    /// has already asked for and once the page's typing is in, as an undo
+    /// is.
     @discardableResult
     private func restoreRevision(_ markdown: String) async -> Bool {
         guard let workspaceURL else { return false }
         return await work.afterEverything {
+            await takeInPageText(in: workspaceURL)
             do {
                 let pass = try await reconciler(for: workspaceURL).restore(
                     markdown, writing: work.editorText, provider: activeProvider?.shortName
@@ -2797,6 +2867,19 @@ struct DevotionalAgentWorkspaceView: View {
                 return false
             }
         }
+    }
+
+    /// The page's typing, into the editor, the box and the workspace,
+    /// before an undo or a restore replaces the writing. The page reports
+    /// typing only after a pause, so the box can be a burst behind it, and
+    /// a job that replaced the box's copy would lose the burst. Read first
+    /// and synchronised as a keystroke would be, it is in the draft when
+    /// the job runs, which files it in the history as the text it
+    /// replaced. Before the job's pass, never between its marks and its
+    /// text.
+    private func takeInPageText(in workspaceURL: URL) async {
+        await work.takeInPageText(readPage: readEditorPage, liveWriting: editorWriting)
+        await runEditorSync(in: workspaceURL)
     }
 
     /// What this pane holds about a workspace it has just written to.
