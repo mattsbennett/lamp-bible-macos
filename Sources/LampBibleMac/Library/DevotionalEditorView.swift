@@ -802,6 +802,12 @@ struct DevotionalEditorView: View {
     @State private var tipTapCoordinator: TipTapEditorCoordinator?
     /// A surface asked for while the page's text is read, before the switch.
     @State private var requestedEditorMode: DevotionalEditorMode?
+    /// This editor's part of its pages' keys (`pageKey`).
+    @State private var pageScope = UUID().uuidString
+    /// Moved by every navigation — a tab chosen, a chat link followed — so a
+    /// step waiting on the page's text runs only for the latest
+    /// (`afterPageText(latestOnly:)`).
+    @State private var navigationTurn = 0
     /// The copy of the writing this editor holds, said to a phone's turn
     /// (`WritingChatTurns.watched`).
     @State private var writingHold: WritingHold?
@@ -1338,16 +1344,31 @@ struct DevotionalEditorView: View {
         }
         .onAppear {
             chatPlaceOpener.open = { place, words in showChatPlace(place, words: words) }
-            LampPendingWrites.shared.register(pendingWritesID) { flushPendingSaves() }
+            // Quitting waits on the page's text as well as on the saves it
+            // starts: counted from before the read.
+            LampPendingWrites.shared.register(pendingWritesID) {
+                LampPendingWrites.shared.begin()
+                afterPageText {
+                    flushPendingSaves()
+                    LampPendingWrites.shared.end()
+                }
+            }
         }
         .onDisappear {
             // The closure holds this view's state, which holds the opener.
             chatPlaceOpener.open = nil
-            flushPendingSaves()
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
-            writingHold?.release()
-            writingHold = nil
+            // The last save once the page's text is in: started before, a
+            // read landing during it made it refuse its older copy, and with
+            // the editor gone no later save came.
+            LampPendingWrites.shared.begin()
+            afterPageText {
+                flushPendingSaves()
+                writingHold?.release()
+                writingHold = nil
+                LampPendingWrites.shared.end()
+            }
         }
         .focusedSceneValue(\.writingFind, find)
         // ⌘S lives in the File menu now, not on a toolbar button: see
@@ -1729,7 +1750,13 @@ struct DevotionalEditorView: View {
 
     /// Takes a hand-opened file back off the tab bar. Its contents are left
     /// exactly as they are on disk.
+    /// Once the page's text is in: a file only looked at may close, and one
+    /// that turns out to have been typed in may not.
     private func closeWorkspaceDocument(_ id: String) {
+        afterPageText { closeUntouchedWorkspaceDocument(id) }
+    }
+
+    private func closeUntouchedWorkspaceDocument(_ id: String) {
         guard let index = workspaceDocuments.firstIndex(where: {
             $0.id == id && $0.isHandOpened && !$0.isDirty
         }) else { return }
@@ -1744,12 +1771,35 @@ struct DevotionalEditorView: View {
     private func selectWorkspaceDocument(_ id: String?) {
         workspaceDocumentError = nil
         guard selectedWorkspaceDocumentID != id else { return }
+        navigate(to: id)
+    }
+
+    /// A navigation: the document in front changes, and any step still
+    /// waiting on the page for an earlier one is moot.
+    private func navigate(to id: String?) {
+        navigationTurn += 1
         selectedWorkspaceDocumentID = id
     }
 
-    /// The key a document's page goes by: this writing, then the document.
+    /// Runs `action` once the page's text is in its documents: the page in
+    /// front read, and every page of this editor still being let go answered
+    /// (`PageReleaseReads`). With `latestOnly`, only if nothing was navigated
+    /// to meanwhile: a click the writer has since moved on from does nothing.
+    private func afterPageText(latestOnly: Bool = false, _ action: @escaping () -> Void) {
+        let turn = navigationTurn
+        collectVisualEditorText {
+            PageReleaseReads.shared.whenSettled(scope: pageScope) {
+                guard !latestOnly || turn == navigationTurn else { return }
+                action()
+            }
+        }
+    }
+
+    /// The key a document's page goes by: this editor, then the document.
+    /// This editor's own, fixed while it lives: `identifier` changes as a
+    /// writing loads, after its first page may already be made.
     private func pageKey(_ documentID: String?) -> String {
-        "\(identifier)/\(documentID ?? LampWritingWorkspace.draftFilename)"
+        "\(pageScope)/\(documentID ?? LampWritingWorkspace.draftFilename)"
     }
 
     /// Whether the page held now is the one made for `documentID`. Just
@@ -2505,7 +2555,11 @@ struct DevotionalEditorView: View {
         // The way out where the way in was, at the right; its shortcut is
         // Edit's (⇧⌘E: ⌘↩ is the editor's, ⌘E is Use Selection for Find).
         if let done {
-            WritingDoneToolbarItem(done: done)
+            // The page read before the editor goes, while its document can
+            // still take the text: after, a write to it may be dropped.
+            WritingDoneToolbarItem(done: WritingEditorDone(help: done.help) {
+                afterPageText { done.action() }
+            })
         }
     }
 
@@ -3578,12 +3632,10 @@ struct DevotionalEditorView: View {
             ? nil
             : workspaceDocuments.first { $0.relativePath == place.relativePath }?.id
         guard id != nil || place.relativePath == LampWritingWorkspace.draftFilename else { return }
-        let clickedIn = selectedWorkspaceDocumentID
-        collectVisualEditorText {
-            // A tab the writer chose while the page's text was read wins.
-            guard selectedWorkspaceDocumentID == clickedIn else { return }
-            showCollectedChatPlace(place, in: id, words: words)
-        }
+        // A navigation of its own: a tab chosen, or another link followed,
+        // while the page's text is read wins over this one.
+        navigationTurn += 1
+        afterPageText(latestOnly: true) { showCollectedChatPlace(place, in: id, words: words) }
     }
 
     private func showCollectedChatPlace(_ place: WritingChatDocuments.Place, in id: String?, words: String?) {
@@ -3591,7 +3643,7 @@ struct DevotionalEditorView: View {
         if let id, !workspaceDocuments.contains(where: { $0.id == id }) { return }
         workspaceDocumentError = nil
         let switches = selectedWorkspaceDocumentID != id
-        if switches { selectedWorkspaceDocumentID = id }
+        if switches { selectedWorkspaceDocumentID = id }  // this click's own navigation
         let text = id.flatMap { id in workspaceDocuments.first { $0.id == id }?.text } ?? content
         guard let found = LampWritingChatLink.place(words: words, lines: place.lines, in: text) else { return }
         let caret = NSRange(location: found.location, length: 0)
@@ -4511,7 +4563,7 @@ struct DevotionalEditorView: View {
             }
             workspaceDocuments.remove(at: index)
             if selectedWorkspaceDocumentID == documentID {
-                selectedWorkspaceDocumentID = nil
+                navigate(to: nil)
             }
             return
         }
@@ -4743,7 +4795,7 @@ struct DevotionalEditorView: View {
 
     private func load() {
         workspaceDocuments = []
-        selectedWorkspaceDocumentID = nil
+        navigate(to: nil)
         workspaceIsAvailable = false
         workspaceDocumentsInitialized = false
         revisionHistoryRequest = nil
@@ -4838,7 +4890,7 @@ struct DevotionalEditorView: View {
     /// untouched writing is not made to look edited.
     private func readPage() async {
         await withCheckedContinuation { continuation in
-            collectVisualEditorText { continuation.resume() }
+            afterPageText { continuation.resume() }
         }
     }
 

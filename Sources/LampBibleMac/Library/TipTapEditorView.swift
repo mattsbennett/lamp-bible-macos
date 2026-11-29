@@ -616,13 +616,14 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         webView = nil
         hasLoadedContent = false
         waitingForRelease = false
+        awaitingReadBack = false
         // Not ready for anything any more: the host lets go of this editor a
         // turn later, and a command in that turn should be answered as one
         // to an editor that isn't ready, not sent to a page it no longer has.
         isReady = false
         if let key = documentKey, wasLoaded, page.isReady {
             let reads = PageReleaseReads.shared
-            reads.begin(key)
+            let token = reads.begin(key)
             let generation = loadGeneration
             page.webView.evaluateJavaScript(Self.releaseScript) { result, _ in
                 if let editorMarkdown = result as? String, generation == self.loadGeneration,
@@ -630,7 +631,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                     self.deliver(self.portableMarkdown(from: editorMarkdown))
                 }
                 TipTapEditorPool.shared.giveBack(page)
-                reads.end(key)
+                reads.end(key, token)
             }
         } else {
             TipTapEditorPool.shared.giveBack(page)
@@ -658,7 +659,11 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 self.waitingForRelease = false
                 let text = self.currentText?() ?? self.pendingContent
                 self.pendingContent = nil
-                if let text, self.isReady { self.setContent(text) }
+                guard self.isReady else { return }
+                if let text { self.setContent(text) }
+                // Only now: a command sent to the page before its text would
+                // be lost when the text went in.
+                self.reportReady()
             }
         }
         if usesCompactLayout { applyCompactLayout() }
@@ -696,7 +701,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             pendingProseTypeface = nil
             setProseTypeface(typeface)
         }
-        reportReady()
+        if !waitingForRelease { reportReady() }
     }
 
     /// A pooled page is ready as it is attached, which is inside SwiftUI's view
@@ -717,7 +722,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         case "contentChanged":
             // Before this editor's own text is on the page, a change is the last
             // document's, never an edit to this one.
-            guard hasLoadedContent, let editorMarkdown = body["markdown"] as? String else { return }
+            guard hasLoadedContent, !awaitingReadBack,
+                  let editorMarkdown = body["markdown"] as? String else { return }
             deliver(portableMarkdown(from: editorMarkdown))
 
         case "selectionChanged":
@@ -826,6 +832,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             replace = "window.editorAPI.setContent(\(content));"
         }
         needsFreshHistory = false
+        // Until this text's read-back, a report is from before it: posted by
+        // the page ahead of the replace, about the text it replaced. The token
+        // tells only a page's first text from what came before it.
+        awaitingReadBack = true
         // Text and read-back in one script, so no keystroke can fall between
         // them and be taken for the text as it was given.
         evaluate("""
@@ -833,6 +843,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             window.editorAPI.getContent();
             """) { [weak self] result in
             guard let self, self.loadGeneration == generation else { return }
+            self.awaitingReadBack = false
             guard let editorMarkdown = result as? String else {
                 self.recoverFromFailedLoad()
                 return
@@ -926,6 +937,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         guard markdown != currentText?() else { return }
         onContentChanged?(markdown)
     }
+
+    /// Text has gone to the page and its read-back hasn't come: reports are
+    /// about the text before it, and are not taken.
+    private var awaitingReadBack = false
 
     /// The last text this page and its document agreed on: delivered, or
     /// given to the page. Not changed by a restore the page made, which the
@@ -2036,36 +2051,56 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
 final class PageReleaseReads {
     static let shared = PageReleaseReads()
 
-    /// How long a page waits on a read that never answers, from a web
-    /// process that died, before it loads what the host holds.
+    /// How long a read is owed at most. One from a web process that died
+    /// may never answer; after this it is owed no more, and a page waiting on
+    /// it loads what the host holds.
     var patience: TimeInterval = 2
-    private var owed: [String: Int] = [:]
-    private var waiting: [String: [UUID: () -> Void]] = [:]
+    private var owed: [String: Set<UUID>] = [:]
+    private var waiting: [String: [() -> Void]] = [:]
 
-    func begin(_ key: String) { owed[key, default: 0] += 1 }
-
-    func end(_ key: String) {
-        guard let count = owed[key] else { return }
-        guard count <= 1 else {
-            owed[key] = count - 1
-            return
+    /// A read begun; pass what this returns to `end`.
+    func begin(_ key: String) -> UUID {
+        let token = UUID()
+        owed[key, default: []].insert(token)
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+            self?.end(key, token)
         }
+        return token
+    }
+
+    /// A read answered, or given up on. A late answer for a read already
+    /// given up on settles nothing.
+    func end(_ key: String, _ token: UUID) {
+        guard owed[key]?.remove(token) != nil else { return }
+        guard owed[key]?.isEmpty == true else { return }
         owed[key] = nil
-        for action in (waiting.removeValue(forKey: key) ?? [:]).values { action() }
+        for action in waiting.removeValue(forKey: key) ?? [] { action() }
+        let settled = scopeWaiting.filter { !isOwed(scope: $0.scope) }
+        scopeWaiting.removeAll { !isOwed(scope: $0.scope) }
+        for waiter in settled { waiter.action() }
     }
 
     func isOwed(_ key: String) -> Bool { owed[key] != nil }
 
-    /// Runs `action` once nothing is owed for `key`, at once if nothing is,
-    /// and after `patience` at the latest.
+    /// Whether any page keyed under `scope` — `scope/…`, one editor's — owes
+    /// a read.
+    func isOwed(scope: String) -> Bool {
+        owed.keys.contains { $0.hasPrefix(scope + "/") }
+    }
+
+    private var scopeWaiting: [(scope: String, action: () -> Void)] = []
+
+    /// Runs `action` once no page under `scope` owes a read, at once if none
+    /// does.
+    func whenSettled(scope: String, _ action: @escaping () -> Void) {
+        guard isOwed(scope: scope) else { return action() }
+        scopeWaiting.append((scope, action))
+    }
+
+    /// Runs `action` once nothing is owed for `key`, at once if nothing is.
     func whenSettled(_ key: String, _ action: @escaping () -> Void) {
         guard isOwed(key) else { return action() }
-        let id = UUID()
-        waiting[key, default: [:]][id] = action
-        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
-            guard let action = self?.waiting[key]?.removeValue(forKey: id) else { return }
-            action()
-        }
+        waiting[key, default: []].append(action)
     }
 }
 

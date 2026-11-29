@@ -195,6 +195,10 @@ extension TipTapReviewMarksPageTests {
         next.currentText = { box.held }
         var nextDeliveries = 0
         next.onContentChanged = { box.held = $0; nextDeliveries += 1 }
+        // The host is told the page is ready only once its text has gone in:
+        // a command before then would be lost when the text did.
+        var readies: [Bool] = []
+        next.onReady = { readies.append(PageReleaseReads.shared.isOwed(key)) }
         next.setContent(box.held)
         first.detach()
         next.attach(page)
@@ -213,6 +217,7 @@ extension TipTapReviewMarksPageTests {
         #expect(await evaluate(page.webView, "window.editorAPI.getContent()") as? String == shown,
                 "nothing to undo: the text was loaded once")
         #expect(nextDeliveries == 0)
+        #expect(readies == [false], "ready reported while the read was owed: \(readies)")
     }
 
     /// A document the host replaced itself after its page was let go — a
@@ -242,6 +247,31 @@ extension TipTapReviewMarksPageTests {
         #expect(box.held == restored)
     }
 
+    // MARK: A push closes the road (item 3)
+
+    /// A report the page posted before the host's text replaced its own
+    /// arrives after the host sent that text: it is about the text replaced,
+    /// and is not taken for an edit of the new one.
+    @Test func aReportFromBeforeTheHostsTextIsNotTakenForAnEdit() async throws {
+        let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)")
+        defer { coordinator.detach() }
+        let stale = "Alpha beta gamma.\n\nDelta epsilon zeta, typed before."
+        let fromHost = "Written in the Markdown view."
+        // Posted by the page now, read by the host only after this turn.
+        webView.evaluateJavaScript("""
+            window.webkit.messageHandlers.tiptapBridge.postMessage({ type: 'contentChanged', markdown: \(String(reflecting: stale)) }); true
+            """, completionHandler: nil)
+        box.held = fromHost
+        coordinator.setContent(fromHost)
+        try await waitUntil("the host's text is on the page") {
+            await self.evaluate(webView, "window.editorAPI.getContent()") as? String == fromHost
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(box.held == fromHost)
+        #expect(box.deliveries == 0)
+        #expect(coordinator.lastKnownMarkdown == fromHost)
+    }
+
     /// An editor with no key is let go as before: nothing is read from its
     /// page, whose binding may already be another document's.
     @Test func aKeylessEditorIsLetGoAsBefore() async throws {
@@ -258,29 +288,55 @@ extension TipTapReviewMarksPageTests {
 struct PageReleaseReadsTests {
     @Test func aWaitRunsOnceTheLastReadIsIn() {
         let reads = PageReleaseReads()
-        reads.begin("a")
-        reads.begin("a")
+        let first = reads.begin("a")
+        let second = reads.begin("a")
         var ran = 0
         reads.whenSettled("a") { ran += 1 }
         reads.whenSettled("b") { ran += 10 }
         #expect(ran == 10, "nothing owed for b: at once")
-        reads.end("a")
+        reads.end("a", first)
         #expect(ran == 10 && reads.isOwed("a"))
-        reads.end("a")
+        reads.end("a", second)
         #expect(ran == 11 && !reads.isOwed("a"))
-        reads.end("a")
+        reads.end("a", second)
         #expect(ran == 11, "an end with nothing owed runs nothing again")
     }
 
-    @Test func aWaitOnAReadThatNeverAnswersEnds() async throws {
+    /// A read that never answers is owed no more after a while: the page
+    /// waiting on it goes ahead, and the document's later pages don't wait
+    /// on it too. Its late answer settles no newer read.
+    @Test func aReadThatNeverAnswersIsOwedNoMore() async throws {
         let reads = PageReleaseReads()
         reads.patience = 0.05
-        reads.begin("a")
+        let lost = reads.begin("a")
         var ran = 0
         reads.whenSettled("a") { ran += 1 }
         try await Task.sleep(for: .milliseconds(200))
         #expect(ran == 1)
-        reads.end("a")
-        #expect(ran == 1, "run once, not again when the read comes in")
+        #expect(!reads.isOwed("a"), "later pages don't wait on it")
+        reads.patience = 10
+        _ = reads.begin("a")
+        reads.end("a", lost)
+        #expect(reads.isOwed("a"), "its late answer settles no newer read")
+    }
+
+    /// One editor's steps wait on all of its pages being let go, and on no
+    /// other editor's.
+    @Test func anEditorWaitsOnItsOwnPagesOnly() {
+        let reads = PageReleaseReads()
+        let draft = reads.begin("w1/draft.md")
+        let outline = reads.begin("w1/outline")
+        let other = reads.begin("w2/draft.md")
+        var ran = 0
+        reads.whenSettled(scope: "w1") { ran += 1 }
+        reads.whenSettled(scope: "w3") { ran += 10 }
+        #expect(ran == 10, "nothing owed under w3: at once")
+        reads.end("w1/draft.md", draft)
+        #expect(ran == 10, "w1's outline is still owed")
+        reads.end("w1/outline", outline)
+        #expect(ran == 11)
+        #expect(reads.isOwed(scope: "w2") && !reads.isOwed(scope: "w"), "a scope is a whole part of the key")
+        reads.end("w2/draft.md", other)
+        #expect(ran == 11)
     }
 }
