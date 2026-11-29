@@ -749,7 +749,7 @@ struct DeckValidatorAgreementTests {
                 .init(kind: .body, text: "Words.", frame: "a"),
             ]),
         ]),
-        // Readability per frame (record 0064): an ink, a backing and a rule
+        // Readability per frame (record 0068): an ink, a backing and a rule
         // with words and numbers Lamp doesn't draw, an ink that reads on
         // neither ground, and one that is well formed throughout.
         LampPresentationDeck(title: "Readability", slides: [
@@ -777,7 +777,7 @@ struct DeckValidatorAgreementTests {
         // Lamp draws otherwise, on the deck, a slide and a frame.
         DeckValidatorAgreementTests.themedDeck,
         // Over a picture every frame has a cover, so frames with no
-        // backing that overlap there are warned of too (record 0064).
+        // backing that overlap there are warned of too (record 0068).
         LampPresentationDeck(title: "Covers", slides: [
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .image, assetPath: "Assets/a.jpg", altText: "A", placement: .background),
@@ -965,7 +965,7 @@ struct DeckValidatorAgreementTests {
     /// A frame's ink, backing and rule of shapes Lamp doesn't read, a
     /// highlight named with its accent composed apart, and words for
     /// numbers: Lamp opens the deck, and both validators warn in the same
-    /// places (record 0064).
+    /// places (record 0068).
     @Test func bothValidatorsReadMalformedReadabilityAlike() throws {
         let json = #"""
         {"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"D","aspectRatio":"widescreen",

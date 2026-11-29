@@ -879,7 +879,7 @@ def composed_plan(slide: dict, blocks: list):
     }
 
 
-# Readability (record 0064): a frame's ink, backing and rule.
+# Readability (record 0068): a frame's ink, backing and rule.
 FRAME_COLOR_NAMES = ("foreground", "background", "accent")
 BACKING_FORMS = ("auto", "shade", "plate")
 BACKING_FITS = ("text", "frame")
@@ -1315,7 +1315,7 @@ def composition_issues(
                     "bottom. This frame's words start at the top"
                 )
         warnings.extend(readability_issues(frame, theme, frame_path, grounds))
-    # Readability (record 0064): a backing is kept within its own frame, but
+    # Readability (record 0068): a backing is kept within its own frame, but
     # a frame lying over another can still put it under that frame's words.
     # Over a picture every frame has a cover, its own backing or Lamp's
     # automatic one.
