@@ -272,6 +272,23 @@ extension TipTapReviewMarksPageTests {
         #expect(coordinator.lastKnownMarkdown == fromHost)
     }
 
+    /// A release read given up on delivers nothing when it does answer: the
+    /// document's next page has loaded without it by then, and may hold
+    /// typing it would replace. The page is torn down, not kept waiting.
+    @Test func aReleaseReadGivenUpOnDeliversNothing() async throws {
+        let reads = PageReleaseReads.shared
+        let patience = reads.patience
+        defer { reads.patience = patience }
+        let key = "doc-\(UUID().uuidString)"
+        let (coordinator, webView, box) = try await keyedEditor(key)
+        await typeInPage(webView)
+        reads.patience = 0
+        coordinator.detach()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!reads.isOwed(key))
+        #expect(box.deliveries == 0, "a late answer was delivered")
+    }
+
     /// An editor with no key is let go as before: nothing is read from its
     /// page, whose binding may already be another document's.
     @Test func aKeylessEditorIsLetGoAsBefore() async throws {

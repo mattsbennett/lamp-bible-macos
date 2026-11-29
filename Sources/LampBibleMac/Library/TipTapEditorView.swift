@@ -625,9 +625,21 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             let reads = PageReleaseReads.shared
             let token = reads.begin(key)
             let generation = loadGeneration
+            var answered = false
+            // A page that never answers is torn down when its read is given
+            // up on, not left holding this editor and its document's binding.
+            DispatchQueue.main.asyncAfter(deadline: .now() + reads.patience) {
+                guard !answered else { return }
+                answered = true
+                page.tearDown()
+            }
             page.webView.evaluateJavaScript(Self.releaseScript) { result, _ in
-                if let editorMarkdown = result as? String, generation == self.loadGeneration,
-                   !self.hostHasUnseenText {
+                guard !answered else { return }
+                answered = true
+                // Only while still owed: given up on, the document's next page
+                // has loaded without it, and may hold typing this would replace.
+                if reads.isOwed(key, token), let editorMarkdown = result as? String,
+                   generation == self.loadGeneration, !self.hostHasUnseenText {
                     self.deliver(self.portableMarkdown(from: editorMarkdown))
                 }
                 TipTapEditorPool.shared.giveBack(page)
@@ -967,13 +979,22 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             then()
             return
         }
+        // Once, whichever comes first: the answer, or a page that has stopped
+        // answering, which must not hold Done, a save or quitting for ever.
+        var waiting = true
+        let proceed = {
+            guard waiting else { return }
+            waiting = false
+            then()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + PageReleaseReads.shared.patience, execute: proceed)
         let generation = loadGeneration
         evaluate("window.editorAPI.getContent()") { result in
             if let editorMarkdown = result as? String, generation == self.loadGeneration,
                !self.hostHasUnseenText {
                 self.deliver(self.portableMarkdown(from: editorMarkdown))
             }
-            then()
+            proceed()
         }
     }
 
@@ -2081,6 +2102,9 @@ final class PageReleaseReads {
     }
 
     func isOwed(_ key: String) -> Bool { owed[key] != nil }
+
+    /// Whether this read is still owed: not answered, not given up on.
+    func isOwed(_ key: String, _ token: UUID) -> Bool { owed[key]?.contains(token) == true }
 
     /// Whether any page keyed under `scope` — `scope/…`, one editor's — owes
     /// a read.

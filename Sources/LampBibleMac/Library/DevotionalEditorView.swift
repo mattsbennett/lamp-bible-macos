@@ -1787,8 +1787,10 @@ struct DevotionalEditorView: View {
     /// to meanwhile: a click the writer has since moved on from does nothing.
     private func afterPageText(latestOnly: Bool = false, _ action: @escaping () -> Void) {
         let turn = navigationTurn
-        collectVisualEditorText {
-            PageReleaseReads.shared.whenSettled(scope: pageScope) {
+        // The pages being let go first, then the page in front, last before
+        // `action`: typed into while the others answered, it is read after.
+        PageReleaseReads.shared.whenSettled(scope: pageScope) {
+            collectVisualEditorText {
                 guard !latestOnly || turn == navigationTurn else { return }
                 action()
             }
@@ -2558,7 +2560,12 @@ struct DevotionalEditorView: View {
             // The page read before the editor goes, while its document can
             // still take the text: after, a write to it may be dropped.
             WritingDoneToolbarItem(done: WritingEditorDone(help: done.help) {
-                afterPageText { done.action() }
+                afterPageText {
+                    // Gone another way meanwhile: Done now would close
+                    // whichever writing took its place.
+                    guard !editorIsGone else { return }
+                    done.action()
+                }
             })
         }
     }
@@ -3719,7 +3726,10 @@ struct DevotionalEditorView: View {
         // The Markdown view shows the text once the page's is in, so nothing
         // typed there can be overwritten by the page's last words arriving.
         // Only the latest choice: a click back before the page answered wins.
-        collectVisualEditorText {
+        // After every page's text, not only the one in front: a page of this
+        // document still being let go would otherwise land after Markdown
+        // typing, and be refused.
+        afterPageText {
             guard requestedEditorMode == newMode else { return }
             requestedEditorMode = nil
             guard newMode != editorMode else { return }
