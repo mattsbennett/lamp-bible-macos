@@ -3714,31 +3714,20 @@ struct DevotionalAgentWorkspaceView: View {
         terminalCapture.continuityNotice = "The earlier \(provider.shortName) session is no longer available, so this one continues from a recap of the conversation."
     }
 
-    @ViewBuilder
+    /// What the session says over its Terminal, most pressing first.
     private var terminalCaptureStatus: some View {
-        let status = terminalCapture.status()
-        if status != nil || terminalCapture.continuityNotice != nil || launchMessage != nil {
-            VStack(alignment: .leading, spacing: 3) {
-                // A Restart that didn't happen, over the session still running.
-                if let launchMessage {
-                    Label(launchMessage, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                }
-                if let notice = terminalCapture.continuityNotice {
-                    Label(notice, systemImage: "arrow.triangle.branch")
-                        .foregroundStyle(.secondary)
-                }
-                if let status {
-                    Label(status.text, systemImage: status.systemImage)
-                        .foregroundStyle(status.isProblem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-                }
-            }
-            .font(.caption)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+        var lines: [TerminalStatusStrip.Line] = []
+        // A Restart that didn't happen, over the session still running.
+        if let launchMessage {
+            lines.append(.init(text: launchMessage, systemImage: "exclamationmark.triangle", tone: .failure))
         }
+        if let notice = terminalCapture.continuityNotice {
+            lines.append(.init(text: notice, systemImage: "arrow.triangle.branch", tone: .quiet))
+        }
+        if let status = terminalCapture.status() {
+            lines.append(.init(text: status.text, systemImage: status.systemImage, tone: status.isProblem ? .problem : .quiet))
+        }
+        return TerminalStatusStrip(lines: lines)
     }
 
     private func revealWorkspace() {
@@ -3917,6 +3906,52 @@ extension EmbeddedAITerminalView {
     func inset() -> some View {
         padding(.horizontal, 12)
             .padding(.vertical, 8)
+    }
+}
+
+/// The strip over a running Terminal: what its session has saved, and
+/// anything Launch or the capture has to say.
+///
+/// A strip of the pane like the header above it, with the same hairline
+/// under it: without one the Terminal's first line ran straight on beneath
+/// it, and the Terminal's inset below made the text look set high. Nothing
+/// is drawn, rule included, when there is nothing to say.
+struct TerminalStatusStrip: View {
+    struct Line: Hashable {
+        enum Tone: Hashable { case quiet, problem, failure }
+        let text: String
+        let systemImage: String
+        let tone: Tone
+    }
+
+    let lines: [Line]
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(lines, id: \.self) { line in
+                        Label(line.text, systemImage: line.systemImage)
+                            .foregroundStyle(style(line.tone))
+                            .textSelection(.enabled)
+                    }
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The header's own inset, so the two strips' text lines up.
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                Divider()
+            }
+        }
+    }
+
+    private func style(_ tone: Line.Tone) -> AnyShapeStyle {
+        switch tone {
+        case .quiet: AnyShapeStyle(.secondary)
+        case .problem: AnyShapeStyle(.orange)
+        case .failure: AnyShapeStyle(.red)
+        }
     }
 }
 
