@@ -822,6 +822,16 @@ struct DeckValidatorAgreementTests {
                   theme: .init(foregroundColor: "#000000", accentColor: "#F9FAFB")),
             .init(layout: .title, blocks: [.init(kind: .title, text: "Heading")], backgroundColor: "#F4EBD8",
                   theme: .init(foregroundColor: "#29221B", accentColor: "#8B4513", highlights: ["grace": "#1E5A8C"])),
+            // A frame naming colours only the slide's theme gives, and
+            // emphasis naming a highlight the slide's theme spells composed
+            // and the block decomposed, which Swift compares as one.
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading", frame: "g"),
+                .init(kind: .body, text: "Grace upon grace", emphasis: [.init(text: "Grace", highlight: "cafe\u{0301}")]),
+            ], composition: .init(frames: [
+                .init(name: "g", x: 0.1, y: 0.1, width: 0.6, height: 0.6, ink: "glow",
+                      backing: .init(form: "plate", color: "shadow")),
+            ]), theme: .init(highlights: ["glow": "#F9FAFB", "shadow": "#0B0F19", "caf\u{00E9}": "#60A5FA"])),
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .title, text: "Heading", frame: "f"),
                 .init(kind: .citation, text: "John 1:1"),

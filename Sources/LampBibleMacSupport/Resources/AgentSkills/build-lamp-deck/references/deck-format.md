@@ -292,13 +292,21 @@ Highlights join the deck's by name, and one of the same name takes its place;
   that ground in the deck theme's colours, so choose a ground the deck's
   colours read on too: Lamp warns of one they don't, whatever the slide's
   theme says. Check it with `render_deck`'s `plain` option.
-- **On the slide's own ground,** its `foregroundColor` is drawn where it reaches
-  4.5:1 there; otherwise the words take the deck's, as on any slide with a
-  ground of its own.
-- **Held to the theme's floors:** words 4.5:1 against the slide's ground (its
-  own, else the deck's), the accent and each highlight 3:1. A colour that
-  isn't `#RRGGBB`, or doesn't read, is warned of; one that isn't a colour
-  leaves the deck's in its place.
+- **Its colours are drawn where they read, and the deck's where they don't.**
+  On the slide's ground (its own, else the deck's) its `foregroundColor` is
+  drawn where it reaches 4.5:1; otherwise the words take whichever of the
+  deck's `foregroundColor` and `backgroundColor` reads more there. Its accent
+  and each highlight are drawn where they reach 3:1; otherwise the deck's
+  accent, or the deck's highlight of the same name, where that does; else
+  the words' colour. Over a picture, its `foregroundColor` is used where it
+  reads with the cover Lamp lays, and otherwise Lamp chooses from the deck's
+  two colours, as on any slide.
+- **Held to the theme's floors:** the validator warns of words under 4.5:1 on
+  the slide's ground, and of an accent or highlight under 3:1. A colour that
+  isn't `#RRGGBB` is warned of and leaves the deck's in its place.
+- **Frames name its colours:** a frame's `ink` or backing `color` may name a
+  highlight only the slide's theme gives, and `foreground` and `accent` are
+  the slide's.
 - Use it as sparingly as a slide's own ground: for a section break, or one
   slide set apart.
 

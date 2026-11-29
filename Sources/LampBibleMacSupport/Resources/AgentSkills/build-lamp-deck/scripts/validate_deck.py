@@ -307,7 +307,8 @@ def emphasis_issues(block: dict, highlight_names: set[str]) -> tuple[list[str], 
             warnings.append(f"{path}: name the words to emphasise")
             continue
         name = entry.get("highlight")
-        if name is not None and name not in highlight_names:
+        # Names compare as Swift compares strings, canonically.
+        if name is not None and unicodedata.normalize("NFC", name) not in highlight_names:
             warnings.append(
                 f"{path}: the theme has no highlight named {name!r}, so these words "
                 "take the accent colour"
@@ -923,9 +924,11 @@ def plain_number(value) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
-def readability_issues(frame: dict, theme: object, frame_path: str) -> list[str]:
+def readability_issues(frame: dict, theme: object, frame_path: str, grounds: object = None) -> list[str]:
     """Mirrors core's `readabilityIssues`: every fault a warning, since Lamp
-    draws a default for each."""
+    draws a default for each. Colours are named by the slide's drawn
+    `theme`; the grounds Lamp chooses between are `grounds`', the deck's."""
+    grounds = theme if grounds is None else grounds
     warnings: list[str] = []
 
     def warn(at: str, message: str) -> None:
@@ -967,9 +970,9 @@ def readability_issues(frame: dict, theme: object, frame_path: str) -> list[str]
 
     colour("ink", frame, "ink", "ink", "Lamp chooses this frame's ink")
     named = frame_color(theme, frame.get("ink"))
-    if isinstance(named, str) and isinstance(theme, dict):
+    if isinstance(named, str) and isinstance(grounds, dict):
         ratios = [
-            contrast_ratio(named, theme.get(key, ""))
+            contrast_ratio(named, grounds.get(key, ""))
             for key in ("foregroundColor", "backgroundColor")
         ]
         ratios = [ratio for ratio in ratios if ratio is not None]
@@ -1195,18 +1198,43 @@ def slide_theme_issues(theme: dict, ground: str, path: str) -> list[str]:
 
 def slide_highlight_names(slide: dict, deck_names: set[str]) -> set[str]:
     """The highlights a slide's emphasis may name: the deck's, and those its
-    own theme gives as colours Lamp draws, as core's `applying` lays them."""
-    theme = slide.get("theme")
-    highlights = theme.get("highlights") if isinstance(theme, dict) else None
-    if not isinstance(highlights, dict):
-        return deck_names
-    return deck_names | {
-        name for name, value in highlights.items()
-        if name.strip() and isinstance(value, str) and HEX_COLOR.fullmatch(value) is not None
-    }
+    own theme gives as colours Lamp draws, as core's `applying` lays them.
+    NFC-normalised, since Swift compares names canonically."""
+    merged = drawn_theme({"highlights": {name: "#000000" for name in deck_names}}, slide)
+    return {unicodedata.normalize("NFC", name) for name in merged.get("highlights", {})}
 
 
-def composition_issues(slide: dict, composed, path: str, theme: object = None) -> tuple[list[str], list[str]]:
+def drawn_theme(theme: object, slide: dict) -> dict:
+    """The deck's theme as `slide` draws it, its own laid over it: mirrors
+    core's `LampPresentationTheme.applying`. Colours count only as #RRGGBB,
+    typefaces only when they aren't blank, highlights by name, the slide's
+    winning (record 0065)."""
+    merged = dict(theme) if isinstance(theme, dict) else {}
+    own = slide.get("theme")
+    if not isinstance(own, dict):
+        return merged
+    for key in ("foregroundColor", "accentColor"):
+        value = own.get(key)
+        if isinstance(value, str) and HEX_COLOR.fullmatch(value) is not None:
+            merged[key] = value
+    for key in ("typeface", "headingTypeface"):
+        if nonempty(own.get(key)):
+            merged[key] = own[key]
+    highlights = own.get("highlights")
+    if isinstance(highlights, dict):
+        drawn = {
+            name: value for name, value in highlights.items()
+            if name.strip() and isinstance(value, str) and HEX_COLOR.fullmatch(value) is not None
+        }
+        if drawn:
+            base = merged.get("highlights")
+            merged["highlights"] = {**(base if isinstance(base, dict) else {}), **drawn}
+    return merged
+
+
+def composition_issues(
+    slide: dict, composed, path: str, theme: object = None, grounds: object = None
+) -> tuple[list[str], list[str]]:
     """Mirrors core's `compositionIssues`. Every fault is a warning, since
     Lamp opens the deck and draws what it can: a frame it can't draw is left
     out, and a slide with none is drawn by its layout."""
@@ -1278,7 +1306,7 @@ def composition_issues(slide: dict, composed, path: str, theme: object = None) -
                     f"{frame_path}.anchor: '{anchor}' is not an anchor Lamp draws; use top, middle or "
                     "bottom. This frame's words start at the top"
                 )
-        warnings.extend(readability_issues(frame, theme, frame_path))
+        warnings.extend(readability_issues(frame, theme, frame_path, grounds))
     # Readability (record 0064): a backing is kept within its own frame, but
     # a frame lying over another can still put it under that frame's words.
     frames = composition_frames(slide)
@@ -2259,7 +2287,9 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
         # A slide arranged by its author, in frames its blocks name.
         composed = composed_plan(slide, blocks)
         if slide.get("composition") is not None:
-            composition_errors, composition_warnings = composition_issues(slide, composed, path, theme)
+            composition_errors, composition_warnings = composition_issues(
+                slide, composed, path, drawn_theme(theme, slide) if isinstance(theme, dict) else theme, theme
+            )
             errors.extend(composition_errors)
             warnings.extend(composition_warnings)
         if composed is not None:
