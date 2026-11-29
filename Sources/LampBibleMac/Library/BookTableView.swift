@@ -19,6 +19,9 @@ struct BookTableBlockView: View {
     /// The legend of the block the table sits in, for a table with none of
     /// its own: a figure's, whose key the figure draws.
     var inheritedLegend: [LampBookLegendEntry] = []
+    /// What a cell needs to draw the pictures and recordings its `media`
+    /// annotations name; nil draws a cell's words alone.
+    var cellMedia: BookCellMediaContext? = nil
 
     var body: some View {
         let slots = BookTableGeometry.slots(of: rows, columnCount: resolvedColumnCount)
@@ -113,7 +116,8 @@ struct BookTableBlockView: View {
                 fontSize: fontSize,
                 lineSpacing: lineSpacing,
                 typeface: typeface,
-                selectFootnote: selectFootnote
+                selectFootnote: selectFootnote,
+                mediaContext: cellMedia
             )
             .bookLegendTitle(shade.flatMap { legend.title(of: $0.step) })
         } else {
@@ -138,6 +142,17 @@ struct BookTableBlockView: View {
     }
 }
 
+/// What a table cell needs to draw the media its words name, beyond what it
+/// draws its words with.
+struct BookCellMediaContext {
+    let moduleID: String
+    let libraryRootURL: URL
+    let presentImage: (NSImage, String) -> Void
+    /// Off in a figure, where a picture's alt text is its accessibility
+    /// label only.
+    var showsAltAsCaption = true
+}
+
 struct BookTableCellView: View {
     let cell: BookReaderTableCell
     let document: BookSectionReaderDocument
@@ -152,7 +167,35 @@ struct BookTableCellView: View {
     let lineSpacing: Double
     let typeface: ProseTypeface
     let selectFootnote: (BookReaderFootnote) -> Void
+    var mediaContext: BookCellMediaContext? = nil
     @Environment(\.layoutDirection) private var layoutDirection
+
+    /// The pictures and recordings the cell's `media` annotations name, each
+    /// once, drawn under its words. Every table cell, in a figure or out of
+    /// one, by the one rule: a figure's stored content kept them, so a
+    /// reader drawing that content showed them, and drawn as words alone a
+    /// cell lost them. Core's rule for which a text places
+    /// (`BookFigureParts.mediaIDs`); one the book lacks is left out, as
+    /// prose leaves it. A cell's picture draws no media of its caption's.
+    var mediaBlocks: [BookMediaBlockView] {
+        guard let mediaContext else { return [] }
+        return BookFigureParts.mediaIDs(in: cell.content).compactMap { document.mediaByID[$0] }.map {
+            BookMediaBlockView(
+                media: $0,
+                caption: nil,
+                alignment: nil,
+                showWaveform: true,
+                autoplay: false,
+                moduleID: mediaContext.moduleID,
+                libraryRootURL: mediaContext.libraryRootURL,
+                document: document,
+                selectFootnote: selectFootnote,
+                presentImage: mediaContext.presentImage,
+                showsAltAsCaption: mediaContext.showsAltAsCaption,
+                drawsCaptionMedia: false
+            )
+        }
+    }
 
     var body: some View {
         Group {
@@ -170,7 +213,24 @@ struct BookTableCellView: View {
         .overlay { Rectangle().stroke(.separator.opacity(0.7), lineWidth: 0.5) }
     }
 
+    @ViewBuilder
     private var cellContent: some View {
+        let media = mediaBlocks
+        if media.isEmpty {
+            cellText
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+        } else {
+            VStack(alignment: frameAlignment.horizontal, spacing: 8) {
+                cellText
+                ForEach(media, id: \.media.id) { $0 }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+        }
+    }
+
+    private var cellText: some View {
         BookInlineText(
             attributedText: document.attributedText(for: cell.content),
             footnotes: document.footnotes,
@@ -184,8 +244,6 @@ struct BookTableCellView: View {
         .lineSpacing(max(lineSpacing - 1, 0))
         .multilineTextAlignment(textAlignment)
         .frame(maxWidth: .infinity, alignment: frameAlignment)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
     }
 
     /// A cell's `align` is a side of the page, so it is placed by the

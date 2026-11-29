@@ -86,7 +86,13 @@ struct BookContentBlockView: View {
                 typeface: typeface,
                 selectFootnote: selectFootnote,
                 legend: block.legend,
-                inheritedLegend: inheritedLegend
+                inheritedLegend: inheritedLegend,
+                cellMedia: BookCellMediaContext(
+                    moduleID: moduleID,
+                    libraryRootURL: libraryRootURL,
+                    presentImage: presentImage,
+                    showsAltAsCaption: showsAltAsCaption
+                )
             )
         case "figure":
             // By its parts, never its stored content: see `BookFigureParts`.

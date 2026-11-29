@@ -393,6 +393,7 @@ struct BookFigureTests {
         var figureViews: [BookFigureView] = []
         var blockViews: [BookContentBlockView] = []
         var legendKeys: [[LampBookLegendEntry]] = []
+        var tables: [BookTableBlockView] = []
         /// Each prose view's media ids, and whether it shows alt text as a
         /// caption.
         var media: [[String]] = []
@@ -418,6 +419,9 @@ struct BookFigureTests {
                 return
             case let block as BookContentBlockView:
                 blockViews.append(block)
+                return
+            case let table as BookTableBlockView:
+                tables.append(table)
                 return
             case let key as BookLegendKeyView:
                 legendKeys.append(key.entries)
@@ -668,5 +672,126 @@ struct BookFigureTests {
         #expect(table.block.type == "table")
         #expect(table.inheritedLegend == figure.legend)
         #expect(!table.showsAltAsCaption)
+    }
+
+    // MARK: Media in a child's cells and captions
+
+    /// A table whose cell names a picture, one the book lacks, and the
+    /// picture again; and a picture whose caption names another picture and
+    /// itself: each in a figure and out of one.
+    static let childMediaSectionJSON = #"""
+    [
+      {"type": "figure", "title": "Kings", "children": [
+        {"type": "table", "columnCount": 1, "rows": [{"cells": [{"column": 0, "content": {"text": "See the map.",
+          "annotations": [
+            {"type": "media", "start": 8, "end": 11, "data": {"mediaId": "map-1"}},
+            {"type": "media", "start": 0, "end": 3, "data": {"mediaId": "not-in-the-book"}},
+            {"type": "media", "start": 4, "end": 7, "data": {"mediaId": "map-1"}}
+          ]}}]}]},
+        {"type": "image", "mediaId": "map-2", "caption": {"text": "Beside the first map.", "annotations": [
+          {"type": "media", "start": 0, "end": 6, "data": {"mediaId": "map-2"}},
+          {"type": "media", "start": 11, "end": 20, "data": {"mediaId": "map-1"}}
+        ]}}
+      ]},
+      {"type": "table", "columnCount": 1, "rows": [{"cells": [{"column": 0, "content": {"text": "See the map.",
+        "annotations": [{"type": "media", "start": 8, "end": 11, "data": {"mediaId": "map-1"}}]}}]}]},
+      {"type": "image", "mediaId": "map-2", "caption": {"text": "Beside the first map.", "annotations": [
+        {"type": "media", "start": 0, "end": 6, "data": {"mediaId": "map-2"}},
+        {"type": "media", "start": 11, "end": 20, "data": {"mediaId": "map-1"}}
+      ]}}
+    ]
+    """#
+
+    static func childMediaDocument() -> BookSectionReaderDocument {
+        BookSectionReaderDocument(
+            sectionID: "section-1",
+            moduleID: "kings-book",
+            contentJSON: childMediaSectionJSON,
+            footnotesJSON: nil,
+            mediaJSON: mediaJSON
+        )
+    }
+
+    static func blockView(_ block: LampBookContentBlock, in document: BookSectionReaderDocument) -> BookContentBlockView {
+        BookContentBlockView(
+            block: block,
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+    }
+
+    /// A figure's stored content kept the pictures a child table's cell
+    /// names, so the cell draws them under its words, each once, and one the
+    /// book lacks not at all; outside a figure by the same rule, with the alt
+    /// text a caption there only.
+    @Test @MainActor func aTableCellDrawsThePicturesItsMediaName() throws {
+        let document = Self.childMediaDocument()
+        let figure = try #require(document.decoded.blocks.first)
+        let figureView = BookFigureView(
+            figure: figure,
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+        let inFigure = Reflected(figureView.childView(at: 0).body).tables
+        let outside = Reflected(Self.blockView(document.decoded.blocks[1], in: document).body).tables
+        for (tables, altAsCaption) in [(inFigure, false), (outside, true)] {
+            let table = try #require(tables.first)
+            #expect(tables.count == 1)
+            let context = try #require(table.cellMedia, "the table is handed what its cells draw media with")
+            #expect(context.showsAltAsCaption == altAsCaption)
+            let cell = BookTableCellView(
+                cell: try #require(table.rows.first?.cells.first),
+                document: document,
+                width: nil,
+                rowIndex: 0,
+                fontSize: 16,
+                lineSpacing: 5,
+                typeface: .serif,
+                selectFootnote: { _ in },
+                mediaContext: context
+            )
+            #expect(cell.mediaBlocks.map(\.media.id) == ["map-1"])
+            #expect(cell.mediaBlocks.allSatisfy { $0.showsAltAsCaption == altAsCaption && !$0.drawsCaptionMedia })
+        }
+    }
+
+    /// A picture's caption draws the pictures it names under it, in a figure
+    /// and out of one, but never the picture itself, and theirs draw no
+    /// media of their own, so nothing nests.
+    @Test @MainActor func aPicturesCaptionDrawsTheMediaItNamesButNeverItself() throws {
+        let document = Self.childMediaDocument()
+        let figure = try #require(document.decoded.blocks.first)
+        let figureView = BookFigureView(
+            figure: figure,
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+        let inFigure = try #require(figureView.childView(at: 1).mediaBlockView())
+        let outside = try #require(Self.blockView(document.decoded.blocks[2], in: document).mediaBlockView())
+        for (picture, altAsCaption) in [(inFigure, false), (outside, true)] {
+            #expect(picture.media.id == "map-2")
+            let named = picture.captionMediaBlocks
+            #expect(named.map(\.media.id) == ["map-1"])
+            #expect(named.allSatisfy { $0.showsAltAsCaption == altAsCaption && $0.caption == nil })
+            #expect(named.allSatisfy { !$0.drawsCaptionMedia && $0.captionMediaBlocks.isEmpty })
+        }
     }
 }

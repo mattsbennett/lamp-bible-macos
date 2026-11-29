@@ -21,6 +21,10 @@ struct BookMediaBlockView: View {
     /// Whether a picture with no caption shows its alt text as one. When it
     /// does not, as in a figure, the alt text is the accessibility label only.
     var showsAltAsCaption: Bool = true
+    /// Whether the pictures and recordings the caption's `media` annotations
+    /// name are drawn under it. Off for those very media, and for a table
+    /// cell's, so a caption naming media draws them one level deep only.
+    var drawsCaptionMedia: Bool = true
 
     private var url: URL? {
         LampBookMediaFiles.url(
@@ -41,6 +45,37 @@ struct BookMediaBlockView: View {
     /// draw, or only the alt text, which is plain words.
     var styledCaption: AttributedString? {
         BookFigureParts.drawn(caption).map(document.attributedText(for:))
+    }
+
+    /// The pictures and recordings the caption's `media` annotations name,
+    /// each once, drawn under the picture or recording: every picture's
+    /// caption, in a figure or out of one, by the one rule. A figure's
+    /// stored content kept a child's caption media, so a reader drawing
+    /// that content showed them, and a caption drawn as words alone lost
+    /// them. Core's rule for which a text places (`BookFigureParts.mediaIDs`),
+    /// less the picture itself and any the book lacks; theirs draw no
+    /// further media of their own captions, so nothing nests.
+    var captionMediaBlocks: [BookMediaBlockView] {
+        guard drawsCaptionMedia, let caption else { return [] }
+        return BookFigureParts.mediaIDs(in: caption)
+            .filter { $0 != media.id }
+            .compactMap { document.mediaByID[$0] }
+            .map {
+                BookMediaBlockView(
+                    media: $0,
+                    caption: nil,
+                    alignment: alignment,
+                    showWaveform: showWaveform,
+                    autoplay: false,
+                    moduleID: moduleID,
+                    libraryRootURL: libraryRootURL,
+                    document: document,
+                    selectFootnote: selectFootnote,
+                    presentImage: presentImage,
+                    showsAltAsCaption: showsAltAsCaption,
+                    drawsCaptionMedia: false
+                )
+            }
     }
 
     /// The styled caption as a view, its links and markers live.
@@ -74,8 +109,24 @@ struct BookMediaBlockView: View {
         )
     }
 
+    /// Drawn as it always was where the caption names no media; otherwise
+    /// with those media under it, as prose draws its own.
     @ViewBuilder
     var body: some View {
+        let captionMedia = captionMediaBlocks
+        if captionMedia.isEmpty {
+            mediaBody
+        } else {
+            VStack(alignment: frameAlignment.horizontal, spacing: 12) {
+                mediaBody
+                ForEach(captionMedia, id: \.media.id) { $0 }
+            }
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
+        }
+    }
+
+    @ViewBuilder
+    private var mediaBody: some View {
         if let url {
             Group {
                 if media.type == "image" {
