@@ -110,6 +110,27 @@ public enum BookTableGeometry {
         return columnWidths[slot.column..<end].reduce(0, +)
     }
 
+    /// Where a cell's words sit across it, by the reading direction's edges,
+    /// which is how SwiftUI places them.
+    public enum CellPlacement: Equatable, Sendable {
+        case leading, center, trailing
+    }
+
+    /// A cell's `align` names a side of the page — the format's `left` and
+    /// `right` (`book_schema.json`), not the `leading` and `trailing` a
+    /// slide's block takes — so in a right-to-left book `left` is the
+    /// trailing edge. Read as edges of the direction, a right-to-left
+    /// book's `right` cells were drawn on the left. A cell with no `align`
+    /// takes the reader's own: the edge the book's lines start from.
+    public static func placement(ofAlign align: String?, rightToLeft: Bool) -> CellPlacement {
+        switch align {
+        case "left": rightToLeft ? .trailing : .leading
+        case "right": rightToLeft ? .leading : .trailing
+        case "center": .center
+        default: .leading
+        }
+    }
+
     /// Each row's height and each slot's frame, left to right from the
     /// table's top left; mirroring is the layout's.
     public struct Arrangement: Equatable, Sendable {

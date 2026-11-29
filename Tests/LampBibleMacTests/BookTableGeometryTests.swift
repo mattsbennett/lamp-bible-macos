@@ -6,6 +6,24 @@ import Testing
 @testable import LampBibleMacSupport
 
 struct BookTableGeometryTests {
+    /// `left` and `right` are sides of the page whichever way the book
+    /// reads; no `align` is the edge its lines start from.
+    @Test func aCellsAlignNamesASideOfThePage() {
+        let cases: [(align: String?, rightToLeft: Bool, placement: BookTableGeometry.CellPlacement)] = [
+            (nil, false, .leading), (nil, true, .leading),
+            ("left", false, .leading), ("left", true, .trailing),
+            ("right", false, .trailing), ("right", true, .leading),
+            ("center", false, .center), ("center", true, .center),
+            ("justify", true, .leading),
+        ]
+        for (align, rightToLeft, placement) in cases {
+            #expect(
+                BookTableGeometry.placement(ofAlign: align, rightToLeft: rightToLeft) == placement,
+                "\(align ?? "nil"), right to left \(rightToLeft)"
+            )
+        }
+    }
+
     private static func cell(
         _ text: String, _ column: Int, columnSpan: Int = 1, rowSpan: Int = 1, label: String? = nil
     ) -> LampBookTableCell {

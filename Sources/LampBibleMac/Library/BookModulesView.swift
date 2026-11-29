@@ -127,6 +127,15 @@ struct BookModulesView: View {
     /// book built on core since 8e69210, which stores the projection of the
     /// parts there (decision 0068). A book with figures built before that
     /// draws words this search does not find: none is bundled or served.
+    ///
+    /// Edge case: a table's own legend, outside any figure, is drawn as a
+    /// key under the table but is not in `content`. Core reads a table's
+    /// legend only for a figure's parts (`LampBookDrawnText.forEachLine`,
+    /// `.asParts`), and `content` is read `.asContent`. So a phrase that is
+    /// only in such a key — a label's title, as "Good king" — finds no
+    /// section here, nor in the book's index, which core builds the same
+    /// way. A figure's key is found: it is in the figure's stored content.
+    /// The words are core's to give, not this filter's to read again.
     private var filteredSections: [LampBookSection] {
         let query = sectionSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return sections }

@@ -165,4 +165,73 @@ struct BookTableSpanLayoutTests {
             #expect(abs(right.width - left.width) <= 0.5 && right.height == left.height, "slot \(index): \(left) \(right)")
         }
     }
+
+    // MARK: A cell's align
+
+    /// Each line's inked span across a cell drawn `width` wide: its words in
+    /// black on nothing, read back pixel by pixel. The cell's border is left
+    /// out, a few points in from each edge.
+    private static func inkedLines(
+        align: String?, _ direction: LayoutDirection, width: CGFloat = 400
+    ) throws -> [ClosedRange<Int>] {
+        let cell = BookReaderTableCell(
+            content: BookReaderAnnotatedText(text: "x\nxxxxxxxxxxxx"), column: 0, alignment: align
+        )
+        let renderer = ImageRenderer(content:
+            BookTableCellView(
+                cell: cell, document: document("[]"), width: width, rowIndex: 1,
+                fontSize: 16, lineSpacing: 5, typeface: .serif, selectFootnote: { _ in }
+            )
+            .environment(\.layoutDirection, direction)
+            .environment(\.colorScheme, .light)
+        )
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        let (w, h) = (image.width, image.height)
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let context = try #require(CGContext(
+            data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let margin = 4
+        var lines: [ClosedRange<Int>] = []
+        var current: ClosedRange<Int>?
+        for y in margin..<(h - margin) {
+            let inked = (margin..<(w - margin)).filter { pixels[(y * w + $0) * 4 + 3] > 128 }
+            if let first = inked.first, let last = inked.last {
+                current = current.map { min($0.lowerBound, first)...max($0.upperBound, last) } ?? first...last
+            } else if let line = current {
+                lines.append(line)
+                current = nil
+            }
+        }
+        if let current { lines.append(current) }
+        return lines
+    }
+
+    /// `left` and `right` are sides of the page in either direction, the
+    /// cell's frame and its lines alike: a short line sits at the long
+    /// one's edge. With no `align`, the edge the book's lines start from.
+    @Test func aCellsWordsSitOnTheSideItsAlignNames() throws {
+        let width = 400
+        for (align, direction, onTheRight) in [
+            ("left", LayoutDirection.leftToRight, false), ("left", .rightToLeft, false),
+            ("right", .leftToRight, true), ("right", .rightToLeft, true),
+            (nil, .leftToRight, false), (nil, .rightToLeft, true),
+        ] as [(String?, LayoutDirection, Bool)] {
+            let lines = try Self.inkedLines(align: align, direction, width: CGFloat(width))
+            let label = "\(align ?? "nil") \(direction): \(lines)"
+            try #require(lines.count == 2, "\(label)")
+            let (short, long) = (lines[0], lines[1])
+            #expect(short.count < long.count, "\(label)")
+            if onTheRight {
+                #expect(long.lowerBound > width / 2, "\(label)")
+                #expect(abs(short.upperBound - long.upperBound) <= 2, "\(label)")
+            } else {
+                #expect(long.upperBound < width / 2, "\(label)")
+                #expect(abs(short.lowerBound - long.lowerBound) <= 2, "\(label)")
+            }
+        }
+    }
 }

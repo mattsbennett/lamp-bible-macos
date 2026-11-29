@@ -152,6 +152,7 @@ struct BookTableCellView: View {
     let lineSpacing: Double
     let typeface: ProseTypeface
     let selectFootnote: (BookReaderFootnote) -> Void
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         Group {
@@ -187,21 +188,25 @@ struct BookTableCellView: View {
         .padding(.vertical, 9)
     }
 
-    /// A cell's `align`, read as a picture's is: `right` the trailing edge,
-    /// `center` the middle, anything else the leading edge.
+    /// A cell's `align` is a side of the page, so it is placed by the
+    /// book's direction: the reader sets a right-to-left book's.
+    private var placement: BookTableGeometry.CellPlacement {
+        BookTableGeometry.placement(ofAlign: cell.alignment, rightToLeft: layoutDirection == .rightToLeft)
+    }
+
     private var frameAlignment: Alignment {
-        switch cell.alignment {
-        case "right": .topTrailing
-        case "center": .top
-        default: .topLeading
+        switch placement {
+        case .leading: .topLeading
+        case .center: .top
+        case .trailing: .topTrailing
         }
     }
 
     private var textAlignment: TextAlignment {
-        switch cell.alignment {
-        case "right": .trailing
-        case "center": .center
-        default: .leading
+        switch placement {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
         }
     }
 
