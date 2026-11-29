@@ -1032,8 +1032,7 @@ public enum LampDeepLink: Equatable, Sendable {
     /// The verse the reader opens at for a commentary's note on `reference`:
     /// that verse, but for a note on a psalm's title, which is on verse 0 —
     /// a translation keeps the title as a heading over verse 1, so it opens
-    /// there. One rule for a link Lamp is opened with and one followed in a
-    /// book (`BookPlaceRoute`).
+    /// there.
     public static func readerReference(forNoteAt reference: Int) -> Int {
         reference % 1_000 == 0 ? reference + 1 : reference
     }

@@ -1852,8 +1852,7 @@ struct LibraryRootView: View {
                 openReference: { reference in
                     workspace.openReference(reference)
                     selection = .section(.reader)
-                },
-                openCommentaryPassage: { go(to: .commentary(moduleID: $0, reference: $1)) }
+                }
             )
         case .section(.devotionals):
             DevotionalsView(
@@ -2032,8 +2031,6 @@ fileprivate enum LibraryRoute {
     case search(String)
     case section(LibrarySection)
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
-    /// A commentary's note, in the study pane beside the reader at its verse.
-    case commentary(moduleID: String, reference: Int)
     case writing(String)
     case plan(String)
     case quiz(String)
@@ -2096,13 +2093,6 @@ extension LibraryRootView {
                 requestedBookID = moduleID
                 requestedBookSectionID = sectionID
             }
-        case .commentary(let moduleID, let reference):
-            // The commentary the study pane shows, as its own picker sets it.
-            UserDefaults.standard.set(moduleID, forKey: "studyInspector.commentaryModuleID")
-            studyPane.tool = "commentary"
-            readerSidebar = .study
-            workspace.openReference(reference)
-            selection = .section(.reader)
         case .writing(let id):
             requestedDevotionalID = id
             selection = .section(.devotionals)

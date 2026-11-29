@@ -121,39 +121,23 @@ public struct BookAnchorLanding: Equatable, Sendable {
 }
 
 /// Where a link in a book's text that names a place in the app goes, given
-/// what is installed: a book's section, or a commentary's note. Nil for a
-/// place nothing installed can show, which the text then opens its own way.
+/// the books installed: a book's section. Nil for a place no installed book
+/// has, which the text then opens its own way. A commentary's passage is not
+/// followed until core resolves which note it means (step 6; see
+/// `BookTextLink`).
 public enum BookPlaceRoute: Equatable, Sendable {
     /// A book, by the installed module's own ID, and a section in it by its
     /// declared ID, at a block by `anchor`.
     case book(moduleID: String, sectionID: String?, anchor: String?)
-    /// A commentary's note, opened in the study pane beside the reader at
-    /// the verse its passage opens the reader at
-    /// (`LampDeepLink.readerReference(forNoteAt:)`). The exact unit and
-    /// anchor wait for a reader that opens a note by itself (M2).
-    case commentary(moduleID: String, reference: Int)
 
     /// The installed IDs are matched by bytes, and the route names the one
     /// installed rather than the link's spelling, which SQLite would not
     /// find.
-    public init?(link: LampApplicationLink, bookIDs: [String], commentaryIDs: [String]) {
-        func installed(_ moduleID: String?, in ids: [String]) -> String? {
-            guard let moduleID else { return nil }
-            return ids.first { sameBytes($0, moduleID) }
-        }
-        switch link {
-        case .book(let moduleID, let sectionID, let anchor):
-            guard let book = installed(moduleID, in: bookIDs) else { return nil }
-            self = .book(moduleID: book, sectionID: sectionID, anchor: sectionID == nil ? nil : anchor)
-        case .commentaryPassage(let moduleID, let reference, _, _, _, _):
-            guard let commentary = installed(moduleID, in: commentaryIDs) else { return nil }
-            self = .commentary(
-                moduleID: commentary,
-                reference: LampDeepLink.readerReference(forNoteAt: reference)
-            )
-        default:
-            return nil
-        }
+    public init?(link: LampApplicationLink, bookIDs: [String]) {
+        guard case .book(let moduleID?, let sectionID, let anchor) = link,
+              let book = bookIDs.first(where: { sameBytes($0, moduleID) })
+        else { return nil }
+        self = .book(moduleID: book, sectionID: sectionID, anchor: sectionID == nil ? nil : anchor)
     }
 }
 
@@ -164,24 +148,19 @@ public enum BookPlaceOpening: Equatable, Sendable {
     /// A section of a book, with the book's sections as read, so opening it
     /// does not read the book a second time.
     case section(moduleID: String, section: LampBookSection, sections: [LampBookSection], anchor: String?)
-    case commentary(moduleID: String, reference: Int)
 }
 
 extension BookPlaceRoute {
     /// What the route opens, or nil when it would show nothing: a section
     /// the book no longer has — removed or renamed since the link was
-    /// written — or a chapter the commentary has no notes on, where the
-    /// study pane only says "No Commentary Here". A link that opens nothing
-    /// is then opened its own way, at its web address or as its passage, and
-    /// moves nothing first, so the reader stays on the page it was on.
+    /// written. A link that opens nothing is then opened its own way, at its
+    /// web address, and moves nothing first, so the reader stays on the page
+    /// it was on.
     ///
-    /// `sections` reads a book's sections; `hasNotes` whether a commentary
-    /// has notes on a chapter, as the study pane shows a chapter's notes
-    /// whichever verse it opens at. A read that fails opens nothing.
+    /// `sections` reads a book's sections. A read that fails opens nothing.
     @MainActor
     public func opening(
-        sections: (_ moduleID: String) async throws -> [LampBookSection],
-        hasNotes: (_ moduleID: String, _ book: Int, _ chapter: Int) async throws -> Bool
+        sections: (_ moduleID: String) async throws -> [LampBookSection]
     ) async -> BookPlaceOpening? {
         switch self {
         case .book(let moduleID, nil, _):
@@ -192,10 +171,6 @@ extension BookPlaceRoute {
                   let section = read.first(where: { sameBytes($0.sectionID, sectionID) })
             else { return nil }
             return .section(moduleID: moduleID, section: section, sections: read, anchor: anchor)
-        case .commentary(let moduleID, let reference):
-            guard (try? await hasNotes(moduleID, reference / 1_000_000, reference / 1_000 % 1_000)) == true
-            else { return nil }
-            return .commentary(moduleID: moduleID, reference: reference)
         }
     }
 }

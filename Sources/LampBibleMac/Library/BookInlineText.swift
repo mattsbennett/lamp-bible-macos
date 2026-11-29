@@ -40,11 +40,6 @@ struct BookInlineText: View {
                     guard let footnote = footnotes.first(where: { $0.id == id }) else { return .systemAction }
                     selectFootnote(footnote)
                     return .handled
-                case .note(let place, let scripture):
-                    // The note where the app can show it; else the passage,
-                    // as a reader that knows no notes opens it.
-                    linkActions.open(place) { preview(scripture) }
-                    return .handled
                 case .place(let place, let web):
                     linkActions.open(place) { if let web { NSWorkspace.shared.open(web) } }
                     return .handled

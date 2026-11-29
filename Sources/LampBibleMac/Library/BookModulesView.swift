@@ -80,9 +80,6 @@ struct BookModulesView: View {
     var allowsStandaloneWindow = true
     let showImporter: () -> Void
     let openReference: (Int) -> Void
-    /// Opens a commentary's note in the study pane beside the reader, where
-    /// this window has one; without it a link to a note opens its own way.
-    var openCommentaryPassage: ((_ moduleID: String, _ reference: Int) -> Void)? = nil
 
     private let readingState = LampBookReadingStateStore()
     private var selectedBook: LampBook? {
@@ -563,17 +560,14 @@ struct BookModulesView: View {
     }
 
     /// A link in a book's text to a place in the app (`BookLinkActions`):
-    /// a book here, in this window, standalone or not; a commentary's note
-    /// by the host. What neither can show — not installed, or a section or
-    /// chapter it does not have (`BookPlaceRoute.opening`) — calls
-    /// `otherwise`, and the text opens it its own way. Only the last link
-    /// followed does either (`BookPlaceLookups`).
+    /// a book, opened here, in this window, standalone or not. What it cannot
+    /// show — a book not installed, or a section it does not have
+    /// (`BookPlaceRoute.opening`) — calls `otherwise`, and the text opens it
+    /// its own way. Only the last link followed does either
+    /// (`BookPlaceLookups`).
     private func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
         let lookup = placeLookups.begin()
-        guard let route = BookPlaceRoute(
-            link: link, bookIDs: books.map(\.id), commentaryIDs: model.commentaries.map(\.id)
-        ) else { return otherwise() }
-        if case .commentary = route, openCommentaryPassage == nil { return otherwise() }
+        guard let route = BookPlaceRoute(link: link, bookIDs: books.map(\.id)) else { return otherwise() }
         let library = model.library
         Task {
             let opening = await route.opening(
@@ -583,10 +577,6 @@ struct BookModulesView: View {
                         return sections
                     }
                     return try await library.bookSections(moduleID: moduleID)
-                },
-                hasNotes: { moduleID, book, chapter in
-                    try await !library.commentary(bookNumber: book, chapterNumber: chapter, moduleIDs: [moduleID])
-                        .isEmpty
                 }
             )
             switch placeLookups.outcome(of: lookup, found: opening) {
@@ -608,8 +598,6 @@ struct BookModulesView: View {
                     selectedBookID = moduleID
                     isShowingShelf = false
                 }
-            case .open(.commentary(let moduleID, let reference)):
-                openCommentaryPassage?(moduleID, reference)
             }
         }
     }

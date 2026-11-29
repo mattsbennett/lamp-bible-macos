@@ -33,7 +33,6 @@ enum BookReaderTextStyling {
                 range: $0.range,
                 link: BookTextLink.url(
                     passage: $0.bookScripture,
-                    scriptureTarget: $0.bookScriptureTarget,
                     footnote: $0.bookFootnote,
                     linkTarget: $0.bookLinkTarget,
                     web: $0.link,

@@ -7,18 +7,22 @@ import LampModuleKit
 ///
 /// The text is styled off the main thread and clicked on it, and the only
 /// thing a SwiftUI `Text` hands its `OpenURLAction` is the run's `link`, so
-/// everything the click needs travels in that URL: a note link carries the
-/// passage it falls back to, a place link the web address it falls back to.
+/// everything the click needs travels in that URL: a place link carries the
+/// web address it falls back to.
+///
+/// A citation's note target (`bookScriptureTarget`) and a link to a
+/// commentary's passage are not followed: which note a target means, and
+/// what to open when the commentary has none there, is core's to resolve
+/// (RichModulesPlan step 6), and the Mac's guesses kept opening the wrong
+/// note or an empty pane. Until the Mac takes core's resolver (M4), a
+/// citation with a target opens as a plain citation and such a link at its
+/// web address.
 public enum BookTextLink: Equatable, Sendable {
     /// A cited passage, previewed in a popover: `lamp-scripture://open`.
     case passage(ScriptureAnnotationLink)
     /// A footnote, opened in its sheet: `lamp-book://footnote?id=`.
     case footnote(id: String)
-    /// A cited passage whose annotation names a commentary's note on it: the
-    /// note is opened where the app can show it, else the passage previewed
-    /// as for a plain citation. `lamp-book://note?place=&sv=&ev=`.
-    case note(LampApplicationLink, passage: ScriptureAnnotationLink)
-    /// A link naming a place in an installed module: opened there where the
+    /// A link naming a section of an installed book: opened there where the
     /// app can, else at its web address if it has one.
     /// `lamp-book://place?to=[&else=]`.
     case place(LampApplicationLink, web: URL?)
@@ -27,16 +31,15 @@ public enum BookTextLink: Equatable, Sendable {
     /// `LampBookTextResolver` gave it, or nil for none.
     ///
     /// Where roles overlap, a footnote wins over everything and a citation
-    /// over a link, as the reader always drew them. A target the app cannot
-    /// turn into a place it can open is no target: a citation then opens its
-    /// passage and a link its web address, as a reader that knows no targets
-    /// would.
+    /// over a link, as the reader always drew them. Only a link's target to
+    /// a book is followed (see the type's comment): any other target is no
+    /// target, and the link opens its web address, as a reader that knows no
+    /// targets would.
     ///
     /// `moduleID` is the book the text is in, which a target naming no
     /// module points into.
     public static func url(
         passage: LampBookPassage?,
-        scriptureTarget: LampLinkTarget?,
         footnote: LampBookFootnoteMark?,
         linkTarget: LampLinkTarget?,
         web: URL?,
@@ -46,12 +49,8 @@ public enum BookTextLink: Equatable, Sendable {
             return BookTextLink.footnote(id: footnote.id).url
         }
         if let passage {
-            guard let scripture = ScriptureAnnotationLink(startReference: passage.start, endReference: passage.end)
-            else { return nil }
-            if let place = scriptureTarget.flatMap({ placeLink($0, moduleID: moduleID) }) {
-                return BookTextLink.note(place, passage: scripture).url
-            }
-            return BookTextLink.passage(scripture).url
+            return ScriptureAnnotationLink(startReference: passage.start, endReference: passage.end)
+                .flatMap { BookTextLink.passage($0).url }
         }
         if let place = linkTarget.flatMap({ placeLink($0, moduleID: moduleID) }) {
             return BookTextLink.place(place, web: web).url
@@ -59,9 +58,10 @@ public enum BookTextLink: Equatable, Sendable {
         return web
     }
 
-    /// The place a target in a book goes, if it is one a URL can carry.
+    /// The book a target in a book goes to, if it is one a URL can carry.
     private static func placeLink(_ target: LampLinkTarget, moduleID: String) -> LampApplicationLink? {
         guard let link = LampApplicationLink(target: target, containingKind: "book", containingModuleID: moduleID),
+              case .book = link,
               link.placeURL != nil
         else { return nil }
         return link
@@ -79,14 +79,6 @@ public enum BookTextLink: Equatable, Sendable {
         case "footnote":
             guard let id = parameters["id"] else { return nil }
             self = .footnote(id: id)
-        case "note":
-            guard let place = parameters["place"].flatMap(Self.place(from:)),
-                  let start = parameters["sv"].flatMap(Int.init),
-                  let scripture = ScriptureAnnotationLink(
-                      startReference: start, endReference: parameters["ev"].flatMap(Int.init)
-                  )
-            else { return nil }
-            self = .note(place, passage: scripture)
         case "place":
             guard let place = parameters["to"].flatMap(Self.place(from:)) else { return nil }
             let web = parameters["else"].flatMap(URL.init(string:))
@@ -103,13 +95,6 @@ public enum BookTextLink: Equatable, Sendable {
             return scripture.url
         case .footnote(let id):
             return Self.url(host: "footnote", [("id", id)])
-        case .note(let place, let scripture):
-            guard let placeURL = place.placeURL else { return nil }
-            return Self.url(host: "note", [
-                ("place", placeURL.absoluteString),
-                ("sv", String(scripture.startReference)),
-                ("ev", String(scripture.endReference)),
-            ])
         case .place(let place, let web):
             guard let placeURL = place.placeURL else { return nil }
             return Self.url(host: "place", [("to", placeURL.absoluteString), ("else", web?.absoluteString)])
