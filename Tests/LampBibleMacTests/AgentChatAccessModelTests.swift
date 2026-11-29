@@ -59,12 +59,35 @@ struct AgentChatAccessModelTests {
         model.turnOffFullAccess()
         #expect(!model.isFullAccessOn)
     }
+
+    /// A refused message's words belong to one place: a live pane takes them
+    /// into its draft, after any newer words, and the copy kept on the chat
+    /// goes; with no pane showing the chat, the copy stays for the next one.
+    @Test func aLivePaneTakesARefusedMessageAndTheChatKeepsNoCopy() throws {
+        let workspace = try writingWorkspace()
+        defer { remove(workspace) }
+        let model = NativeAgentChatModel(provider: .codex, workspace: workspace, mode: .writing)
+        model.load()
+        model.unsentPrompt = "Build the deck"
+        let pane = UUID()
+        // No pane showing the chat: kept.
+        #expect(model.takeRefusedPrompt(into: "", pane: pane) == nil)
+        #expect(model.unsentPrompt == "Build the deck")
+        // A pane showing it takes it, after newer words, once.
+        model.showsIn(PaneVisibility(), for: pane)
+        #expect(model.takeRefusedPrompt(into: "Newer words", pane: pane) == "Newer words\n\nBuild the deck")
+        #expect(model.unsentPrompt == nil)
+        #expect(model.takeRefusedPrompt(into: "", pane: pane) == nil)
+        model.stopShowing(for: pane)
+        #expect(NativeAgentChatModel.merging("Build the deck", into: "  ") == "Build the deck")
+        #expect(NativeAgentChatModel.merging("Build the deck", into: "Build the deck, please") == "Build the deck, please")
+    }
 }
 
 /// The chat model driving a fake Codex app-server through a whole turn sent
-/// with full access: one decision at send, ended by Turn Off or a
-/// conversation replaced, which stop the turn; the mark saved with the
-/// question, and never launched without it.
+/// with full access: one decision at send; stopped only by Turn Off; the
+/// merge deciding at the end whether its grant stands; the mark saved with
+/// the question, and never launched without it.
 @MainActor
 @Suite(.serialized)
 struct AgentChatFullAccessTurnTests {

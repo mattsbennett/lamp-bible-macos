@@ -411,6 +411,22 @@ public enum AgentChatTranscriptStore {
         directory(in: workspace).appendingPathComponent("\(filenamePrefix)\(providerID).json")
     }
 
+    /// What a transcript's file holds, telling a file that isn't there and
+    /// one that can't be read apart from a transcript, a legacy one with no
+    /// conversation id included.
+    public enum Reading: Equatable, Sendable {
+        case missing
+        case unreadable
+        case transcript(AgentChatTranscript)
+    }
+
+    public static func read(providerID: String, in workspace: URL) -> Reading {
+        let url = url(providerID: providerID, in: workspace)
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
+        guard let data = try? Data(contentsOf: url), let transcript = try? decode(data) else { return .unreadable }
+        return .transcript(transcript)
+    }
+
     /// A missing or unreadable transcript reads as an empty conversation, so a
     /// damaged file never stops the chat pane from opening.
     public static func load(providerID: String, in workspace: URL) -> AgentChatTranscript {

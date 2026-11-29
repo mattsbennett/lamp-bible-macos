@@ -3071,6 +3071,27 @@ final class NativeAgentChatModel: ObservableObject {
     /// returns, to tell a phone that has gone to sleep (`AgentTurnPush`).
     private(set) var lastTurnOutcome: AgentTurnNotifications.Outcome?
 
+    /// Whether this pane is showing the chat now.
+    func isShown(by token: AnyHashable) -> Bool { panes[token] != nil }
+
+    /// A refused message's words, merged into a live pane's draft, which
+    /// then owns them: the copy kept on the chat for a pane made again goes,
+    /// so deleting the draft can't bring it back, and newer words already
+    /// there aren't hidden behind it. Nil, and the copy kept, for a pane no
+    /// longer showing the chat.
+    func takeRefusedPrompt(into draft: String, pane: AnyHashable) -> String? {
+        guard isShown(by: pane), let refused = unsentPrompt else { return nil }
+        unsentPrompt = nil
+        return Self.merging(refused, into: draft)
+    }
+
+    /// `refused` after `draft`'s newer words, with a blank line between,
+    /// or alone where the draft is empty; unchanged where it holds them.
+    nonisolated static func merging(_ refused: String, into draft: String) -> String {
+        if draft.contains(refused) { return draft }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? refused : draft + "\n\n" + refused
+    }
+
     func showsIn(_ visibility: PaneVisibility, for token: AnyHashable) {
         panes[token] = visibility
     }
@@ -4649,9 +4670,16 @@ final class NativeAgentChatModel: ObservableObject {
         // has replaced on disk while the reply ran: the message would be
         // dropped as written elsewhere once the reply ends and the chat
         // takes the replacement in.
-        if let onDisk = AgentChatTranscriptStore.load(providerID: provider.rawValue, in: workspace).conversationID,
-           onDisk != conversationID {
+        // Compared as they are, a legacy copy's missing id included; a file
+        // that can't be read can't say, so the reply goes on.
+        switch AgentChatTranscriptStore.read(providerID: provider.rawValue, in: workspace) {
+        case .transcript(let onDisk) where onDisk.conversationID == conversationID:
+            break
+        case .transcript:
             errorMessage = "This chat was replaced by another Mac’s copy, so Lamp didn’t stop the reply for that message."
+            return
+        case .missing, .unreadable:
+            errorMessage = "Lamp couldn’t read this chat’s saved copy to check the message belongs to it, so it didn’t stop the reply."
             return
         }
         var queue = AgentChatQueue(messages: queued)
@@ -5134,8 +5162,11 @@ struct NativeAgentChatView: View {
                         // check keeps it, not in a field that may go.
                         if model.errorMessage != nil, conversation == model.conversationID, model.keepRefusedMessage(prompt) {
                             // Waiting on the chat, and only there.
-                        } else if draft.isEmpty {
-                            draft = prompt
+                        } else if let merged = model.takeRefusedPrompt(into: draft, pane: paneToken) {
+                            // This pane, still open, owns it now.
+                            draft = merged
+                        } else if model.unsentPrompt == nil, model.isShown(by: paneToken) {
+                            draft = NativeAgentChatModel.merging(prompt, into: draft)
                         }
                     }
                 }
@@ -5158,15 +5189,11 @@ struct NativeAgentChatView: View {
                 } else if (error as? AgentChatSendRefusal)?.kept == true {
                     // Waiting on the chat already.
                 } else {
-                    // On the chat too, for a pane made again if this one has
-                    // gone meanwhile.
+                    // On the chat, for a pane made again if this one has gone
+                    // meanwhile; this one, still open, takes it straight
+                    // back, after any newer words typed meanwhile.
                     model.unsentPrompt = prompt
-                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        draft = prompt
-                    } else if !draft.contains(prompt) {
-                        // Typed over meanwhile: kept after the newer words, not lost.
-                        draft += "\n\n" + prompt
-                    }
+                    if let merged = model.takeRefusedPrompt(into: draft, pane: paneToken) { draft = merged }
                 }
             }
         }
@@ -5370,6 +5397,9 @@ struct NativeAgentChatView: View {
         .onAppear {
             model.observeQueueReady(for: paneToken) { drainQueue() }
             model.showsIn(visibility, for: paneToken)
+            // A refused message whose pane went before it could be handed
+            // back: this pane owns it now.
+            if let merged = model.takeRefusedPrompt(into: draft, pane: paneToken) { draft = merged }
             // Into state, not straight on to the host. A closure
             // registered here keeps the view struct it was made with, and
             // a plain `let` in that struct — the draft the writing held
@@ -5392,14 +5422,6 @@ struct NativeAgentChatView: View {
             loadSavedPermissions()
             loadChatGrants()
             loadFullAccess()
-            // A refused message whose pane went before it could be handed
-            // back.
-            if let unsent = model.unsentPrompt {
-                model.unsentPrompt = nil
-                if !draft.contains(unsent) {
-                    draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? unsent : draft + "\n\n" + unsent
-                }
-            }
         }
         .onReceive(NotificationCenter.default.publisher(for: AgentToolAllowRules.changed)) { _ in loadSavedPermissions() }
         .onChange(of: model.pendingApprovals.count) { _, _ in

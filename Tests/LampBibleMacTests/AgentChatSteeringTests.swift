@@ -189,4 +189,63 @@ struct AgentChatStopAndSendTests {
         model.cancel()
         _ = await sending.value
     }
+
+    /// Stop and Send compares the chat's saved copy as it is: another Mac's
+    /// legacy copy, with no conversation id, has replaced the chat as surely
+    /// as one with an id, and the reply goes on; a copy that can't be read
+    /// can't say whose the message is, and the reply goes on too.
+    @Test func stopAndSendAgainstALegacyOrUnreadableCopyLeavesTheReplyRunning() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stop-send-\(UUID().uuidString)", isDirectory: true)
+        let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let log = root.appendingPathComponent("sent.log")
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        let script = root.appendingPathComponent("codex")
+        try [
+            "#!/bin/sh",
+            #"[ "$1" = "app-server" ] || exit 0"#,
+            "log=\(quoted(log.path))",
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":1,"result":{}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log""#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":2,"result":{"thread":{"id":"t1"}}}'"#,
+            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
+            #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
+            #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Working"}}'"#,
+            #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/interrupt"'*) break;; esac; done"#,
+            #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"interrupted"}}}'"#,
+            #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
+        ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let providerID = AIProviderCLI.codex.rawValue
+
+        let model = NativeAgentChatModel(provider: .codex, workspace: workspace, mode: .writing)
+        model.load()
+        model.executableForTesting = script.path
+        model.isAIFeaturesOn = { true }
+        let earlier = try #require(model.enqueue("Then check the references"))
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+
+        // Another Mac's legacy copy, with no conversation id.
+        let legacy = AgentChatTranscript(messages: [.init(role: .user, text: "Another Mac's", date: Date())])
+        try AgentChatTranscriptStore.save(legacy, providerID: providerID, in: workspace)
+        model.stopAndSend(chosen)
+        #expect(!model.isStopping)
+        #expect(model.queued.map(\.id) == [earlier, chosen])
+        #expect(model.errorMessage?.contains("replaced") == true, "\(String(describing: model.errorMessage))")
+
+        // A copy that can't be read.
+        try Data("not a transcript".utf8).write(to: AgentChatTranscriptStore.url(providerID: providerID, in: workspace))
+        model.stopAndSend(chosen)
+        #expect(!model.isStopping)
+        #expect(model.queued.map(\.id) == [earlier, chosen])
+        #expect(model.errorMessage?.contains("couldn’t read") == true, "\(String(describing: model.errorMessage))")
+
+        model.cancel()
+        _ = await sending.value
+    }
 }
