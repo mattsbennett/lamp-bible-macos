@@ -52,6 +52,23 @@ public enum LampVisuallyLosslessVideo {
         }
     }
 
+    /// What AVFoundation said went wrong, with the codes under its words:
+    /// its own text alone is often "The operation could not be completed",
+    /// which says nothing of whether the encoder refused a session, the file
+    /// couldn't be written or a frame couldn't be read. Whether it was
+    /// reading the source or writing the copy, and the chain of underlying
+    /// errors, domain and code each, follow in brackets.
+    static func described(_ error: Error?, _ doing: String) -> String? {
+        guard let error else { return nil }
+        var codes: [String] = []
+        var current: NSError? = error as NSError
+        while let found = current, codes.count < 4 {
+            codes.append("\(found.domain) \(found.code)")
+            current = found.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return "\(error.localizedDescription) (\(doing): \(codes.joined(separator: ", under ")))"
+    }
+
     /// The longest side that brings a video to 1080p, its shorter side 1080
     /// pixels, or nil where it is that small already. By the shorter side,
     /// so a square or upright video is made 1080 across too: by the longer
@@ -207,10 +224,10 @@ public enum LampVisuallyLosslessVideo {
         }
 
         guard reader.startReading() else {
-            throw EncodingError.failed(reader.error?.localizedDescription ?? "it could not be read")
+            throw EncodingError.failed(Self.described(reader.error, "reading") ?? "it could not be read")
         }
         guard writer.startWriting() else {
-            throw EncodingError.failed(writer.error?.localizedDescription ?? "it could not be written")
+            throw EncodingError.failed(Self.described(writer.error, "writing") ?? "it could not be written")
         }
         writer.startSession(atSourceTime: .zero)
 
@@ -255,7 +272,7 @@ public enum LampVisuallyLosslessVideo {
 
         if reader.status == .failed || writer.status == .failed {
             reader.cancelReading()
-            let message = writer.error?.localizedDescription ?? reader.error?.localizedDescription
+            let message = Self.described(writer.error, "writing") ?? Self.described(reader.error, "reading")
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: destination)
             throw EncodingError.failed(message ?? "it stopped being readable")
@@ -263,12 +280,12 @@ public enum LampVisuallyLosslessVideo {
         if reader.status == .failed {
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: destination)
-            throw EncodingError.failed(reader.error?.localizedDescription ?? "it stopped being readable")
+            throw EncodingError.failed(Self.described(reader.error, "reading") ?? "it stopped being readable")
         }
         await writer.finishWriting()
         guard writer.status == .completed else {
             try? FileManager.default.removeItem(at: destination)
-            throw EncodingError.failed(writer.error?.localizedDescription ?? "unknown")
+            throw EncodingError.failed(Self.described(writer.error, "writing") ?? "unknown")
         }
         // Read from the file system, not the URL: a URL keeps what it first
         // read, and a second encode to the same one (the 1080p retry)
@@ -351,7 +368,7 @@ extension LampVisuallyLosslessVideo {
         guard writer.canAdd(input) else { throw EncodingError.failed("HEVC is not available") }
         writer.add(input)
         guard writer.startWriting() else {
-            throw EncodingError.failed(writer.error?.localizedDescription ?? "it could not be written")
+            throw EncodingError.failed(Self.described(writer.error, "writing") ?? "it could not be written")
         }
         writer.startSession(atSourceTime: .zero)
         func abandon(_ error: Error) -> Error {
@@ -413,7 +430,7 @@ extension LampVisuallyLosslessVideo {
                 try? await Task.sleep(nanoseconds: 2_000_000)
             }
             guard let buffer = pendingBuffer, adaptor.append(buffer, withPresentationTime: time(index)) else {
-                throw abandon(EncodingError.failed(writer.error?.localizedDescription ?? "it could not be written"))
+                throw abandon(EncodingError.failed(Self.described(writer.error, "writing") ?? "it could not be written"))
             }
             pendingBuffer = nil
         }
@@ -422,7 +439,7 @@ extension LampVisuallyLosslessVideo {
         await writer.finishWriting()
         guard writer.status == .completed else {
             try? FileManager.default.removeItem(at: destination)
-            throw EncodingError.failed(writer.error?.localizedDescription ?? "unknown")
+            throw EncodingError.failed(Self.described(writer.error, "writing") ?? "unknown")
         }
         let bytes = ((try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
         return Result(bytes: bytes, width: width, height: height, seeThrough: seeThrough)

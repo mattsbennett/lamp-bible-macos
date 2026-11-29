@@ -75,6 +75,21 @@ struct LampVisuallyLosslessVideoTests {
         return url
     }
 
+    /// A failed encode says AVFoundation's codes as well as its words,
+    /// which are often only "The operation could not be completed": the
+    /// see-through test failed so twice in a full run and passes alone, and
+    /// the words alone couldn't say why.
+    @Test func aFailureCarriesTheCodesUnderItsWords() {
+        let underneath = NSError(domain: NSOSStatusErrorDomain, code: -12_903)
+        let error = NSError(domain: AVFoundationErrorDomain, code: -11_800, userInfo: [
+            NSLocalizedDescriptionKey: "The operation could not be completed",
+            NSUnderlyingErrorKey: underneath,
+        ])
+        #expect(LampVisuallyLosslessVideo.described(error, "writing")
+            == "The operation could not be completed (writing: AVFoundationErrorDomain -11800, under NSOSStatusErrorDomain -12903)")
+        #expect(LampVisuallyLosslessVideo.described(nil, "reading") == nil)
+    }
+
     @Test func aClipKeepsItsSoundAndAPictureLoopDoesNotAndBothStayUpright() async throws {
         let source = try await portraitClipWithSound()
         defer { try? FileManager.default.removeItem(at: source) }
