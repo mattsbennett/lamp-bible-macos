@@ -882,6 +882,14 @@ struct SlideStudioView: View {
                                     theme: deckBinding.wrappedValue.theme
                                 )
                             }
+                            Divider().padding(.vertical, 18)
+                            StudioInspectorSection("Theme") {
+                                StudioSlideLook(
+                                    slide: slideBinding,
+                                    deck: deckBinding.wrappedValue.theme,
+                                    typefaceMenu: { AnyView(typefaceMenu($0, unset: $1)) }
+                                )
+                            }
                             if slideBinding.wrappedValue.composition != nil {
                                 Divider().padding(.vertical, 18)
                                 // Its frames' look; Studio neither adds
@@ -1012,6 +1020,10 @@ struct SlideStudioView: View {
                                     typefaceMenu(deckBinding.theme.typeface, unset: "Lamp Rounded")
                                 }
                             }
+                        }
+                        Divider().padding(.vertical, 18)
+                        StudioInspectorSection("Type") {
+                            StudioTypeControls(tokens: deckBinding.theme.type)
                         }
                     }
                 }
@@ -3624,7 +3636,7 @@ private struct StudioInspectorSection<Content: View>: View {
 
 /// A labelled row whose label sits in a column shared by every row, so the
 /// controls line up down the inspector as a form's do.
-private struct StudioInspectorRow<Content: View>: View {
+struct StudioInspectorRow<Content: View>: View {
     static var labelWidth: CGFloat { 66 }
     let label: String
     let content: Content
@@ -4164,7 +4176,7 @@ private struct StudioSlideBackground: View {
     }
 }
 
-private extension Color {
+extension Color {
     init(slideHex: String) {
         let color = LampPresentationColor(hex: slideHex) ?? LampPresentationColor(red: 0, green: 0, blue: 0)
         self.init(.sRGB, red: color.red, green: color.green, blue: color.blue)

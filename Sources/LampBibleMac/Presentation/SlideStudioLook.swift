@@ -1,0 +1,500 @@
+import LampCore
+import SwiftUI
+
+// A slide's look in Slide Studio (core record MMMM): type by role, for the
+// deck, a slide's own theme and (later) a frame; and Deck's, Inverted or
+// Custom for a slide's theme.
+
+// MARK: - Type controls
+
+/// What Slide Studio's type controls offer and write, by role (core record
+/// 0066): only what `LampPresentationTypeRole` takes, each number held to
+/// core's own range and snapped to its step, so nothing written is clamped,
+/// or read as absent, when it is drawn.
+enum StudioTypeEdit {
+    /// The numbers a role's type is given by.
+    enum Number: CaseIterable {
+        /// Letter spacing, in em; headings and citations.
+        case tracking
+        /// Line spacing, as a fraction of the size; body only.
+        case leading
+        /// A frame's title size over its prose; not a role's.
+        case scale
+
+        var range: ClosedRange<Double> {
+            switch self {
+            case .tracking: LampPresentationResolvedType.trackings
+            case .leading: LampPresentationResolvedType.leadings
+            case .scale: LampPresentationResolvedType.scales
+            }
+        }
+
+        /// A press of the stepper. Each bound is a whole number of steps
+        /// from zero, so stepping lands on both.
+        var step: Double {
+            switch self {
+            case .tracking, .leading: 0.01
+            case .scale: 0.1
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .tracking: "Tracking"
+            case .leading: "Leading"
+            case .scale: "Scale"
+            }
+        }
+
+        func shown(_ value: Double) -> String {
+            switch self {
+            case .tracking: String(format: "%.2f em", value)
+            case .leading: String(format: "%.2f", value)
+            case .scale: String(format: "%.1f×", value)
+            }
+        }
+
+        /// `value` as written: inside the range and on a hundredth, so a
+        /// stepper's sum doesn't write 0.13000000000000003 into the deck.
+        func snapped(_ value: Double) -> Double {
+            guard value.isFinite else { return range.lowerBound }
+            let rounded = (value * 100).rounded() / 100
+            return min(max(rounded, range.lowerBound), range.upperBound)
+        }
+    }
+
+    static func numbers(for role: LampPresentationTypeRole) -> [Number] {
+        (role.takesTracking ? [.tracking] : []) + (role.takesLeading ? [.leading] : [])
+    }
+
+    static func weights(for role: LampPresentationTypeRole) -> [LampPresentationTypeWeight] {
+        role.weights
+    }
+
+    /// None on body text: uppercase would erase the difference between LORD
+    /// and Lord.
+    static func cases(for role: LampPresentationTypeRole) -> [LampPresentationTypeCase] {
+        role.takesCase ? LampPresentationTypeCase.allCases : []
+    }
+
+    /// The value a role's number is drawn at from `tokens`, nil where they
+    /// give none Lamp draws.
+    static func drawn(_ number: Number, of role: LampPresentationTypeRole?, in tokens: LampPresentationTypeTokens?) -> Double? {
+        switch number {
+        case .tracking: role.flatMap { tokens?[$0]?.drawnTracking(as: $0) }
+        case .leading: role.flatMap { tokens?[$0]?.drawnLeading(as: $0) }
+        case .scale: tokens?.scale.flatMap { $0.isFinite ? number.snapped($0) : nil }
+        }
+    }
+
+    static func inherited(_ number: Number, of role: LampPresentationTypeRole?, in type: LampPresentationResolvedType) -> Double {
+        switch number {
+        case .tracking: role.map { type[$0].tracking } ?? 0
+        case .leading: role.map { type[$0].leading } ?? LampPresentationResolvedType.standardLeading
+        case .scale: type.scale
+        }
+    }
+
+    static func setting(
+        weight: LampPresentationTypeWeight?, of role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?
+    ) -> LampPresentationTypeTokens? {
+        guard weight.map({ weights(for: role).contains($0) }) ?? true else { return tokens }
+        return editing(role, in: tokens) { $0.weight = weight?.rawValue }
+    }
+
+    static func setting(
+        textCase: LampPresentationTypeCase?, of role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?
+    ) -> LampPresentationTypeTokens? {
+        guard textCase.map({ cases(for: role).contains($0) }) ?? true else { return tokens }
+        return editing(role, in: tokens) { $0.textCase = textCase?.rawValue }
+    }
+
+    /// `number` set to `value`, snapped into its range, or taken away for
+    /// nil. A number `role` isn't given by is left alone.
+    static func setting(
+        _ number: Number, to value: Double?, of role: LampPresentationTypeRole?, in tokens: LampPresentationTypeTokens?
+    ) -> LampPresentationTypeTokens? {
+        let written = value.map(number.snapped)
+        switch number {
+        case .scale:
+            var tokens = tokens ?? LampPresentationTypeTokens()
+            tokens.scale = written
+            return pruned(tokens)
+        case .tracking, .leading:
+            guard let role, numbers(for: role).contains(number) else { return tokens }
+            return editing(role, in: tokens) { style in
+                if number == .tracking { style.tracking = written } else { style.leading = written }
+            }
+        }
+    }
+
+    private static func editing(
+        _ role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?,
+        _ edit: (inout LampPresentationTypeStyle) -> Void
+    ) -> LampPresentationTypeTokens? {
+        var tokens = tokens ?? LampPresentationTypeTokens()
+        var style = tokens[role] ?? LampPresentationTypeStyle()
+        edit(&style)
+        tokens[role] = style
+        return pruned(tokens)
+    }
+
+    /// No empty role and no empty `type`: a value taken away leaves the key
+    /// it stood in gone, as if never given.
+    static func pruned(_ tokens: LampPresentationTypeTokens) -> LampPresentationTypeTokens? {
+        var tokens = tokens
+        for role in LampPresentationTypeRole.allCases {
+            if let style = tokens[role], style.weight == nil, style.textCase == nil,
+               style.tracking == nil, style.leading == nil {
+                tokens[role] = nil
+            }
+        }
+        let empty = tokens.heading == nil && tokens.body == nil && tokens.citation == nil && tokens.scale == nil
+        return empty ? nil : tokens
+    }
+
+    // Bindings, one write each, so every change is one step to undo.
+
+    static func weight(
+        of role: LampPresentationTypeRole, in tokens: Binding<LampPresentationTypeTokens?>
+    ) -> Binding<LampPresentationTypeWeight?> {
+        Binding(
+            get: { tokens.wrappedValue?[role]?.drawnWeight(as: role) },
+            set: { tokens.wrappedValue = setting(weight: $0, of: role, in: tokens.wrappedValue) }
+        )
+    }
+
+    static func textCase(
+        of role: LampPresentationTypeRole, in tokens: Binding<LampPresentationTypeTokens?>
+    ) -> Binding<LampPresentationTypeCase?> {
+        Binding(
+            get: { tokens.wrappedValue?[role]?.drawnCase(as: role) },
+            set: { tokens.wrappedValue = setting(textCase: $0, of: role, in: tokens.wrappedValue) }
+        )
+    }
+
+    /// The number as drawn, the inherited value where none is given; set,
+    /// it is written.
+    static func number(
+        _ number: Number, of role: LampPresentationTypeRole?, in tokens: Binding<LampPresentationTypeTokens?>,
+        inherited: LampPresentationResolvedType
+    ) -> Binding<Double> {
+        Binding(
+            get: { drawn(number, of: role, in: tokens.wrappedValue) ?? StudioTypeEdit.inherited(number, of: role, in: inherited) },
+            set: { tokens.wrappedValue = setting(number, to: $0, of: role, in: tokens.wrappedValue) }
+        )
+    }
+}
+
+extension LampPresentationTypeRole {
+    var studioName: String {
+        switch self {
+        case .heading: "Headings"
+        case .body: "Body"
+        case .citation: "Citations"
+        }
+    }
+}
+
+extension LampPresentationTypeWeight {
+    var studioName: String { rawValue.capitalized }
+}
+
+extension LampPresentationTypeCase {
+    var studioName: String {
+        switch self {
+        case .none: "None"
+        case .uppercase: "Capitals"
+        case .smallCaps: "Small Capitals"
+        }
+    }
+}
+
+/// Type by role: a heading's weight, case and tracking, the body's weight and
+/// leading, a citation's weight, case and tracking, and a frame's title
+/// scale. Offers only what each role takes.
+///
+/// Edits one layer, `tokens`. What that layer leaves unset is `inherited`,
+/// the type of the layers beneath, shown under `inheritedName` ("Lamp's" for
+/// the deck, "Deck's" for a slide, a slide's for a frame), and every control
+/// can go back to it.
+struct StudioTypeControls: View {
+    @Binding var tokens: LampPresentationTypeTokens?
+    var inherited: LampPresentationResolvedType
+    var inheritedName: String
+    var roles: [LampPresentationTypeRole]
+    var showsScale: Bool
+
+    init(
+        tokens: Binding<LampPresentationTypeTokens?>,
+        inherited: LampPresentationResolvedType = .standard,
+        inheritedName: String = "Lamp’s",
+        roles: [LampPresentationTypeRole] = LampPresentationTypeRole.allCases,
+        showsScale: Bool = true
+    ) {
+        _tokens = tokens
+        self.inherited = inherited
+        self.inheritedName = inheritedName
+        self.roles = roles
+        self.showsScale = showsScale
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(roles, id: \.self) { role in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(role.studioName)
+                        .font(.callout.weight(.semibold))
+                    StudioInspectorRow("Weight") { weightMenu(role) }
+                    if !StudioTypeEdit.cases(for: role).isEmpty {
+                        StudioInspectorRow("Case") { caseMenu(role) }
+                    }
+                    ForEach(StudioTypeEdit.numbers(for: role), id: \.self) { number in
+                        StudioInspectorRow(number.label) { numberRow(number, of: role) }
+                    }
+                }
+            }
+            if showsScale {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Titles in Frames")
+                        .font(.callout.weight(.semibold))
+                    StudioInspectorRow(StudioTypeEdit.Number.scale.label) { numberRow(.scale, of: nil) }
+                        .help("How much larger than its words an arranged slide's frame sets its title")
+                }
+            }
+        }
+    }
+
+    private func weightMenu(_ role: LampPresentationTypeRole) -> some View {
+        let selection = StudioTypeEdit.weight(of: role, in: $tokens)
+        let underneath = inherited[role].weight?.studioName ?? "By Layout"
+        return choiceMenu(
+            selection.wrappedValue?.studioName ?? "\(inheritedName): \(underneath)",
+            unset: "\(inheritedName): \(underneath)",
+            selection: selection,
+            options: StudioTypeEdit.weights(for: role).map { ($0, $0.studioName) }
+        )
+        .help(role == .heading
+            ? "A heading's weight; left to the layout, a statement is heavy and a column's heading bold"
+            : "No heavier than semibold, so emphasis, drawn bold, still stands out")
+    }
+
+    private func caseMenu(_ role: LampPresentationTypeRole) -> some View {
+        let selection = StudioTypeEdit.textCase(of: role, in: $tokens)
+        let underneath = "\(inheritedName): \(inherited[role].textCase.studioName)"
+        return choiceMenu(
+            selection.wrappedValue?.studioName ?? underneath,
+            unset: underneath,
+            selection: selection,
+            options: StudioTypeEdit.cases(for: role).map { ($0, $0.studioName) }
+        )
+    }
+
+    /// A menu holding an inline picker, as Studio's typeface menus are: a
+    /// pop-up picker is an AppKit control Lamp's styles don't reach.
+    private func choiceMenu<Value: Hashable>(
+        _ title: String, unset: String, selection: Binding<Value?>, options: [(Value, String)]
+    ) -> some View {
+        Menu(title) {
+            Picker(title, selection: selection) {
+                Text(unset).tag(Value?.none)
+                Divider()
+                ForEach(options.indices, id: \.self) { index in
+                    Text(options[index].1).tag(Optional(options[index].0))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        .lampMenu()
+        .controlSize(.small)
+        .fixedSize()
+    }
+
+    private func numberRow(_ number: StudioTypeEdit.Number, of role: LampPresentationTypeRole?) -> some View {
+        let value = StudioTypeEdit.number(number, of: role, in: $tokens, inherited: inherited)
+        let isSet = StudioTypeEdit.drawn(number, of: role, in: tokens) != nil
+        return HStack(spacing: 6) {
+            Text(number.shown(value.wrappedValue))
+                .monospacedDigit()
+                .foregroundStyle(isSet ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.lampSecondaryText))
+                .frame(minWidth: 58, alignment: .leading)
+            Stepper(number.label, value: value, in: number.range, step: number.step)
+                .labelsHidden()
+            if isSet {
+                Button("Use \(inheritedName)", systemImage: "arrow.counterclockwise") {
+                    tokens = StudioTypeEdit.setting(number, to: nil, of: role, in: tokens)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.lampSecondaryText)
+                .help("Back to \(inheritedName.lowercased()) \(number.shown(StudioTypeEdit.inherited(number, of: role, in: inherited)))")
+            } else {
+                Text(inheritedName)
+                    .font(.caption)
+                    .foregroundStyle(Color.lampSecondaryText)
+            }
+        }
+        .controlSize(.small)
+    }
+}
+
+// MARK: - A slide's theme
+
+extension StudioSlideLook {
+    /// Deck's, Inverted or Custom, read from the slide and written to it in
+    /// one change, so a choice is one step to undo.
+    static func choice(
+        _ slide: Binding<LampPresentationSlide>, over deck: LampPresentationTheme
+    ) -> Binding<LampPresentationSlideThemeChoice> {
+        Binding(
+            get: { slide.wrappedValue.themeChoice(over: deck) },
+            set: { choice in
+                var updated = slide.wrappedValue
+                updated.setThemeChoice(choice, over: deck)
+                if updated != slide.wrappedValue { slide.wrappedValue = updated }
+            }
+        )
+    }
+
+    /// One value of the slide's own theme, in one change. Clearing the last
+    /// of it leaves an empty theme, which is still Custom: the slide's
+    /// choice changes only by the choice.
+    static func themeValue<Value>(
+        _ key: WritableKeyPath<LampPresentationSlideTheme, Value?>, of slide: Binding<LampPresentationSlide>
+    ) -> Binding<Value?> {
+        Binding(
+            get: { slide.wrappedValue.theme?[keyPath: key] },
+            set: { value in
+                var updated = slide.wrappedValue
+                var theme = updated.theme ?? LampPresentationSlideTheme()
+                theme[keyPath: key] = value
+                updated.theme = theme
+                slide.wrappedValue = updated
+            }
+        )
+    }
+
+    /// One of the slide's highlights, by name: set, it is the slide's; nil,
+    /// the deck's again.
+    static func highlight(_ name: String, of slide: Binding<LampPresentationSlide>) -> Binding<String?> {
+        let highlights = themeValue(\.highlights, of: slide)
+        return Binding(
+            get: { highlights.wrappedValue?[name] },
+            set: { value in
+                var updated = highlights.wrappedValue ?? [:]
+                updated[name] = value
+                highlights.wrappedValue = updated.isEmpty ? nil : updated
+            }
+        )
+    }
+
+    /// The type of the slide's own theme.
+    static func type(of slide: Binding<LampPresentationSlide>) -> Binding<LampPresentationTypeTokens?> {
+        themeValue(\.type, of: slide)
+    }
+}
+
+/// A slide's look: Deck's, Inverted or Custom, and for Custom the slide's
+/// own colours, faces, highlights and type over the deck's (core records
+/// 0065 and 0066). Its ground stays in Background, beside it, as a phone that
+/// knows no slide theme still draws it there.
+struct StudioSlideLook: View {
+    @Binding var slide: LampPresentationSlide
+    let deck: LampPresentationTheme
+    /// Studio's typeface menu, for a binding and what nil is called.
+    let typefaceMenu: (Binding<String?>, String) -> AnyView
+
+    var body: some View {
+        let choice = Self.choice($slide, over: deck)
+        VStack(alignment: .leading, spacing: 12) {
+            LampSegmentedPicker(
+                "Theme",
+                selection: choice,
+                items: LampPresentationSlideThemeChoice.offered(over: deck).map { .init(id: $0, title: $0.displayName) }
+            )
+            .controlSize(.small)
+            Text(caption(choice.wrappedValue))
+                .font(.caption)
+                .foregroundStyle(Color.lampSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            if choice.wrappedValue == .custom {
+                custom
+            }
+        }
+    }
+
+    private func caption(_ choice: LampPresentationSlideThemeChoice) -> String {
+        switch choice {
+        case .deck: "The deck’s colours, faces and type."
+        case .inverted: "The deck’s colours turned over: its words’ colour is the ground."
+        case .custom: "This slide’s own, laid over the deck’s. What it leaves unset is the deck’s."
+        }
+    }
+
+    /// What the slide draws in now on its ground, for a well whose value the
+    /// slide's own theme doesn't give.
+    private var drawn: LampPresentationTheme { slide.drawnTheme(over: deck) }
+
+    @ViewBuilder
+    private var custom: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            StudioInspectorRow("Words") {
+                colourWell(Self.themeValue(\.foregroundColor, of: $slide), unset: slide.groundInk(over: deck)?.text ?? deck.foregroundColor, name: "Words")
+            }
+            StudioInspectorRow("Accent") {
+                colourWell(Self.themeValue(\.accentColor, of: $slide), unset: slide.groundInk(over: deck)?.accent ?? deck.accentColor, name: "Accent")
+            }
+            ForEach(highlightNames, id: \.self) { name in
+                StudioInspectorRow(name) {
+                    colourWell(Self.highlight(name, of: $slide), unset: drawn.highlights?[name] ?? deck.accentColor, name: name)
+                }
+            }
+            StudioInspectorRow("Headings") {
+                typefaceMenu(Self.themeValue(\.headingTypeface, of: $slide), "Deck’s")
+            }
+            StudioInspectorRow("Body") {
+                typefaceMenu(Self.themeValue(\.typeface, of: $slide), "Deck’s")
+            }
+        }
+        Divider().padding(.vertical, 6)
+        StudioTypeControls(
+            tokens: Self.type(of: $slide),
+            inherited: LampPresentationResolvedType(deck.type),
+            inheritedName: "Deck’s"
+        )
+    }
+
+    /// The deck's highlights and any only this slide gives, by name.
+    private var highlightNames: [String] {
+        Set((deck.highlights ?? [:]).keys).union((slide.theme?.highlights ?? [:]).keys)
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// A colour of the slide's own, or the deck's where it gives none: set
+    /// by the well, taken back by the button beside it.
+    private func colourWell(_ value: Binding<String?>, unset: String, name: String) -> some View {
+        HStack(spacing: 8) {
+            ColorPicker(
+                name,
+                selection: Binding(
+                    get: { Color(slideHex: value.wrappedValue ?? unset) },
+                    set: { value.wrappedValue = $0.slideHex }
+                ),
+                supportsOpacity: false
+            )
+            .labelsHidden()
+            if value.wrappedValue != nil {
+                Button("Use the Deck’s", systemImage: "arrow.counterclockwise") { value.wrappedValue = nil }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.lampSecondaryText)
+                    .help("Back to the deck’s colour")
+            } else {
+                Text("Deck’s")
+                    .font(.caption)
+                    .foregroundStyle(Color.lampSecondaryText)
+            }
+        }
+    }
+}
