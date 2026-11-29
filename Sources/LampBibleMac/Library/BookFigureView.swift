@@ -47,9 +47,12 @@ struct BookFigureView: View {
                 .font(.system(size: max(fontSize - 1, 11), design: typeface.design))
                 .lineSpacing(lineSpacing)
         case .child(let index, _):
-            // A child with an `id` is scrolled to by it: integration adds
-            // `.id(BookAnchorChildScrollID(anchor:))` here (item B2).
-            childView(at: index)
+            // A child with an `id` is where an anchor naming it scrolls to.
+            if let anchor = figure.children[index].id {
+                childView(at: index).id(BookAnchorChildScrollID(anchor: anchor))
+            } else {
+                childView(at: index)
+            }
         case .note(let text):
             inline(text)
                 .font(.system(size: max(fontSize - 2, 11), design: typeface.design))

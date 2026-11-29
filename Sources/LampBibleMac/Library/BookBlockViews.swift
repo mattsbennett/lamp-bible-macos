@@ -85,6 +85,7 @@ struct BookContentBlockView: View {
                 lineSpacing: lineSpacing,
                 typeface: typeface,
                 selectFootnote: selectFootnote,
+                legend: block.legend,
                 inheritedLegend: inheritedLegend
             )
         case "figure":

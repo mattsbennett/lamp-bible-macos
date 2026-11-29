@@ -100,6 +100,12 @@
 		A1000000000000000000B804 /* BookTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B804 /* BookTableView.swift */; };
 		A1000000000000000000B805 /* BookInlineText.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B805 /* BookInlineText.swift */; };
 		A1000000000000000000B806 /* BookMediaViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B806 /* BookMediaViews.swift */; };
+		A1000000000000000000B809 /* BookTableGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B809 /* BookTableGeometry.swift */; };
+		A1000000000000000000B80A /* BookTextLinkSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B80A /* BookTextLinkSupport.swift */; };
+		A1000000000000000000B80B /* BookAnchorSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B80B /* BookAnchorSupport.swift */; };
+		A1000000000000000000B80C /* BookFigureParts.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B80C /* BookFigureParts.swift */; };
+		A1000000000000000000B80D /* BookTableSpanLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B80D /* BookTableSpanLayout.swift */; };
+		A1000000000000000000B80E /* BookFigureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000B80E /* BookFigureView.swift */; };
 		A1000000000000000000001B /* ScrollLinkSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001A /* ScrollLinkSupport.swift */; };
 		A1000000000000000000001C /* MarkdownTextEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001B /* MarkdownTextEditor.swift */; };
 		A1000000000000000000001D /* MarkdownEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001C /* MarkdownEditing.swift */; };
@@ -278,6 +284,12 @@
 		B1000000000000000000B804 /* BookTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/BookTableView.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000B805 /* BookInlineText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/BookInlineText.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000B806 /* BookMediaViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/BookMediaViews.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000B809 /* BookTableGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/BookTableGeometry.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000B80A /* BookTextLinkSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/BookTextLinkSupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000B80B /* BookAnchorSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/BookAnchorSupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000B80C /* BookFigureParts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/BookFigureParts.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000B80D /* BookTableSpanLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/BookTableSpanLayout.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000B80E /* BookFigureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/BookFigureView.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000001A /* ScrollLinkSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/ScrollLinkSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000001B /* MarkdownTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/MarkdownTextEditor.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000001C /* MarkdownEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/MarkdownEditing.swift; sourceTree = SOURCE_ROOT; };
@@ -562,6 +574,12 @@
 				B1000000000000000000B804 /* BookTableView.swift */,
 				B1000000000000000000B805 /* BookInlineText.swift */,
 				B1000000000000000000B806 /* BookMediaViews.swift */,
+				B1000000000000000000B809 /* BookTableGeometry.swift */,
+				B1000000000000000000B80A /* BookTextLinkSupport.swift */,
+				B1000000000000000000B80B /* BookAnchorSupport.swift */,
+				B1000000000000000000B80C /* BookFigureParts.swift */,
+				B1000000000000000000B80D /* BookTableSpanLayout.swift */,
+				B1000000000000000000B80E /* BookFigureView.swift */,
 				B1000000000000000000001C /* MarkdownEditing.swift */,
 				B1000000000000000000001B /* MarkdownTextEditor.swift */,
 				B10000000000000000000112 /* WritingFindSupport.swift */,
@@ -901,6 +919,12 @@
 				A1000000000000000000B804 /* BookTableView.swift in Sources */,
 				A1000000000000000000B805 /* BookInlineText.swift in Sources */,
 				A1000000000000000000B806 /* BookMediaViews.swift in Sources */,
+				A1000000000000000000B809 /* BookTableGeometry.swift in Sources */,
+				A1000000000000000000B80A /* BookTextLinkSupport.swift in Sources */,
+				A1000000000000000000B80B /* BookAnchorSupport.swift in Sources */,
+				A1000000000000000000B80C /* BookFigureParts.swift in Sources */,
+				A1000000000000000000B80D /* BookTableSpanLayout.swift in Sources */,
+				A1000000000000000000B80E /* BookFigureView.swift in Sources */,
 				A1000000000000000000001D /* MarkdownEditing.swift in Sources */,
 				A1000000000000000000001C /* MarkdownTextEditor.swift in Sources */,
 				A10000000000000000000112 /* WritingFindSupport.swift in Sources */,

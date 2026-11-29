@@ -155,7 +155,10 @@ struct BookTableCellView: View {
             }
         }
         .frame(minHeight: BookTableGeometry.minimumRowHeight, maxHeight: .infinity, alignment: frameAlignment)
-        .background(background)
+        // A plain rectangle, named: given only a colour, the ground took
+        // rounded corners, and a labelled row or a spanning cell read as
+        // separate tiles rather than one band.
+        .background(background, in: Rectangle())
         .overlay { Rectangle().stroke(.separator.opacity(0.7), lineWidth: 0.5) }
     }
 
@@ -238,7 +241,7 @@ struct BookTableEmptyCell: View {
             }
         }
         .frame(minHeight: BookTableGeometry.minimumRowHeight, maxHeight: .infinity)
-        .background(shade?.color ?? .clear)
+        .background(shade?.color ?? .clear, in: Rectangle())
         .overlay { Rectangle().stroke(.separator.opacity(0.7), lineWidth: 0.5) }
     }
 }
