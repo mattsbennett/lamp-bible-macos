@@ -234,4 +234,42 @@ struct AgentRunnerStopsOnceTests {
         #expect(result.exitCode == 0)
         #expect((try? String(contentsOf: read, encoding: .utf8)) == prompt)
     }
+
+    /// How a run is stopped is set as it is made the running one, before it
+    /// starts. A Stop before the start has nothing to signal; the one after,
+    /// as the run's own check after its start sends, interrupts it first.
+    @Test func anOpenCodeRunIsInterruptedFromItsStart() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interrupt-from-start-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = folder.appendingPathComponent("signals.log")
+        let ready = folder.appendingPathComponent("ready")
+        let process = AgentSpawnedProcess()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [
+            "-c", #"trap 'echo INT >> "$1"' INT; trap 'echo TERM >> "$1"; exit 0' TERM; touch "$2"; while :; do sleep 0.05; done"#,
+            "sh", log.path, ready.path,
+        ]
+        let runner = AgentCLIProcessRunner()
+        runner.adopt(process, interruptsFirst: true)
+        // The Stop that lands before the start: nothing to signal yet.
+        runner.stop(process)
+        try process.run()
+        defer {
+            process.signalGroup(SIGKILL)
+            _ = process.waitUntilExit(within: 2)
+            process.release()
+        }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        runner.stop(process)
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: log.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        // The interrupt, and not yet the stop, which waits out its grace.
+        #expect((try? String(contentsOf: log, encoding: .utf8)) == "INT\n")
+    }
 }

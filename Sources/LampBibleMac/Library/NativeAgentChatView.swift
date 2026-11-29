@@ -340,6 +340,17 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         }
     }
 
+    /// Makes `process` the running one, with how it is to be stopped, both
+    /// before it starts: a Stop between the two would otherwise find it
+    /// running with no interrupt to send, and its group stop would be the
+    /// one that counts.
+    func adopt(_ process: AgentSpawnedProcess, interruptsFirst: Bool) {
+        lock.lock()
+        activeProcess = process
+        self.interruptsFirst = interruptsFirst ? process : nil
+        lock.unlock()
+    }
+
     /// Readies the runner for a run, clearing the last one's stop.
     ///
     /// Done by the caller **before** the work is scheduled. Cleared inside
@@ -414,9 +425,9 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             environment["PWD"] = workingDirectory.path
             process.environment = environment
 
-            lock.lock()
-            activeProcess = process
-            lock.unlock()
+            adopt(process, interruptsFirst: AgentCLIStopOrder.interruptsFirst(
+                executable: executableURL, arguments: arguments
+            ))
             defer {
                 lock.lock()
                 if activeProcess === process { activeProcess = nil }
@@ -437,11 +448,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     try? writer.write(contentsOf: data)
                     try? writer.close()
                 }
-            }
-            if AgentCLIStopOrder.interruptsFirst(executable: executableURL, arguments: arguments) {
-                lock.lock()
-                interruptsFirst = process
-                lock.unlock()
             }
             let recording = recordMembers(of: process)
             defer { recording.cancel() }
