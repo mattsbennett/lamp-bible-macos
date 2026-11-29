@@ -408,7 +408,9 @@ each block the `frame` it is drawn in.
     `shade` (always blurred and covered, at least a little) or `plate` (a
     panel in `color`). `fit` is `text` (the default: the backing hugs the
     words, and is sized for every part of a `stepwise` slide from the first
-    step) or `frame` (a plate fills the frame). `padding` runs from 0 to 64
+    step) or `frame` (a plate fills the frame). `fit` is a plate's alone: a
+    shade or `auto` lies around the words shown whatever it says, and the
+    validator warns of it. `padding` runs from 0 to 64
     design units (24 if left out) and `radius` from 0 to 48 (0). `color`
     names a colour as `ink` does; left out, it is the theme's ground the words
     read on, and it too is used only where the words read on it. `opacity`,

@@ -82,22 +82,25 @@ enum LampDeckPreview {
     static func overruledNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
         frames.compactMap { frame in
             // An ink the frame took from the slide's theme is named as that,
-            // not as an ink the frame asked for.
-            let inherited = frame.askedInk == nil ? frame.inheritedInk : nil
+            // not as an ink the frame asked for: where it names none, and
+            // where it names one Lamp can't read, which the settle passed
+            // over for the slide's (record 0071).
+            let inherited = frame.inheritedInk
+            let unknown = inherited != nil ? frame.askedInk.map { "asked for ink '\($0)', which isn't a colour Lamp knows, so it " } : nil
             switch (frame.inkOverruled, frame.colorOverruled) {
             case (true, true):
                 if let inherited {
-                    return "Frame '\(frame.name)' takes the slide theme's foregroundColor \(inherited) and asked for "
-                        + "a backing in \(frame.askedColor ?? ""), which don't read here, so Lamp used \(frame.text) on "
-                        + "\(frame.scrim ?? "its own")."
+                    return "Frame '\(frame.name)' \(unknown ?? "")takes the slide theme's foregroundColor \(inherited) and "
+                        + "asked for a backing in \(frame.askedColor ?? ""), which don't read here, so Lamp used "
+                        + "\(frame.text) on \(frame.scrim ?? "its own")."
                 }
                 return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? "") on a backing in "
                     + "\(frame.askedColor ?? ""), which don't read here, so Lamp used \(frame.text) on "
                     + "\(frame.scrim ?? "its own")."
             case (true, false):
                 if let inherited {
-                    return "Frame '\(frame.name)' takes the slide theme's foregroundColor \(inherited), which doesn't "
-                        + "read here, so Lamp used \(frame.text)."
+                    return "Frame '\(frame.name)' \(unknown ?? "")takes the slide theme's foregroundColor \(inherited), "
+                        + "which doesn't read here, so Lamp used \(frame.text)."
                 }
                 return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? ""), which doesn't read here, "
                     + "so Lamp used \(frame.text)."

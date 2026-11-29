@@ -835,4 +835,42 @@ struct DeckToolTests {
         ])
         #expect(LampDeckPreview.shortRuleNotes([frame(rule: 3.2), frame(rule: nil)]).isEmpty)
     }
+
+    /// What the settle turned down is named: the slide's inherited ink, on a
+    /// plain slide with a dark plate, and behind an unknown ink name (core's
+    /// record 0071).
+    @Test func anInheritedInkTurnedDownIsNamed() async throws {
+        let deck: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D",
+            "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc8", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "backgroundColor": "#FFFFFF", "theme": ["foregroundColor": "#111827"],
+                "composition": ["frames": [[
+                    "name": "f", "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.3,
+                    "backing": ["form": "plate", "color": "#111827"],
+                ]]],
+                "blocks": [["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "title", "text": "Grace", "frame": "f"]],
+            ]],
+        ]
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONSerialization.data(withJSONObject: deck), manuscript: nil, libraryRoot: nil,
+            slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let notes = try #require((report["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
+        #expect(notes.contains { $0.contains("takes the slide theme's foregroundColor #111827, which doesn't read here") },
+                "\(notes)")
+        let unknown = LampPresentationFrameTreatment(
+            name: "f", text: "#111827", accent: "#F59E0B", scrim: "#F9FAFB", cover: 0.3, form: .auto, contrast: 9,
+            askedInk: "silver", askedColor: nil, usedPreferred: false, inkOverruled: true, treatment: nil,
+            inheritedInk: "#F2E6C9"
+        )
+        let note = await LampDeckPreview.overruledNotes([unknown])
+        #expect(note == [
+            "Frame 'f' asked for ink 'silver', which isn't a colour Lamp knows, so it takes the slide theme's "
+                + "foregroundColor #F2E6C9, which doesn't read here, so Lamp used #111827.",
+        ])
+    }
 }

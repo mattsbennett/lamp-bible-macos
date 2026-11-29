@@ -993,6 +993,15 @@ def readability_issues(frame: dict, theme: object, frame_path: str, grounds: obj
     if isinstance(backing, dict):
         word("backing.form", backing, "form", BACKING_FORMS, "backing form", "This frame's backing is auto")
         word("backing.fit", backing, "fit", BACKING_FITS, "backing fit", "This frame's backing fits its text")
+        # A shade, and Lamp's own cover, lie around the words shown; only a
+        # plate fills its frame (record 0071).
+        form = backing.get("form") if backing.get("form") in BACKING_FORMS else "auto"
+        if backing.get("fit") in BACKING_FITS and form != "plate":
+            warn(
+                "backing.fit",
+                f"a backing's fit is a plate's; this frame's {form} lies around its words whatever its fit. "
+                "Make it a plate to fill the frame",
+            )
         number(
             "backing.padding", backing, "padding", BACKING_PADDINGS, "backing padding",
             f"This frame's is drawn at {drawn(backing, 'padding', BACKING_PADDINGS, 24)} design units",

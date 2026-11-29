@@ -769,6 +769,8 @@ struct DeckValidatorAgreementTests {
                 // A backing over another frame, and one that only touches it.
                 .init(name: "d", x: 0.2, y: 0.2, width: 0.3, height: 0.3, backing: .init(form: "shade")),
                 .init(name: "e", x: 0.7, y: 0.3, width: 0.3, height: 0.3, backing: .init()),
+                // A fit on a shade, which only a plate keeps (record 0071).
+                .init(name: "g", x: 0, y: 0.7, width: 0.3, height: 0.3, backing: .init(form: "shade", fit: "frame")),
             ])),
         ]),
         // A slide's own theme (record 0065) and type tokens (record 0066):
