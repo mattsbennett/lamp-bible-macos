@@ -776,6 +776,25 @@ struct DeckValidatorAgreementTests {
         // typeface; highlights unnamed, faint or only the slide's; and type
         // Lamp draws otherwise, on the deck, a slide and a frame.
         DeckValidatorAgreementTests.themedDeck,
+        // Over a picture every frame has a cover, so frames with no
+        // backing that overlap there are warned of too (record 0064).
+        LampPresentationDeck(title: "Covers", slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/a.jpg", altText: "A", placement: .background),
+                .init(kind: .title, text: "A", frame: "a"),
+                .init(kind: .title, text: "B", frame: "b"),
+            ], composition: .init(frames: [
+                .init(name: "a", x: 0, y: 0, width: 0.5, height: 0.5),
+                .init(name: "b", x: 0.4, y: 0.4, width: 0.3, height: 0.3),
+            ])),
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "A", frame: "a"),
+                .init(kind: .title, text: "B", frame: "b"),
+            ], composition: .init(frames: [
+                .init(name: "a", x: 0, y: 0, width: 0.5, height: 0.5),
+                .init(name: "b", x: 0.4, y: 0.4, width: 0.3, height: 0.3),
+            ])),
+        ]),
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [

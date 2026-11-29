@@ -95,8 +95,16 @@ enum LampDeckPreview {
                 guard let ink = frame.askedInk, frame.contrast < LampPresentationBackdrop.targetContrast else {
                     return nil
                 }
+                let reach = String(format: "%.1f", frame.contrast)
+                // Kept only where the ink named is the colour drawn; a name
+                // Lamp couldn't read left the colour to Lamp.
+                guard frame.inkKept else {
+                    return "Frame '\(frame.name)' asked for ink '\(ink)', which isn't a colour Lamp knows; Lamp's "
+                        + "own \(frame.text) reaches only \(reach):1 here, and nothing in the theme reads better. "
+                        + "Choose a ground or backing its words read on."
+                }
                 return "Frame '\(frame.name)' asked for ink \(ink), which reaches only "
-                    + "\(String(format: "%.1f", frame.contrast)):1 here; nothing in the theme reads better, so Lamp "
+                    + "\(reach):1 here; nothing in the theme reads better, so Lamp "
                     + "kept it. Choose a ground or backing it reads on."
             }
         }

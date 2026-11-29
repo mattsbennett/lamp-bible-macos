@@ -784,4 +784,28 @@ struct DeckToolTests {
         let frame = try #require((slide["frames"] as? [[String: Any]])?.first)
         #expect(frame["overruled"] as? Bool == false && frame["text"] as? String == "#F9FAFB")
     }
+
+    /// An ink name Lamp can't read is not said to be kept: the shortfall is
+    /// Lamp's own colour's.
+    @Test func anUnknownInkNameIsNotSaidToBeKept() async throws {
+        let deck: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c0", "title": "D",
+            "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cc8", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "backgroundColor": "#777777",
+                "composition": ["frames": [["name": "f", "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.3, "ink": "silver"]]],
+                "blocks": [["id": "3921b8a7-335a-4424-945b-bcb9d949bd64", "kind": "title", "text": "Grace", "frame": "f"]],
+            ]],
+        ]
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONSerialization.data(withJSONObject: deck), manuscript: nil, libraryRoot: nil,
+            slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let notes = try #require((report["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
+        #expect(!notes.contains { $0.contains("kept it") }, "\(notes)")
+        #expect(notes.contains { $0.contains("'silver', which isn't a colour Lamp knows; Lamp's own #F9FAFB reaches only 4.") }, "\(notes)")
+    }
 }

@@ -1310,18 +1310,21 @@ def composition_issues(
         warnings.extend(readability_issues(frame, theme, frame_path, grounds))
     # Readability (record 0064): a backing is kept within its own frame, but
     # a frame lying over another can still put it under that frame's words.
+    # Over a picture every frame has a cover, its own backing or Lamp's
+    # automatic one.
     frames = composition_frames(slide)
     drawn = [index for index, _ in drawn_frames(frames)]
+    covered = composed is not None and composed["background"] is not None
     for index in drawn:
         frame = frames[index]
-        if not isinstance(frame.get("backing"), dict):
+        if not covered and not isinstance(frame.get("backing"), dict):
             continue
         other = next((o for o in drawn if o != index and frames_overlap(frame, frames[o])), None)
         if other is not None:
             warnings.append(
-                f"{base}.frames[{index}].backing: this frame's backing overlaps frame "
-                f"'{frame_name(frames[other])}', and can lie under its words; keep a frame with a backing "
-                "clear of the others"
+                f"{base}.frames[{index}].backing: this frame's cover overlaps frame "
+                f"'{frame_name(frames[other])}', and can lie under its words; keep a frame with a backing, "
+                "or any frame over a picture, clear of the others"
             )
     if composed is None:
         warnings.append(
