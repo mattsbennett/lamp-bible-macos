@@ -24,12 +24,7 @@ struct BookContentBlockView: View {
     var showsAltAsCaption: Bool = true
 
     private func inlineMedia(in content: BookReaderAnnotatedText) -> [BookReaderMedia] {
-        var seen: Set<String> = []
-        return content.annotations.compactMap { annotation in
-            guard annotation.type == "media", let id = annotation.data?.mediaID,
-                  seen.insert(id).inserted else { return nil }
-            return document.mediaByID[id]
-        }
+        BookProseView.media(in: content, document: document)
     }
 
     @ViewBuilder
@@ -95,7 +90,8 @@ struct BookContentBlockView: View {
                 )
             )
         case "figure":
-            // By its parts, never its stored content: see `BookFigureParts`.
+            // By its parts, and by its stored content only where no part
+            // draws: see `BookFigureView`.
             BookFigureView(
                 figure: block,
                 document: document,
@@ -272,6 +268,18 @@ struct BookProseView: View {
     /// Off in a figure, where a picture's alt text is its accessibility
     /// label only.
     var showsAltAsCaption: Bool = true
+
+    /// The pictures and recordings a text's `media` annotations name, each
+    /// once, in the order written, and only those the book has: what prose
+    /// draws under its words.
+    static func media(in content: BookReaderAnnotatedText, document: BookSectionReaderDocument) -> [BookReaderMedia] {
+        var seen: Set<String> = []
+        return content.annotations.compactMap { annotation in
+            guard annotation.type == "media", let id = annotation.data?.mediaID,
+                  seen.insert(id).inserted else { return nil }
+            return document.mediaByID[id]
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

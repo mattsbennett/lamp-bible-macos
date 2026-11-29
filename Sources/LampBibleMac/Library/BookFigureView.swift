@@ -7,7 +7,11 @@ import SwiftUI
 
 /// A figure drawn by its parts, in core's order (`BookFigureParts`): title,
 /// second line, caption, each child as the section's own blocks are drawn,
-/// notes, then the key to its legend. Its stored `content` is never drawn.
+/// notes, then the key to its legend. Its stored `content` is drawn only
+/// where no part draws anything, by core's rule
+/// (`LampBookDrawnText.drawsContentInstead`), as prose with the pictures it
+/// names: a figure stored with its words in `content` alone, as a book built
+/// before core 8e69210 may hold, was drawn blank.
 struct BookFigureView: View {
     let figure: BookReaderContentBlock
     let document: BookSectionReaderDocument
@@ -21,15 +25,46 @@ struct BookFigureView: View {
     @Environment(\.bookAnchorBlockIndex) private var blockIndex
 
     var body: some View {
-        let parts = BookFigureParts.parts(of: figure)
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                partView(part)
-                    .padding(.top, index == 0 ? 0 : gap(between: parts[index - 1], and: part))
+        Group {
+            if let content = drawnContent {
+                contentView(content)
+            } else {
+                let parts = BookFigureParts.parts(of: figure)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                        partView(part)
+                            .padding(.top, index == 0 ? 0 : gap(between: parts[index - 1], and: part))
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+
+    /// The stored `content`, where it is what the figure draws: no part
+    /// draws, and it does. Core's index reads the figure the same way, so
+    /// the footnotes it cites are listed and its text is styled up front.
+    var drawnContent: BookReaderAnnotatedText? {
+        LampBookDrawnText.drawsContentInstead(figure) ? figure.content : nil
+    }
+
+    /// The content drawn as a paragraph is, with the pictures and recordings
+    /// its `media` annotations name under it; as in a figure's parts, no alt
+    /// text is drawn as a caption.
+    func contentView(_ content: BookReaderAnnotatedText) -> some View {
+        BookProseView(
+            content: content,
+            media: BookProseView.media(in: content, document: document),
+            document: document,
+            moduleID: moduleID,
+            libraryRootURL: libraryRootURL,
+            selectFootnote: selectFootnote,
+            presentImage: presentImage,
+            showsAltAsCaption: false
+        )
+        .font(.system(size: fontSize, design: typeface.design))
+        .lineSpacing(lineSpacing)
     }
 
     @ViewBuilder

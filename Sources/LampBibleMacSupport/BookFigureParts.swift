@@ -19,7 +19,9 @@ public enum BookFigurePart: Equatable, Sendable {
 ///
 /// Its `content` is never among them. That is the projection a book compiler
 /// writes for readers that know no figures, and it goes stale: drawn, it
-/// showed words the parts no longer hold.
+/// showed words the parts no longer hold. Where no part draws anything, by
+/// core's rule (`LampBookDrawnText.drawsContentInstead`), `BookFigureView`
+/// draws that `content` in place of the parts; it is still none of them.
 public enum BookFigureParts {
     public static func parts(of figure: LampBookContentBlock) -> [BookFigurePart] {
         var parts: [BookFigurePart] = []
@@ -135,28 +137,6 @@ public enum BookFigureParts {
             guard annotation.type == "media", let id = annotation.data?.mediaID, seen.insert(id).inserted
             else { return nil }
             return id
-        }
-    }
-
-    /// The section's blocks as `LampBookSectionIndex` should read them, each
-    /// figure by its parts. The index reads a figure as its stored `content`,
-    /// so a footnote cited only in a figure's note was never listed, and one
-    /// cited only in stale content was.
-    ///
-    /// Interim, until core gives `LampBookSectionIndex` a figure-aware walk:
-    /// each figure stands in as a list of the texts core's own walk reads
-    /// from its parts, in that order. A list, not a paragraph per text, so a
-    /// figure stays one block and every heading's `blockIndex` still names
-    /// the block it did.
-    public static func sectionIndexBlocks(_ blocks: [LampBookContentBlock]) -> [LampBookContentBlock] {
-        blocks.map { block in
-            guard block.type == "figure" else { return block }
-            let texts = LampBookDrawnText.lines(of: block, figures: .asParts).flatMap { $0.map(\.text) }
-            return LampBookContentBlock(
-                type: "list",
-                items: texts.map { LampBookListItem(content: $0) },
-                id: block.id
-            )
         }
     }
 }

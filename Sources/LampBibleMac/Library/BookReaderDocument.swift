@@ -15,7 +15,7 @@ struct BookSectionReaderDocument: Sendable {
     let footnotes: [BookReaderFootnote]
     let referencedFootnotes: [BookReaderFootnote]
     /// The section's headings, citations and cited footnotes, in reading order,
-    /// a figure's read from its parts. A heading inside a figure is not one of
+    /// a figure's read as it is drawn. A heading inside a figure is not one of
     /// the section's headings.
     let index: LampBookSectionIndex
     let mediaByID: [String: BookReaderMedia]
@@ -44,13 +44,12 @@ struct BookSectionReaderDocument: Sendable {
         }
         self.mediaByID = mediaByID
 
-        // A figure is drawn by its parts, so it is indexed by them: its
-        // footnotes cited, and its texts styled here off the main thread, are
-        // the ones its title, caption, children and notes show, never its
-        // stored content's. Interim: core's index reads a figure as its
-        // content, and this stands each figure in by its parts until core's
-        // own index reads them (`BookFigureParts.sectionIndexBlocks`).
-        let index = LampBookSectionIndex(blocks: BookFigureParts.sectionIndexBlocks(decoded.blocks))
+        // Core's index reads a figure as the reader draws it: by its parts,
+        // so the footnotes it cites, and the texts styled here off the main
+        // thread, are the ones its title, caption, children and notes show,
+        // and by its stored content only where no part draws
+        // (`LampBookDrawnText.drawsContentInstead`), as `BookFigureView` does.
+        let index = LampBookSectionIndex(blocks: decoded.blocks)
         self.index = index
         let cited = Set(index.footnoteIDs)
         referencedFootnotes = footnotes.filter { cited.contains($0.id) }

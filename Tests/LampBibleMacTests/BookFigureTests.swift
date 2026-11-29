@@ -8,7 +8,7 @@ import Testing
 
 /// A figure in the book reader is drawn by its parts, in core's order, and its
 /// stored `content` — the projection for readers that know no figures — is
-/// never drawn, indexed or styled.
+/// drawn, indexed and styled only where no part draws.
 struct BookFigureTests {
     // MARK: Fixtures
 
@@ -385,6 +385,78 @@ struct BookFigureTests {
         #expect(!shown.contains { $0.contains("STALEWORD") })
     }
 
+    /// A figure with no part that draws — an empty title, no children, a
+    /// legend entry with no title — and a stored content holding words, a
+    /// footnote marker and a picture: as a book built before core 8e69210
+    /// may store one.
+    static let contentOnlySectionJSON = #"""
+    [
+      {"type": "figure", "role": "chart", "title": {"text": ""}, "children": [],
+       "legend": [{"label": "blank", "title": ""}],
+       "content": {"text": "Asa reigned forty-one years.",
+         "footnote_refs": [{"id": "fn-asa", "offset": 28}],
+         "annotations": [{"type": "media", "start": 0, "end": 3, "data": {"mediaId": "map-1"}}]}}
+    ]
+    """#
+
+    static func figureView(_ figure: LampBookContentBlock, in document: BookSectionReaderDocument) -> BookFigureView {
+        BookFigureView(
+            figure: figure,
+            document: document,
+            moduleID: "kings-book",
+            libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 16,
+            lineSpacing: 5,
+            typeface: .serif,
+            selectFootnote: { _ in },
+            presentImage: { _, _ in }
+        )
+    }
+
+    /// A figure no part of which draws is drawn by its stored content, as
+    /// prose with the picture it names and no alt text as a caption, and
+    /// indexed so: its footnote listed, its text styled with the section.
+    /// By its parts alone it drew nothing.
+    @Test @MainActor func aFigureWithNoPartsThatDrawIsDrawnByItsContent() throws {
+        let document = BookSectionReaderDocument(
+            sectionID: "section-1",
+            moduleID: "kings-book",
+            contentJSON: Self.contentOnlySectionJSON,
+            footnotesJSON: #"[{"id": "fn-asa", "content": "Counting a co-regency."}]"#,
+            mediaJSON: Self.mediaJSON
+        )
+        let figure = try #require(document.decoded.blocks.first)
+        let content = try #require(figure.content)
+        #expect(BookFigureParts.parts(of: figure).isEmpty, "nothing to draw by its parts")
+        #expect(LampBookDrawnText.drawsContentInstead(figure))
+
+        let figureView = Self.figureView(figure, in: document)
+        #expect(figureView.drawnContent == content)
+        let drawn = Reflected(figureView.body)
+        let styled = String(document.attributedText(for: content).characters)
+        #expect(styled.hasPrefix("Asa reigned forty-one years."))
+        #expect(drawn.texts == [styled])
+        #expect(drawn.media == [["map-1"]])
+        #expect(drawn.altAsCaption == [false])
+        #expect(document.referencedFootnotes.map(\.id) == ["fn-asa"])
+        #expect(document.isPrestyled(content))
+    }
+
+    /// A figure whose parts draw never draws its stored content beside them,
+    /// though it holds words and a footnote of its own.
+    @Test @MainActor func aFigureWhosePartsDrawDoesNotDrawItsContent() throws {
+        let document = Self.document()
+        let figure = try #require(document.decoded.blocks.first { $0.type == "figure" })
+        #expect(figure.content?.text.contains("STALEWORD") == true)
+        #expect(!LampBookDrawnText.drawsContentInstead(figure))
+
+        let figureView = Self.figureView(figure, in: document)
+        #expect(figureView.drawnContent == nil)
+        let drawn = Reflected(figureView.body)
+        #expect(!drawn.texts.contains { $0.contains("STALEWORD") }, "drawn: \(drawn.texts)")
+        #expect(drawn.media.isEmpty, "no prose view for the content")
+    }
+
     /// The reader views found in a view's value, its modifiers and branches
     /// looked through.
     @MainActor
@@ -454,7 +526,8 @@ struct BookFigureTests {
         }
     }
 
-    /// Standing a figure in as one block keeps every heading's block index.
+    /// Core's index reads a figure as one block, a heading among its children
+    /// none of the section's, so every heading keeps its block index.
     @Test func headingsKeepTheirBlockIndexPastAFigure() {
         let headings = Self.document().index.headings
         #expect(headings.map(\.title) == ["Before", "After"])
