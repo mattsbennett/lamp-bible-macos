@@ -1,0 +1,695 @@
+import AppKit
+import LampCore
+import Observation
+import SwiftUI
+
+/// Slide Studio's frames (core records 0058 and 0071): their outlines on
+/// the preview, a Frame menu on each block, and each frame's backing, rule
+/// and ink. Studio edits what an arranged slide's frames hold and how they
+/// look; it doesn't add or move a frame.
+///
+/// Where a block is drawn comes from core (`composedPlan.home(of:)`), and
+/// what Lamp makes of a frame's look is the canvas's: nothing here measures
+/// contrast or proposes a cover.
+enum SlideStudioFrames {
+    /// Where a block goes, as its Frame menu offers it.
+    enum Choice: Hashable {
+        /// In the drawn frame of this name.
+        case frame(String)
+        /// With the block before it: no `frame` key, so it joins that
+        /// block's frame (or, a caption under the picture behind, stays its
+        /// credit).
+        case withBlockBefore
+    }
+
+    /// The names of the frames `slide` draws, in the order it lists them.
+    static func frameNames(on slide: LampPresentationSlide) -> [String] {
+        slide.composedPlan?.frames.map(\.id) ?? []
+    }
+
+    /// The choice a block's Frame menu shows as made: the frame it names
+    /// where the slide draws that frame, else with the block before.
+    static func choice(of block: LampPresentationBlock, on slide: LampPresentationSlide) -> Choice {
+        let named = block.frame?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let named, frameNames(on: slide).contains(named) { return .frame(named) }
+        return .withBlockBefore
+    }
+
+    /// Where `block` is drawn, or would be once it has words: a block with
+    /// none yet is drawn nowhere, but the menu still says where it is going.
+    static func home(of block: LampPresentationBlock, on slide: LampPresentationSlide) -> LampPresentationComposedPlan.Home {
+        var probe = slide
+        if block.kind.isFramed, block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let index = probe.blocks.firstIndex(where: { $0.id == block.id }) {
+            probe.blocks[index].text = "·"
+        }
+        return probe.composedPlan?.home(of: block.id) ?? .undrawn
+    }
+
+    /// `block` placed by `choice`.
+    static func placed(_ block: LampPresentationBlock, _ choice: Choice) -> LampPresentationBlock {
+        var block = block
+        switch choice {
+        case .frame(let name): block.frame = name
+        case .withBlockBefore: block.removeFrame()
+        }
+        return block
+    }
+
+    /// `slide` with the block `blockID` placed by `choice`.
+    static func placing(_ blockID: String, _ choice: Choice, on slide: LampPresentationSlide) -> LampPresentationSlide {
+        var slide = slide
+        guard let index = slide.blocks.firstIndex(where: { $0.id == blockID }) else { return slide }
+        slide.blocks[index] = placed(slide.blocks[index], choice)
+        return slide
+    }
+
+    /// One change to a frame's look.
+    enum Edit: Hashable {
+        /// The words' colour: a theme colour's name, `#RRGGBB`, or nil for
+        /// Lamp's own.
+        case ink(String?)
+        case form(LampPresentationFrameBacking.Form)
+        case fit(LampPresentationFrameBacking.Fit)
+        case padding(Double)
+        case radius(Double)
+        /// The backing's colour, as `ink` names one.
+        case backingColor(String?)
+        /// The least cover, or nil for none asked.
+        case floor(Double?)
+        /// Where the rule stands, or nil for no rule.
+        case rule(LampPresentationFrameRule.Edge?)
+        case ruleWeight(Double)
+    }
+
+    /// `slide` with `edit` made to its drawn frame `name`. A number is held
+    /// to core's range for it and rounded as the control steps; a choice
+    /// that is the default is written as no key, and a backing left with
+    /// nothing in it is taken away, so the file says only what was asked.
+    static func applying(_ edit: Edit, toFrame name: String, on slide: LampPresentationSlide) -> LampPresentationSlide {
+        // The first frame of a name is the one drawn.
+        guard var composition = slide.composition,
+              let index = composition.frames.firstIndex(where: { $0.trimmedName == name })
+        else { return slide }
+        var frame = composition.frames[index]
+        func backing(_ change: (inout LampPresentationFrameBacking) -> Void) {
+            var backing = frame.backing ?? .init()
+            change(&backing)
+            let isEmpty = backing.form == nil && backing.fit == nil && backing.padding == nil
+                && backing.radius == nil && backing.color == nil && backing.opacity == nil
+            frame.backing = isEmpty ? nil : backing
+            frame.unreadable.remove("backing")
+        }
+        switch edit {
+        case .ink(let ink):
+            frame.ink = ink
+            frame.unreadable.remove("ink")
+        case .form(let form):
+            backing {
+                $0.form = form == .auto ? nil : form.rawValue
+                $0.unreadable.remove("form")
+            }
+        case .fit(let fit):
+            backing {
+                $0.fit = fit == .text ? nil : fit.rawValue
+                $0.unreadable.remove("fit")
+            }
+        case .padding(let padding):
+            backing {
+                $0.padding = held(padding, to: LampPresentationFrameBacking.paddings)
+                $0.unreadable.remove("padding")
+            }
+        case .radius(let radius):
+            backing {
+                $0.radius = held(radius, to: LampPresentationFrameBacking.radii)
+                $0.unreadable.remove("radius")
+            }
+        case .backingColor(let color):
+            backing {
+                $0.color = color
+                $0.unreadable.remove("color")
+            }
+        case .floor(let floor):
+            backing {
+                $0.opacity = floor.map { held($0, to: LampPresentationFrameBacking.opacities, places: 2) }
+                $0.unreadable.remove("opacity")
+            }
+        case .rule(let edge):
+            if let edge {
+                var rule = frame.rule ?? .init()
+                rule.edge = edge.rawValue
+                rule.unreadable.remove("edge")
+                frame.rule = rule
+            } else {
+                frame.rule = nil
+            }
+            frame.unreadable.remove("rule")
+        case .ruleWeight(let weight):
+            guard var rule = frame.rule else { return slide }
+            rule.weight = held(weight, to: LampPresentationFrameRule.weights)
+            rule.unreadable.remove("weight")
+            frame.rule = rule
+        }
+        composition.frames[index] = frame
+        var edited = slide
+        edited.composition = composition
+        return edited
+    }
+
+    /// `value` within `range`, rounded to `places` decimal places.
+    private static func held(_ value: Double, to range: ClosedRange<Double>, places: Int = 0) -> Double {
+        let scale = pow(10, Double(places))
+        let rounded = (value * scale).rounded() / scale
+        return min(max(rounded, range.lowerBound), range.upperBound)
+    }
+
+    /// A colour a frame names, as its menu shows it.
+    enum ColorChoice: Hashable {
+        /// None named: Lamp chooses.
+        case lamp
+        /// One of the theme's, by name.
+        case named(String)
+        /// Anything else, as written.
+        case other(String)
+    }
+
+    static func colorChoice(_ value: String?, theme: LampPresentationTheme) -> ColorChoice {
+        guard let value else { return .lamp }
+        return theme.frameColorNames.contains(value) ? .named(value) : .other(value)
+    }
+
+    /// A theme colour's name as a menu shows it.
+    static func displayName(ofColor name: String) -> String {
+        switch name {
+        case "foreground": "Foreground"
+        case "background": "Background"
+        case "accent": "Accent"
+        default: name
+        }
+    }
+
+    /// Whether the preview draws the frames' outlines; a view setting, not
+    /// the deck's.
+    static let showsOutlinesKey = "slideStudio.showsFrameOutlines"
+}
+
+/// The frame being worked on in one Studio window: lit on the preview, and
+/// the one the Arrangement section edits. It follows the block whose words
+/// have the keyboard, a frame chosen in the Arrangement section, and a
+/// block's Frame menu.
+@Observable
+final class SlideStudioFrameFocus {
+    var frameName: String?
+}
+
+private struct SlideStudioFocusedFrameKey: FocusedValueKey {
+    typealias Value = String
+}
+
+private struct SlideStudioFramedSlideKey: EnvironmentKey {
+    static let defaultValue: LampPresentationSlide? = nil
+}
+
+extension FocusedValues {
+    /// The frame of the block whose words have the keyboard.
+    fileprivate var slideStudioFocusedFrame: String? {
+        get { self[SlideStudioFocusedFrameKey.self] }
+        set { self[SlideStudioFocusedFrameKey.self] = newValue }
+    }
+}
+
+extension EnvironmentValues {
+    /// The slide a block editor's block is on, for its Frame menu.
+    fileprivate var slideStudioFramedSlide: LampPresentationSlide? {
+        get { self[SlideStudioFramedSlideKey.self] }
+        set { self[SlideStudioFramedSlideKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Holds one window's `SlideStudioFrameFocus` for the preview and the
+    /// inspector beneath this view.
+    func slideStudioFrameFocus() -> some View {
+        modifier(SlideStudioFrameFocusOwner())
+    }
+
+    /// Marks this view as the editor of `blockID` on `slide`: its Frame menu
+    /// reads the slide, and while its words have the keyboard their frame
+    /// is the one worked on.
+    func slideStudioFramedBlock(_ blockID: String, on slide: LampPresentationSlide) -> some View {
+        let home = slide.composedPlan?.home(of: blockID)
+        let frame: String? = if case .frame(let name)? = home { name } else { nil }
+        return environment(\.slideStudioFramedSlide, slide)
+            .focusedValue(\.slideStudioFocusedFrame, frame)
+    }
+}
+
+private struct SlideStudioFrameFocusOwner: ViewModifier {
+    @State private var focus = SlideStudioFrameFocus()
+    @FocusedValue(\.slideStudioFocusedFrame) private var focusedFrame
+
+    func body(content: Content) -> some View {
+        content
+            .environment(focus)
+            .onChange(of: focusedFrame) { _, frame in
+                // Kept when the keyboard leaves the words, so the frame stays
+                // lit while its controls are worked.
+                if let frame { focus.frameName = frame }
+            }
+    }
+}
+
+// MARK: - Outlines on the preview
+
+/// Each drawn frame's outline and name, laid over Studio's preview of the
+/// slide, with the frame worked on lit. Studio's alone: the canvas, and so
+/// every presentation, thumbnail and PDF, never draws it.
+struct SlideStudioFrameOutlines: View {
+    let slide: LampPresentationSlide
+    @AppStorage(SlideStudioFrames.showsOutlinesKey) private var showsOutlines = true
+    @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
+
+    var body: some View {
+        GeometryReader { proxy in
+            if showsOutlines, let plan = slide.composedPlan {
+                let lit = focus?.frameName
+                ForEach(plan.frames) { placed in
+                    if let rect = placed.frame.unitRect {
+                        // The name outside the frame, clear of its words:
+                        // above it, or below where it stands at the top.
+                        outline(name: placed.id, isLit: placed.id == lit, above: rect.minY * proxy.size.height >= 20)
+                            .frame(width: rect.width * proxy.size.width, height: rect.height * proxy.size.height)
+                            .offset(x: rect.minX * proxy.size.width, y: rect.minY * proxy.size.height)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func outline(name: String, isLit: Bool, above: Bool) -> some View {
+        ZStack {
+            // Light over dark: seen on any ground or picture.
+            Rectangle()
+                .strokeBorder(Color.black.opacity(0.45), style: StrokeStyle(lineWidth: isLit ? 3 : 2))
+            Rectangle()
+                .strokeBorder(
+                    isLit ? Color.lampAccentMuted : Color.white.opacity(0.85),
+                    style: StrokeStyle(lineWidth: isLit ? 2 : 1, dash: isLit ? [] : [5, 4])
+                )
+        }
+        .overlay(alignment: above ? .topLeading : .bottomLeading) {
+            Text(name)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(isLit ? Color.lampAccentMuted : Color.black.opacity(0.6), in: Capsule())
+                .alignmentGuide(above ? .top : .bottom) { above ? $0[.bottom] + 3 : $0[.top] - 3 }
+        }
+    }
+}
+
+// MARK: - A block's Frame menu
+
+/// Which frame a block is drawn in, on an arranged slide: each frame the
+/// slide draws, or with the block before it, which takes its `frame` away.
+/// Shown as where the block is drawn.
+struct SlideStudioFrameMenu: View {
+    @Binding var block: LampPresentationBlock
+    @Environment(\.slideStudioFramedSlide) private var slide
+    @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
+
+    var body: some View {
+        if let slide, slide.composedPlan != nil, block.kind.isFramed {
+            let names = SlideStudioFrames.frameNames(on: slide)
+            Menu {
+                Picker("Frame", selection: Binding(
+                    get: { SlideStudioFrames.choice(of: block, on: slide) },
+                    set: { choice in
+                        block = SlideStudioFrames.placed(block, choice)
+                        if case .frame(let name) = choice { focus?.frameName = name }
+                    }
+                )) {
+                    ForEach(names, id: \.self) { name in
+                        Text(name).tag(SlideStudioFrames.Choice.frame(name))
+                    }
+                    Divider()
+                    Text("With the Block Before").tag(SlideStudioFrames.Choice.withBlockBefore)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                SlideStudioFrameMenuLabel(home: SlideStudioFrames.home(of: block, on: slide))
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Frame")
+            .help(Self.help(SlideStudioFrames.home(of: block, on: slide), choice: SlideStudioFrames.choice(of: block, on: slide)))
+        }
+    }
+
+    private static func help(_ home: LampPresentationComposedPlan.Home, choice: SlideStudioFrames.Choice) -> String {
+        switch (home, choice) {
+        case (.frame(let name), .withBlockBefore): "Drawn in “\(name)”, with the block before it"
+        case (.frame(let name), _): "Drawn in “\(name)”"
+        case (.credit, _): "The credit of the picture behind the slide, at its foot"
+        default: "Not shown on this slide"
+        }
+    }
+}
+
+/// Where a block is drawn, as its Frame menu's label.
+struct SlideStudioFrameMenuLabel: View {
+    let home: LampPresentationComposedPlan.Home
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "rectangle.dashed")
+                .font(.system(size: 10, weight: .medium))
+            Text(Self.title(home))
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(Color.lampSecondaryText)
+        .frame(maxWidth: 140, alignment: .trailing)
+    }
+
+    static func title(_ home: LampPresentationComposedPlan.Home) -> String {
+        switch home {
+        case .frame(let name): name
+        case .credit: "Credit"
+        case .behind: "Behind"
+        case .undrawn: "Not shown"
+        }
+    }
+}
+
+// MARK: - The Arrangement section
+
+/// The Arrangement section of an arranged slide: whether the preview shows
+/// the frames, the frame worked on and its look, and Remove Arrangement.
+struct SlideStudioArrangement: View {
+    @Binding var slide: LampPresentationSlide
+    /// The deck's theme, which the slide's own is laid over.
+    let deckTheme: LampPresentationTheme
+    @AppStorage(SlideStudioFrames.showsOutlinesKey) private var showsOutlines = true
+    @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let names = SlideStudioFrames.frameNames(on: slide)
+            if let first = names.first {
+                let shown = focus?.frameName.flatMap { names.contains($0) ? $0 : nil } ?? first
+                Toggle("Show frames on the slide", isOn: $showsOutlines)
+                    .tint(Color.lampAccentMuted)
+                    .help("Outline each frame on the slide above, with its name; never shown while presenting")
+                SlideStudioFrameRow("Frame") {
+                    Picker("Frame", selection: Binding(
+                        get: { shown },
+                        set: { focus?.frameName = $0 }
+                    )) {
+                        ForEach(names, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .disabled(names.count == 1)
+                }
+                SlideStudioFrameControls(slide: $slide, frameName: shown, theme: slide.drawnTheme(over: deckTheme))
+            } else {
+                Text("This slide's arrangement has no frame Lamp can draw, so it is drawn by its layout.")
+                    .font(.callout)
+                    .foregroundStyle(Color.lampSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Remove Arrangement") {
+                slide = slide.removingArrangement()
+            }
+            .buttonStyle(.lampSecondary)
+            .help("Lay the slide out by its layout again; nothing on it is deleted")
+        }
+    }
+}
+
+/// One frame's ink, backing and rule. Lamp checks every colour named here
+/// where the words stand, and draws its own where one doesn't read.
+struct SlideStudioFrameControls: View {
+    @Binding var slide: LampPresentationSlide
+    let frameName: String
+    /// The slide's drawn theme, whose colours a frame names.
+    let theme: LampPresentationTheme
+
+    private typealias Backing = LampPresentationFrameBacking
+    private typealias Rule = LampPresentationFrameRule
+
+    private var frame: LampPresentationFrame? {
+        slide.composition?.frames.first { $0.trimmedName == frameName }
+    }
+
+    private func apply(_ edit: SlideStudioFrames.Edit) {
+        slide = SlideStudioFrames.applying(edit, toFrame: frameName, on: slide)
+    }
+
+    var body: some View {
+        let frame = frame ?? .init()
+        let backing = frame.backing ?? .init()
+        VStack(alignment: .leading, spacing: 10) {
+            SlideStudioFrameRow("Ink") {
+                colorControl(frame.ink, lamp: "Lamp’s own", help: "The words’ colour, used where it reads") {
+                    apply(.ink($0))
+                }
+            }
+            SlideStudioFrameRow("Backing") {
+                LampSegmentedPicker(
+                    "Backing",
+                    selection: Binding(get: { backing.drawnForm }, set: { apply(.form($0)) }),
+                    items: Backing.Form.allCases.map { .init(id: $0, title: Self.title($0)) }
+                )
+                .controlSize(.small)
+                .help("Auto covers the picture only where the words need it; a shade always softens it; a plate is a panel")
+            }
+            SlideStudioFrameRow("Fit") {
+                LampSegmentedPicker(
+                    "Fit",
+                    selection: Binding(get: { backing.drawnFit }, set: { apply(.fit($0)) }),
+                    items: Backing.Fit.allCases.map { .init(id: $0, title: Self.title($0)) }
+                )
+                .controlSize(.small)
+                .help("Whether the backing hugs the words or fills the frame")
+            }
+            SlideStudioFrameRow("Padding") {
+                slider(backing.drawnPadding, in: Backing.paddings, shown: { "\(Int($0))" }) { apply(.padding($0)) }
+                    .help("Design units between the words and the backing’s edge")
+            }
+            SlideStudioFrameRow("Corners") {
+                slider(backing.drawnRadius, in: Backing.radii, shown: { "\(Int($0))" }) { apply(.radius($0)) }
+                    .help("The backing’s corner radius, in design units")
+            }
+            SlideStudioFrameRow("Colour") {
+                colorControl(backing.color, lamp: "Lamp’s own", help: "The backing’s colour, used where the words read on it") {
+                    apply(.backingColor($0))
+                }
+            }
+            SlideStudioFrameRow("Opacity") {
+                HStack(spacing: 8) {
+                    Toggle("At least", isOn: Binding(
+                        get: { backing.drawnOpacity != nil },
+                        set: { apply(.floor($0 ? (backing.drawnForm == .plate ? Backing.opacities.upperBound : Backing.opacities.lowerBound) : nil)) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    if let floor = backing.drawnOpacity {
+                        slider(floor, in: Backing.opacities, shown: { "\(Int(($0 * 100).rounded()))%" }) {
+                            apply(.floor($0))
+                        }
+                    } else {
+                        Text(backing.drawnForm == .plate ? "Solid" : "As the words need")
+                            .font(.callout)
+                            .foregroundStyle(Color.lampSecondaryText)
+                    }
+                }
+                .help("The least cover Lamp lays; it lays more where the words need it")
+            }
+            SlideStudioFrameRow("Rule") {
+                LampSegmentedPicker(
+                    "Rule",
+                    selection: Binding(
+                        get: { frame.rule?.drawnEdge },
+                        set: { apply(.rule($0)) }
+                    ),
+                    items: [.init(id: nil, title: "None")]
+                        + Rule.Edge.allCases.map { .init(id: Optional($0), title: Self.title($0)) }
+                )
+                .controlSize(.small)
+                .help("A bar beside, above or below the words, in the frame’s accent")
+            }
+            if let rule = frame.rule {
+                SlideStudioFrameRow("Weight") {
+                    slider(rule.drawnWeight, in: Rule.weights, shown: { "\(Int($0))" }) { apply(.ruleWeight($0)) }
+                        .help("The rule’s thickness, in design units")
+                }
+            }
+        }
+    }
+
+    /// Unstepped, so it draws no tick marks; the edit rounds what it sets.
+    private func slider(
+        _ value: Double, in range: ClosedRange<Double>,
+        shown: @escaping (Double) -> String, set: @escaping (Double) -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Slider(value: Binding(get: { value }, set: set), in: range)
+                .controlSize(.small)
+            Text(shown(value))
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(Color.lampSecondaryText)
+                .frame(width: 38, alignment: .trailing)
+        }
+    }
+
+    /// A menu of Lamp's own and the theme's colours by name, and a well for
+    /// any other.
+    private func colorControl(
+        _ value: String?, lamp: String, help: String, set: @escaping (String?) -> Void
+    ) -> some View {
+        let choice = SlideStudioFrames.colorChoice(value, theme: theme)
+        return HStack(spacing: 8) {
+            Menu {
+                Picker("Colour", selection: Binding(
+                    get: { choice },
+                    set: { chosen in
+                        switch chosen {
+                        case .lamp: set(nil)
+                        case .named(let name): set(name)
+                        case .other(let hex): set(hex)
+                        }
+                    }
+                )) {
+                    Text(lamp).tag(SlideStudioFrames.ColorChoice.lamp)
+                    Divider()
+                    ForEach(theme.frameColorNames, id: \.self) { name in
+                        Text(SlideStudioFrames.displayName(ofColor: name)).tag(SlideStudioFrames.ColorChoice.named(name))
+                    }
+                    if case .other = choice {
+                        Divider()
+                        Text(value ?? "").tag(choice)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 6) {
+                    swatch(theme.frameColor(value))
+                    Text(Self.title(choice, lamp: lamp))
+                        .font(.callout)
+                        .lineLimit(1)
+                }
+            }
+            .lampMenu()
+            .controlSize(.small)
+            .fixedSize()
+            ColorPicker(
+                "Other colour",
+                selection: Binding(
+                    get: { Color(frameHex: theme.frameColor(value) ?? theme.foregroundColor) },
+                    set: { set($0.frameHex) }
+                ),
+                supportsOpacity: false
+            )
+            .labelsHidden()
+        }
+        .help(help)
+    }
+
+    private func swatch(_ hex: String?) -> some View {
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(hex.map { Color(frameHex: $0) } ?? Color.clear)
+            .frame(width: 14, height: 14)
+            .overlay {
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .strokeBorder(Color.lampCardStroke)
+                if hex == nil {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 8))
+                        .foregroundStyle(Color.lampSecondaryText)
+                }
+            }
+    }
+
+    private static func title(_ choice: SlideStudioFrames.ColorChoice, lamp: String) -> String {
+        switch choice {
+        case .lamp: lamp
+        case .named(let name): SlideStudioFrames.displayName(ofColor: name)
+        case .other(let value): value
+        }
+    }
+
+    private static func title(_ form: LampPresentationFrameBacking.Form) -> String {
+        switch form {
+        case .auto: "Auto"
+        case .shade: "Shade"
+        case .plate: "Plate"
+        }
+    }
+
+    private static func title(_ fit: LampPresentationFrameBacking.Fit) -> String {
+        switch fit {
+        case .text: "Words"
+        case .frame: "Frame"
+        }
+    }
+
+    private static func title(_ edge: LampPresentationFrameRule.Edge) -> String {
+        switch edge {
+        case .leading: "Beside"
+        case .top: "Above"
+        case .bottom: "Below"
+        }
+    }
+}
+
+/// A labelled row, its label in a column of its own, as the inspector's
+/// other rows are.
+struct SlideStudioFrameRow<Content: View>: View {
+    let label: String
+    let content: Content
+
+    init(_ label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .font(.callout)
+                .foregroundStyle(Color.lampSecondaryText)
+                .frame(width: 66, alignment: .trailing)
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private extension Color {
+    init(frameHex: String) {
+        let color = LampPresentationColor(hex: frameHex) ?? LampPresentationColor(red: 0, green: 0, blue: 0)
+        self.init(.sRGB, red: color.red, green: color.green, blue: color.blue)
+    }
+
+    /// `#RRGGBB` in sRGB, as a deck stores a colour.
+    var frameHex: String? {
+        guard let srgb = NSColor(self).usingColorSpace(.sRGB) else { return nil }
+        func channel(_ value: CGFloat) -> String {
+            String(format: "%02X", Int((min(max(value, 0), 1) * 255).rounded()))
+        }
+        return "#" + channel(srgb.redComponent) + channel(srgb.greenComponent) + channel(srgb.blueComponent)
+    }
+}

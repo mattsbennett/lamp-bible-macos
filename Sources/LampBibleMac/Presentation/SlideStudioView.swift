@@ -809,6 +809,7 @@ struct SlideStudioView: View {
                                 store: store
                             )
                             .aspectRatio(deckBinding.wrappedValue.aspectRatio.ratio, contentMode: .fit)
+                            .overlay { SlideStudioFrameOutlines(slide: slide) }
                             // A lighter shadow: the slide is lifted off the
                             // canvas, not weighed down on it.
                             .shadow(color: .black.opacity(0.16), radius: 9, y: 3)
@@ -840,6 +841,7 @@ struct SlideStudioView: View {
             Divider()
             validationBar
         }
+        .slideStudioFrameFocus()
     }
 
     @ViewBuilder
@@ -881,26 +883,11 @@ struct SlideStudioView: View {
                                 )
                             }
                             if slideBinding.wrappedValue.composition != nil {
-                                let composed = slideBinding.wrappedValue.composedPlan
                                 Divider().padding(.vertical, 18)
-                                // Frames are the deck agent's until Studio
-                                // draws them (core record 0058); what Studio
-                                // can do is say so, and take them away.
+                                // Its frames' look; Studio neither adds
+                                // nor moves a frame (core records 0058, 0071).
                                 StudioInspectorSection("Arrangement") {
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        Text(composed.map { composed in
-                                            "Arranged in \(composed.frames.count == 1 ? "a frame" : "\(composed.frames.count) frames"). "
-                                                + "Its words are edited here; pictures go behind them, and Lamp sets their colour."
-                                        } ?? "This slide's arrangement has no frame Lamp can draw, so it is drawn by its layout.")
-                                            .font(.callout)
-                                            .foregroundStyle(Color.lampSecondaryText)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        Button("Remove Arrangement") {
-                                            slideBinding.wrappedValue = slideBinding.wrappedValue.removingArrangement()
-                                        }
-                                        .buttonStyle(.lampSecondary)
-                                        .help("Lay the slide out by its layout again; nothing on it is deleted")
-                                    }
+                                    SlideStudioArrangement(slide: slideBinding, deckTheme: deckBinding.wrappedValue.theme)
                                 }
                             }
                             Divider().padding(.vertical, 18)
@@ -924,6 +911,7 @@ struct SlideStudioView: View {
                                             layoutName: slideBinding.wrappedValue.layout.displayName,
                                             remove: { removeBlock(block.id) }
                                         )
+                                        .slideStudioFramedBlock(block.id, on: slideBinding.wrappedValue)
                                         if block.kind == .chart, slideBinding.wrappedValue.composedPlan != nil,
                                            !slideBinding.wrappedValue.draws(block) {
                                             Text(slideBinding.wrappedValue.removingArrangement().draws(block)
@@ -2646,6 +2634,7 @@ private struct LampSlideBlockEditor: View {
                 .accessibilityValue(block.studioName)
                 .help("What this block is on the slide")
                 Spacer()
+                SlideStudioFrameMenu(block: $block)
                 Button("Remove Content", systemImage: "minus.circle", role: .destructive, action: remove)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
