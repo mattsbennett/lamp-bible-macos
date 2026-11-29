@@ -1,4 +1,7 @@
 import LampCore
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
 import SwiftUI
 
 // A slide's look in Slide Studio (core record MMMM): type by role, for the
@@ -186,6 +189,74 @@ enum StudioTypeEdit {
     }
 }
 
+// MARK: - Undo
+
+extension SlideStudioUndo {
+    /// What a look control's change comes from, made into Studio's
+    /// interaction at each write: a choice is a fresh step every time, and a
+    /// control's run of changes joins while they come close together.
+    enum Source: Equatable {
+        /// A menu item, a segment or a reset button.
+        case choice
+        /// A colour well or a stepper, by an id naming the one field it sets.
+        case control(String)
+
+        var interaction: LampDeckEditHistory.Interaction {
+            switch self {
+            case .choice: .choice
+            case let .control(id): .control(id)
+            }
+        }
+    }
+
+    /// `value`, written through `write(_:to:as:history:)`.
+    static func binding<Value: Equatable>(
+        _ value: Binding<Value>, as source: Source, history: LampDeckEditHistory?
+    ) -> Binding<Value> {
+        Binding(get: { value.wrappedValue }, set: { write($0, to: value, as: source.interaction, history: history) })
+    }
+}
+
+extension StudioTypeControls {
+    /// The weight menu's selection: each pick a step of its own.
+    static func weight(
+        of role: LampPresentationTypeRole, in tokens: Binding<LampPresentationTypeTokens?>, history: LampDeckEditHistory?
+    ) -> Binding<LampPresentationTypeWeight?> {
+        SlideStudioUndo.binding(StudioTypeEdit.weight(of: role, in: tokens), as: .choice, history: history)
+    }
+
+    /// The case menu's selection: each pick a step of its own.
+    static func textCase(
+        of role: LampPresentationTypeRole, in tokens: Binding<LampPresentationTypeTokens?>, history: LampDeckEditHistory?
+    ) -> Binding<LampPresentationTypeCase?> {
+        SlideStudioUndo.binding(StudioTypeEdit.textCase(of: role, in: tokens), as: .choice, history: history)
+    }
+
+    /// A stepper's value: a run of presses on one field is one step, as a
+    /// colour well's run is (`.control`), since a stepper reports no gesture.
+    static func number(
+        _ number: StudioTypeEdit.Number, of role: LampPresentationTypeRole?,
+        in tokens: Binding<LampPresentationTypeTokens?>, inherited: LampPresentationResolvedType,
+        scope: String, history: LampDeckEditHistory?
+    ) -> Binding<Double> {
+        SlideStudioUndo.binding(
+            StudioTypeEdit.number(number, of: role, in: tokens, inherited: inherited),
+            as: .control("\(scope)/\(role?.rawValue ?? "frame")/\(number)"), history: history
+        )
+    }
+
+    /// A number taken back to the layer beneath: a step of its own.
+    static func reset(
+        _ number: StudioTypeEdit.Number, of role: LampPresentationTypeRole?,
+        in tokens: Binding<LampPresentationTypeTokens?>, history: LampDeckEditHistory?
+    ) {
+        SlideStudioUndo.write(
+            StudioTypeEdit.setting(number, to: nil, of: role, in: tokens.wrappedValue), to: tokens,
+            as: .choice, history: history
+        )
+    }
+}
+
 extension LampPresentationTypeRole {
     var studioName: String {
         switch self {
@@ -224,19 +295,25 @@ struct StudioTypeControls: View {
     var inheritedName: String
     var roles: [LampPresentationTypeRole]
     var showsScale: Bool
+    /// Names this layer's fields to Studio's undo, so a stepper's run joins
+    /// only presses on its own field: the deck's, a slide's or a frame's.
+    var undoScope: String
+    @Environment(\.slideStudioEditHistory) private var history
 
     init(
         tokens: Binding<LampPresentationTypeTokens?>,
         inherited: LampPresentationResolvedType = .standard,
         inheritedName: String = "Lamp’s",
         roles: [LampPresentationTypeRole] = LampPresentationTypeRole.allCases,
-        showsScale: Bool = true
+        showsScale: Bool = true,
+        undoScope: String = "deck/type"
     ) {
         _tokens = tokens
         self.inherited = inherited
         self.inheritedName = inheritedName
         self.roles = roles
         self.showsScale = showsScale
+        self.undoScope = undoScope
     }
 
     var body: some View {
@@ -266,7 +343,7 @@ struct StudioTypeControls: View {
     }
 
     private func weightMenu(_ role: LampPresentationTypeRole) -> some View {
-        let selection = StudioTypeEdit.weight(of: role, in: $tokens)
+        let selection = Self.weight(of: role, in: $tokens, history: history)
         let underneath = inherited[role].weight?.studioName ?? "By Layout"
         return choiceMenu(
             selection.wrappedValue?.studioName ?? "\(inheritedName): \(underneath)",
@@ -280,7 +357,7 @@ struct StudioTypeControls: View {
     }
 
     private func caseMenu(_ role: LampPresentationTypeRole) -> some View {
-        let selection = StudioTypeEdit.textCase(of: role, in: $tokens)
+        let selection = Self.textCase(of: role, in: $tokens, history: history)
         let underneath = "\(inheritedName): \(inherited[role].textCase.studioName)"
         return choiceMenu(
             selection.wrappedValue?.studioName ?? underneath,
@@ -312,7 +389,7 @@ struct StudioTypeControls: View {
     }
 
     private func numberRow(_ number: StudioTypeEdit.Number, of role: LampPresentationTypeRole?) -> some View {
-        let value = StudioTypeEdit.number(number, of: role, in: $tokens, inherited: inherited)
+        let value = Self.number(number, of: role, in: $tokens, inherited: inherited, scope: undoScope, history: history)
         let isSet = StudioTypeEdit.drawn(number, of: role, in: tokens) != nil
         return HStack(spacing: 6) {
             Text(number.shown(value.wrappedValue))
@@ -323,7 +400,7 @@ struct StudioTypeControls: View {
                 .labelsHidden()
             if isSet {
                 Button("Use \(inheritedName)", systemImage: "arrow.counterclockwise") {
-                    tokens = StudioTypeEdit.setting(number, to: nil, of: role, in: tokens)
+                    Self.reset(number, of: role, in: $tokens, history: history)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -343,18 +420,33 @@ struct StudioTypeControls: View {
 
 extension StudioSlideLook {
     /// Deck's, Inverted or Custom, read from the slide and written to it in
-    /// one change, so a choice is one step to undo.
+    /// one change, each a step of its own to undo.
     static func choice(
-        _ slide: Binding<LampPresentationSlide>, over deck: LampPresentationTheme
+        _ slide: Binding<LampPresentationSlide>, over deck: LampPresentationTheme,
+        history: LampDeckEditHistory? = nil
     ) -> Binding<LampPresentationSlideThemeChoice> {
         Binding(
             get: { slide.wrappedValue.themeChoice(over: deck) },
             set: { choice in
                 var updated = slide.wrappedValue
                 updated.setThemeChoice(choice, over: deck)
-                if updated != slide.wrappedValue { slide.wrappedValue = updated }
+                SlideStudioUndo.write(updated, to: slide, as: .choice, history: history)
             }
         )
+    }
+
+    /// A colour well's value: its run of changes, as the well is dragged
+    /// about, is one step (`.control`), apart from every other field's.
+    static func well(
+        _ value: Binding<String?>, id: String, history: LampDeckEditHistory?
+    ) -> Binding<String?> {
+        SlideStudioUndo.binding(value, as: .control(id), history: history)
+    }
+
+    /// A face picker's selection, or a well taken back to the deck's: a
+    /// step of its own.
+    static func chosen(_ value: Binding<String?>, history: LampDeckEditHistory?) -> Binding<String?> {
+        SlideStudioUndo.binding(value, as: .choice, history: history)
     }
 
     /// One value of the slide's own theme, in one change. The theme stays
@@ -407,9 +499,10 @@ struct StudioSlideLook: View {
     let deck: LampPresentationTheme
     /// Studio's typeface menu, for a binding and what nil is called.
     let typefaceMenu: (Binding<String?>, String) -> AnyView
+    @Environment(\.slideStudioEditHistory) private var history
 
     var body: some View {
-        let choice = Self.choice($slide, over: deck)
+        let choice = Self.choice($slide, over: deck, history: history)
         VStack(alignment: .leading, spacing: 12) {
             LampSegmentedPicker(
                 "Theme",
@@ -443,28 +536,29 @@ struct StudioSlideLook: View {
     private var custom: some View {
         VStack(alignment: .leading, spacing: 8) {
             StudioInspectorRow("Words") {
-                colourWell(Self.themeValue(\.foregroundColor, of: $slide), unset: slide.groundInk(over: deck)?.text ?? deck.foregroundColor, name: "Words")
+                colourWell(Self.themeValue(\.foregroundColor, of: $slide), id: "words", unset: slide.groundInk(over: deck)?.text ?? deck.foregroundColor, name: "Words")
             }
             StudioInspectorRow("Accent") {
-                colourWell(Self.themeValue(\.accentColor, of: $slide), unset: slide.groundInk(over: deck)?.accent ?? deck.accentColor, name: "Accent")
+                colourWell(Self.themeValue(\.accentColor, of: $slide), id: "accent", unset: slide.groundInk(over: deck)?.accent ?? deck.accentColor, name: "Accent")
             }
             ForEach(highlightNames, id: \.self) { name in
                 StudioInspectorRow(name) {
-                    colourWell(Self.highlight(name, of: $slide), unset: Self.shownHighlight(name, on: slide, over: deck), name: name)
+                    colourWell(Self.highlight(name, of: $slide), id: "highlight/\(name)", unset: Self.shownHighlight(name, on: slide, over: deck), name: name)
                 }
             }
             StudioInspectorRow("Headings") {
-                typefaceMenu(Self.themeValue(\.headingTypeface, of: $slide), "Deck’s")
+                typefaceMenu(Self.chosen(Self.themeValue(\.headingTypeface, of: $slide), history: history), "Deck’s")
             }
             StudioInspectorRow("Body") {
-                typefaceMenu(Self.themeValue(\.typeface, of: $slide), "Deck’s")
+                typefaceMenu(Self.chosen(Self.themeValue(\.typeface, of: $slide), history: history), "Deck’s")
             }
         }
         Divider().padding(.vertical, 6)
         StudioTypeControls(
             tokens: Self.type(of: $slide),
             inherited: LampPresentationResolvedType(deck.type),
-            inheritedName: "Deck’s"
+            inheritedName: "Deck’s",
+            undoScope: "slide/\(slide.id)/type"
         )
     }
 
@@ -484,13 +578,15 @@ struct StudioSlideLook: View {
 
     /// A colour of the slide's own, or the deck's where it gives none: set
     /// by the well, taken back by the button beside it.
-    private func colourWell(_ value: Binding<String?>, unset: String, name: String) -> some View {
-        HStack(spacing: 8) {
+    private func colourWell(_ raw: Binding<String?>, id: String, unset: String, name: String) -> some View {
+        let well = Self.well(raw, id: "slide/\(slide.id)/\(id)", history: history)
+        let value = Self.chosen(raw, history: history)
+        return HStack(spacing: 8) {
             ColorPicker(
                 name,
                 selection: Binding(
-                    get: { Color(slideHex: value.wrappedValue ?? unset) },
-                    set: { value.wrappedValue = $0.slideHex }
+                    get: { Color(slideHex: well.wrappedValue ?? unset) },
+                    set: { well.wrappedValue = $0.slideHex }
                 ),
                 supportsOpacity: false
             )

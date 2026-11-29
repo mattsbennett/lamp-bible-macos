@@ -18,14 +18,31 @@ struct SlideStudioLookTests {
         var deck: LampPresentationDeck
         let history = LampDeckEditHistory()
         var writes = 0
+        /// Seconds between writes, as the window's clock would see them.
+        let spacing: Double
 
-        init(_ deck: LampPresentationDeck) { self.deck = deck }
+        init(_ deck: LampPresentationDeck, spacing: Double = 10) {
+            self.deck = deck
+            self.spacing = spacing
+        }
 
         private func write(_ change: (inout LampPresentationDeck) -> Void) {
             let previous = deck
             change(&deck)
-            history.record(previous, at: Date(timeIntervalSinceReferenceDate: Double(writes) * 10))
+            history.record(previous, at: Date(timeIntervalSinceReferenceDate: Double(writes) * spacing))
             writes += 1
+        }
+
+        /// How many undo steps the history holds, taking them all back; and
+        /// whether the last takes the deck back to `start`.
+        func undoSteps(to start: LampPresentationDeck) -> (count: Int, reachesStart: Bool) {
+            var current = deck
+            var count = 0
+            while let previous = history.undo(from: current) {
+                current = previous
+                count += 1
+            }
+            return (count, current == start)
         }
 
         func slide(_ index: Int) -> Binding<LampPresentationSlide> {
@@ -237,6 +254,78 @@ struct SlideStudioLookTests {
             #expect(StudioSlideLook.shownHighlight("grace", on: slide, over: theme) == drawn)
             try expectClean(editing.deck, "\(theme.id) inverted, made custom")
         }
+    }
+
+    // MARK: Undo
+
+    /// A Custom slide edited through the window's one history, each write a
+    /// fifth of a second after the last: quicker than a burst's pause.
+    private static func quickEditing() -> (Editing, LampPresentationDeck, LampPresentationTheme) {
+        let theme = themes[1]
+        var slide = LampPresentationSlide(layout: .titleAndBody, blocks: blocks)
+        slide.setThemeChoice(.custom, over: theme)
+        let start = LampPresentationDeck(title: "D", theme: theme, slides: [slide])
+        return (Editing(start, spacing: 0.2), start, theme)
+    }
+
+    @Test func twoQuickWellsAreTwoUndoSteps() {
+        let (editing, start, _) = Self.quickEditing()
+        let slide = editing.slide(0)
+        StudioSlideLook.well(StudioSlideLook.themeValue(\.foregroundColor, of: slide), id: "slide/s/words", history: editing.history)
+            .wrappedValue = "#111111"
+        StudioSlideLook.well(StudioSlideLook.themeValue(\.accentColor, of: slide), id: "slide/s/accent", history: editing.history)
+            .wrappedValue = "#1E5A8C"
+        let steps = editing.undoSteps(to: start)
+        #expect(steps.count == 2 && steps.reachesStart, "\(steps)")
+    }
+
+    @Test func twoQuickMenuPicksAreTwoUndoSteps() {
+        let (editing, start, _) = Self.quickEditing()
+        let tokens = StudioSlideLook.type(of: editing.slide(0))
+        StudioTypeControls.weight(of: .heading, in: tokens, history: editing.history).wrappedValue = .heavy
+        StudioTypeControls.textCase(of: .heading, in: tokens, history: editing.history).wrappedValue = .uppercase
+        let steps = editing.undoSteps(to: start)
+        #expect(steps.count == 2 && steps.reachesStart, "\(steps)")
+    }
+
+    /// Five presses on one stepper are one step; a press on another field,
+    /// or the reset beside it, is a step of its own.
+    @Test func oneStepperRunIsOneUndoStep() {
+        let (editing, start, _) = Self.quickEditing()
+        let tokens = StudioSlideLook.type(of: editing.slide(0))
+        func stepper(_ number: StudioTypeEdit.Number, _ role: LampPresentationTypeRole?) -> Binding<Double> {
+            StudioTypeControls.number(number, of: role, in: tokens, inherited: .standard, scope: "slide/s/type", history: editing.history)
+        }
+        let tracking = stepper(.tracking, .heading)
+        for _ in 0..<5 { tracking.wrappedValue += StudioTypeEdit.Number.tracking.step }
+        #expect(editing.deck.slides[0].theme?.type?.heading?.tracking == 0.05)
+        var steps = editing.undoSteps(to: start)
+        #expect(steps.count == 1 && steps.reachesStart, "\(steps)")
+
+        let (other, otherStart, _) = Self.quickEditing()
+        let otherTokens = StudioSlideLook.type(of: other.slide(0))
+        let heading = StudioTypeControls.number(.tracking, of: .heading, in: otherTokens, inherited: .standard, scope: "slide/s/type", history: other.history)
+        let citation = StudioTypeControls.number(.tracking, of: .citation, in: otherTokens, inherited: .standard, scope: "slide/s/type", history: other.history)
+        heading.wrappedValue += 0.01
+        heading.wrappedValue += 0.01
+        citation.wrappedValue += 0.01
+        StudioTypeControls.reset(.tracking, of: .heading, in: otherTokens, history: other.history)
+        steps = other.undoSteps(to: otherStart)
+        #expect(steps.count == 3 && steps.reachesStart, "\(steps)")
+    }
+
+    /// The theme choice and a well's reset are each a step, however soon.
+    @Test func aChoiceAndAResetAreStepsOfTheirOwn() {
+        let (editing, start, theme) = Self.quickEditing()
+        let slide = editing.slide(0)
+        StudioSlideLook.chosen(StudioSlideLook.themeValue(\.headingTypeface, of: slide), history: editing.history)
+            .wrappedValue = "system-serif"
+        StudioSlideLook.chosen(StudioSlideLook.themeValue(\.headingTypeface, of: slide), history: editing.history)
+            .wrappedValue = nil
+        StudioSlideLook.choice(slide, over: theme, history: editing.history).wrappedValue = .inverted
+        StudioSlideLook.choice(slide, over: theme, history: editing.history).wrappedValue = .deck
+        let steps = editing.undoSteps(to: start)
+        #expect(steps.count == 4 && steps.reachesStart, "\(steps)")
     }
 
     // MARK: Type controls
