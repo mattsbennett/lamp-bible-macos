@@ -1772,7 +1772,12 @@ struct DevotionalEditorView: View {
     /// (`TipTapEditorCoordinator.detach`), into its own document.
     private func selectWorkspaceDocument(_ id: String?) {
         workspaceDocumentError = nil
-        guard selectedWorkspaceDocumentID != id else { return }
+        // The tab in front, chosen again, is a choice too: a chat link still
+        // waiting to go elsewhere gives way to it.
+        guard selectedWorkspaceDocumentID != id else {
+            navigationTurn += 1
+            return
+        }
         navigate(to: id)
     }
 
@@ -1802,7 +1807,9 @@ struct DevotionalEditorView: View {
                 }
             }
         }
-        settle()
+        // On the next turn, once SwiftUI has taken down any page a switch
+        // just let go, so its read is owed before anything is checked.
+        DispatchQueue.main.async { settle() }
     }
 
     /// The key a document's page goes by: this editor, then the document.

@@ -738,7 +738,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         case "contentChanged":
             // Before this editor's own text is on the page, a change is the last
             // document's, never an edit to this one.
-            guard hasLoadedContent, !awaitingReadBack,
+            // Nor over text the host put in the document that this page has
+            // not been given yet: typed in the Markdown view, say, which goes
+            // to the page on the next update.
+            guard hasLoadedContent, !awaitingReadBack, !hostHasUnseenText,
                   let editorMarkdown = body["markdown"] as? String else { return }
             deliver(portableMarkdown(from: editorMarkdown))
 
@@ -945,6 +948,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// was only opened.
     private func deliver(_ markdown: String) {
         if !hasEdits, markdown == markdownAsLoaded { return }
+        // Already exchanged with the document: a report repeating what a read
+        // delivered is no news, and the document may have moved on since.
+        if markdown == lastExchanged { return }
         hasEdits = true
         lastKnownMarkdown = markdown
         lastExchanged = markdown

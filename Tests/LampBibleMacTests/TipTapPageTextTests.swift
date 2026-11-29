@@ -307,6 +307,22 @@ extension TipTapReviewMarksPageTests {
         #expect(box.deliveries == 0, "a late answer was delivered")
     }
 
+    /// A report from a page the host hasn't yet given its newer text —
+    /// typed in the Markdown view while the page sat hidden — is not taken
+    /// over that text: the page gets it on the next update.
+    @Test func aReportIsNotTakenOverTextThePageHasntSeen() async throws {
+        let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)")
+        defer { coordinator.detach() }
+        let typedInMarkdown = "Typed in the Markdown view."
+        box.held = typedInMarkdown
+        _ = await evaluate(webView, """
+            window.webkit.messageHandlers.tiptapBridge.postMessage({ type: 'contentChanged', markdown: 'An older report.' }); true
+            """)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(box.held == typedInMarkdown)
+        #expect(box.deliveries == 0)
+    }
+
     /// An editor with no key is let go as before: nothing is read from its
     /// page, whose binding may already be another document's.
     @Test func aKeylessEditorIsLetGoAsBefore() async throws {
