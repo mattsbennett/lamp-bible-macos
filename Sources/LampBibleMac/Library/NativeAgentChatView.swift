@@ -159,6 +159,10 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     private var acpCancel: (() -> Void)?
     /// The process `stop` was last asked to stop.
     private weak var stopping: AgentSpawnedProcess?
+    /// The running process that is interrupted before it is stopped (an
+    /// OpenCode run; see `AgentCLIStopOrder`), and the one interrupted.
+    private weak var interruptsFirst: AgentSpawnedProcess?
+    private weak var interrupting: AgentSpawnedProcess?
     /// Set while a Codex app-server or Antigravity turn runs: how the card's
     /// answer reaches the request waiting on it.
     /// Answers a waiting request: its key, the answer, and whether it is
@@ -278,12 +282,35 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// CLI can save its session, which the next message resumes. What is
     /// left of the group is also killed as the run ends; see
     /// `endWhatTheRunLeft`.
+    ///
+    /// An OpenCode run is interrupted first, as Ctrl-C would, and stopped
+    /// so only if it is still running `acpCancelGraceSeconds` later; see
+    /// `AgentCLIStopOrder`.
     func stop(_ process: AgentSpawnedProcess) {
         // Once for a process, whoever asks again: Stop pressed twice, or a
         // Terminal launch stopping a reply someone already stopped. Counted
         // only once a signal went: a Stop between the run's last check and
         // the process starting has nothing to signal, and the check after
         // the start must still send the real one.
+        lock.lock()
+        guard stopping !== process, interrupting !== process else {
+            lock.unlock()
+            return
+        }
+        if interruptsFirst === process, process.signalGroup(SIGINT) {
+            interrupting = process
+            lock.unlock()
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.acpCancelGraceSeconds) {
+                self.terminate(process)
+            }
+            return
+        }
+        lock.unlock()
+        terminate(process)
+    }
+
+    /// The group stop itself: SIGTERM, then SIGKILL `stopGraceSeconds` later.
+    private func terminate(_ process: AgentSpawnedProcess) {
         lock.lock()
         guard stopping !== process else {
             lock.unlock()
@@ -382,6 +409,11 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
 
             guard !isCancelled else { return .stoppedBeforeStarting }
             try AgentHelperProcesses.launch(process)
+            if AgentCLIStopOrder.interruptsFirst(executable: executableURL, arguments: arguments) {
+                lock.lock()
+                interruptsFirst = process
+                lock.unlock()
+            }
             let recording = recordMembers(of: process)
             defer { recording.cancel() }
             // And once more, now there is something to terminate. Stop

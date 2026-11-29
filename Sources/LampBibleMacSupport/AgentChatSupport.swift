@@ -453,6 +453,23 @@ public enum AgentChatCLIHelp {
     }
 }
 
+/// Which runs are interrupted before they are stopped.
+///
+/// OpenCode's `opencode run`: Ctrl-C's SIGINT has it interrupt the session
+/// on its server, which ends the turn and marks the session interrupted.
+/// Ended by SIGTERM instead, the session stays marked as running, and
+/// OpenCode's shared background service, at its next start, takes it up
+/// again unasked ("The server restarted while you were working…"), seen
+/// with 2.0.32. The group stop still follows if the run hasn't ended, and
+/// with `--standalone` the turn's work ends with the run whatever SIGINT
+/// does, so a release without the handler loses only that tidying.
+public enum AgentCLIStopOrder {
+    public static func interruptsFirst(executable: URL, arguments: [String]) -> Bool {
+        executable.lastPathComponent == "opencode"
+            && arguments.first == "run"
+    }
+}
+
 public enum AgentChatMode: Equatable, Sendable {
     case writing
     case reader(LampAgentMCPConfiguration)
