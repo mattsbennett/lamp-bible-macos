@@ -143,6 +143,22 @@ struct CommentaryDocumentTests {
         #expect(string.range(of: "Text, Exposition, and Notes").location < string.range(of: "What shall we say then?").location)
     }
 
+    /// A section at verse 1 whose first sub-heading is at verse 3 folds into
+    /// that heading's path, drawn at verse 3, where its comment begins: read
+    /// a verse at a time, the section was a path of its own at verse 1 with
+    /// nothing under it.
+    @Test func aSectionAtOneVerseFoldsIntoItsSubheadingAtALaterOne() {
+        let document = build("Romans 6", [
+            unit("p", start: 45_006_001, end: 45_006_014, order: 1, hasChildren: true, title: "B. Freedom from sin"),
+            unit("h", start: 45_006_003, order: 2, parent: "p", title: "Text, Exposition, and Notes"),
+            unit("c", start: 45_006_003, order: 3, parent: "p", commentary: "Shall we continue in sin?"),
+        ])
+        #expect(outlinePaths(in: document) == ["B. Freedom from sin  ›  Text, Exposition, and Notes"])
+        #expect(document.anchors.map(\.reference) == [45_006_003])
+        let string = document.text.string as NSString
+        #expect(string.range(of: "B. Freedom from sin").location > document.anchorLocations[0])
+    }
+
     /// A chapter that opens inside a section the page does not hold names it
     /// once, over the first row under it and before that row's own trail,
     /// outermost first. A later row under the same section is not told it

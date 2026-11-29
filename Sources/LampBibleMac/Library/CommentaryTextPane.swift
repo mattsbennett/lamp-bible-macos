@@ -88,21 +88,14 @@ struct CommentaryDocument: @unchecked Sendable {
 
     /// Groups by the passage commented on, in reading order, each drawn as
     /// a heading and its rows, with rules between units. The rows are
-    /// core's (`LampCommentaryOutline.rows(of:)`), a module's at a time: a
+    /// core's (`LampCommentaryOutline.rows(of:)`) for each page whole: a
     /// title-only row is an outline path, its trail's titles and its own,
     /// and a row with text is the unit. A row also opens with the sections
     /// above it that its page does not hold, each named once, at the first
     /// row under it (`InterimCommentaryOpenings`).
     static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
-        var outlines: [String: LampCommentaryOutline] = [:]
-        var openings: [String: InterimCommentaryOpenings] = [:]
-        for page in pages {
-            guard let moduleID = page.units.first?.moduleID else { continue }
-            outlines[moduleID] = LampCommentaryOutline(page)
-            openings[moduleID] = InterimCommentaryOpenings(page)
-        }
-        let groups = CommentaryGroup.groups(of: units)
+        let groups = CommentaryGroup.groups(of: pages)
         var writer = CommentaryTextWriter(style: style)
         var anchors: [VerseAnchor] = []
         var locations: [Int] = []
@@ -118,12 +111,10 @@ struct CommentaryDocument: @unchecked Sendable {
             anchors.append(group.anchor)
             // The heading's hairline: 6pt under it, 14pt over what follows.
             writer.ruleBeforeNext(gapAbove: 6, gapBelow: 14)
-            let rows = group.modules.flatMap { units in
-                (outlines[units[0].moduleID] ?? LampCommentaryOutline()).rows(of: units)
-            }
-            for (rowIndex, row) in rows.enumerated() {
-                let opening = openings[row.unit.moduleID]?.opening(of: row.unit) ?? []
-                let path = opening + row.titles
+            let rows = group.rows
+            for (rowIndex, drawn) in rows.enumerated() {
+                let row = drawn.row
+                let path = drawn.opening + row.titles
                 if let title = row.unit.outlineTitle {
                     writer.append(writer.outlinePath(path + [title]), spacingBefore: 14)
                 } else {
@@ -170,8 +161,9 @@ struct CommentaryDocument: @unchecked Sendable {
 ///
 /// A row opens with the titles of its ancestors by `parent_id`, walked
 /// through the page's units and then `page.ancestors`, that are not units
-/// of the page and that no earlier row of the document opened with,
-/// outermost first; it draws them before its own trail. Compared by unit id:
+/// of the page and that no earlier row of the page opened with, asked in
+/// the page's order as core's `rows(of:)` is, outermost first; it draws them
+/// before its own trail. Compared by unit id:
 /// a commentary repeats titles, and two units of one title are two sections.
 /// No heading is asked for: `sections(above:)` also names the heading before
 /// each level, and in a commentary whose printed order is not its verse
@@ -213,38 +205,52 @@ struct InterimCommentaryOpenings {
     }
 }
 
-/// The comment on one passage: every unit that starts at its verse.
+/// The comment on one passage: every row whose unit starts at its verse.
 struct CommentaryGroup: Identifiable {
+    /// A row of a page as drawn: core's row, and the sections it opens with.
+    struct Row {
+        let row: LampCommentaryOutline.Row
+        let opening: [String]
+    }
+
     let id: Int
     let endReference: Int?
     let title: String
-    let units: [LampCommentaryUnit]
+    let rows: [Row]
 
     var anchor: VerseAnchor {
         VerseAnchor(reference: id, endReference: endReference)
     }
 
-    /// `units` a module at a time, in their order: a module's rows are read
-    /// from its own outline.
-    var modules: [[LampCommentaryUnit]] {
-        var runs: [[LampCommentaryUnit]] = []
-        for unit in units {
-            if runs.last?.first?.moduleID == unit.moduleID {
-                runs[runs.count - 1].append(unit)
-            } else {
-                runs.append([unit])
+    /// Grouped by the passage a row's unit comments on rather than by module, so
+    /// that a verse the reader is sitting on is one place in this panel even when
+    /// three commentaries have something to say about it.
+    ///
+    /// Each page's rows are read whole, in the page's order, and only then
+    /// grouped: core folds a title-only unit into a descendant's trail and
+    /// opens each section once across the list it is given, so read a group
+    /// at a time a section at verse 1 over a sub-heading at verse 3 was a
+    /// stray path of its own, and a section drawn as a row at its first verse
+    /// was named again over its first unit at a later one. A folded row is
+    /// grouped by its own unit's verse, its trail with it.
+    static func groups(of pages: [LampCommentaryPage]) -> [CommentaryGroup] {
+        var rows: [(row: Row, module: (name: String, id: String), position: Int)] = []
+        for page in pages {
+            guard let unit = page.units.first else { continue }
+            var openings = InterimCommentaryOpenings(page)
+            for (position, row) in LampCommentaryOutline(page).rows(of: page.units).enumerated() {
+                rows.append((Row(row: row, opening: openings.opening(of: row.unit)), (unit.moduleName, unit.moduleID), position))
             }
         }
-        return runs
-    }
-
-    /// Grouped by the passage a unit comments on rather than by module, so that a
-    /// verse the reader is sitting on is one place in this panel even when three
-    /// commentaries have something to say about it.
-    static func groups(of units: [LampCommentaryUnit]) -> [CommentaryGroup] {
-        Dictionary(grouping: units, by: \.startReference)
-            .compactMap { startReference, units -> CommentaryGroup? in
-                let endReference = units.compactMap(\.endReference).max()
+        return Dictionary(grouping: rows, by: \.row.row.unit.startReference)
+            .map { startReference, rows -> CommentaryGroup in
+                // The passage's end, as every unit starting at its verse gives
+                // it, those folded into a trail too.
+                let endReference = rows
+                    .flatMap { [$0.row.row.unit] + $0.row.row.trail }
+                    .filter { $0.startReference == startReference }
+                    .compactMap(\.endReference)
+                    .max()
                 return CommentaryGroup(
                     id: startReference,
                     endReference: endReference,
@@ -252,11 +258,11 @@ struct CommentaryGroup: Identifiable {
                         from: startReference,
                         to: endReference ?? startReference
                     ),
-                    // By module ID after its name, so two modules of one name
-                    // are each one run.
-                    units: units.sorted {
-                        ($0.moduleName, $0.moduleID, $0.orderIndex) < ($1.moduleName, $1.moduleID, $1.orderIndex)
-                    }
+                    // A module's rows together, in its page's order; by module
+                    // ID after its name, so two modules of one name are apart.
+                    rows: rows.sorted {
+                        ($0.module.name, $0.module.id, $0.position) < ($1.module.name, $1.module.id, $1.position)
+                    }.map(\.row)
                 )
             }
             .sorted { $0.id < $1.id }
