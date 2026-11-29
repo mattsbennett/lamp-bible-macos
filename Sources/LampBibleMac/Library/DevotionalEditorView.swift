@@ -3772,7 +3772,10 @@ struct DevotionalEditorView: View {
     private func collectVisualEditorText(then: (() -> Void)? = nil) {
         // Only a page made for the document selected: one still held from
         // the last is that document's, and is read as it is let go.
-        guard isEditingVisually, let coordinator = tipTapCoordinator,
+        // Hidden behind the Markdown view the page is still there, and may
+        // hold a keystroke from the moment of the switch: read it either way.
+        // What the Markdown view typed has gone to it since, or is refused.
+        guard activeDocumentSupportsVisual, let coordinator = tipTapCoordinator,
               holdsPage(for: selectedWorkspaceDocumentID)
         else {
             then?()

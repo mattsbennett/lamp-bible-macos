@@ -628,10 +628,10 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             var answered = false
             // A page that never answers is torn down when its read is given
             // up on, not left holding this editor and its document's binding.
-            DispatchQueue.main.asyncAfter(deadline: .now() + reads.patience) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + reads.patience) { [weak page] in
                 guard !answered else { return }
                 answered = true
-                page.tearDown()
+                page?.tearDown()
             }
             page.webView.evaluateJavaScript(Self.releaseScript) { result, _ in
                 guard !answered else { return }
@@ -948,9 +948,6 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// was only opened.
     private func deliver(_ markdown: String) {
         if !hasEdits, markdown == markdownAsLoaded { return }
-        // Already exchanged with the document: a report repeating what a read
-        // delivered is no news, and the document may have moved on since.
-        if markdown == lastExchanged { return }
         hasEdits = true
         lastKnownMarkdown = markdown
         lastExchanged = markdown

@@ -323,6 +323,25 @@ extension TipTapReviewMarksPageTests {
         #expect(box.deliveries == 0)
     }
 
+    /// An Undo back to text the document held a moment ago is an edit like
+    /// any other: after a restore, ⌘Z before the page's report.
+    @Test func anUndoBackToEarlierTextReachesTheDocument() async throws {
+        let (coordinator, webView, box) = try await keyedEditor("doc-\(UUID().uuidString)")
+        defer { coordinator.detach() }
+        let restored = "Alpha beta gamma.\n\nDelta eta zeta."
+        var answer: TipTapRestore?
+        coordinator.restoreWording(restored, expected: text) { answer = $0 }
+        try await waitUntil("the page answers") { answer != nil }
+        box.held = restored  // the host takes the restore, as it does
+        _ = await evaluate(webView, """
+            (() => { const target = document.querySelector('.ProseMirror'); target.focus();
+              target.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', keyCode: 90, metaKey: true, bubbles: true, cancelable: true }));
+              return true; })()
+            """)
+        try await flushed(coordinator)
+        #expect(box.held == text, "the undo reached the document")
+    }
+
     /// An editor with no key is let go as before: nothing is read from its
     /// page, whose binding may already be another document's.
     @Test func aKeylessEditorIsLetGoAsBefore() async throws {
