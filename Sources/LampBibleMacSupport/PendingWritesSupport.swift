@@ -72,4 +72,57 @@ public final class LampPendingWrites {
     public func cancelQuietHandler() {
         quietHandler = nil
     }
+
+    /// An editor's way out, in two steps.
+    ///
+    /// First, at once, `saveReported` writes what the editor already holds:
+    /// text the page reported is in the document, and never waits on the
+    /// page. A page that stalls, or answers after its read was given up on,
+    /// can then cost only the typing it had not yet reported.
+    ///
+    /// Then the wait, counted from before it starts, so quitting waits on it:
+    /// `whenPageTextIsIn` runs its argument once the page's last text is in,
+    /// and `saveWhatArrived` writes whatever that brought. The count ends
+    /// once that save is over, not when the page answers.
+    public func leave(
+        saveReported: () -> Void,
+        whenPageTextIsIn: (@escaping () -> Void) -> Void,
+        saveWhatArrived: @escaping () async -> Void
+    ) {
+        saveReported()
+        begin()
+        whenPageTextIsIn {
+            Task {
+                await saveWhatArrived()
+                self.end()
+            }
+        }
+    }
+
+    /// Makes a save, and makes it again while what it saved was overtaken.
+    ///
+    /// An autosave that finds the text moved on while it was being written
+    /// gives up, because the edit that overtook it starts the next autosave.
+    /// A caller that has to know the text landed, or one on the way out where
+    /// no autosave follows, tries again instead, up to `tries` times.
+    ///
+    /// Each try waits on `ready`, which also says whether a save may be made
+    /// at all; takes what is `held` then; and `save`s it. A save that fails
+    /// while the held text is still what it submitted failed for its own
+    /// reasons, and making it again would fail the same way, so it is not
+    /// repeated.
+    public static func saveUntilLanded<Held: Equatable>(
+        tries: Int,
+        ready: () async -> Bool,
+        held: () -> Held,
+        save: (Held) async -> Bool
+    ) async -> Bool {
+        for _ in 0..<tries {
+            guard await ready() else { return false }
+            let submitted = held()
+            if await save(submitted) { return true }
+            guard held() != submitted else { return false }
+        }
+        return false
+    }
 }

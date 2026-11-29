@@ -1346,14 +1346,15 @@ struct DevotionalEditorView: View {
         }
         .onAppear {
             chatPlaceOpener.open = { place, words in showChatPlace(place, words: words) }
-            // Quitting waits on the page's text as well as on the saves it
-            // starts: counted from before the read.
+            // Quitting saves what the page has reported at once, then waits
+            // on the page's text and saves what that brings, counted from
+            // before the read (`LampPendingWrites.leave`).
             LampPendingWrites.shared.register(pendingWritesID) {
-                LampPendingWrites.shared.begin()
-                afterPageText {
-                    flushPendingSaves()
-                    LampPendingWrites.shared.end()
-                }
+                LampPendingWrites.shared.leave(
+                    saveReported: flushPendingSaves,
+                    whenPageTextIsIn: { afterPageText($0) },
+                    saveWhatArrived: saveWhatArrived
+                )
             }
         }
         .onDisappear {
@@ -1361,16 +1362,18 @@ struct DevotionalEditorView: View {
             chatPlaceOpener.open = nil
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
-            // The last save once the page's text is in: started before, a
-            // read landing during it made it refuse its older copy, and with
-            // the editor gone no later save came.
-            LampPendingWrites.shared.begin()
-            afterPageText {
-                flushPendingSaves()
-                writingHold?.release()
-                writingHold = nil
-                LampPendingWrites.shared.end()
-            }
+            // What the page has reported is saved at once, so it never waits
+            // on a page that stalls. What the page's last read brings is
+            // saved once it is in, and the hold is given up after that save.
+            LampPendingWrites.shared.leave(
+                saveReported: flushPendingSaves,
+                whenPageTextIsIn: { afterPageText($0) },
+                saveWhatArrived: {
+                    await saveWhatArrived()
+                    writingHold?.release()
+                    writingHold = nil
+                }
+            )
         }
         .focusedSceneValue(\.writingFind, find)
         // ⌘S lives in the File menu now, not on a toolbar button: see
@@ -1755,6 +1758,10 @@ struct DevotionalEditorView: View {
     /// Once the page's text is in: a file only looked at may close, and one
     /// that turns out to have been typed in may not.
     private func closeWorkspaceDocument(_ id: String) {
+        // Closing the tab in front is a navigation of its own: a chat link
+        // still waiting on the page's text does not then choose where the
+        // editor lands.
+        if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
         afterPageText { closeUntouchedWorkspaceDocument(id) }
     }
 
@@ -5342,6 +5349,30 @@ struct DevotionalEditorView: View {
         retryOwedRecords()
     }
 
+    /// Writes what the page's last read brought, on the way out, after
+    /// `flushPendingSaves` has already saved what was reported.
+    ///
+    /// A save still running is waited for first, and only then is the
+    /// writing asked whether it is dirty: when the page brought nothing new,
+    /// that save already wrote it all, and a second would make a revision of
+    /// the same words. `saveAndWait` makes the save again if text arriving
+    /// overtakes it, since no autosave follows on the way out. Nothing is
+    /// saved over a newer stored copy; `flushPendingSaves` has already tried
+    /// to keep the edits. Then the companion files the page wrote into, and
+    /// the records still owed, as `flushPendingSaves` does.
+    private func saveWhatArrived() async {
+        if newerCopy == nil {
+            for _ in 0..<1_200 where saveState == .saving {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if isDirty, hasSavableContent { _ = await saveAndWait() }
+        }
+        if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
+            saveDirtyWorkspaceDocuments()
+        }
+        retryOwedRecords()
+    }
+
     /// Writes the writing now, and says whether that write landed in
     /// **this** writing.
     ///
@@ -5492,18 +5523,21 @@ struct DevotionalEditorView: View {
         // being worked out — the edit that overtook it starts the next
         // autosave, which is right for an autosave and not for a caller
         // that has to know. Tried again while that is what happened.
-        for _ in 0..<3 {
-            for _ in 0..<600 where saveState == .saving {
-                try? await Task.sleep(for: .milliseconds(100))
+        await LampPendingWrites.saveUntilLanded(
+            tries: 3,
+            ready: {
+                for _ in 0..<600 where saveState == .saving {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                return hasSavableContent && saveState != .saving && newerCopy == nil
+            },
+            held: { content },
+            save: { submitted in
+                saveState = .saving
+                LampPendingWrites.shared.begin()
+                return await saveNow(submitted)
             }
-            guard hasSavableContent, saveState != .saving, newerCopy == nil else { return false }
-            let submitted = content
-            saveState = .saving
-            LampPendingWrites.shared.begin()
-            if await saveNow(submitted) { return true }
-            guard content != submitted else { return false }
-        }
-        return false
+        )
     }
 
     /// Adds a footnote where the caret is: its marker in the prose, and an

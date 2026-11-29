@@ -121,4 +121,135 @@ struct PendingWritesTests {
 
         #expect(finished, "the count still reaches quiet after a stray end()")
     }
+
+    // MARK: - The way out
+
+    /// The page's read never answers. What the page had already reported is
+    /// saved anyway, at once, and quitting is still held for the wait.
+    @Test func whatIsReportedIsSavedBeforeThePageIsWaitedOn() {
+        let writes = LampPendingWrites()
+        var reported = false
+        var quietWhenThePageWasAsked: Bool?
+        var arrived = false
+
+        writes.leave(
+            saveReported: { reported = true },
+            whenPageTextIsIn: { _ in quietWhenThePageWasAsked = writes.isQuiet },
+            saveWhatArrived: { arrived = true }
+        )
+
+        #expect(reported, "text already in the document does not wait on the page")
+        #expect(
+            quietWhenThePageWasAsked == false,
+            "counted from before the wait, so a quit meanwhile waits for it"
+        )
+        #expect(writes.isQuiet == false, "the page has not answered yet")
+        #expect(arrived == false)
+    }
+
+    /// Quit asks, the page answers, and the app waits until what the page
+    /// brought is saved, not merely until the page has answered.
+    @Test func quittingWaitsUntilWhatArrivedIsSaved() async {
+        let writes = LampPendingWrites()
+        let gate = Gate()
+        var pageTextIsIn: (() -> Void)?
+        var saving = false
+        var saved = false
+        writes.register(UUID()) {
+            writes.leave(
+                saveReported: {},
+                whenPageTextIsIn: { pageTextIsIn = $0 },
+                saveWhatArrived: {
+                    saving = true
+                    await gate.wait()
+                    saved = true
+                }
+            )
+        }
+        var finished = false
+
+        #expect(writes.flushAll { finished = true } == false)
+        #expect(finished == false, "the page has not answered")
+
+        pageTextIsIn?()
+        await settle { saving }
+        #expect(saving, "the page answered, so the save of what it brought began")
+        #expect(finished == false, "that save has not landed")
+        #expect(writes.isQuiet == false)
+
+        gate.open()
+        await settle { finished }
+        #expect(saved)
+        #expect(finished, "the save landed, so the app may go")
+    }
+
+    /// Text arriving while the save is written overtakes it; the save is made
+    /// again with that text, since on the way out no autosave follows.
+    @Test func aSaveOvertakenByArrivingTextIsMadeAgain() async {
+        var held = "older"
+        var submitted: [String] = []
+
+        let landed = await LampPendingWrites.saveUntilLanded(
+            tries: 3,
+            ready: { true },
+            held: { held },
+            save: { text in
+                submitted.append(text)
+                if submitted.count == 1 {
+                    held = "newer"
+                    return false
+                }
+                return true
+            }
+        )
+
+        #expect(landed)
+        #expect(submitted == ["older", "newer"])
+    }
+
+    /// A save that fails with nothing having overtaken it would fail the same
+    /// way again.
+    @Test func aSaveThatFailsIsNotRepeated() async {
+        var submitted: [String] = []
+
+        let landed = await LampPendingWrites.saveUntilLanded(
+            tries: 3,
+            ready: { true },
+            held: { "text" },
+            save: { text in
+                submitted.append(text)
+                return false
+            }
+        )
+
+        #expect(landed == false)
+        #expect(submitted == ["text"])
+    }
+
+    /// Lets the main actor run what is queued on it until `done`, or gives up
+    /// after a bounded number of turns so a broken hand-off fails, not hangs.
+    private func settle(until done: () -> Bool) async {
+        for _ in 0..<1_000 where !done() {
+            await Task.yield()
+        }
+    }
+}
+
+/// A save held open until the test lets it finish.
+@MainActor
+private final class Gate {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        let resumed = waiting
+        waiting = []
+        for continuation in resumed { continuation.resume() }
+    }
 }
