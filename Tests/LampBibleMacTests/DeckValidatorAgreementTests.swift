@@ -969,6 +969,26 @@ struct DeckValidatorAgreementTests {
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }
 
+    /// A deck highlight's name made only of what Swift trims, a zero-width
+    /// space among it, is no name to either validator; one Swift keeps, a
+    /// file separator, is a name to both.
+    @Test func aDeckHighlightIsBlankWhereSwiftTrimsIt() throws {
+        for (name, blank) in [("\u{200B}", true), ("\u{1C}", false)] {
+            var theme = LampPresentationTheme.lampDark
+            theme.highlights = [name: "#60A5FA"]
+            let deck = LampPresentationDeck(title: "Blank", theme: theme, slides: [
+                .init(layout: .titleAndBody, blocks: [
+                    .init(kind: .title, text: "Heading"),
+                    .init(kind: .body, text: "One focused idea."),
+                ]),
+            ])
+            let swiftBlank = LampPresentationDeckValidator.validate(deck, assetExists: { _ in false })
+                .contains { $0.severity == .error && $0.path == "theme.highlights" }
+            #expect(swiftBlank == blank, "\(name.unicodeScalars.map(\.value))")
+            #expect(try (pythonExitStatus(forJSON: JSONEncoder().encode(deck)) != 0) == blank, "\(name.unicodeScalars.map(\.value))")
+        }
+    }
+
     /// The script's exit status for the deck `json`.
     private func pythonExitStatus(forJSON json: Data) throws -> Int32 {
         let directory = FileManager.default.temporaryDirectory

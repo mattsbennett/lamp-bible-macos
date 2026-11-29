@@ -2122,7 +2122,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             # which emphasised words on a slide always are.
             for name in sorted(highlights):
                 value = highlights[name]
-                if not name.strip():
+                if not name.strip(SWIFT_WHITESPACE):
                     errors.append("theme.highlights: a highlight needs a name for emphasis to give")
                 elif not isinstance(value, str) or HEX_COLOR.fullmatch(value) is None:
                     errors.append(f"theme.highlights.{name}: expected #RRGGBB")
