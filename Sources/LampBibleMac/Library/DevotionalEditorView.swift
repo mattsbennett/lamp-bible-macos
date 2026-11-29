@@ -800,10 +800,8 @@ struct DevotionalEditorView: View {
     /// left alone is open while it holds something and folded while empty.
     @State private var foldedOpen: [String: Bool] = [:]
     @State private var tipTapCoordinator: TipTapEditorCoordinator?
-    /// The document `tipTapCoordinator`'s page was made for. Just after a
-    /// switch, until the next page reports ready, the coordinator held is
-    /// still the last document's.
-    @State private var tipTapCoordinatorDocumentID: String??
+    /// A surface asked for while the page's text is read, before the switch.
+    @State private var requestedEditorMode: DevotionalEditorMode?
     /// The copy of the writing this editor holds, said to a phone's turn
     /// (`WritingChatTurns.watched`).
     @State private var writingHold: WritingHold?
@@ -1741,11 +1739,24 @@ struct DevotionalEditorView: View {
         }
     }
 
+    /// Nothing to read first: the page being left is read as it is let go
+    /// (`TipTapEditorCoordinator.detach`), into its own document.
     private func selectWorkspaceDocument(_ id: String?) {
         workspaceDocumentError = nil
         guard selectedWorkspaceDocumentID != id else { return }
-        collectVisualEditorText()
         selectedWorkspaceDocumentID = id
+    }
+
+    /// The key a document's page goes by: this writing, then the document.
+    private func pageKey(_ documentID: String?) -> String {
+        "\(identifier)/\(documentID ?? LampWritingWorkspace.draftFilename)"
+    }
+
+    /// Whether the page held now is the one made for `documentID`. Just
+    /// after a switch, until the next page reports ready, it is still the
+    /// last document's.
+    private func holdsPage(for documentID: String?) -> Bool {
+        tipTapCoordinator?.documentKey == pageKey(documentID)
     }
 
     private var editorPane: some View {
@@ -1813,9 +1824,10 @@ struct DevotionalEditorView: View {
                 // page reports the click and `revealFootnote` answers it.
                 footnoteClicks: .popover,
                 proseTypeface: writingTypeface,
+                // Each document has a page of its own, read as it is let go.
+                documentKey: pageKey(pageDocumentID),
                 onCoordinatorReady: { coordinator in
                     tipTapCoordinator = coordinator
-                    tipTapCoordinatorDocumentID = .some(pageDocumentID)
                     visualEditorIsReady = true
                     // Only the page made for the document it was asked in: the
                     // last document's page can still report ready after a switch.
@@ -1858,7 +1870,6 @@ struct DevotionalEditorView: View {
                     coordinator.onDetached = { [weak coordinator] in
                         guard let coordinator, tipTapCoordinator === coordinator else { return }
                         tipTapCoordinator = nil
-                        tipTapCoordinatorDocumentID = nil
                         visualEditorIsReady = false
                         tipTapSelection = TipTapSelectionState()
                     }
@@ -3595,7 +3606,7 @@ struct DevotionalEditorView: View {
             // which takes the place when it reports ready; so does a page
             // for it still being made.
             pendingChatReveal = nil
-            if !switches, let tipTapCoordinator, tipTapCoordinatorDocumentID == .some(id) {
+            if !switches, let tipTapCoordinator, holdsPage(for: id) {
                 tipTapCoordinator.reveal(marked)
             } else {
                 pendingChatReveal = PendingChatReveal(documentID: id, marked: marked)
@@ -3651,10 +3662,14 @@ struct DevotionalEditorView: View {
     }
 
     private func switchEditorMode(to newMode: DevotionalEditorMode) {
-        guard activeDocumentSupportsVisual, newMode != editorMode else { return }
+        guard activeDocumentSupportsVisual, newMode != (requestedEditorMode ?? editorMode) else { return }
+        requestedEditorMode = newMode
         // The Markdown view shows the text once the page's is in, so nothing
         // typed there can be overwritten by the page's last words arriving.
+        // Only the latest choice: a click back before the page answered wins.
         collectVisualEditorText {
+            guard requestedEditorMode == newMode else { return }
+            requestedEditorMode = nil
             guard newMode != editorMode else { return }
             editorMode = newMode
             // Another surface: what the page had selected is not selected, and
@@ -3673,9 +3688,9 @@ struct DevotionalEditorView: View {
     /// being edited.
     private func collectVisualEditorText(then: (() -> Void)? = nil) {
         // Only a page made for the document selected: one still held from
-        // the last is that document's, and has nothing for this one.
+        // the last is that document's, and is read as it is let go.
         guard isEditingVisually, let coordinator = tipTapCoordinator,
-              tipTapCoordinatorDocumentID == .some(selectedWorkspaceDocumentID)
+              holdsPage(for: selectedWorkspaceDocumentID)
         else {
             then?()
             return

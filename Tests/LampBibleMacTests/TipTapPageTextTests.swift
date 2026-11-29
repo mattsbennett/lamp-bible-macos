@@ -29,7 +29,9 @@ extension TipTapReviewMarksPageTests {
         let (coordinator, webView) = try await editor()
         defer { coordinator.detach() }
         var held = text
-        coordinator.onContentChanged = { held = $0 }
+        var deliveries: [String] = []
+        coordinator.onContentChanged = { held = $0; deliveries.append($0) }
+        coordinator.currentText = { held }
         let older = "Alpha beta gamma.\n\nDelta epsilon zeta, then more."
         // More typing, and the page's report of the earlier typing set to go
         // out from inside the read: after the host asked, before its answer,
@@ -51,7 +53,9 @@ extension TipTapReviewMarksPageTests {
         try await waitUntil("the read is answered") { heldWhenAnswered != nil }
         let onPage = await evaluate(webView, "window.editorAPI.getContent()") as? String
         #expect(heldWhenAnswered == onPage, "the document holds what the page holds")
-        #expect(heldWhenAnswered != older)
+        // The report did land first, as WebKit orders a page's messages
+        // before a later script's answer: the case this is about.
+        #expect(deliveries.count == 2 && deliveries.first == older, "\(deliveries)")
     }
 
     /// A read is answered though the host let go of its editor as it asked,
@@ -60,6 +64,8 @@ extension TipTapReviewMarksPageTests {
         var (coordinator, webView): (TipTapEditorCoordinator?, WKWebView) = try await editor()
         var held: String?
         coordinator?.onContentChanged = { held = $0 }
+        let start = text
+        coordinator?.currentText = { held ?? start }
         await typeInPage(webView)
         weak var weakCoordinator = coordinator
         var answered = false
@@ -79,6 +85,7 @@ extension TipTapReviewMarksPageTests {
         defer { coordinator.detach() }
         var held = text
         coordinator.onContentChanged = { held = $0 }
+        coordinator.currentText = { held }
         await typeInPage(webView)
         try await flushed(coordinator)
         #expect(held != text, "the typing reached the document")
@@ -103,5 +110,177 @@ extension TipTapReviewMarksPageTests {
         var answered = false
         coordinator.flush { answered = true }
         #expect(answered)
+    }
+
+    // MARK: Letting go reads (item 2)
+
+    /// A coordinator on `editor()`'s page that delivers to `held`, as the
+    /// writing editor's does, keyed by `key`.
+    private func keyedEditor(_ key: String?, _ markdown: String? = nil) async throws
+        -> (TipTapEditorCoordinator, WKWebView, Box) {
+        let (coordinator, webView) = try await editor(markdown)
+        let box = Box(markdown ?? text)
+        coordinator.documentKey = key
+        coordinator.onContentChanged = { box.held = $0; box.deliveries += 1 }
+        coordinator.currentText = { box.held }
+        return (coordinator, webView, box)
+    }
+
+    final class Box {
+        var held: String
+        var deliveries = 0
+        init(_ held: String) { self.held = held }
+    }
+
+    /// What was typed since the page's last report reaches the document as
+    /// the page is let go, as it is when the writer moves to another tab.
+    @Test func textNotYetReportedIsDeliveredAsThePageIsLetGo() async throws {
+        let key = "doc-\(UUID().uuidString)"
+        let (coordinator, webView, box) = try await keyedEditor(key)
+        await typeInPage(webView)
+        coordinator.detach()
+        #expect(PageReleaseReads.shared.isOwed(key), "the read is owed until answered")
+        try await waitUntil("the typing reaches the document") { box.held.contains("---") }
+        #expect(!PageReleaseReads.shared.isOwed(key))
+    }
+
+    /// The same for a page the pool won't keep, torn down once it answered.
+    @Test func aPageThePoolWontKeepIsStillRead() async throws {
+        let key = "doc-\(UUID().uuidString)"
+        let (coordinator, webView, box) = try await keyedEditor(key)
+        await typeInPage(webView)
+        coordinator.page?.markUnfitForReuse()
+        coordinator.detach()
+        try await waitUntil("the typing reaches the document") { box.held.contains("---") }
+    }
+
+    /// The page is read, then left empty for whichever document the pool
+    /// hands it to next.
+    @Test func aPageLetGoIsReadThenLeftEmpty() async throws {
+        let key = "doc-\(UUID().uuidString)"
+        let (coordinator, webView, box) = try await keyedEditor(key)
+        await typeInPage(webView)
+        coordinator.detach()
+        try await waitUntil("the read is answered") { !PageReleaseReads.shared.isOwed(key) }
+        #expect(box.held.contains("---"))
+        try await waitUntil("the page is empty") {
+            await self.evaluate(webView, "window.editorAPI.getContent()") as? String == ""
+        }
+    }
+
+    /// A document only looked at delivers nothing as its page is let go.
+    @Test func aPageOnlyLookedAtDeliversNothingAsItIsLetGo() async throws {
+        let key = "doc-\(UUID().uuidString)"
+        let (coordinator, _, box) = try await keyedEditor(key, "* one\n* two\n\nAfter the list.")
+        coordinator.detach()
+        try await waitUntil("the read is answered") { !PageReleaseReads.shared.isOwed(key) }
+        #expect(box.deliveries == 0)
+    }
+
+    /// The document's next page, ready at once from the pool, waits for its
+    /// last page's read and loads what that brought, once, on a fresh
+    /// history: an Undo there takes nothing back.
+    @Test func aDocumentsNextPageWaitsForItsLastPagesText() async throws {
+        let key = "doc-\(UUID().uuidString)"
+        let (first, webView, box) = try await keyedEditor(key)
+        await typeInPage(webView)
+        // The next page, loaded and waiting, as the pool keeps one.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-page-\(UUID().uuidString)", isDirectory: true)
+        let page = TipTapEditorPool.shared.page(libraryRootURL: root, compact: false)
+        try await waitUntil("the next page is ready") { page.isReady }
+        let next = TipTapEditorCoordinator(mediaScopeID: "page-test")
+        defer { next.detach() }
+        next.documentKey = key
+        next.currentText = { box.held }
+        var nextDeliveries = 0
+        next.onContentChanged = { box.held = $0; nextDeliveries += 1 }
+        next.setContent(box.held)
+        first.detach()
+        next.attach(page)
+        try await waitUntil("the next page shows the typing") {
+            guard next.hasLoadedContent else { return false }
+            let onPage = await self.evaluate(page.webView, "window.editorAPI.getContent()") as? String
+            return onPage?.contains("---") == true
+        }
+        let shown = await evaluate(page.webView, "window.editorAPI.getContent()") as? String
+        _ = await evaluate(page.webView, """
+            (() => { const target = document.querySelector('.ProseMirror'); target.focus();
+              target.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', keyCode: 90, metaKey: true, bubbles: true, cancelable: true }));
+              return true; })()
+            """)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await evaluate(page.webView, "window.editorAPI.getContent()") as? String == shown,
+                "nothing to undo: the text was loaded once")
+        #expect(nextDeliveries == 0)
+    }
+
+    /// A document the host replaced itself after its page was let go — a
+    /// file changed on disk, adopted — is not overwritten by that page's late
+    /// read, which is about the page before it.
+    @Test func aDocumentTheHostReplacedIsNotOverwrittenByALateRead() async throws {
+        let key = "doc-\(UUID().uuidString)"
+        let (coordinator, webView, box) = try await keyedEditor(key)
+        await typeInPage(webView)
+        coordinator.detach()
+        box.held = "Changed on disk."
+        try await waitUntil("the read is answered") { !PageReleaseReads.shared.isOwed(key) }
+        #expect(box.held == "Changed on disk.")
+    }
+
+    /// A restore the page made, which the document didn't take — the writer
+    /// had moved on before it answered — reaches the document by the next
+    /// read. The page knowing the text is not the document holding it.
+    @Test func aRestoreTheDocumentDidntTakeReachesItByTheNextRead() async throws {
+        let (coordinator, _, box) = try await keyedEditor("doc-\(UUID().uuidString)")
+        defer { coordinator.detach() }
+        let restored = "Alpha beta gamma.\n\nDelta eta zeta."
+        var answer: TipTapRestore?
+        coordinator.restoreWording(restored, expected: text) { answer = $0 }
+        try await waitUntil("the page answers") { answer != nil }
+        try await flushed(coordinator)
+        #expect(box.held == restored)
+    }
+
+    /// An editor with no key is let go as before: nothing is read from its
+    /// page, whose binding may already be another document's.
+    @Test func aKeylessEditorIsLetGoAsBefore() async throws {
+        let (coordinator, webView, box) = try await keyedEditor(nil)
+        await typeInPage(webView)
+        coordinator.detach()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(box.deliveries == 0)
+    }
+}
+
+/// What a page being let go owes its document, apart from any page.
+@MainActor
+struct PageReleaseReadsTests {
+    @Test func aWaitRunsOnceTheLastReadIsIn() {
+        let reads = PageReleaseReads()
+        reads.begin("a")
+        reads.begin("a")
+        var ran = 0
+        reads.whenSettled("a") { ran += 1 }
+        reads.whenSettled("b") { ran += 10 }
+        #expect(ran == 10, "nothing owed for b: at once")
+        reads.end("a")
+        #expect(ran == 10 && reads.isOwed("a"))
+        reads.end("a")
+        #expect(ran == 11 && !reads.isOwed("a"))
+        reads.end("a")
+        #expect(ran == 11, "an end with nothing owed runs nothing again")
+    }
+
+    @Test func aWaitOnAReadThatNeverAnswersEnds() async throws {
+        let reads = PageReleaseReads()
+        reads.patience = 0.05
+        reads.begin("a")
+        var ran = 0
+        reads.whenSettled("a") { ran += 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(ran == 1)
+        reads.end("a")
+        #expect(ran == 1, "run once, not again when the read comes in")
     }
 }

@@ -82,6 +82,12 @@ struct TipTapEditorView: NSViewRepresentable {
     /// editor sets its prose as the preview does, so a writer sees the page
     /// their readers will. Nil keeps the bundle's own system sans.
     var proseTypeface: ProseTypeface?
+    /// Which document this page is, for an editor that gives each document
+    /// a page of its own. With one, the page is read as it is let go, and the
+    /// document's next page waits for that read (`PageReleaseReads`). Nil for
+    /// an editor whose binding moves between documents, which must not read
+    /// one document's page into the next one's binding.
+    var documentKey: String?
     var onCoordinatorReady: (TipTapEditorCoordinator) -> Void
 
     func makeCoordinator() -> TipTapEditorCoordinator {
@@ -105,6 +111,8 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.updateMediaScopeID(mediaScopeID)
         coordinator.updateRichMediaIDs(Set(mediaReferences.map(\.id)))
         coordinator.onContentChanged = bindingUpdater
+        coordinator.currentText = bindingReader
+        coordinator.documentKey = documentKey
         coordinator.usesCompactLayout = compactLayout
         coordinator.setViewMode(viewMode)
         coordinator.usesLineBreaks = lineBreaks
@@ -135,6 +143,7 @@ struct TipTapEditorView: NSViewRepresentable {
         coordinator.updateMediaScopeID(mediaScopeID)
         coordinator.updateRichMediaIDs(Set(mediaReferences.map(\.id)))
         coordinator.onContentChanged = bindingUpdater
+        coordinator.currentText = bindingReader
         coordinator.setFootnoteClicks(footnoteClicks)
         coordinator.setMediaMap(coordinator.mediaMap(
             scopeID: mediaScopeID,
@@ -236,6 +245,13 @@ struct TipTapEditorView: NSViewRepresentable {
         return { markdown in binding.wrappedValue = markdown }
     }
 
+    /// The binding's text as it stands when asked, for a page that waited on
+    /// its document's last page.
+    private var bindingReader: () -> String {
+        let binding = $markdownContent
+        return { binding.wrappedValue }
+    }
+
     /// WKWebView grants local-file access relative to the loaded document. Cache
     /// the bundled single-file editor under the library root so it can also render
     /// devotional media without granting access to unrelated folders.
@@ -294,6 +310,14 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     private var needsFreshHistory = true
 
     var onContentChanged: ((String) -> Void)?
+    /// The host's text as it stands, read when a page that waited on its
+    /// document's last page loads.
+    var currentText: (() -> String)?
+    /// Which document this page is; see `TipTapEditorView.documentKey`.
+    var documentKey: String?
+    /// Ready, but holding back the document's text until its last page has
+    /// been read: loading now would load the text from before that read.
+    private var waitingForRelease = false
     var onSelectionChanged: ((TipTapSelectionState) -> Void)?
     /// Called once the editor can take commands, on a later turn of the run
     /// loop than the one that made it ready. See `reportReady`.
@@ -578,27 +602,65 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     /// Gives the page back to the pool. Nothing this editor sent the page is
     /// read after this, and nothing the page reports reaches this editor.
+    ///
+    /// With a `documentKey`, the page is read first: what was typed since its
+    /// last report goes down the road like any other (`deliver`), and the page
+    /// goes back to the pool, which empties it, once it has answered. The
+    /// document's next page waits for it (`PageReleaseReads`).
     @MainActor
     func detach() {
         guard let page else { return }
+        let wasLoaded = hasLoadedContent
         page.owner = nil
         self.page = nil
         webView = nil
         hasLoadedContent = false
+        waitingForRelease = false
         // Not ready for anything any more: the host lets go of this editor a
         // turn later, and a command in that turn should be answered as one
         // to an editor that isn't ready, not sent to a page it no longer has.
         isReady = false
-        TipTapEditorPool.shared.giveBack(page)
+        if let key = documentKey, wasLoaded, page.isReady {
+            let reads = PageReleaseReads.shared
+            reads.begin(key)
+            let generation = loadGeneration
+            page.webView.evaluateJavaScript(Self.releaseScript) { result, _ in
+                if let editorMarkdown = result as? String, generation == self.loadGeneration,
+                   !self.hostHasUnseenText {
+                    self.deliver(self.portableMarkdown(from: editorMarkdown))
+                }
+                TipTapEditorPool.shared.giveBack(page)
+                reads.end(key)
+            }
+        } else {
+            TipTapEditorPool.shared.giveBack(page)
+        }
         // Detaching happens as SwiftUI takes the view down, inside a view
         // update, where state a host sets is dropped.
         let report = onDetached
         DispatchQueue.main.async { report?() }
     }
 
+    /// Reads a page being let go: nil, not a thrown error, if it can't.
+    private static let releaseScript = """
+        (function () { try { return window.editorAPI.getContent(); } catch (error) { return null; } })()
+        """
+
     private func becomeReady() {
         guard !isReady else { return }
         isReady = true
+        // The document's last page is still being read: its text loads once
+        // that read is in, as the host then holds it.
+        if let key = documentKey, PageReleaseReads.shared.isOwed(key) {
+            waitingForRelease = true
+            PageReleaseReads.shared.whenSettled(key) { [weak self] in
+                guard let self, self.waitingForRelease else { return }
+                self.waitingForRelease = false
+                let text = self.currentText?() ?? self.pendingContent
+                self.pendingContent = nil
+                if let text, self.isReady { self.setContent(text) }
+            }
+        }
         if usesCompactLayout { applyCompactLayout() }
         applyViewMode()
         evaluate("window.editorAPI.setLineBreaks(\(usesLineBreaks))")
@@ -606,7 +668,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             pendingMediaMap = nil
             setMediaMap(mediaMap)
         }
-        if let content = pendingContent {
+        if !waitingForRelease, let content = pendingContent {
             pendingContent = nil
             setContent(content)
         }
@@ -734,6 +796,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
 
     func setContent(_ markdown: String) {
         lastKnownMarkdown = markdown
+        lastExchanged = markdown
         markdownAsLoaded = nil
         hasEdits = false
         loadGeneration += 1
@@ -745,7 +808,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             hasLoadedContent = false
             updateVisibility()
         }
-        guard isReady else {
+        guard isReady, !waitingForRelease else {
             pendingContent = markdown
             return
         }
@@ -856,9 +919,26 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     private func deliver(_ markdown: String) {
         if !hasEdits, markdown == markdownAsLoaded { return }
         hasEdits = true
-        guard markdown != lastKnownMarkdown else { return }
         lastKnownMarkdown = markdown
+        lastExchanged = markdown
+        // Against what the document holds, not what the page was known to:
+        // a restore the page made is known before the document has it.
+        guard markdown != currentText?() else { return }
         onContentChanged?(markdown)
+    }
+
+    /// The last text this page and its document agreed on: delivered, or
+    /// given to the page. Not changed by a restore the page made, which the
+    /// document may not have taken.
+    private var lastExchanged = ""
+
+    /// Whether the document holds text this page never saw: the host put it
+    /// there itself — a file changed on disk, adopted after the page was let
+    /// go — and gave the page none of it. A read answered then is about the
+    /// page before that text, and is not delivered over it.
+    private var hostHasUnseenText: Bool {
+        guard let held = currentText?() else { return false }
+        return held != lastExchanged && held != lastKnownMarkdown
     }
 
     /// Brings the page's latest text to the host, then runs `then`. The page
@@ -874,7 +954,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         }
         let generation = loadGeneration
         evaluate("window.editorAPI.getContent()") { result in
-            if let editorMarkdown = result as? String, generation == self.loadGeneration {
+            if let editorMarkdown = result as? String, generation == self.loadGeneration,
+               !self.hostHasUnseenText {
                 self.deliver(self.portableMarkdown(from: editorMarkdown))
             }
             then()
@@ -1947,6 +2028,47 @@ final class TipTapEditorPage: NSObject, WKScriptMessageHandler, WKNavigationDele
 /// takes about a millisecond. So one page is kept warm for each kind of editor
 /// that has asked to be, and the page a closed editor gives back is kept in
 /// its place when the bundle can start it on a fresh undo history.
+/// The reads owed by pages being let go, by document
+/// (`TipTapEditorView.documentKey`). A document's next page waits until its
+/// last page's text is in, so it loads that text once, on a fresh history,
+/// rather than loading the older copy and then taking the newer as an edit.
+/// Main thread only.
+final class PageReleaseReads {
+    static let shared = PageReleaseReads()
+
+    /// How long a page waits on a read that never answers, from a web
+    /// process that died, before it loads what the host holds.
+    var patience: TimeInterval = 2
+    private var owed: [String: Int] = [:]
+    private var waiting: [String: [UUID: () -> Void]] = [:]
+
+    func begin(_ key: String) { owed[key, default: 0] += 1 }
+
+    func end(_ key: String) {
+        guard let count = owed[key] else { return }
+        guard count <= 1 else {
+            owed[key] = count - 1
+            return
+        }
+        owed[key] = nil
+        for action in (waiting.removeValue(forKey: key) ?? [:]).values { action() }
+    }
+
+    func isOwed(_ key: String) -> Bool { owed[key] != nil }
+
+    /// Runs `action` once nothing is owed for `key`, at once if nothing is,
+    /// and after `patience` at the latest.
+    func whenSettled(_ key: String, _ action: @escaping () -> Void) {
+        guard isOwed(key) else { return action() }
+        let id = UUID()
+        waiting[key, default: [:]][id] = action
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+            guard let action = self?.waiting[key]?.removeValue(forKey: id) else { return }
+            action()
+        }
+    }
+}
+
 @MainActor
 final class TipTapEditorPool {
     static let shared = TipTapEditorPool()
