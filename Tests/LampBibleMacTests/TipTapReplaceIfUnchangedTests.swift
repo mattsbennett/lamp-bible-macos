@@ -68,6 +68,24 @@ extension TipTapReviewMarksPageTests {
         #expect(coordinator.lastKnownMarkdown == Self.fromDisk)
     }
 
+    /// Let go of while the replace is in flight: the answer's text is that
+    /// page's, which its release read hands over if anything does. Delivered
+    /// late, it could go over a document reopened since and typed into. Keyless
+    /// here, so no release read delivers either, and any delivery is the
+    /// answer's.
+    @Test func aRefusalFromAPageLetGoDeliversNothing() async throws {
+        let (coordinator, webView, box) = try await readEditor()
+        _ = await evaluate(webView, "window.editorAPI.insertHorizontalRule(); true")
+        box.held = Self.fromDisk
+        var answer: Bool?
+        coordinator.replaceIfUnchanged(Self.fromDisk) { answer = $0 }
+        coordinator.detach()
+        try await waitUntil("the replace is answered") { answer != nil }
+        #expect(answer == false)
+        #expect(box.deliveries.isEmpty, "\(box.deliveries)")
+        #expect(box.held == Self.fromDisk)
+    }
+
     /// With no page loaded there is nothing to hold typing, and the host's
     /// text goes in as any other.
     @Test func aReplaceWithNoPageGoesAheadAtOnce() {

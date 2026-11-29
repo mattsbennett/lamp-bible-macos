@@ -1076,7 +1076,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// hold typing, when the host's next update gives the page its text as
     /// any other. `then(false)` if the page had changed: it keeps its text,
     /// which goes to the document first, as typing, and `markdown` is the
-    /// host's to hold beside it.
+    /// host's to hold beside it. Only while this editor still holds the page
+    /// it asked: one let go meanwhile is read as it goes (`detach`), and a
+    /// late answer could put its old text over a document reopened since.
     func replaceIfUnchanged(_ markdown: String, then: @escaping (Bool) -> Void) {
         guard webView != nil, isReady, hasLoadedContent, !waitingForRelease, !awaitingReadBack else {
             then(true)
@@ -1087,6 +1089,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         lastKnownMarkdown = markdown
         loadGeneration += 1
         let generation = loadGeneration
+        let asked = page
         awaitingReadBack = true
         let expected = pageTextAtLastRead.map(Self.javascriptString) ?? "null"
         let content = Self.javascriptString(editorMarkdown(from: markdown))
@@ -1113,7 +1116,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 self.markdownAsLoaded = editorMarkdown
                 self.hasEdits = false
                 self.applyReviewMarks()
-            } else {
+            } else if self.page === asked {
                 // Changed since it was read, so typed into: an edit, which
                 // goes to the document though it holds text the page never
                 // saw. That text is the one being refused.
