@@ -869,11 +869,18 @@ is a file:
   to 1, one on a block that plays no file Lamp plays (not a picture, no
   playable `video`, or a streamed clip), and a stale `bytes` are each warned
   of.
-- Lamp sets the words over a video to read over the greys in its range, so a
-  dim video needs less cover than one that may show anything; with no range,
-  or one whose file is another size, over every grey. On a tinted picture the
-  range is set aside, since a tint moves colours away from the greys measured,
-  and the words read over every grey the tint draws.
+- A range removes cover only where the words read on both the poster and the
+  video's range with no cover at all. Once the poster, the backing's form or
+  an opacity floor lays any cover, Lamp judges every grey, since a cover
+  mixes with a frame's colours away from the greys measured. With no range,
+  or one whose file is another size, the words read over every grey too. On
+  a tinted picture the range is set aside, since a tint moves colours away
+  from the greys measured, and the words read over every grey the tint
+  draws.
+- A see-through video gets no range: Lamp draws it over the slide's ground,
+  which its frames, measured on black, don't show. `prepare_video` lays one
+  on black, so what it writes is measured; a see-through file Choose Video
+  keeps as it is gets none.
 - Measure again after changing the video; Slide Studio's Remove Video and
   Remove Clip take the range away with it.
 

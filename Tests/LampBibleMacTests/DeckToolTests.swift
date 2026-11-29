@@ -958,6 +958,11 @@ struct DeckToolTests {
         let plain = try report(surveyDeck(video: true))
         let tinted = try report(surveyDeck(tint: .duotone, video: true))
         #expect(plain.inks != tinted.inks)
+        // The tint said apart from the range: every grey either way, but
+        // drawn in the tint.
+        #expect(plain.videoTinted == false && tinted.videoTinted == true)
+        #expect(tinted.moving?.contains("every grey, drawn in the picture's tint: it carries no videoRange") == true, "\(tinted.moving ?? "")")
+        #expect(plain.moving?.contains("tint") == false)
         #expect(plain.moving?.contains("every grey: it carries no videoRange") == true, "\(plain.moving ?? "")")
         // A range the file still matches: read where no cover is laid, and
         // set aside under a tint.

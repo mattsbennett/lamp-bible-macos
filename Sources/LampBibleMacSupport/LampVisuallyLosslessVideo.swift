@@ -104,13 +104,7 @@ public enum LampVisuallyLosslessVideo {
         }
         // See-through pictures, on the track read: an alpha channel said
         // outright, or ProRes 4444's 32 bits a pixel.
-        var seeThrough = false
-        for format in try await pictures.load(.formatDescriptions) {
-            if let alpha = CMFormatDescriptionGetExtension(format, extensionKey: "ContainsAlphaChannel" as CFString) as? Bool,
-               alpha { seeThrough = true }
-            if let depth = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_Depth) as? Int,
-               depth == 32 { seeThrough = true }
-        }
+        let seeThrough = try await LampVideoPreparation.carriesAlpha(pictures)
         let natural = try await pictures.load(.naturalSize)
         let transform = try await pictures.load(.preferredTransform)
         // The bounds the turned picture covers, which a turned size alone

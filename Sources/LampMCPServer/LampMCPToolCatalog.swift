@@ -433,10 +433,12 @@ public enum LampMCPToolCatalog {
             change whenever the animation does, so write them into the deck \
             again after every render. Returns frames from across the loop to look at, \
             videoRange, the greys the video shows, to write on the image block \
-            beside its video: Lamp sets the words to read over the greys in it, \
-            so on an untinted background a narrower range needs less cover (a \
-            duotone or muted tint sets the range aside), and once the file is another size \
-            warns and sets them to read over any grey again. Only the size is \
+            beside its video. It removes cover only where the words read on \
+            both the poster and the video's range with no cover at all; once \
+            the poster, the backing's form or an opacity floor lays any cover, \
+            Lamp judges every grey, and a duotone or muted tint sets the range \
+            aside. A see-through video gets none. Once the file is another \
+            size, Lamp warns and judges every grey again. Only the size is \
             checked, so render again for a fresh range whenever the file is \
             replaced; and drewWith: webgpu, webgl, webgl+webgpu, or null for a page that \
             drew with neither. With still: true it draws the page once, at the \

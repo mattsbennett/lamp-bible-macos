@@ -411,6 +411,9 @@ public enum LampDeckTools {
         public var rows: Int
         /// What moves, judged at every moment it may show; nil for a still.
         public var moving: String?
+        /// Whether a video's greys are judged as the picture's tint draws
+        /// them, apart from whether its range is read; nil without a video.
+        public var videoTinted: Bool?
         public var inks: [Ink]
         public var note: String
     }
@@ -463,6 +466,7 @@ public enum LampDeckTools {
                 columns: survey.columns,
                 rows: survey.rows,
                 moving: moving,
+                videoTinted: survey.inks.first?.moving?.tinted,
                 inks: survey.inks.map { ink in
                     .init(
                         ink: ink.ink,
@@ -494,11 +498,14 @@ public enum LampDeckTools {
     static func movingNote(_ survey: LampPresentationBackdrop.Survey) -> String? {
         let judged = survey.inks.compactMap { ink in ink.moving.map { (ink.ink, $0) } }
         guard let first = judged.first?.1 else { return nil }
+        // The tint apart from the range: every grey after a tint is not
+        // every grey untinted.
+        let tint = first.tinted ? ", drawn in the picture's tint" : ""
         switch first.greys {
         case .everyGreyWithoutARange:
-            return "a video, judged against every grey: it carries no videoRange, or its file has changed since"
+            return "a video, judged against every grey\(tint): it carries no videoRange, or its file has changed since"
         case .everyGreyTinted:
-            return "a video under a tint, judged against every grey the tint draws: a tint sets its videoRange aside"
+            return "a video, judged against every grey\(tint): a tint sets its videoRange aside"
         case .range(let greys):
             let cells = judged.map { "\($0.1.everyGreyCells) for \($0.0)" }.joined(separator: ", ")
             return "a video, judged against the greys of its videoRange, \(greys.lowerBound) to \(greys.upperBound), "

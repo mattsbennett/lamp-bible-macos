@@ -89,11 +89,11 @@ struct LampMCPServerTests {
         let rendering = try #require(LampMCPToolCatalog.tools(workspace: true).first { $0.name == "render_animation" })
         let description = try #require(rendering.description)
         #expect(description.contains("videoRange"))
-        #expect(description.contains("read over the greys in it"))
-        #expect(description.contains("over any grey again"))
+        #expect(description.contains("removes cover only where the words read on both the poster and the video's range with no cover at all"))
+        #expect(description.contains("an opacity floor lays any cover, Lamp judges every grey"))
+        #expect(description.contains("judges every grey again"))
         #expect(description.contains("Only the size is"))
-        #expect(description.contains("on an untinted background a narrower range needs less cover"))
-        #expect(!description.contains("dim video needs less cover"))
+        #expect(!description.contains("narrower range needs less cover"))
         #expect(!description.contains("only as far as"))
     }
 

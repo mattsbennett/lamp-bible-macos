@@ -368,7 +368,7 @@ public enum LampVideoPreparation {
     /// decodes, at its own size, every pixel (`LampPresentationToneMeter`),
     /// and the range widened a grey step. `bytes` is the file's size, said
     /// with it; read from the file where not given. Nil where no frame can
-    /// be read.
+    /// be read, and for a video whose pictures carry alpha.
     ///
     /// Read from the file, never from what was drawn into it: an encoded
     /// video decodes lighter or darker than the pictures it was made from
@@ -386,6 +386,9 @@ public enum LampVideoPreparation {
         // part of the picture, or a projector, shows whole.
         let seconds = try await asset.load(.duration).seconds
         let track = try await shownPictures(of: asset)
+        // A see-through video is drawn over the slide's ground, which its
+        // frames read on black don't show: none is measured (record 0072).
+        if let track, try await carriesAlpha(track) { return nil }
         let size = bytes ?? ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map(Int64.init) ?? 0
         // Where the pictures start on the video's own line: a track can
         // begin after an empty stretch, and the frames' own times count
@@ -412,6 +415,19 @@ public enum LampVideoPreparation {
             meter.add(frame)
         }
         return meter.range(bytes: size)
+    }
+
+    /// Whether `track`'s pictures carry alpha: an alpha channel said
+    /// outright, or ProRes 4444's 32 bits a pixel, as the encoder judges a
+    /// source see-through.
+    static func carriesAlpha(_ track: AVAssetTrack) async throws -> Bool {
+        for format in try await track.load(.formatDescriptions) {
+            if let alpha = CMFormatDescriptionGetExtension(format, extensionKey: "ContainsAlphaChannel" as CFString) as? Bool,
+               alpha { return true }
+            if let depth = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_Depth) as? Int,
+               depth == 32 { return true }
+        }
+        return false
     }
 
     /// Converts a decoded frame to sRGB, as the image generator shows it.

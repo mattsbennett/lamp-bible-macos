@@ -413,6 +413,22 @@ struct LampVideoPreparationTests {
         #expect(try await prepare("glass.mov", in: root).flattenedTransparency)
     }
 
+    /// A see-through video is drawn over the slide's ground, which its
+    /// frames read on black don't show, so none is measured; what
+    /// prepare_video makes of one is laid on black, and is (record 0072).
+    @Test func aSeeThroughVideoGetsNoRange() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await makeVideo(at: root.appendingPathComponent("glass.mov"), frames: 3, seeThrough: true) { _ in (20, 20, 20) }
+        try await makeVideo(at: root.appendingPathComponent("dark.mp4"), frames: 3) { _ in (20, 20, 20) }
+        for everyFrame in [false, true] {
+            #expect(try await LampVideoPreparation.videoRange(of: root.appendingPathComponent("glass.mov"), everyFrame: everyFrame) == nil)
+            #expect(try await LampVideoPreparation.videoRange(of: root.appendingPathComponent("dark.mp4"), everyFrame: everyFrame) != nil)
+        }
+        let prepared = try await prepare("glass.mov", in: root)
+        #expect(prepared.flattenedTransparency && prepared.videoRange != nil)
+    }
+
     @Test func aTallVideosFramesAreNoLargerThanTheyNeedBe() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
