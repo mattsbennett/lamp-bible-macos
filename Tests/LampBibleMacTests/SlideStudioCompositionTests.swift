@@ -166,8 +166,9 @@ struct SlideStudioMoviePlacementTests {
         var besideHere: Bool
         var arranged: Bool
         var newClip: Bool
+        var layout: LampPresentationSlideLayout = .titleAndBody
         var description: String {
-            "new \(newClip ? "clip" : "loop") on behind \(behind)\(behindHere ? "" : " (missing)"), "
+            "new \(newClip ? "clip" : "loop") on \(layout.rawValue), behind \(behind)\(behindHere ? "" : " (missing)"), "
                 + "beside \(beside)\(besideHere ? "" : " (missing)")\(arranged ? ", arranged" : "")"
         }
     }
@@ -195,9 +196,13 @@ struct SlideStudioMoviePlacementTests {
             [true, false].flatMap { behindHere in
                 [true, false].flatMap { besideHere in
                     [false, true].flatMap { arranged in
-                        [true, false].map {
-                            Case(behind: behind, beside: beside, behindHere: behindHere, besideHere: besideHere,
-                                 arranged: arranged, newClip: $0)
+                        [true, false].flatMap { newClip in
+                            // An image slide, whose picture is the slide, too
+                            // (Codex: an arranged one took no movie).
+                            [LampPresentationSlideLayout.titleAndBody, .image].map {
+                                Case(behind: behind, beside: beside, behindHere: behindHere, besideHere: besideHere,
+                                     arranged: arranged, newClip: newClip, layout: $0)
+                            }
                         }
                     }
                 }
@@ -210,7 +215,7 @@ struct SlideStudioMoviePlacementTests {
         var blocks = [Self.block(c.behind, slot: "behind"), Self.block(c.beside, slot: "beside")].compactMap { $0 }
         blocks.append(.init(id: "words", kind: .body, text: "Words", frame: c.arranged ? "f" : nil))
         let slide = LampPresentationSlide(
-            layout: .titleAndBody, blocks: blocks,
+            layout: c.layout, blocks: blocks,
             composition: c.arranged ? .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.5)]) : nil
         )
         var movie = LampPresentationBlock(id: "new", kind: .image, assetPath: "Assets/new.jpg", altText: "New")

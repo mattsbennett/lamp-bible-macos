@@ -2240,8 +2240,8 @@ struct SlideStudioView: View {
     /// behind, the first whose slide draws the new picture, plays its movie
     /// and stops no movie that was playing but the one it replaces. What
     /// plays is core's `playback`, which the canvas plays by. On an image
-    /// slide, whose picture is the slide, it is never put behind. Where
-    /// nothing passes, the first way that draws it, else beside.
+    /// slide laid out, whose picture is the slide, behind is tried last.
+    /// Where nothing passes, the first way that draws it, else beside.
     static func placing(
         _ picture: LampPresentationBlock,
         on slide: LampPresentationSlide,
@@ -2269,9 +2269,17 @@ struct SlideStudioView: View {
             result.blocks[index] = existing
             return Placing(slide: result, pictureID: existing.id, replaced: existing.id)
         }
-        var ways = slide.layout == .image ? [] : [added(.background)]
+        // An image slide's picture is the slide, so a movie goes behind it
+        // only where nothing else will do: where a chart is the slide, or
+        // where it is arranged and draws pictures only behind its frames
+        // (record 0058). There, adding behind and replacing the picture
+        // behind never both draw the movie, so trying behind last chooses as
+        // trying it first would.
+        let besideIsTheSlide = slide.layout == .image
+        var ways = besideIsTheSlide ? [] : [added(.background)]
         ways.append(added(nil))
         ways += [replacing(slide.pictureBeside), replacing(slide.pictureBehind)].compactMap { $0 }
+        if besideIsTheSlide { ways.append(added(.background)) }
 
         let before = slide.playback(locate: locate, exists: exists)
         func draws(_ way: Placing) -> Bool {
