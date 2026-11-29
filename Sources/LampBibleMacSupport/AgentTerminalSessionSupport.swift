@@ -735,6 +735,15 @@ public final class AgentTerminalPendingLaunches {
     public func isWanted(_ ticket: Int) -> Bool {
         ticket == current
     }
+
+    /// The person's answer to a launch that stopped to ask them (a chat at
+    /// work in the writing): the launch's own ticket if it is still wanted,
+    /// nil if it was voided while they were asked, by the pane going back
+    /// to Chat in this window or another. Never a new ticket: an answer
+    /// doesn't revive a launch the person had walked away from.
+    public func resume(_ ticket: Int) -> Int? {
+        isWanted(ticket) ? ticket : nil
+    }
 }
 
 public extension AgentTerminalCaptureStore {

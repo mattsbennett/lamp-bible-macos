@@ -46,18 +46,26 @@ struct AgentRunnerStopsOnceTests {
         let fake = try fake()
         defer { try? FileManager.default.removeItem(at: fake.folder) }
         let runner = AgentCLIProcessRunner()
+        // The runner reads the server's lines in order, handing each on
+        // before it acts on it: by the time it hands on `turn/started`, it
+        // has taken the turn's id from the `turn/start` reply before it.
+        // So the first Stop below finds a turn to interrupt, however busy
+        // the machine, rather than the path for a turn not yet named.
+        let turnKnown = Locked(false)
         let run = Task.detached {
             await runner.runCodexAppServer(
                 executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
                 threadID: nil, model: nil, effort: nil, prompt: "Go on", answerSeconds: 30,
+                onLine: { line in
+                    if line.contains(#""method":"turn/started""#) { turnKnown.mutate { $0 = true } }
+                },
                 onApprovals: { _ in }
             )
         }
-        // The turn under way, as the runner has heard.
-        for _ in 0..<100 where !fake.sent.contains(#""method":"turn/start""#) {
+        for _ in 0..<600 where !turnKnown.value {
             try await Task.sleep(for: .milliseconds(50))
         }
-        try await Task.sleep(for: .milliseconds(300))
+        try #require(turnKnown.value)
 
         // Stop, then Stop again: the person, then a Terminal launch.
         runner.cancel()

@@ -1567,7 +1567,7 @@ struct DevotionalAgentWorkspaceView: View {
     @State private var launchMessage: String?
     /// The provider whose Launch found a chat at work in the writing, while
     /// the person is asked whether to stop it (`AgentTerminalChatStop`).
-    @State private var launchFoundChatAtWork: AIProviderCLI?
+    @State private var launchFoundChatAtWork: LaunchAsked?
     /// Set while the chats the person agreed to stop are ending.
     @State private var stoppingChatsForLaunch = false
     /// The launches under way, voided when the pane leaves Terminal mode or
@@ -1743,7 +1743,10 @@ struct DevotionalAgentWorkspaceView: View {
         // would run unseen (and a Claude one hold the chats). What it held
         // stays held; the chat shows it.
         .onChange(of: sessionMode) { _, mode in
-            if mode != .terminal { pendingLaunches.abandonAll() }
+            guard mode != .terminal else { return }
+            pendingLaunches.abandonAll()
+            // Its question goes with it: nothing would come of the answer.
+            launchFoundChatAtWork = nil
         }
         .sheet(item: $terminalLaunchCheck) { check in
             TerminalLaunchCheckSheet(check: check) {
@@ -1771,13 +1774,13 @@ struct DevotionalAgentWorkspaceView: View {
                 set: { if !$0 { launchFoundChatAtWork = nil } }
             ),
             presenting: launchFoundChatAtWork
-        ) { provider in
+        ) { asked in
             Button("Stop Chat and Open Terminal") {
-                Task { await stopChatsThenLaunch(provider) }
+                Task { await stopChatsThenLaunch(asked) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { provider in
-            Text("Lamp stops it, and holds any messages waiting to be sent, before \(provider.shortName) opens in the Terminal. A chat still at work could change this writing’s settings after Lamp has checked them.")
+        } message: { asked in
+            Text("Lamp stops it, and holds any messages waiting to be sent, before \(asked.provider.shortName) opens in the Terminal. A chat still at work could change this writing’s settings after Lamp has checked them.")
         }
         .onChange(of: errorMessage) { _, message in
             if message != nil { showsSetup = true }
@@ -3488,7 +3491,9 @@ struct DevotionalAgentWorkspaceView: View {
         // settings between the check and the Terminal reading them. The
         // person is asked whether to stop it (`stopChatsThenLaunch`).
         if KeptAgentChats.isBusy(in: workspaceURL) {
-            launchFoundChatAtWork = provider
+            // Asked with this launch's own ticket, so going back to Chat
+            // while the question is up voids the answer too.
+            launchFoundChatAtWork = LaunchAsked(provider: provider, ticket: ticket)
             return
         }
         // Turns begun so far: one begun before the hand-over means checking
@@ -3577,14 +3582,19 @@ struct DevotionalAgentWorkspaceView: View {
     /// Then the launch goes on through every check it makes, once nothing is
     /// at work: a chat still running could change the writing's settings
     /// between Lamp's check and the Terminal reading them.
-    private func stopChatsThenLaunch(_ provider: AIProviderCLI) async {
+    private func stopChatsThenLaunch(_ asked: LaunchAsked) async {
         guard let workspaceURL, !stoppingChatsForLaunch else { return }
+        let lifetime = paneLifetime
+        let launches = pendingLaunches
+        // The launch that asked, if it is still wanted and this pane is
+        // still showing its Terminal: otherwise the answer does nothing,
+        // holding and stopping nothing (`AgentTerminalPendingLaunches.resume`).
+        guard !lifetime.isGone, sessionMode == .terminal,
+              let ticket = launches.resume(asked.ticket) else { return }
+        let provider = asked.provider
         stoppingChatsForLaunch = true
         defer { stoppingChatsForLaunch = false }
         launchMessage = nil
-        let lifetime = paneLifetime
-        let launches = pendingLaunches
-        let ticket = launches.begin()
         let outcome = await AgentTerminalChatStop.stop(
             isBusy: { KeptAgentChats.isBusy(in: workspaceURL) },
             running: {
@@ -3942,6 +3952,15 @@ extension EmbeddedAITerminalView {
         padding(.horizontal, 12)
             .padding(.vertical, 8)
     }
+}
+
+/// A Launch waiting on the person's answer, because a chat was at work in the
+/// writing: the provider, and the launch's own ticket, which the answer
+/// carries on rather than replacing (`AgentTerminalPendingLaunches.resume`).
+private struct LaunchAsked: Identifiable {
+    let provider: AIProviderCLI
+    let ticket: Int
+    var id: Int { ticket }
 }
 
 /// A chat's run, for a Launch stopping the writing's chats: the chat and the

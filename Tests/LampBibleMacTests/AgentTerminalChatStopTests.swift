@@ -195,4 +195,24 @@ struct AgentTerminalPendingLaunchesTests {
         #expect(!launches.isWanted(abandoned))
         #expect(launches.isWanted(again))
     }
+
+    /// The pane went back to Chat (in this window or another, through the
+    /// shared mode picker) while the person was being asked whether to stop
+    /// a chat: their answer finds the launch voided and starts nothing, and
+    /// the launch stays voided.
+    @Test func aLaunchVoidedWhileThePersonIsAskedIsNotRevivedByTheirAnswer() {
+        let launches = AgentTerminalPendingLaunches()
+        let asked = launches.begin()
+        launches.abandonAll()
+        #expect(launches.resume(asked) == nil)
+        #expect(!launches.isWanted(asked))
+    }
+
+    /// Still wanted, the answer carries the launch on under its own ticket.
+    @Test func anAnswerCarriesTheLaunchOnUnderItsOwnTicket() {
+        let launches = AgentTerminalPendingLaunches()
+        let asked = launches.begin()
+        #expect(launches.resume(asked) == asked)
+        #expect(launches.isWanted(asked))
+    }
 }
