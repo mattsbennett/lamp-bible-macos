@@ -28,7 +28,7 @@ struct LampAnimationRendererTests {
 
     /// A page whose canvas is one grey, `0.2 + 0.1 t`, so what is drawn at
     /// each time is known.
-    private func greyPage(in root: URL) throws -> URL {
+    private func greyPage(in root: URL, after: String = "") throws -> URL {
         let page = root.appendingPathComponent("Assets/grey.html")
         try """
         <!doctype html><html><body style="margin:0">
@@ -42,9 +42,41 @@ struct LampAnimationRendererTests {
           context.fillStyle = `rgb(${level},${level},${level})`;
           context.fillRect(0, 0, canvas.width, canvas.height);
         } };
+        \(after)
         </script></body></html>
         """.write(to: page, atomically: true, encoding: .utf8)
         return page
+    }
+
+    /// What `LampAnimationRenderer.measuring` was told.
+    private final class Given: @unchecked Sendable {
+        private let lock = NSLock()
+        private var said: [Bool] = []
+        func add(_ value: Bool) { lock.withLock { said.append(value) } }
+        var value: [Bool] { lock.withLock { said } }
+    }
+
+    /// A problem the page reports after its still is drawn, and before it
+    /// is published, writes nothing: here, as Lamp asks what it drew with,
+    /// the second time it is asked.
+    @Test func aStillThePageFaultsAfterDrawingIsNotPublished() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = try greyPage(in: root, after: """
+        let reads = 0;
+        window.__lampWebGPUKeep = { get drew() {
+          if (++reads > 1) webkit.messageHandlers.lampError.postMessage("late");
+          return { has: () => false, [Symbol.iterator]: [][Symbol.iterator] };
+        } };
+        """)
+        await #expect(throws: LampAnimationRenderer.RenderError.script("late")) {
+            try await LampAnimationRenderer.renderStill(
+                page: page, three: three, stillURL: root.appendingPathComponent("Assets/grey.jpg"), at: 1,
+                options: .init(width: 320, height: 180)
+            )
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path)
+        #expect(!names.contains { $0.hasSuffix(".jpg") }, "\(names)")
     }
 
     /// `still: true` draws the page once, at the time asked, and writes a
@@ -86,15 +118,21 @@ struct LampAnimationRendererTests {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let page = try greyPage(in: root)
-        let result = try await LampAnimationRenderer.render(
-            page: page, three: three,
-            videoURL: root.appendingPathComponent("Assets/grey.mp4"),
-            stillURL: root.appendingPathComponent("Assets/grey.jpg"),
-            options: .init(width: 320, height: 180, framesPerSecond: 12)
-        )
+        let given = Given()
+        let result = try await LampAnimationRenderer.$measuring.withValue({ given.add($0) }) {
+            try await LampAnimationRenderer.render(
+                page: page, three: three,
+                videoURL: root.appendingPathComponent("Assets/grey.mp4"),
+                stillURL: root.appendingPathComponent("Assets/grey.jpg"),
+                options: .init(width: 320, height: 180, framesPerSecond: 12)
+            )
+        }
         let range = try #require(result.videoRange)
         let greys = try #require(range.greys)
         #expect(range.bytes == result.videoBytes)
+        // Read back with the encoder given back, so the next render need not
+        // wait on this one's reading.
+        #expect(given.value == [true])
         // Every frame of the video made lies inside it, first and last read
         // back from the file, and the range is no wider than those and a
         // step each way, give or take the encoding.

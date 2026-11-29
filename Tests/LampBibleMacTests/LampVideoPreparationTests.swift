@@ -527,6 +527,35 @@ struct LampVideoPreparationTests {
         #expect(!(try await prepare("opaque.mp4", in: root).flattenedTransparency))
     }
 
+    /// A movie of a switched-off track first, two seconds of black and
+    /// white, then half a second of grey that plays: only the grey is seen.
+    @Test func aSwitchedOffTracksFramesAndTimesAreNotMeasured() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await makeVideo(at: root.appendingPathComponent("off.mp4"), frames: 24) { $0 % 2 == 0 ? (0, 0, 0) : (255, 255, 255) }
+        try await makeVideo(at: root.appendingPathComponent("on.mp4"), frames: 6) { _ in (128, 128, 128) }
+        let output = root.appendingPathComponent("two.mov")
+        let movie = AVMutableMovie()
+        movie.defaultMediaDataStorage = AVMediaDataStorage(url: output)
+        for (file, enabled) in [("off.mp4", false), ("on.mp4", true)] {
+            let asset = AVURLAsset(url: root.appendingPathComponent(file))
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let added = try #require(movie.addMutableTrack(withMediaType: .video, copySettingsFrom: track, options: nil))
+            try added.insertTimeRange(
+                CMTimeRange(start: .zero, duration: try await asset.load(.duration)), of: track, at: .zero, copySampleData: true
+            )
+            added.isEnabled = enabled
+        }
+        try movie.writeHeader(to: output, fileType: .mov, options: .addMovieHeaderToDestination)
+        let asset = AVURLAsset(url: output)
+        let last = try #require(try await LampVideoPreparation.lastFrameTime(of: asset))
+        #expect(abs(last.seconds - 5.0 / 12) < 0.01, "last frame at \(last.seconds)")
+        for everyFrame in [false, true] {
+            let greys = try #require(try await LampVideoPreparation.videoRange(of: output, everyFrame: everyFrame)?.greys)
+            #expect(greys.lowerBound > 0.3 && greys.upperBound < 0.7, "\(greys), every frame \(everyFrame)")
+        }
+    }
+
     @Test func aFailedSaveIsSaidAsOneAndTheSizeMessageNames1080pOnlyWhenTried() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

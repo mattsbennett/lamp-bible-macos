@@ -1465,13 +1465,28 @@ def attribution_warnings(slide: dict, blocks: list, composed, path: str) -> list
 
 def moving_file(block: dict):
     """Mirrors core's `movingFile`: the file a picture plays, its clip's
-    where that is a file, else its loop's; None for a streamed clip."""
+    where that is a file, else its loop's where Lamp plays it; None for
+    another kind of block, a loop Lamp won't play, or a streamed clip."""
+    if block.get("kind") != "image":
+        return None
     clip = block.get("clip")
     if clip is not None:
         origin = clip_origin(clip.get("source")) if isinstance(clip, dict) else None
         return origin[1] if origin and origin[0] == "file" else None
     video = block.get("video")
-    return video if isinstance(video, str) else None
+    return video if isinstance(video, str) and safe_asset_path(video) and video_playable(video) else None
+
+
+def byte_count(value):
+    """A range's bytes as core reads them: a whole number from 0 to what a
+    64-bit count holds, a fraction or one past it unreadable; else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 2**63 - 1 else None
+    if isinstance(value, float) and value.is_integer() and 0 <= value < 2**63:
+        return int(value)
+    return None
 
 
 def video_range_greys(value):
@@ -1492,9 +1507,8 @@ def video_range_issue(block: dict):
         return None
     if not isinstance(value, dict):
         return f"a videoRange is an object of low, high and bytes; this one isn't, {fallback}"
-    size = type_number(value.get("bytes"))
-    bytes_ok = size is not None and size >= 0 and float(size).is_integer()
-    if type_number(value.get("low")) is None or type_number(value.get("high")) is None or not bytes_ok:
+    if type_number(value.get("low")) is None or type_number(value.get("high")) is None \
+            or byte_count(value.get("bytes")) is None:
         return (
             "a videoRange gives its low and high grey, each a number from 0 to 1, and the bytes of the "
             f"file measured; this one lacks one, {fallback}"
@@ -1503,8 +1517,8 @@ def video_range_issue(block: dict):
         return f"a videoRange's low and high run from 0 to 1, low no higher than high; this one doesn't, {fallback}"
     if moving_file(block) is None:
         return (
-            "this block plays no file, a loop or a clip in the deck's folder, so its videoRange is never used. "
-            "Remove it"
+            "this block is not a picture playing a file Lamp plays, a loop or a clip in the deck's folder, "
+            "so its videoRange is unused. Remove it"
         )
     return None
 
@@ -2891,12 +2905,12 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 video_range = block.get("videoRange")
                 file = moving_file(block)
                 if video_range_greys(video_range) is not None and file is not None and safe_asset_path(file):
-                    measured = type_number(video_range.get("bytes"))
+                    measured = byte_count(video_range.get("bytes"))
                     size = open_size(deck_directory, file)
                     if measured is not None and size is not None and size != measured:
                         warnings.append(
                             f"{path}.blocks[{index}].videoRange: this range was measured from a file of "
-                            f"{int(measured)} bytes, and {file!r} is {size}: it has changed since, so the words "
+                            f"{measured} bytes, and {file!r} is {size}: it has changed since, so the words "
                             "are judged against every grey. Measure it again with prepare_video or "
                             "render_animation, or remove videoRange"
                         )

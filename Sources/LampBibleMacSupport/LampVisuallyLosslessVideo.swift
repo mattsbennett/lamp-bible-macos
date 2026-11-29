@@ -93,13 +93,7 @@ public enum LampVisuallyLosslessVideo {
         // The first picture track that plays, as AVFoundation itself shows
         // a movie: a second track laid over it in the file is not drawn by
         // AVFoundation either (tried, 2026-11-26), so neither is it here.
-        var pictures: AVAssetTrack?
-        for candidate in try await asset.loadTracks(withMediaType: .video) {
-            guard try await candidate.load(.isEnabled), try await candidate.load(.isPlayable) else { continue }
-            pictures = candidate
-            break
-        }
-        guard let pictures else { throw EncodingError.noPictures }
+        guard let pictures = try await LampVideoPreparation.shownPictures(of: asset) else { throw EncodingError.noPictures }
         if requiringSelfContained {
             guard try await pictures.load(.isSelfContained) else { throw EncodingError.notSelfContained }
             if keepingSound {
@@ -535,6 +529,13 @@ public enum LampVideoEncodeGate {
         private let handle: Int32
         private var released = false
         fileprivate init(handle: Int32) { self.handle = handle }
+
+        /// Whether this turn has been given back.
+        var isReleased: Bool {
+            LampVideoEncodeGate.lock.lock()
+            defer { LampVideoEncodeGate.lock.unlock() }
+            return released
+        }
 
         public func release() {
             LampVideoEncodeGate.lock.lock()

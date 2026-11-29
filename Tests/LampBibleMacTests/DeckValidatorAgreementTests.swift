@@ -188,8 +188,9 @@ struct DeckValidatorAgreementTests {
 
     /// A video's range (record 0072): both validators warn at the same
     /// places of one out of order, past 0 to 1, lacking its bytes, of a shape
-    /// Lamp can't read, on a picture that plays no file, and measured from
-    /// a file of another size than the one there now; and of none that fits.
+    /// Lamp can't read, on a block that plays no file Lamp plays, with bytes
+    /// it can't read, and measured from a file of another size than the one
+    /// there now; and of none that fits.
     @Test func bothValidatorsWarnAlikeOfAVideosRange() throws {
         let movie = Self.movie("hvc1", padding: 64)
         let size = movie.count
@@ -207,6 +208,17 @@ struct DeckValidatorAgreementTests {
             slide(7, #","clip":{"source":"https://youtu.be/dQw4w9WgXcQ"},"videoRange":{"low":0.2,"high":0.6,"bytes":\#(size)}"#),
             slide(8, #","clip":{"source":"Assets/v.mp4"},"videoRange":{"low":0.2,"high":0.6,"bytes":\#(size + 5)}"#),
             slide(9, #","video":"Assets/v.mp4","videoRange":{"low":"dark","high":0.6,"bytes":\#(size)}"#),
+            // Bytes written with a point are the same count; with a fraction,
+            // or past what 64 bits hold, unreadable, and no file's size is
+            // compared with them.
+            slide(10, #","video":"Assets/v.mp4","videoRange":{"low":0.2,"high":0.6,"bytes":\#(size).0}"#),
+            slide(11, #","video":"Assets/v.mp4","videoRange":{"low":0.2,"high":0.6,"bytes":\#(size).4}"#),
+            slide(12, #","video":"Assets/v.mp4","videoRange":{"low":0.2,"high":0.6,"bytes":1e19}"#),
+            // A loop Lamp won't play, and a block that isn't a picture.
+            slide(13, #","video":"Assets/v.gif","videoRange":{"low":0.2,"high":0.6,"bytes":\#(size)}"#),
+            slide(14, #","videoRange":{"low":0.2,"high":0.6,"bytes":\#(size)}"#)
+                .replacingOccurrences(of: #""kind":"image","text":"""#, with: #""kind":"body","text":"Words""#)
+                .replacingOccurrences(of: #""videoRange""#, with: #""video":"Assets/v.mp4","videoRange""#),
         ]
         let json = ##"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"D","aspectRatio":"widescreen","theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"slides":["##
             + slides.joined(separator: ",") + "]}"
@@ -218,13 +230,27 @@ struct DeckValidatorAgreementTests {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url)
         }
-        let fromSwift = Set(LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
-            .filter { $0.path.hasSuffix(".videoRange") }.map(\.path))
-        let fromPython = Set(try pythonWarnings(forJSON: Data(json.utf8), files: files)
-            .compactMap { line in line.split(separator: ":").first.map(String.init) }
-            .filter { $0.hasSuffix(".videoRange") })
+        let swiftIssues = LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
+            .filter { $0.path.hasSuffix(".videoRange") }
+        let pythonLines = try pythonWarnings(forJSON: Data(json.utf8), files: files)
+            .filter { $0.split(separator: ":").first?.hasSuffix(".videoRange") == true }
+        let fromSwift = Set(swiftIssues.map(\.path))
+        let fromPython = Set(pythonLines.compactMap { line in line.split(separator: ":").first.map(String.init) })
         #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
-        #expect(fromSwift == Set([1, 2, 3, 4, 5, 6, 7, 8, 9].map { "slides[\($0)].blocks[0].videoRange" }))
+        #expect(fromSwift == Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14].map { "slides[\($0)].blocks[0].videoRange" }))
+        // A changed file is said of the two whose counts are read, and no
+        // other: never of a count Lamp can't read.
+        let staleSwift = Set(swiftIssues.filter { $0.message.contains("has changed since") }.map(\.path))
+        let stalePython = Set(pythonLines.filter { $0.contains("has changed since") }
+            .compactMap { line in line.split(separator: ":").first.map(String.init) })
+        #expect(staleSwift == ["slides[1].blocks[0].videoRange", "slides[8].blocks[0].videoRange"])
+        #expect(stalePython == staleSwift, "python said \(pythonLines)")
+        // Of the unused, each says so.
+        for index in [6, 13, 14] {
+            let path = "slides[\(index)].blocks[0].videoRange"
+            #expect(swiftIssues.contains { $0.path == path && $0.message.contains("is unused") })
+            #expect(pythonLines.contains { $0.hasPrefix(path) && $0.contains("is unused") })
+        }
         // None stops the deck opening.
         #expect(!LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
             .contains { $0.path.hasSuffix("videoRange") && $0.severity == .error })

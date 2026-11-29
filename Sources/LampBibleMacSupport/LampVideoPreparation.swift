@@ -384,7 +384,7 @@ public enum LampVideoPreparation {
         let seconds = try await asset.load(.duration).seconds
         let last = try await finalFrameTimes(of: asset)?.last.seconds ?? max(0, seconds - 0.001)
         var rate = rangeSamplesPerSecond
-        if everyFrame, let track = try await asset.loadTracks(withMediaType: .video).first {
+        if everyFrame, let track = try await shownPictures(of: asset) {
             let nominal = Double(try await track.load(.nominalFrameRate))
             if nominal.isFinite, nominal > 0 { rate = nominal }
         }
@@ -619,10 +619,21 @@ public enum LampVideoPreparation {
         try await finalFrameTimes(of: asset)?.last
     }
 
+    /// The picture track `asset` shows: its first that is switched on and
+    /// plays, as AVFoundation draws a movie and the encoder reads one. A
+    /// track switched off is never seen, so its frames and times count for
+    /// nothing.
+    static func shownPictures(of asset: AVURLAsset) async throws -> AVAssetTrack? {
+        for track in try await asset.loadTracks(withMediaType: .video) {
+            if try await track.load(.isEnabled), try await track.load(.isPlayable) { return track }
+        }
+        return nil
+    }
+
     /// When the last two frames of `asset` are shown, from its own samples,
     /// as `lastFrameTime` finds the last.
     static func finalFrameTimes(of asset: AVURLAsset) async throws -> (beforeLast: CMTime?, last: CMTime)? {
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+        guard let track = try await shownPictures(of: asset) else { return nil }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         output.alwaysCopiesSampleData = false

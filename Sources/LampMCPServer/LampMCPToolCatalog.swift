@@ -414,8 +414,9 @@ public enum LampMCPToolCatalog {
             change whenever the animation does, so write them into the deck \
             again after every render. Returns frames from across the loop to look at, \
             videoRange, the greys the video shows, to write on the image block \
-            beside its video so Lamp covers the picture only as far as those \
-            need, and drewWith: webgpu, webgl, webgl+webgpu, or null for a page that \
+            beside its video: Lamp keeps it with the video and warns once the \
+            video changes, but does not yet narrow the cover by it, so the words \
+            are still set to read over any colour; and drewWith: webgpu, webgl, webgl+webgpu, or null for a page that \
             drew with neither. With still: true it draws the page once, at the \
             time at, and writes a still alone (Assets/name-1a2b3c4d.jpg) and no \
             video: for a picture made the way an animation is. On a Mac without WebGPU, three tries WebGL in its \

@@ -1885,10 +1885,17 @@ struct SlideStudioView: View {
         Task { @MainActor in
             defer { if preparingVideos[preparing] == token { preparingVideos[preparing] = nil } }
             var tones: LampPresentationVideoRange?
-            let video = assets.appendingPathComponent(videoName)
-            let stillFile = assets.appendingPathComponent(stillName)
+            // Made and measured apart from the assets, and moved in only once
+            // a block will name them: a prune meanwhile would take them away.
+            let staging: URL
+            do { staging = try SlideStudioVideoImport.stagingDirectory(for: assets) } catch {
+                errorMessage = "Lamp could not use that video: \(error.localizedDescription)"
+                return
+            }
+            defer { try? FileManager.default.removeItem(at: staging) }
+            let video = staging.appendingPathComponent(videoName)
+            let stillFile = staging.appendingPathComponent(stillName)
             do {
-                try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
                 let still = try await Self.firstFrameJPEG(of: source)
                 if reencodes {
                     var made = try await LampVisuallyLosslessVideo.encode(
@@ -1905,16 +1912,12 @@ struct SlideStudioView: View {
                             + "or a 1080p screen shows, in less space."
                         alert.addButton(withTitle: "Save at 1080p")
                         alert.addButton(withTitle: "Cancel")
-                        guard alert.runModal() == .alertFirstButtonReturn else {
-                            try? FileManager.default.removeItem(at: video)
-                            return
-                        }
+                        guard alert.runModal() == .alertFirstButtonReturn else { return }
                         made = try await LampVisuallyLosslessVideo.encode(
                             source, to: video, keepingSound: purpose == .clip, largestSide: at1080p
                         )
                     }
                     guard made.bytes <= purpose.largestFileBytes else {
-                        try? FileManager.default.removeItem(at: video)
                         errorMessage = "Even in HEVC, this video is \(formatter.string(fromByteCount: made.bytes)), over "
                             + "Lamp's \(limit) for a deck's \(what). Choose a shorter one"
                             + (purpose == .clip ? ", or stream it from YouTube or Vimeo." : ".")
@@ -1924,12 +1927,10 @@ struct SlideStudioView: View {
                     try FileManager.default.copyItem(at: source, to: video)
                 }
                 try still.write(to: stillFile, options: .atomic)
-                // The greys it shows, read from the file the deck now holds
+                // The greys it shows, read from the file the deck will hold
                 // (record 0072).
                 tones = try? await LampVideoPreparation.videoRange(of: video)
             } catch {
-                try? FileManager.default.removeItem(at: video)
-                try? FileManager.default.removeItem(at: stillFile)
                 errorMessage = "Lamp could not use that video: \(error.localizedDescription)"
                 return
             }
@@ -1941,9 +1942,10 @@ struct SlideStudioView: View {
                   deck?.id == deckID,
                   let slideIndex = deck?.slides.firstIndex(where: { $0.id == slideID }),
                   var block = Self.target(blockID, in: deck?.slides[slideIndex])
-            else {
-                try? FileManager.default.removeItem(at: video)
-                try? FileManager.default.removeItem(at: stillFile)
+            else { return }
+            // Both moved in and there, or neither, before the block names them.
+            do { _ = try SlideStudioVideoImport.publish([video, stillFile], into: assets) } catch {
+                errorMessage = "Lamp could not use that video: \(error.localizedDescription)"
                 return
             }
             let directory = LampPresentationDeckStore.assetsDirectoryName

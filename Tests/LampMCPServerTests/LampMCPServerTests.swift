@@ -83,6 +83,16 @@ struct LampMCPServerTests {
     /// The same for the plan tool, and the drafting tool beside it must stay
     /// read-only: showing someone the days before anything is added is the
     /// whole shape of this feature, and it cannot need a setting to do it.
+    /// A video's range is kept and checked, not yet used for the cover
+    /// (record 0072), and the tool says no more than that.
+    @Test func theAnimationToolPromisesNoLessCoverFromItsRange() throws {
+        let rendering = try #require(LampMCPToolCatalog.tools(workspace: true).first { $0.name == "render_animation" })
+        let description = try #require(rendering.description)
+        #expect(description.contains("videoRange"))
+        #expect(description.contains("does not yet narrow the cover"))
+        #expect(!description.contains("only as far as"))
+    }
+
     @Test func theplanToolsSayWhichOneChangesSomething() throws {
         let tools = LampMCPToolCatalog.tools(workspace: false)
 

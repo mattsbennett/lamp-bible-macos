@@ -848,8 +848,9 @@ is a file:
 - It is the whole picture's range, not the part under the words, so a video
   with black and white anywhere in it gains nothing from one.
 - Lamp keeps it with the video and checks it: a range out of order or past 0
-  to 1, one on a picture that plays no file (no `video`, or a streamed clip),
-  and a stale `bytes` are each warned of. It does not yet narrow the cover
+  to 1, one on a block that plays no file Lamp plays (not a picture, no
+  playable `video`, or a streamed clip), and a stale `bytes` are each warned
+  of. It does not yet narrow the cover
   over a video, so the words are still set to read over any colour.
 - Measure again after changing the video; Slide Studio's Remove Video and
   Remove Clip take the range away with it.

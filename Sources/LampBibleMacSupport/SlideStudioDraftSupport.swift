@@ -149,6 +149,44 @@ public enum SlideStudioAssetName {
     }
 }
 
+/// A video Slide Studio brings in, made and measured apart from the deck's
+/// assets and moved in only once a block will name it: while it is made,
+/// nothing names it, and a prune of the assets would take it away.
+public enum SlideStudioVideoImport {
+    /// A new folder on the assets' own volume, outside them, for the files
+    /// being made. Removed by the caller.
+    public static func stagingDirectory(for assets: URL) throws -> URL {
+        let parent = assets.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        return try FileManager.default.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: parent, create: true
+        )
+    }
+
+    /// Moves each staged file into `assets` under its own name, all or none,
+    /// and returns where they are, each checked to be there. A file already
+    /// of that name is left alone and the move refused.
+    public static func publish(_ staged: [URL], into assets: URL) throws -> [URL] {
+        let manager = FileManager.default
+        try manager.createDirectory(at: assets, withIntermediateDirectories: true)
+        var moved: [URL] = []
+        do {
+            for file in staged {
+                let destination = assets.appendingPathComponent(file.lastPathComponent)
+                try manager.moveItem(at: file, to: destination)
+                moved.append(destination)
+            }
+            guard moved.allSatisfy({ manager.fileExists(atPath: $0.path) }) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            return moved
+        } catch {
+            for file in moved { try? manager.removeItem(at: file) }
+            throw error
+        }
+    }
+}
+
 /// How Slide Studio names where an issue is, for a person rather than a
 /// parser: "Slide 3, Clip" for `slides[2].blocks[1].altText`.
 public enum SlideStudioIssuePlace {

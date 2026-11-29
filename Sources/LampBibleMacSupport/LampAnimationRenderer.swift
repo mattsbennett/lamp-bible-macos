@@ -130,6 +130,10 @@ public enum LampAnimationRenderer {
         }
     }
 
+    /// Told, for tests, whether the encoder is still held as the video's
+    /// frames are read back for its range.
+    @TaskLocal static var measuring: (@Sendable (_ encoderGivenBack: Bool) -> Void)?
+
     nonisolated public static let longestDuration = 20.0
     nonisolated public static let frameTimeout = 10.0
     nonisolated static let readyTimeout = 15.0
@@ -443,6 +447,9 @@ public enum LampAnimationRenderer {
                 )) as? String
             }
             try Task.checkCancellation()
+            // A problem the page reported after the frame was drawn, as the
+            // video's path checks before it publishes.
+            if let error = server.pageErrors.first { throw RenderError.script(error) }
             var publishedStill = finalStill
             if options.fingerprintsNames {
                 let stem = finalStill.deletingPathExtension()
@@ -583,6 +590,9 @@ public enum LampAnimationRenderer {
             guard writer.status == .completed else {
                 throw RenderError.writer(writer.error?.localizedDescription ?? "unknown")
             }
+            // The encoder is done with: the next encode need not wait while
+            // this one's frames are read back.
+            ticket.release()
         } catch {
             if writer.status == .writing { writer.cancelWriting() }
             throw error
@@ -591,6 +601,7 @@ public enum LampAnimationRenderer {
         let bytes = ((try? videoURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map(Int64.init) ?? 0
         guard bytes <= LampPresentationVideo.largestFileBytes else { throw RenderError.tooLarge(bytes) }
         // Every frame's greys, read back from the video made (record 0072).
+        Self.measuring?(ticket.isReleased)
         let videoRange = try await LampVideoPreparation.videoRange(of: videoURL, bytes: bytes, everyFrame: true)
 
         // A render given up on by whoever asked writes nothing.
