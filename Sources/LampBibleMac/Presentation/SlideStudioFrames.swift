@@ -241,18 +241,28 @@ enum SlideStudioFrames {
     static func lines(_ verdicts: [LampPresentationFrameVerdict]) -> Lines {
         var lines = Lines()
         func reach(_ value: Double) -> String { String(format: "%.1f", value) }
+        /// The frame's ink name Lamp couldn't read, where it named one.
+        func unknown(_ asked: String?) -> String {
+            asked.map { "‘\($0)’ isn’t a colour Lamp knows. " } ?? ""
+        }
         for verdict in verdicts {
             switch verdict {
             case let .inkReplaced(_, drawn):
                 lines.ink = "Not readable here; Lamp is using \(drawn)."
-            case let .inheritedInkReplaced(inherited, drawn, _):
-                lines.ink = "The slide’s ink, \(inherited), is not readable here; Lamp is using \(drawn)."
+            case let .inheritedInkReplaced(inherited, drawn, asked):
+                lines.ink = unknown(asked)
+                    + "The slide’s ink, \(inherited), is not readable here; Lamp is using \(drawn)."
             case let .short(asked, drawn, value, kept):
                 lines.ink = kept
                     ? "Reaches only \(reach(value)):1 here, and nothing in the theme reads better."
                     : "‘\(asked)’ isn’t a colour Lamp knows; its own \(drawn) reaches only \(reach(value)):1 here."
-            case let .backingReplaced(_, drawn):
-                lines.backing = "The words don’t read on this colour here; Lamp is using \(drawn ?? "its own cover")."
+            case let .inheritedShort(inherited, value, asked):
+                lines.ink = unknown(asked)
+                    + "The slide’s ink, \(inherited), reaches only \(reach(value)):1 here, and nothing in the theme reads better."
+            case let .backingReplaced(_, .colour(colour)):
+                lines.backing = "The words don’t read on this colour here; Lamp is using \(colour)."
+            case .backingReplaced(_, .nothing):
+                lines.backing = "The words don’t read on this colour here; Lamp draws no backing."
             case let .ruleShort(value):
                 lines.rule = "The rule reaches only \(reach(value)):1 where it stands, in every colour Lamp has."
             }
@@ -312,10 +322,10 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Reads how this canvas, of slide `slideID`, drew its frames into the
-    /// window's `SlideStudioFrameFocus`, for the Arrangement section to say.
-    func slideStudioReadsFrameTreatments(of slideID: String) -> some View {
-        modifier(SlideStudioFrameTreatmentsReader(slideID: slideID))
+    /// Reads how this canvas drew its slide's frames into the window's
+    /// `SlideStudioFrameFocus`, for the Arrangement section to say.
+    func slideStudioReadsFrameTreatments() -> some View {
+        modifier(SlideStudioFrameTreatmentsReader())
     }
 
     /// Holds one window's `SlideStudioFrameFocus` for the preview and the
@@ -337,14 +347,15 @@ extension View {
 }
 
 private struct SlideStudioFrameTreatmentsReader: ViewModifier {
-    let slideID: String
     @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
 
     func body(content: Content) -> some View {
-        content.onPreferenceChange(LampFrameTreatmentsPreference.self) { treatments in
+        // The slide comes with its treatments, so a copy drawn alike, which
+        // reports the same treatments, is still read as itself.
+        content.onPreferenceChange(LampFrameTreatmentsPreference.self) { value in
             MainActor.assumeIsolated {
-                focus?.treatments = treatments
-                focus?.treatmentsSlideID = slideID
+                focus?.treatments = value.treatments
+                focus?.treatmentsSlideID = value.slideID
             }
         }
     }

@@ -526,7 +526,7 @@ struct SlideStudioFramesTests {
         let focus = SlideStudioFrameFocus()
         let renderer = ImageRenderer(content: LampPresentationSlideCanvas(slide: deck.slides[0], style: .init(deck: deck))
             .frame(width: 800, height: 450)
-            .slideStudioReadsFrameTreatments(of: id)
+            .slideStudioReadsFrameTreatments()
             .environment(focus))
         _ = renderer.cgImage
         let verdicts = focus.verdicts(of: "f", on: id)
@@ -542,8 +542,53 @@ struct SlideStudioFramesTests {
         )
         let report = try #require(try JSONSerialization.jsonObject(with: drawnDeck.reportJSON) as? [String: Any])
         let notes = try #require((report["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
-        let note = try #require(LampDeckPreview.note("f", verdicts))
-        #expect(notes.contains(note), "\(notes)")
+        let worded = LampDeckPreview.notes("f", verdicts)
+        #expect(worded.count == 1 && worded.allSatisfy(notes.contains), "\(notes)")
+    }
+
+    /// A copy of a slide, drawn alike, reports the same treatments: Studio
+    /// still reads them as the copy's, so its lines show on the copy too.
+    @Test @MainActor func aCopyOfASlideHasItsOwnLines() throws {
+        let theme = LampPresentationTheme(id: "lamp-dark", backgroundColor: "#111827", foregroundColor: "#F9FAFB", accentColor: "#F59E0B")
+        let original = LampPresentationSlide(
+            layout: .titleAndBody,
+            blocks: [.init(kind: .title, text: "Grace", frame: "f")],
+            composition: .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.3, ink: "#7A7A7A")])
+        )
+        var copy = original
+        copy.id = UUID().uuidString.lowercased()
+        let deck = LampPresentationDeck(title: "D", theme: theme, slides: [original, copy])
+        let focus = SlideStudioFrameFocus()
+        func preview(_ slide: LampPresentationSlide) -> AnyView {
+            AnyView(LampPresentationSlideCanvas(slide: slide, style: .init(deck: deck))
+                .frame(width: 800, height: 450)
+                .slideStudioReadsFrameTreatments()
+                .environment(focus))
+        }
+        let renderer = ImageRenderer(content: preview(original))
+        _ = renderer.cgImage
+        #expect(focus.verdicts(of: "f", on: original.id).count == 1)
+        renderer.content = preview(copy)
+        _ = renderer.cgImage
+        #expect(focus.treatmentsSlideID == copy.id)
+        #expect(focus.verdicts(of: "f", on: copy.id).count == 1)
+    }
+
+    /// A backing turned down where Lamp drew no cover is said to be
+    /// replaced by none, in render_deck's notes as in Studio's line.
+    @Test @MainActor func noBackingDrawnIsSaidSo() {
+        typealias V = LampPresentationFrameVerdict
+        #expect(LampDeckPreview.notes("f", [V.backingReplaced(asked: "#7A7A7A", laid: .nothing)]) == [
+            "Frame 'f' asked for a backing in #7A7A7A, which its words don't read on here, so Lamp drew no backing.",
+        ])
+        #expect(LampDeckPreview.notes("f", [
+            V.inkReplaced(asked: "#7A7A7A", drawn: "#111827"), V.backingReplaced(asked: "#7A7A7A", laid: .nothing),
+        ]) == ["Frame 'f' asked for ink #7A7A7A on a backing in #7A7A7A, which don't read here, so Lamp used #111827 with no backing."])
+        // And an ink kept short beside it is said too.
+        #expect(LampDeckPreview.notes("f", [
+            V.backingReplaced(asked: "#7A7A7A", laid: .nothing),
+            V.inheritedShort(inherited: "#111827", contrast: 4.13, unknownAsked: nil),
+        ]).count == 2)
     }
 
     /// Each verdict is said under its own control.
@@ -557,8 +602,14 @@ struct SlideStudioFramesTests {
             == "Reaches only 4.2:1 here, and nothing in the theme reads better.")
         #expect(SlideStudioFrames.lines([V.short(asked: "nonsense", drawn: "#F9FAFB", contrast: 4.21, kept: false)]).ink?
             .hasPrefix("‘nonsense’ isn’t a colour Lamp knows") == true)
-        #expect(SlideStudioFrames.lines([V.backingReplaced(asked: "#7A7A7A", drawn: "#111827")])
+        #expect(SlideStudioFrames.lines([V.inheritedInkReplaced(inherited: "#7A7A7A", drawn: "#F9FAFB", unknownAsked: "silver")]).ink
+            == "‘silver’ isn’t a colour Lamp knows. The slide’s ink, #7A7A7A, is not readable here; Lamp is using #F9FAFB.")
+        #expect(SlideStudioFrames.lines([V.inheritedShort(inherited: "#111827", contrast: 4.13, unknownAsked: nil)]).ink
+            == "The slide’s ink, #111827, reaches only 4.1:1 here, and nothing in the theme reads better.")
+        #expect(SlideStudioFrames.lines([V.backingReplaced(asked: "#7A7A7A", laid: .colour("#111827"))])
             == .init(backing: "The words don’t read on this colour here; Lamp is using #111827."))
+        #expect(SlideStudioFrames.lines([V.backingReplaced(asked: "#7A7A7A", laid: .nothing)])
+            == .init(backing: "The words don’t read on this colour here; Lamp draws no backing."))
         #expect(SlideStudioFrames.lines([V.ruleShort(contrast: 1.74)])
             == .init(rule: "The rule reaches only 1.7:1 where it stands, in every colour Lamp has."))
         #expect(SlideStudioFrames.lines([]) == .init())
