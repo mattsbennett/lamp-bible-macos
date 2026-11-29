@@ -315,6 +315,14 @@ enum OpenWritingEditors {
     /// covered by the same check.
     static var writingIDs: Set<String> { Set(editors.keys) }
 
+    /// Whether the window being clicked in shows the writing already: a
+    /// new writing's own row, chosen once it is saved and listed, is the
+    /// editor in front, not another to open.
+    static func isShownInKeyWindow(_ writingID: String) -> Bool {
+        guard let key = NSApp.keyWindow else { return false }
+        return window(showing: writingID) === key
+    }
+
     /// The key window if it shows the writing, else the frontmost that does.
     static func window(showing writingID: String) -> NSWindow? {
         let shown = (editors[writingID]?.values).map { $0.compactMap(\.shownWindow) } ?? []

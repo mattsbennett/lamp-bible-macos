@@ -623,7 +623,11 @@ struct WritingEditorWindow: View {
             categoryChips
             List(selection: Binding(
                 get: { shown.devotionalID },
-                set: { id in if let id, id != shown.devotionalID { request = DevotionalEditorRequest(devotionalID: id) } }
+                set: { id in
+                    if let id, id != shown.devotionalID, !OpenWritingEditors.isShownInKeyWindow(id) {
+                        request = DevotionalEditorRequest(devotionalID: id)
+                    }
+                }
             )) {
                 Section {
                     ForEach(writings) { writing in
@@ -835,6 +839,14 @@ struct DevotionalEditorView: View {
     /// Set as the way out begins (`saveReportedOnTheWayOut`): the page's text
     /// is being taken, and nothing after should wait on the page for it again.
     @State private var isLeaving = false
+    /// What this editor claims: the writing asked for, once the library has
+    /// it, before the editor loads; otherwise the writing as loaded, so an
+    /// editor that could not find its writing holds no claim on it.
+    private var claimedWritingID: String {
+        if let id = request.devotionalID, model.devotionals.contains(where: { $0.id == id }) { return id }
+        return identifier
+    }
+
     /// Another editor has this writing: this one is going, and loads nothing
     /// (`OpenWritingEditorRegistration`).
     @State private var isTurnedAway = false
@@ -1351,7 +1363,7 @@ struct DevotionalEditorView: View {
         // it. Claimed by the request's id as the editor appears, before it
         // loads, so a turned-away editor never mounts an assistant that would
         // write the workspace.
-        .modifier(OpenWritingEditorRegistration(writingID: request.devotionalID ?? identifier) { id in
+        .modifier(OpenWritingEditorRegistration(writingID: claimedWritingID) { id in
             isTurnedAway = true
             if request.opensAgentPane {
                 NotificationCenter.default.post(name: .lampShowWritingAssistant, object: id)

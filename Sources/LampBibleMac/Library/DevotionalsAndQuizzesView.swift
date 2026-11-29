@@ -427,7 +427,8 @@ struct DevotionalsView: View {
         // selection leaves the editing as it is: the list loses its
         // selection when a draft starts.
         .onChange(of: selection) { _, chosen in
-            guard editing != nil, let chosen, chosen != editing?.devotionalID else { return }
+            guard editing != nil, let chosen, chosen != editing?.devotionalID,
+                  !OpenWritingEditors.isShownInKeyWindow(chosen) else { return }
             if model.devotionals.first(where: { $0.id == chosen })?.isEditable == true {
                 editing = DevotionalEditorRequest(devotionalID: chosen)
             } else {
