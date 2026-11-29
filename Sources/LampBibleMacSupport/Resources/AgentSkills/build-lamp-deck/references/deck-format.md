@@ -383,17 +383,22 @@ each block the `frame` it is drawn in.
     `shade` (always blurred and covered, at least a little) or `plate` (a
     panel in `color`). `fit` is `text` (the default: the backing hugs the
     words, and is sized for every part of a `stepwise` slide from the first
-    step) or `frame` (a plate fills the frame, with the padding around it). `padding` runs from 0 to 64
+    step) or `frame` (a plate fills the frame). `padding` runs from 0 to 64
     design units (24 if left out) and `radius` from 0 to 48 (0). `color`
     names a colour as `ink` does; left out, it is the theme's ground the words
     read on, and it too is used only where the words read on it. `opacity`,
     from 0 to 1, is the least cover Lamp lays, never the most: a plate is
     solid unless you give less. With no picture behind the slide, only a plate
-    with a `color` is drawn.
+    with a `color` is drawn, raised from its `opacity` as far as its words
+    need. A shade's or a plate's words stand in from the frame by its
+    `padding`, and every backing is kept within its frame, so size the frame
+    for the words and the padding together, and keep a frame with a backing
+    clear of the other frames.
   - **`rule`** is a bar in the frame's accent beside its words: `edge` is
     `leading` (the default; the right, right to left), `top` or `bottom`, and
     `weight` runs from 1 to 16 design units (6). It arrives with the frame's
-    first part.
+    first part, and takes the words' colour where the accent doesn't read
+    where it stands.
   - There is no backing of none and no outline or shadow: Lamp can't measure
     those against the picture, and readability is not optional.
 - **Choose the layout as if there were no composition.** A version of Lamp

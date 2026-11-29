@@ -766,6 +766,9 @@ struct DeckValidatorAgreementTests {
                 .init(name: "c", x: 0.7, y: 0, width: 0.3, height: 0.3, ink: "foreground",
                       backing: .init(form: "plate", fit: "text", padding: 64, radius: 0, color: "accent", opacity: 1),
                       rule: .init(edge: "bottom", weight: 16)),
+                // A backing over another frame, and one that only touches it.
+                .init(name: "d", x: 0.2, y: 0.2, width: 0.3, height: 0.3, backing: .init(form: "shade")),
+                .init(name: "e", x: 0.7, y: 0.3, width: 0.3, height: 0.3, backing: .init()),
             ])),
         ]),
         // A slide's own theme (record 0065) and type tokens (record 0066):

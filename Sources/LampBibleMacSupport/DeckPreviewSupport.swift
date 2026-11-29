@@ -63,24 +63,35 @@ enum LampDeckPreview {
         var cover: Double
         /// `auto`, `shade` or `plate`.
         var backing: String
-        /// What the words reach over what lies behind them.
+        /// What the words reach over what lies behind them, at `cover`.
         var contrast: Double
         /// The ink the frame named, as written; absent where it named none.
         var askedInk: String?
         /// Whether Lamp overruled the ink or backing colour the frame named.
         var overruled: Bool
+        /// Which of them: the ink, the backing colour, or both.
+        var inkOverruled: Bool
+        var colorOverruled: Bool
     }
 
     /// What `render_deck` says of a frame whose named ink, or backing
     /// colour, Lamp didn't use because its words wouldn't read in it.
     static func overruledNotes(_ frames: [LampPresentationFrameTreatment]) -> [String] {
-        frames.filter(\.wasOverruled).map { frame in
-            if let ink = frame.askedInk {
-                return "Frame '\(frame.name)' asked for ink \(ink), which doesn't read here, so Lamp used "
-                    + "\(frame.text)."
+        frames.compactMap { frame in
+            switch (frame.inkOverruled, frame.colorOverruled) {
+            case (true, true):
+                return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? "") on a backing in "
+                    + "\(frame.askedColor ?? ""), which don't read here, so Lamp used \(frame.text) on "
+                    + "\(frame.scrim ?? "its own")."
+            case (true, false):
+                return "Frame '\(frame.name)' asked for ink \(frame.askedInk ?? ""), which doesn't read here, "
+                    + "so Lamp used \(frame.text)."
+            case (false, true):
+                return "Frame '\(frame.name)' asked for a backing in \(frame.askedColor ?? ""), which its words "
+                    + "don't read on here, so Lamp used \(frame.scrim ?? "its own")."
+            case (false, false):
+                return nil
             }
-            return "Frame '\(frame.name)' asked for a backing in \(frame.askedColor ?? "a colour") its words "
-                + "don't read on here, so Lamp used \(frame.scrim ?? "its own") with \(frame.text) words."
         }
     }
 
@@ -360,7 +371,9 @@ enum LampDeckPreview {
                         backing: $0.form.rawValue,
                         contrast: ($0.contrast.isFinite ? ($0.contrast * 10).rounded() / 10 : 21),
                         askedInk: $0.askedInk,
-                        overruled: $0.wasOverruled
+                        overruled: $0.wasOverruled,
+                        inkOverruled: $0.inkOverruled,
+                        colorOverruled: $0.colorOverruled
                     )
                 },
                 notes: notes

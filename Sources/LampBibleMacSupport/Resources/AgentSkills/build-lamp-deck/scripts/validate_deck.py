@@ -909,6 +909,16 @@ def frame_color(theme: object, named: object):
     return named if HEX_COLOR.fullmatch(named) else None
 
 
+def frames_overlap(a: dict, b: dict) -> bool:
+    """Whether two frames share any area; frames that only touch don't.
+    Mirrors core's `overlap`."""
+    ax, ay, aw, ah = (frame_number(a, key) for key in ("x", "y", "width", "height"))
+    bx, by, bw, bh = (frame_number(b, key) for key in ("x", "y", "width", "height"))
+    if None in (ax, ay, aw, ah, bx, by, bw, bh):
+        return False
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
 def plain_number(value) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
@@ -1269,6 +1279,21 @@ def composition_issues(slide: dict, composed, path: str, theme: object = None) -
                     "bottom. This frame's words start at the top"
                 )
         warnings.extend(readability_issues(frame, theme, frame_path))
+    # Readability (record 0064): a backing is kept within its own frame, but
+    # a frame lying over another can still put it under that frame's words.
+    frames = composition_frames(slide)
+    drawn = [index for index, _ in drawn_frames(frames)]
+    for index in drawn:
+        frame = frames[index]
+        if not isinstance(frame.get("backing"), dict):
+            continue
+        other = next((o for o in drawn if o != index and frames_overlap(frame, frames[o])), None)
+        if other is not None:
+            warnings.append(
+                f"{base}.frames[{index}].backing: this frame's backing overlaps frame "
+                f"'{frame_name(frames[other])}', and can lie under its words; keep a frame with a backing "
+                "clear of the others"
+            )
     if composed is None:
         warnings.append(
             f"{base}: this composition has no frame Lamp can draw, so the slide is drawn by its layout"

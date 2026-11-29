@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import LampCore
+import LampPresentationUI
 import Testing
 @testable import LampBibleMacSupport
 
@@ -735,5 +736,25 @@ struct DeckToolTests {
         #expect(notes.contains("Frame 'faint' asked for ink #2A3040, which doesn't read here, so Lamp used #F9FAFB."), "\(notes)")
         #expect(!notes.contains { $0.contains("Frame 'warm'") })
         #expect(report["slidesWithProblems"] as? [Int] == [1])
+    }
+
+    /// Of a frame's ink and backing colour, `render_deck` names only the one
+    /// Lamp overruled, and both only where both were (record 0064).
+    @MainActor @Test func anOverruledNoteNamesOnlyWhatWasOverruled() {
+        func frame(ink: Bool, color: Bool) -> LampPresentationFrameTreatment {
+            .init(
+                name: "f", text: "#F9FAFB", accent: "#F59E0B", scrim: "#111827", cover: 1, form: .plate,
+                contrast: 17, askedInk: "#F9FAFB", askedColor: "#777777", usedPreferred: false,
+                inkOverruled: ink, colorOverruled: color, treatment: nil
+            )
+        }
+        #expect(LampDeckPreview.overruledNotes([frame(ink: false, color: true)]) == [
+            "Frame 'f' asked for a backing in #777777, which its words don't read on here, so Lamp used #111827.",
+        ])
+        #expect(LampDeckPreview.overruledNotes([frame(ink: true, color: false)]) == [
+            "Frame 'f' asked for ink #F9FAFB, which doesn't read here, so Lamp used #F9FAFB.",
+        ])
+        #expect(LampDeckPreview.overruledNotes([frame(ink: true, color: true)]).first?.contains("on a backing in #777777") == true)
+        #expect(LampDeckPreview.overruledNotes([frame(ink: false, color: false)]).isEmpty)
     }
 }
