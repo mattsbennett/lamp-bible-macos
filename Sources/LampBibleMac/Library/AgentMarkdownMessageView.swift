@@ -134,8 +134,8 @@ private struct SelectableProseView: NSViewRepresentable {
             // One of this writing's own documents: its tab, and the place in
             // it. Decided by the link's path alone; nothing is opened outside
             // Lamp. The label's words, as drawn, are what is looked for, unless
-            // they are only the document's name or ¶: those are Lamp's words,
-            // not the passage's, and the cited line decides.
+            // they are ¶ or the document's name with a line to go by: those are
+            // Lamp's words, not the passage's, and the cited line decides.
             if let documents, let opener, let place = documents.place(linkedBy: link) {
                 var words: String?
                 if let storage = textView.textStorage, charIndex < storage.length {
@@ -144,9 +144,11 @@ private struct SelectableProseView: NSViewRepresentable {
                     _ = storage.attribute(.link, at: charIndex, longestEffectiveRange: &range,
                                           in: NSRange(location: 0, length: storage.length))
                     let label = (storage.string as NSString).substring(with: range)
-                    if label != documents.tabs[place.relativePath], label != LampWritingChatLink.placeMark {
-                        words = label
-                    }
+                    // The tab's name is the passage's words only where there is
+                    // no line to go by: a heading that reads "Outline".
+                    let isLampsName = label == LampWritingChatLink.placeMark
+                        || (label == documents.tabs[place.relativePath] && place.lines != nil)
+                    if !isLampsName { words = label }
                 }
                 opener.open?(place, words)
                 return true

@@ -26,6 +26,8 @@ struct WritingChatLinkSupportTests {
     @Test(arguments: [
         "/nowhere/Library/AgentWorkspaces/Writing/w-1/context/source.md",
         "/nowhere/Library/AgentWorkspaces/Writing/w-1/../w-2/draft.md",
+        // Through a symbolic link, `alias/..` need not lead back here.
+        "/nowhere/Library/AgentWorkspaces/Writing/w-1/alias/../draft.md",
         "/nowhere/Library/AgentWorkspaces/Writing/w-2/draft.md",
         "file://otherhost/nowhere/Library/AgentWorkspaces/Writing/w-1/draft.md",
         "../w-2/draft.md",

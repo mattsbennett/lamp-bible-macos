@@ -972,6 +972,11 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         applyPendingReveal()
     }
 
+    /// Lets go of a place not yet shown.
+    func cancelReveal() {
+        pendingReveal = nil
+    }
+
     private func applyPendingReveal() {
         guard isReady, hasLoadedContent, let pending = pendingReveal else { return }
         let argument = Self.javascriptString(editorMarkdown(from: pending.marked))

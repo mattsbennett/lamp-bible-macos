@@ -221,6 +221,14 @@ private struct NewWorkspaceMarkdownDocumentSheet: View {
 }
 
 /// Which surface the author types on.
+/// A read of the visual editor's selection waiting to run: changed on every
+/// keystroke without telling SwiftUI anything.
+@MainActor
+private final class PendingSelectionRead {
+    var task: Task<Void, Never>?
+    var id = 0
+}
+
 private enum DevotionalEditorMode: String, CaseIterable, Identifiable {
     case visual
     case markdown
@@ -792,6 +800,10 @@ struct DevotionalEditorView: View {
     /// left alone is open while it holds something and folded while empty.
     @State private var foldedOpen: [String: Bool] = [:]
     @State private var tipTapCoordinator: TipTapEditorCoordinator?
+    /// The document `tipTapCoordinator`'s page was made for. Just after a
+    /// switch, until the next page reports ready, the coordinator held is
+    /// still the last document's.
+    @State private var tipTapCoordinatorDocumentID: String??
     /// The copy of the writing this editor holds, said to a phone's turn
     /// (`WritingChatTurns.watched`).
     @State private var writingHold: WritingHold?
@@ -887,14 +899,15 @@ struct DevotionalEditorView: View {
     /// The text selected in the visual editor, read from the page a moment
     /// after the selection settles, while the agent pane is open to be told.
     @State private var visualSelectedText = ""
-    @State private var visualSelectionRead: Task<Void, Never>?
+    /// The read of the selection waiting for it to hold still. Held in a
+    /// reference, not as state: the page reports a selection on every
+    /// keystroke and every mouse move of a drag, and state written that
+    /// often ran this whole view again each time — across a large selection
+    /// being dragged, a rebuild of the editor per move.
+    @State private var selectionRead = PendingSelectionRead()
     /// The words selected in the page, or nil with nothing selected: read
     /// once the selection holds still, never as it is dragged.
     @State private var selectedWordCount: Int?
-    /// Which read of the selection is the latest. A count of a large
-    /// selection can finish after a newer one, a deletion or a change of
-    /// document, and only the latest read may say what is selected.
-    @State private var selectionReadID = 0
     /// Whether the count, and the reading time with it, take in the
     /// headings and the footnotes under the prose (owner, 2026-11-28).
     @AppStorage(WordCountMenu.countsEverythingKey) private var countsEverything = true
@@ -1095,10 +1108,11 @@ struct DevotionalEditorView: View {
     /// Reads what is selected once the selection holds still: for the
     /// assistant, while it is open, and for the count of selected words.
     private func readVisualSelectionSoon() {
-        visualSelectionRead?.cancel()
-        selectionReadID += 1
-        let readID = selectionReadID
-        visualSelectionRead = Task {
+        let pending = selectionRead
+        pending.task?.cancel()
+        pending.id += 1
+        let readID = pending.id
+        pending.task = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let tipTapCoordinator else { return }
             if showingAgentWorkspace {
@@ -1116,7 +1130,10 @@ struct DevotionalEditorView: View {
                     let count = await Task.detached(priority: .utility) {
                         WritingStatistics.words(inPlainText: text)
                     }.value
-                    guard readID == selectionReadID, isEditingVisually else { return }
+                    // Only the latest read: a count of a large selection can
+                    // finish after a newer one, a deletion or a change of
+                    // document.
+                    guard readID == pending.id, isEditingVisually else { return }
                     let selected = count > 0 ? count : nil
                     if selectedWordCount != selected { selectedWordCount = selected }
                 }
@@ -1756,9 +1773,11 @@ struct DevotionalEditorView: View {
             if let reveal = bodyReveal, reveal.documentID != selected { bodyReveal = nil }
         }
         .onChange(of: editorMode) { _, _ in
-            // Nor in a view made again for another mode.
+            // Nor in a view made again for another mode, nor in a page kept
+            // out of sight.
             pendingChatReveal = nil
             bodyReveal = nil
+            tipTapCoordinator?.cancelReveal()
         }
     }
 
@@ -1770,7 +1789,10 @@ struct DevotionalEditorView: View {
     // MARK: - Panes
 
     private var visualEditorPane: some View {
-        VStack(spacing: 0) {
+        // The document this page is made for: `onCoordinatorReady` is kept
+        // from when the page was made, so it names that document.
+        let pageDocumentID = selectedWorkspaceDocumentID
+        return VStack(spacing: 0) {
             if editorMode == .visual {
                 visualFormattingToolbar
                 Divider()
@@ -1790,6 +1812,7 @@ struct DevotionalEditorView: View {
                 proseTypeface: writingTypeface,
                 onCoordinatorReady: { coordinator in
                     tipTapCoordinator = coordinator
+                    tipTapCoordinatorDocumentID = .some(pageDocumentID)
                     visualEditorIsReady = true
                     if let pending = pendingChatReveal, pending.documentID == selectedWorkspaceDocumentID {
                         pendingChatReveal = nil
@@ -1829,6 +1852,7 @@ struct DevotionalEditorView: View {
                     coordinator.onDetached = { [weak coordinator] in
                         guard let coordinator, tipTapCoordinator === coordinator else { return }
                         tipTapCoordinator = nil
+                        tipTapCoordinatorDocumentID = nil
                         visualEditorIsReady = false
                         tipTapSelection = TipTapSelectionState()
                     }
@@ -3515,7 +3539,11 @@ struct DevotionalEditorView: View {
     /// as "Main Prose", the rest by their tabs' names.
     private var chatDocuments: WritingChatDocuments {
         var tabs = [LampWritingWorkspace.draftFilename: "Main Prose"]
-        for document in workspaceDocuments { tabs[document.relativePath] = title(of: document) }
+        let titles = workspaceDocumentTitles
+        for document in workspaceDocuments {
+            tabs[document.relativePath] = titles[document.relativePath]
+                ?? WorkspaceDocumentTitle.formatted(document.relativePath)
+        }
         return WritingChatDocuments(workspace: workspaceURL, tabs: tabs)
     }
 
@@ -3537,6 +3565,8 @@ struct DevotionalEditorView: View {
     }
 
     private func showCollectedChatPlace(_ place: WritingChatDocuments.Place, in id: String?, words: String?) {
+        // Closed while the page's text was read.
+        if let id, !workspaceDocuments.contains(where: { $0.id == id }) { return }
         workspaceDocumentError = nil
         let switches = selectedWorkspaceDocumentID != id
         if switches { selectedWorkspaceDocumentID = id }
@@ -3551,9 +3581,10 @@ struct DevotionalEditorView: View {
         if activeEditorMode == .visual,
            let marked = LampWritingReview.markedMarkdown(text, ranges: [found]) {
             // A switch gives the document a page of its own (`editorPane`),
-            // which takes the place when it reports ready.
+            // which takes the place when it reports ready; so does a page
+            // for it still being made.
             pendingChatReveal = nil
-            if !switches, let tipTapCoordinator {
+            if !switches, let tipTapCoordinator, tipTapCoordinatorDocumentID == .some(id) {
                 tipTapCoordinator.reveal(marked)
             } else {
                 pendingChatReveal = PendingChatReveal(documentID: id, marked: marked)
@@ -3624,7 +3655,11 @@ struct DevotionalEditorView: View {
     /// `then` runs once the page's text is in, or at once if no page is
     /// being edited.
     private func collectVisualEditorText(then: (() -> Void)? = nil) {
-        guard isEditingVisually, let coordinator = tipTapCoordinator else {
+        // Only a page made for the document selected: one still held from
+        // the last would put that document's text into this one.
+        guard isEditingVisually, let coordinator = tipTapCoordinator,
+              tipTapCoordinatorDocumentID == .some(selectedWorkspaceDocumentID)
+        else {
             then?()
             return
         }

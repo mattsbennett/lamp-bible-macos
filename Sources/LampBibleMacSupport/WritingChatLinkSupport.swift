@@ -44,6 +44,9 @@ public struct WritingChatDocuments: Equatable, Sendable {
         guard let target = LampWritingChatLink.target(of: destination) else { return nil }
         let relative: String
         if target.path.hasPrefix("/") {
+            // `..` read on its own could step back out of a symbolic link in
+            // the workspace to somewhere else entirely.
+            guard !target.path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else { return nil }
             let path = URL(fileURLWithPath: target.path).standardizedFileURL.path
             guard path.hasPrefix(workspacePath + "/") else { return nil }
             relative = String(path.dropFirst(workspacePath.count + 1))
