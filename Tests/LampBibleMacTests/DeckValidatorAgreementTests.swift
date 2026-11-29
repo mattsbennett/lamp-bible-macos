@@ -795,6 +795,10 @@ struct DeckValidatorAgreementTests {
                 .init(name: "b", x: 0.4, y: 0.4, width: 0.3, height: 0.3),
             ])),
         ]),
+        // A slide's highlight replacing the deck's of the same name spelled
+        // decomposed, which Swift keys as one: the frame's ink is the
+        // slide's, which reads, not the deck's mid-grey (Codex, round 3).
+        DeckValidatorAgreementTests.canonicalDeck,
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -811,6 +815,16 @@ struct DeckValidatorAgreementTests {
             fromPython == fromSwift,
             "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())"
         )
+    }
+
+    static var canonicalDeck: LampPresentationDeck {
+        var theme = LampPresentationTheme.lampDark
+        theme.highlights = ["cafe\u{0301}": "#777777"]
+        return LampPresentationDeck(title: "Canonical", theme: theme, slides: [
+            .init(layout: .titleAndBody, blocks: [.init(kind: .title, text: "Heading", frame: "f")],
+                  composition: .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.6, height: 0.6, ink: "caf\u{00E9}")]),
+                  theme: .init(highlights: ["caf\u{00E9}": "#FFFFFF"])),
+        ])
     }
 
     static var themedDeck: LampPresentationDeck {

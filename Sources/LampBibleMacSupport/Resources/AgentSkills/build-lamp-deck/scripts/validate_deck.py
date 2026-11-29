@@ -1228,8 +1228,15 @@ def drawn_theme(theme: object, slide: dict) -> dict:
             if name.strip(SWIFT_WHITESPACE) and isinstance(value, str) and HEX_COLOR.fullmatch(value) is not None
         }
         if drawn:
+            # Keyed as Swift keys a dictionary of strings, canonically, so a
+            # slide's café replaces the deck's however either is composed.
+            def canonical(layer: dict) -> dict:
+                return {
+                    unicodedata.normalize("NFC", name) if isinstance(name, str) else name: value
+                    for name, value in layer.items()
+                }
             base = merged.get("highlights")
-            merged["highlights"] = {**(base if isinstance(base, dict) else {}), **drawn}
+            merged["highlights"] = {**canonical(base if isinstance(base, dict) else {}), **canonical(drawn)}
     return merged
 
 
