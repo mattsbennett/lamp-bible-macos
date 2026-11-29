@@ -380,15 +380,17 @@ each block the `frame` it is drawn in.
   layout draws beside its words (the first that isn't behind the slide, on a
   `title-and-body`, `blank`, `scripture`, `quotation` or `image` slide) a
   `frame` of its own, as words name theirs. It is drawn whole, placed in the
-  frame by its `align` and `anchor`, with its caption under it, and a phone
-  that draws the layout shows the same picture beside the words. Lamp holds
+  frame by its `align` and `anchor` together with its caption directly
+  under it, and a phone that draws the layout shows the same picture beside
+  the words. Lamp holds
   it only where nothing else can lie over it, and otherwise leaves it out
   and says which of these it is:
   - its frame holds no other words than the caption: no block names it, and
     a block naming no frame joins one of the others, never this one;
   - its frame overlaps no other frame, nor comes within a frame's `rule`
-    reach (the rule's weight and 32 design units, taken on a standard
-    slide's 1,200 across, so it holds at either ratio);
+    reach, nor reaches another with its own (the rule's weight and 32
+    design units, taken on a standard slide's 1,200 across, so it holds at
+    either ratio);
   - it plays no `video` or `clip` (a frame's picture is drawn still: put a
     moving picture behind the slide);
   - it is a picture, not a chart.

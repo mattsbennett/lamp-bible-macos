@@ -732,7 +732,12 @@ struct DeckToolTests {
             return slides.map { ($0["notes"] as? [String]) ?? [] }
         }
         let composed = try await notes(plain: false)
-        #expect(composed[0].contains("No file at 'Assets/held.jpg', so a placeholder was drawn in its place."), "\(composed[0])")
+        // Said missing, never said drawn: the caption may leave the
+        // placeholder no room (Codex).
+        #expect(composed[0].contains {
+            $0.hasPrefix("No file at 'Assets/held.jpg', so the picture a frame holds can't be shown")
+        }, "\(composed[0])")
+        #expect(!composed[0].contains { $0.contains("placeholder was drawn") }, "\(composed[0])")
         #expect(!composed[0].contains { $0.contains("is not drawn") }, "\(composed[0])")
         #expect(composed[1].contains {
             $0.contains("This image is not drawn: \(LampPresentationComposedPlan.Refusal.moving.reason)")

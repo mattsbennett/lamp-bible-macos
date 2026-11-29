@@ -544,7 +544,10 @@ def nothing_to_light(slide: dict) -> bool:
     # light.
     composed = composed_plan(slide, blocks)
     if composed is not None:
-        return not any(blocks[index].get("emphasis") for index in composed["drawn"])
+        # A held picture's emphasis lights nothing (record 0080).
+        return not any(
+            blocks[index].get("emphasis") for index in composed["drawn"] if blocks[index].get("kind") != "image"
+        )
     def drawn_map(block: dict) -> bool:
         # A map prints its places' names plain.
         return (
@@ -853,6 +856,11 @@ def refusal_reason(refusal: tuple) -> str:
             f"frame '{name}''s rule can reach into its frame. Keep a frame holding a picture clear of a rule by "
             f"the rule's weight and {2 * RULE_GAP} design units"
         )
+    if kind == "rule-reaches":
+        return (
+            f"its frame's rule can reach into frame '{name}'. Keep a frame holding a picture, with its rule, clear "
+            f"of the others by the rule's weight and {2 * RULE_GAP} design units, or take its rule away"
+        )
     if kind == "moving":
         return (
             "a picture in a frame is drawn still, and this one plays a video or clip. Put it behind the slide "
@@ -985,12 +993,16 @@ def composed_plan(slide: dict, blocks: list):
             rest = [(i, name) for i, name in frames if name != named]
             overlapping = next((name for i, name in rest if frames_overlap(frame, all_frames[i])), None)
             reaching = next((name for i, name in rest if frames_overlap(frame, with_rule_reach(all_frames[i]))), None)
+            # Its own rule, by its caption, reaching another frame.
+            reached = next((name for i, name in rest if frames_overlap(with_rule_reach(frame), all_frames[i])), None)
             if block.get("video") is not None or block.get("clip") is not None:
                 refusals[index] = ("moving", None)
             elif overlapping is not None:
                 refusals[index] = ("overlaps", overlapping)
             elif reaching is not None:
                 refusals[index] = ("within-rule-reach", reaching)
+            elif reached is not None:
+                refusals[index] = ("rule-reaches", reached)
             else:
                 holding = named
     placing = place(holding)
@@ -2917,14 +2929,19 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     # be drawn, with why, at the block itself (record 0080).
                     if composed is None:
                         warnings.append(
-                            f"{block_path}.frame: this slide has no frame Lamp draws, so the block is drawn by its layout"
+                            f"{block_path}.frame: this slide has no frame Lamp draws, so this block's frame is not read"
                         )
                 elif composed is None:
                     warnings.append(f"{block_path}.frame: this slide has no frame Lamp draws, so the block is drawn by its layout")
                 elif block_index in composed["strays"]:
+                    # Where the plan put it. Mirrors core's use of
+                    # `home(of:)` (record 0080).
+                    home = next((name for _, name, members in composed["frames"] if block_index in members), "")
+                    held = composed["held"]
+                    under = block_index == composed["picture_caption"] and held is not None and held[1] == home
                     warnings.append(
-                        f"{block_path}.frame: this slide draws no frame named '{frame}'; the block is drawn "
-                        "in the frame of the block before it, or the first"
+                        f"{block_path}.frame: this slide draws no frame named '{frame}'; the block is drawn in frame "
+                        f"'{home}'" + (", under the picture it captions" if under else "")
                     )
             map_options = block.get("map")
             if map_options is not None:

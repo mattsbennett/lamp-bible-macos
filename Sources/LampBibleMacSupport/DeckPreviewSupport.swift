@@ -427,7 +427,12 @@ enum LampDeckPreview {
             for block in pictures where block.kind == .image {
                 if let assetPath = block.assetPath, LampPresentationDeckValidator.isSafeAssetPath(assetPath),
                    !present(assetPath) {
-                    notes.append("No file at '\(assetPath)', so a placeholder was drawn in its place.")
+                    // A held picture's placeholder takes only the room its
+                    // caption leaves, which may be none (Codex).
+                    notes.append(block.id == composed?.heldPicture?.id
+                        ? "No file at '\(assetPath)', so the picture a frame holds can't be shown; Lamp draws a "
+                            + "placeholder where the frame leaves it room."
+                        : "No file at '\(assetPath)', so a placeholder was drawn in its place.")
                 }
                 for movie in [block.video, block.clip?.assetPath].compactMap({ $0 })
                 where LampPresentationDeckValidator.isSafeAssetPath(movie) && !present(movie) {

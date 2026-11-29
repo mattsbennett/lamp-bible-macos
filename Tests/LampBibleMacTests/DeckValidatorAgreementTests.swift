@@ -930,7 +930,21 @@ struct DeckValidatorAgreementTests {
         unframed.frame = nil
         var behind = still
         behind.placement = .background
+        // Emphasis on a held picture lights nothing, so a slide revealing
+        // emphasis with only that is warned of by both (Codex).
+        var emphasised = still
+        emphasised.emphasis = [.init(text: "P")]
+        var lightsNothing = slide(picture: emphasised)
+        lightsNothing.revealsEmphasis = true
         return LampPresentationDeck(title: "Held pictures", slides: [
+            lightsNothing,
+            // Its own rule reaching the words' frame.
+            slide(frames: [words, .init(name: "picture", x: 0.42, y: 0.1, width: 0.35, height: 0.35, rule: .init(weight: 16))]),
+            // Strays told where they went: a held caption naming a missing
+            // frame, and words with the picture's frame listed first.
+            slide(frames: [picture, words], extra: [.init(kind: .body, text: "Stray.", frame: "nowhere")], caption: "missing"),
+            // A framed picture on a title slide with no frame drawn.
+            slide(.title, frames: [.init(name: "off", x: 0.9, y: 0.1, width: 0.5, height: 0.3)]),
             slide(),
             slide(caption: nil),
             slide(caption: "words"),
