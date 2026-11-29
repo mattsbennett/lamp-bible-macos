@@ -514,6 +514,35 @@ struct DevotionalAgentDraftReconcilerTests {
         )
     }
 
+    /// Another window's typing, adopted here but dropped because the writer
+    /// here typed too. The pane keeps its marker from before the adopt
+    /// (`WritingWorkspaceWork.markerKept`), so its synchronise files the
+    /// other window's text before writing over it. Moved to that text, the
+    /// synchronise counted it as seen, and it was in no history when the
+    /// other window then adopted the replacement.
+    @Test func anAdoptDroppedForTypingFilesTheOtherWindowsTextAsItIsReplaced() async throws {
+        let workspace = try workspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let other = reconciler(workspace), this = reconciler(workspace)
+        try await writeDraft("Base", to: workspace)
+        _ = try await other.synchronize(writing: "Base")
+        _ = try await this.synchronize(writing: "Base")
+        _ = try await other.synchronize(writing: "Base, the other window's", lastKnownMarker: "Base")
+
+        let adopting = try await this.reconcile(writing: "Base", lastKnownMarker: "Base")
+        #expect(adopting.outcome == .adopt("Base, the other window's"))
+        let kept = WritingWorkspaceWork.markerKept(from: adopting, stillHolds: false) ?? "Base"
+
+        _ = try await this.synchronize(writing: "Base, mine", lastKnownMarker: kept)
+        #expect(try await draft(in: workspace) == "Base, mine")
+        #expect(
+            try history(in: workspace).contains {
+                $0.kind == .userEdit && $0.afterMarkdown == "Base, the other window's"
+            },
+            "the other window's typing is in the history"
+        )
+    }
+
     /// An undo begins by synchronising what the page had not reported
     /// (`takeInPageText`), so the restore records the typing as what it
     /// replaced. Undone against the older copy, the typing was in no file

@@ -112,15 +112,97 @@ struct WritingWorkspaceWorkPageTextTests {
         }
     }
 
+    // MARK: - An undo or a restore
+
+    private struct WriteFailed: Error {}
+
     /// An undo or a restore begins here, so the text it replaces, and files
     /// in the history, is the writer's latest.
-    @Test func anUndoOrARestoreTakesInWhatThePageHadNotReported() async {
+    @Test func anUndoOrARestoreTakesInWhatThePageHadNotReported() async throws {
         let editor = Editor(text: "Mine", unreported: "Mine, typed")
         let work = work(holding: "Mine")
+        var synchronised: [String] = []
 
-        await work.takeInPageText(readPage: { await editor.readPage() }, liveWriting: { editor.text })
+        try await work.takeInPageText(
+            readPage: { await editor.readPage() }, liveWriting: { editor.text },
+            synchronize: { synchronised.append($0) }
+        )
 
         #expect(editor.reads == 1)
         #expect(work.editorText == "Mine, typed")
+        #expect(synchronised == ["Mine, typed"], "and it reaches the workspace")
+    }
+
+    /// Typed on while the synchronise ran: synchronised again, so the job
+    /// replaces text that is in the draft, not text that is nowhere.
+    @Test func typingDuringTheSynchroniseIsSynchronisedToo() async throws {
+        let editor = Editor(text: "Mine")
+        let work = work(holding: "Mine")
+        var synchronised: [String] = []
+
+        try await work.takeInPageText(
+            readPage: { await editor.readPage() }, liveWriting: { editor.text },
+            synchronize: { text in
+                synchronised.append(text)
+                if synchronised.count == 1 { editor.text = "Mine, typed on" }
+            }
+        )
+
+        #expect(synchronised == ["Mine", "Mine, typed on"])
+        #expect(work.editorText == "Mine, typed on")
+    }
+
+    /// Typing that never settles stops the job rather than letting it
+    /// replace what was typed last.
+    @Test func typingThatKeepsMovingStopsTheJob() async {
+        let editor = Editor(text: "Mine")
+        let work = work(holding: "Mine")
+        var tries = 0
+
+        await #expect(throws: WritingWorkspaceWork.WritingKeptMoving.self) {
+            try await work.takeInPageText(
+                readPage: { await editor.readPage() }, liveWriting: { editor.text },
+                synchronize: { _ in
+                    tries += 1
+                    editor.text += "."
+                }
+            )
+        }
+        #expect(tries == WritingWorkspaceWork.takeInTries, "bounded")
+    }
+
+    /// A synchronise that fails stops the job, so a read-only workspace
+    /// cannot have the writer's typing replaced with no record of it.
+    @Test func aSynchroniseThatFailsStopsTheJob() async {
+        let editor = Editor(text: "Mine", unreported: "Mine, typed")
+        let work = work(holding: "Mine")
+
+        await #expect(throws: WriteFailed.self) {
+            try await work.takeInPageText(
+                readPage: { await editor.readPage() }, liveWriting: { editor.text },
+                synchronize: { _ in throw WriteFailed() }
+            )
+        }
+    }
+
+    // MARK: - The marker a dropped pass leaves
+
+    private typealias Pass = DevotionalAgentDraftReconciler.Pass<DevotionalAgentDraftReconciler.Outcome>
+
+    /// An adopt dropped leaves the pane's marker where it was, so the next
+    /// synchronise files the other window's text it would write over.
+    @Test func anAdoptDroppedKeepsTheMarkerFromBeforeIt() {
+        let adopt = Pass(outcome: .adopt("Theirs"), markerLeft: "Theirs")
+        #expect(WritingWorkspaceWork.markerKept(from: adopt, stillHolds: false) == nil)
+        #expect(WritingWorkspaceWork.markerKept(from: adopt, stillHolds: true) == "Theirs", "taken, it is this pane's")
+    }
+
+    /// A take dropped did write its marker and its history, so the pane
+    /// keeps that marker, as does any other pass.
+    @Test func aTakeDroppedKeepsTheMarkerItWrote() {
+        let take = Pass(outcome: .take("The agent's"), markerLeft: "The agent's")
+        #expect(WritingWorkspaceWork.markerKept(from: take, stillHolds: false) == "The agent's")
+        let unchanged = Pass(outcome: .unchanged, markerLeft: "Mine")
+        #expect(WritingWorkspaceWork.markerKept(from: unchanged, stillHolds: false) == "Mine")
     }
 }

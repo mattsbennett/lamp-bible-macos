@@ -1249,13 +1249,61 @@ final class WritingWorkspaceWork {
         apply(stillHolds(writing, live: liveWriting()))
     }
 
-    /// Brings the page's typing into the editor and this box, for a job
-    /// about to replace the writing with a version of its own: an undo or
-    /// a restore. The box can be a burst behind the page, and a job that
-    /// replaced the box's copy would lose that burst.
-    func takeInPageText(readPage: () async -> Void, liveWriting: () -> String) async {
+    /// The marker a pane keeps from a pass: the one the pass left, except
+    /// for an adopt it dropped.
+    ///
+    /// An adopt writes nothing. Its marker is another window's text, which
+    /// this pane has not taken in, and the writer here typed over the text
+    /// it would have replaced. Kept as the pane's own, the next synchronise
+    /// would count that text as seen and write over it unfiled, and the
+    /// other window's typing, not yet autosaved there, would then be lost
+    /// as it adopted the replacement. Left at the marker before it, the
+    /// synchronise files that text as the other window's writer's before it
+    /// writes. A take dropped is different: it did write, the marker and
+    /// the history are its own, and it is kept.
+    static func markerKept(
+        from pass: DevotionalAgentDraftReconciler.Pass<DevotionalAgentDraftReconciler.Outcome>,
+        stillHolds: Bool
+    ) -> String? {
+        if !stillHolds, case .adopt = pass.outcome { return nil }
+        return pass.markerLeft
+    }
+
+    /// How many times `takeInPageText` synchronises typing that keeps
+    /// arriving before it gives up.
+    static let takeInTries = 3
+
+    /// The writing kept moving while it was being synchronised.
+    struct WritingKeptMoving: LocalizedError {
+        var errorDescription: String? {
+            "Nothing was put back: the writing changed while it was being saved. Try again once you have stopped typing."
+        }
+    }
+
+    /// Brings the page's typing into the editor, this box and the
+    /// workspace, for a job about to replace the writing with a version of
+    /// its own: an undo or a restore. The box can be a burst behind the
+    /// page, and a job that replaced the box's copy would lose that burst.
+    ///
+    /// The text is synchronised (`synchronize`) until the editor holds what
+    /// was last synchronised: the writer can type on while one runs, and
+    /// the job would then replace text in neither the draft nor the
+    /// history. Throws if a synchronise fails, or if the text is still
+    /// moving after `takeInTries`, so the job is not run and the editor
+    /// keeps its text.
+    func takeInPageText(
+        readPage: () async -> Void,
+        liveWriting: () -> String,
+        synchronize: (String) async throws -> Void
+    ) async throws {
         await readPage()
-        editorText = liveWriting()
+        for _ in 0..<Self.takeInTries {
+            let text = liveWriting()
+            editorText = text
+            try await synchronize(text)
+            if liveWriting() == text { return }
+        }
+        throw WritingKeptMoving()
     }
 }
 
@@ -2615,11 +2663,31 @@ struct DevotionalAgentWorkspaceView: View {
             // pass was given this box's copy, which can trail the page by
             // a burst, and the draft would replace that burst. Typed, the
             // pass is dropped by `apply` and the next one settles it.
+            var adoptDropped = false
             await work.settle(
                 pass.outcome, reconciledWith: writing,
                 readPage: readEditorPage, liveWriting: editorWriting
             ) { stillHolds in
                 apply(pass, stillHolds: stillHolds)
+                if !stillHolds, case .adopt = pass.outcome { adoptDropped = true }
+            }
+            // An adopt dropped kept the marker from before it, so the
+            // writer's text is synchronised now, inside this job, which files
+            // the other window's text before writing over it. Left to the
+            // keystroke's own synchronise, which can be queued behind the
+            // next poll, that poll would find the other window's marker
+            // still unseen and adopt its text over the writer's.
+            if adoptDropped {
+                work.editorText = editorWriting()
+                do {
+                    try await synchronizeEditor(work.editorText, in: workspaceURL)
+                } catch {
+                    errorMessage = error.localizedDescription
+                    // Not written, so the marker is the adopt's after all:
+                    // the next poll then leaves the writer's text alone,
+                    // where with the older marker it would adopt over it.
+                    if let marker = pass.markerLeft { lastSyncedDraft = marker }
+                }
             }
             Task { await refreshWorkspaceMetadata(in: workspaceURL) }
             Task { await importPresentationArtifactIfNeeded(in: workspaceURL) }
@@ -2661,7 +2729,10 @@ struct DevotionalAgentWorkspaceView: View {
         stillHolds: Bool
     ) {
         if let draft = pass.draftLeft, draft != workspaceDraft { workspaceDraft = draft }
-        if let marker = pass.markerLeft, marker != lastSyncedDraft { lastSyncedDraft = marker }
+        if let marker = WritingWorkspaceWork.markerKept(from: pass, stillHolds: stillHolds),
+           marker != lastSyncedDraft {
+            lastSyncedDraft = marker
+        }
         guard stillHolds else {
             // The writer typed while the pass ran, or just before it in a
             // burst the page had not yet reported, so its answer is about
@@ -2723,25 +2794,30 @@ struct DevotionalAgentWorkspaceView: View {
     }
 
     private func runEditorSync(in workspaceURL: URL) async {
-        let draft = work.editorText
-        guard draft != lastSyncedDraft else { return }
         do {
-            let pass = try await reconciler(for: workspaceURL).synchronize(
-                writing: draft,
-                // Where this pane last saw the two agree, so that text
-                // another window has put there since is filed rather than
-                // written over. Read here, after everything this pane
-                // asked for earlier has finished writing it.
-                lastKnownMarker: lastSyncedDraft,
-                provider: activeProvider?.shortName,
-                turnID: chatTurn
-            )
-            if let marker = pass.markerLeft, marker != lastSyncedDraft { lastSyncedDraft = marker }
-            if let left = pass.draftLeft, left != workspaceDraft { workspaceDraft = left }
-            reviewChanges.make(pass.reviewChanges)
+            try await synchronizeEditor(work.editorText, in: workspaceURL)
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// `runEditorSync`, throwing where it fails, for a job that must not go
+    /// on if the writer's text did not reach the workspace.
+    private func synchronizeEditor(_ draft: String, in workspaceURL: URL) async throws {
+        guard draft != lastSyncedDraft else { return }
+        let pass = try await reconciler(for: workspaceURL).synchronize(
+            writing: draft,
+            // Where this pane last saw the two agree, so that text
+            // another window has put there since is filed rather than
+            // written over. Read here, after everything this pane
+            // asked for earlier has finished writing it.
+            lastKnownMarker: lastSyncedDraft,
+            provider: activeProvider?.shortName,
+            turnID: chatTurn
+        )
+        if let marker = pass.markerLeft, marker != lastSyncedDraft { lastSyncedDraft = marker }
+        if let left = pass.draftLeft, left != workspaceDraft { workspaceDraft = left }
+        reviewChanges.make(pass.reviewChanges)
     }
 
     private func synchronizeContext(_ document: String) async {
@@ -2814,8 +2890,10 @@ struct DevotionalAgentWorkspaceView: View {
     private func undoTurn(_ turns: [UUID]) async -> Bool {
         guard let workspaceURL else { return false }
         return await work.afterEverything {
-            await takeInPageText(in: workspaceURL)
             do {
+                // Failing, nothing is undone and the editor keeps its text:
+                // the typing it holds is in no file yet.
+                try await takeInPageText(in: workspaceURL)
                 let pass = try await reconciler(for: workspaceURL).undo(
                     turns: turns,
                     writing: work.editorText,
@@ -2852,8 +2930,9 @@ struct DevotionalAgentWorkspaceView: View {
     private func restoreRevision(_ markdown: String) async -> Bool {
         guard let workspaceURL else { return false }
         return await work.afterEverything {
-            await takeInPageText(in: workspaceURL)
             do {
+                // As for an undo: failing, nothing is restored.
+                try await takeInPageText(in: workspaceURL)
                 let pass = try await reconciler(for: workspaceURL).restore(
                     markdown, writing: work.editorText, provider: activeProvider?.shortName
                 )
@@ -2876,10 +2955,13 @@ struct DevotionalAgentWorkspaceView: View {
     /// and synchronised as a keystroke would be, it is in the draft when
     /// the job runs, which files it in the history as the text it
     /// replaced. Before the job's pass, never between its marks and its
-    /// text.
-    private func takeInPageText(in workspaceURL: URL) async {
-        await work.takeInPageText(readPage: readEditorPage, liveWriting: editorWriting)
-        await runEditorSync(in: workspaceURL)
+    /// text. Throws where the text did not reach the workspace
+    /// (`WritingWorkspaceWork.takeInPageText`).
+    private func takeInPageText(in workspaceURL: URL) async throws {
+        try await work.takeInPageText(
+            readPage: readEditorPage, liveWriting: editorWriting,
+            synchronize: { try await synchronizeEditor($0, in: workspaceURL) }
+        )
     }
 
     /// What this pane holds about a workspace it has just written to.
