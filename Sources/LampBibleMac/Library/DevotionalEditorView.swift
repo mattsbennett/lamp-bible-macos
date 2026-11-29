@@ -1342,7 +1342,12 @@ struct DevotionalEditorView: View {
         // too, so a quiet document said "Up to date" twice.
         .navigationTitle(title.isEmpty ? "New Writing" : title)
         .toolbar { editorToolbar }
-        .modifier(OpenWritingEditorRegistration(writingID: identifier))
+        // One editor per writing: asked for while another editor has it, this
+        // one goes, before anything is typed into it, and that one is brought
+        // forward.
+        .modifier(OpenWritingEditorRegistration(writingID: identifier) {
+            DispatchQueue.main.async { done?.action() }
+        })
         .task(id: request) {
             editorMode = .visual
             load()

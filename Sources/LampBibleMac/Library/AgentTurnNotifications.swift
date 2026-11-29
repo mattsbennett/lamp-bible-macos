@@ -287,6 +287,21 @@ enum OpenWritingEditors {
         editors[writingID, default: [:]][token] = visibility
     }
 
+    /// Registers the editor `token` on `writingID`, unless another editor
+    /// already has it: a writing is edited in one place at a time. Two
+    /// editors on one writing each read and wrote its workspace, and an edit
+    /// in one could be put back over by the other's pass (core
+    /// `Documentation/PageTextHandOffPlan.md`, "Two windows on the same
+    /// writing"). Turned away, the other editor's window is brought forward.
+    static func claim(_ visibility: PaneVisibility, writingID: String, token: UUID) -> Bool {
+        if let holders = editors[writingID], holders.keys.contains(where: { $0 != token }) {
+            window(showing: writingID)?.makeKeyAndOrderFront(nil)
+            return false
+        }
+        register(visibility, writingID: writingID, token: token)
+        return true
+    }
+
     static func unregister(writingID: String, token: UUID) {
         editors[writingID]?[token] = nil
         if editors[writingID]?.isEmpty == true { editors[writingID] = nil }
@@ -309,22 +324,29 @@ enum OpenWritingEditors {
     }
 }
 
-/// Puts a writing editor in `OpenWritingEditors` for as long as it is open.
+/// Puts a writing editor in `OpenWritingEditors` for as long as it is open,
+/// or, where another editor already has the writing, calls `turnedAway`.
 struct OpenWritingEditorRegistration: ViewModifier {
     let writingID: String
+    var turnedAway: () -> Void = {}
     @State private var visibility = PaneVisibility()
     @State private var token = UUID()
 
     func body(content: Content) -> some View {
         content
             .reportsVisibility(to: visibility)
-            .onAppear { OpenWritingEditors.register(visibility, writingID: writingID, token: token) }
-            // A new writing is given its id when first saved.
+            .onAppear { claim(writingID) }
+            // A new writing is given its id when first saved, and an editor
+            // opened on a writing learns its id as it loads.
             .onChange(of: writingID) { old, new in
                 OpenWritingEditors.unregister(writingID: old, token: token)
-                OpenWritingEditors.register(visibility, writingID: new, token: token)
+                claim(new)
             }
             .onDisappear { OpenWritingEditors.unregister(writingID: writingID, token: token) }
+    }
+
+    private func claim(_ id: String) {
+        if !OpenWritingEditors.claim(visibility, writingID: id, token: token) { turnedAway() }
     }
 }
 
