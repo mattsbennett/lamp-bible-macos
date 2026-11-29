@@ -435,9 +435,10 @@ each block the `frame` it is drawn in.
   and up to three rects where they need none (`clear`, fractions of the slide
   like a frame's). It reads the picture as a render does: its crop, tint,
   drift, the slide's theme, and a video's greys. Write a frame inside one
-  ink's `clear` rect, give it that `ink`, and confirm with `render_deck`;
-  outside one, the most cover of the cells a frame touches is the most an
-  `auto` backing will need there.
+  ink's `clear` rect, give it that `ink`, and confirm with `render_deck`.
+  Outside `clear`, cover is a guide, not a bound: one cover laid across
+  several cells can need more than any of them alone, so `render_deck` says
+  what a frame needs.
 - **Choose the layout as if there were no composition.** A version of Lamp
   that does not know composition draws the slide by its layout, and so does a
   slide whose frames Lamp can't draw. Pick the layout, and the order of the

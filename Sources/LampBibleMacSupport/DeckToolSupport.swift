@@ -430,14 +430,16 @@ public enum LampDeckTools {
         do { deck = try LampPresentationDeckStore.decodeUnvalidated(deckJSON) } catch {
             throw ToolError.undecodableDeck(error.localizedDescription)
         }
-        guard deck.slides.indices.contains(slideNumber - 1) else {
+        // Compared before anything is taken from it, so no number overflows.
+        guard slideNumber >= 1, slideNumber <= deck.slides.count else {
             throw ToolError.noSuchSlide(slideNumber, deck.slides.count)
         }
+        let slide = deck.slides[slideNumber - 1]
         return try inScratchDirectory { scratch in
             let deckFolder = scratch.appendingPathComponent("deck", isDirectory: true)
             try FileManager.default.createDirectory(at: deckFolder, withIntermediateDirectories: true)
             if let workspace {
-                let named = LampWorkspaceFiles.paths(in: deck)
+                let named = surveyedFiles(of: slide)
                 LampWorkspaceFiles.bringIn(pictures: named.pictures, movies: named.movies, from: workspace, into: deckFolder)
             }
             let library = libraryRoot.map { LampPresentationDeckStore(rootURL: $0) }
@@ -449,17 +451,10 @@ public enum LampDeckTools {
                       FileManager.default.fileExists(atPath: inLibrary.path) else { return nil }
                 return inLibrary
             }
-            let surveyed = try LampPresentationSlideCanvas(
-                slide: deck.slides[slideNumber - 1], style: .init(deck: deck), assetURL: resolve
-            ).survey()
+            let surveyed = try LampPresentationSlideCanvas(slide: slide, style: .init(deck: deck), assetURL: resolve).survey()
             let survey = surveyed.survey
             let moving: String? = {
-                let video: String? = switch surveyed.tones {
-                case nil: nil
-                case .any?: "a video, judged against every grey: it carries no videoRange, or its file has changed since"
-                case .range(let greys)?: "a video, judged against the greys of its videoRange, \(greys.lowerBound) to \(greys.upperBound)"
-                }
-                let parts = [surveyed.drifts ? "a drift, judged at each step" : nil, video].compactMap { $0 }
+                let parts = [surveyed.drifts ? "a drift, judged at each step" : nil, Self.movingNote(survey)].compactMap { $0 }
                 return parts.isEmpty ? nil : parts.joined(separator: "; ")
             }()
             return BackdropSurveyReport(
@@ -477,14 +472,38 @@ public enum LampDeckTools {
                     )
                 },
                 note: """
-                The slide is cut into \(survey.columns) by \(survey.rows) cells. For each ink, cover is the most \
-                that words in it anywhere in a cell need laid behind them, from 0 to 1, a row at a time from the \
-                top; clear lists rects, as fractions of the slide from its top left, where they need none at \
-                all. Put a frame's words inside one ink's clear rect and give the frame that ink, then confirm \
-                with render_deck. Outside clear, the most cover of the cells a frame touches is the most an auto \
-                backing will need there.
+                The slide is cut into \(survey.columns) by \(survey.rows) cells. For each ink, cover is what \
+                words in it in a cell need laid behind them, from 0 to 1, a row at a time from the top; clear \
+                lists rects, as fractions of the slide from its top left, where they need none at all. Put a \
+                frame's words inside one ink's clear rect and give the frame that ink, then confirm with \
+                render_deck. Outside clear, cover is a guide, not a bound: one cover laid across several cells \
+                can need more than any of them alone, so render_deck says what a frame needs.
                 """
             )
+        }
+    }
+
+    /// The files a survey of `slide` reads: the picture behind it, and the
+    /// file it plays, which a survey judges by its size; no other slide's.
+    static func surveyedFiles(of slide: LampPresentationSlide) -> (pictures: [String], movies: [String]) {
+        guard let background = slide.plan.background else { return ([], []) }
+        return ([background.assetPath].compactMap { $0 }, [background.movingFile].compactMap { $0 })
+    }
+
+    /// How a survey judged a video's greys, as core reports it per ink.
+    static func movingNote(_ survey: LampPresentationBackdrop.Survey) -> String? {
+        let judged = survey.inks.compactMap { ink in ink.moving.map { (ink.ink, $0) } }
+        guard let first = judged.first?.1 else { return nil }
+        switch first.greys {
+        case .everyGreyWithoutARange:
+            return "a video, judged against every grey: it carries no videoRange, or its file has changed since"
+        case .everyGreyTinted:
+            return "a video under a tint, judged against every grey the tint draws: a tint sets its videoRange aside"
+        case .range(let greys):
+            let cells = judged.map { "\($0.1.everyGreyCells) for \($0.0)" }.joined(separator: ", ")
+            return "a video, judged against the greys of its videoRange, \(greys.lowerBound) to \(greys.upperBound), "
+                + "where no cover is laid, and against every grey in the cells where cover is (\(cells)), "
+                + "since a range holds only with nothing laid over the picture"
         }
     }
 

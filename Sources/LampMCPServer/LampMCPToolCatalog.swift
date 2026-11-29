@@ -346,11 +346,12 @@ public enum LampMCPToolCatalog {
             Survey the picture behind one slide for words, as Lamp reads it \
             when it draws the slide: its crop, tint, theme, drift and a \
             video's greys. The slide is cut into cells; for each of the \
-            theme's two inks, cover is the most that words in it anywhere \
-            in a cell need laid behind them, from 0 to 1, and clear lists up \
-            to three rects, as fractions of the slide, where they need none. \
-            Put the picture behind first, survey, write frames inside one \
-            ink's clear rect in that ink, then confirm with render_deck.
+            theme's two inks, cover is what words in it in a cell need laid \
+            behind them, from 0 to 1, and clear lists up to three rects, as \
+            fractions of the slide, where they need none. Clear is exact; \
+            outside it cover is a guide that render_deck confirms. Put the \
+            picture behind first, survey, write frames inside one ink's \
+            clear rect in that ink, then confirm with render_deck.
             """,
             properties: [
                 "deck": string("The deck's complete JSON."),

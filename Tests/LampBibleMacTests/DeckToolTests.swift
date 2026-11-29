@@ -894,8 +894,11 @@ struct DeckToolTests {
     }
 
     private func surveyDeck(focus: LampPresentationFocus? = nil, tint: LampPresentationImageTint? = nil,
-                            accent: String? = nil, drift: Bool = false, picture: Bool = true) -> LampPresentationDeck {
+                            accent: String? = nil, drift: Bool = false, picture: Bool = true,
+                            video: Bool = false, range: LampPresentationVideoRange? = nil) -> LampPresentationDeck {
         var image = LampPresentationBlock(id: "picture", kind: .image, assetPath: "Assets/picture.png", altText: "A picture", placement: .background)
+        if video { image.video = "Assets/loop.mp4" }
+        image.videoRange = range
         image.focus = focus
         image.tint = tint
         if drift { image.motion = .drift }
@@ -935,9 +938,50 @@ struct DeckToolTests {
             #expect((report.moving != nil) == canvas.drifts)
             seen.append(report.inks)
         }
-        // Each changes what is reported.
-        #expect(Set(seen.indices.flatMap { a in seen.indices.filter { $0 > a && seen[$0] == seen[a] } }).isEmpty)
+        // Focus and drift change what is reported, whatever the picture's
+        // tint draws (the sampler may read a picture untinted where its
+        // filters are missing; the canvas reads it so too).
+        #expect(seen[0] != seen[1] && seen[0] != seen[4] && seen[1] != seen[4])
         #expect(!(seen[0].first?.clear.isEmpty ?? true))
+    }
+
+    /// A tint changes the survey of a loop for certain: the greys it may
+    /// show are drawn in the tint, whatever the sampler reads of the poster.
+    @MainActor
+    @Test func surveyBackdropReadsALoopsGreysInItsTint() throws {
+        let workspace = try surveyWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try Data(repeating: 0, count: 64).write(to: workspace.appendingPathComponent("Assets/loop.mp4"))
+        func report(_ deck: LampPresentationDeck) throws -> LampDeckTools.BackdropSurveyReport {
+            try LampDeckTools.surveyBackdrop(deckJSON: try JSONEncoder().encode(deck), slideNumber: 2, libraryRoot: nil, workspace: workspace)
+        }
+        let plain = try report(surveyDeck(video: true))
+        let tinted = try report(surveyDeck(tint: .duotone, video: true))
+        #expect(plain.inks != tinted.inks)
+        #expect(plain.moving?.contains("every grey: it carries no videoRange") == true, "\(plain.moving ?? "")")
+        // A range the file still matches: read where no cover is laid, and
+        // set aside under a tint.
+        let range = LampPresentationVideoRange(low: 0, high: 0.2, bytes: 64)
+        let ranged = try report(surveyDeck(video: true, range: range))
+        #expect(ranged.moving?.contains("greys of its videoRange, 0.0 to 0.2, where no cover is laid") == true, "\(ranged.moving ?? "")")
+        let rangedTinted = try report(surveyDeck(tint: .duotone, video: true, range: range))
+        #expect(rangedTinted.moving?.contains("a tint sets its videoRange aside") == true, "\(rangedTinted.moving ?? "")")
+    }
+
+    /// Only the slide's own picture behind and the file it plays are
+    /// brought in; any number of slides is checked before it is used.
+    @MainActor
+    @Test func surveyBackdropBringsOnlyItsSlidesFilesAndChecksTheNumber() throws {
+        var deck = surveyDeck(video: true)
+        deck.slides[0].blocks.append(.init(kind: .image, assetPath: "Assets/other.png", altText: "Other", video: "Assets/other.mp4"))
+        let files = LampDeckTools.surveyedFiles(of: deck.slides[1])
+        #expect(files.pictures == ["Assets/picture.png"] && files.movies == ["Assets/loop.mp4"])
+        let json = try JSONEncoder().encode(deck)
+        for number in [Int.min, -1, 0, 3, Int.max] {
+            #expect(throws: LampDeckTools.ToolError.noSuchSlide(number, 2)) {
+                try LampDeckTools.surveyBackdrop(deckJSON: json, slideNumber: number, libraryRoot: nil, workspace: nil)
+            }
+        }
     }
 
     /// A workspace holding a dark still and the loop it is the still of,
