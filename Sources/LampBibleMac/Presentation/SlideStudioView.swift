@@ -915,21 +915,17 @@ struct SlideStudioView: View {
                                             chooseClip: { chooseMovie(for: block.id, as: .clip) },
                                             addClipLink: { addClipLink(for: block.id) },
                                             isPreparingVideo: preparingVideos["\(selectedSlide?.id ?? "")/\(block.id)"] != nil,
-                                            besideWords: Self.offersBeside(block.id, on: slideBinding.wrappedValue),
-                                            isHeld: !Self.addsVideo(to: block.id, on: slideBinding.wrappedValue),
-                                            isShown: slideBinding.wrappedValue.draws(block),
+                                            // What each choice would leave the slide
+                                            // drawing, and why it isn't drawn (record 0082).
+                                            offers: SlideStudioPictureChoices.offers(for: block.id, on: slideBinding.wrappedValue),
+                                            undrawnReason: SlideStudioPictureChoices.reason(for: block.id, on: slideBinding.wrappedValue),
                                             isArranged: slideBinding.wrappedValue.composedPlan != nil,
-                                            layoutName: slideBinding.wrappedValue.layout.displayName,
                                             remove: { removeBlock(block.id) }
                                         )
                                         .slideStudioFramedBlock(block.id, on: slideBinding.wrappedValue)
-                                        if block.kind == .chart, slideBinding.wrappedValue.composedPlan != nil,
-                                           !slideBinding.wrappedValue.draws(block) {
-                                            Text(slideBinding.wrappedValue.removingArrangement().draws(block)
-                                                ? "An arranged slide shows no chart, so this one is not shown. "
-                                                    + "Remove the arrangement to show it."
-                                                : "An arranged slide shows no chart, and this slide's layout has no room for it "
-                                                    + "either; give it a slide of its own.")
+                                        if block.kind == .chart,
+                                           let reason = SlideStudioPictureChoices.reason(for: block.id, on: slideBinding.wrappedValue) {
+                                            Text(reason)
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .fixedSize(horizontal: false, vertical: true)
@@ -1944,13 +1940,9 @@ struct SlideStudioView: View {
             guard preparingVideos[preparing] == token,
                   deck?.id == deckID,
                   let slideIndex = deck?.slides.firstIndex(where: { $0.id == slideID }),
-                  var block = Self.target(blockID, in: deck?.slides[slideIndex])
+                  var block = Self.target(blockID, in: deck?.slides[slideIndex]),
+                  let slide = deck?.slides[slideIndex]
             else { return }
-            // Both moved in and there, or neither, before the block names them.
-            do { _ = try SlideStudioVideoImport.publish([video, stillFile], into: assets) } catch {
-                errorMessage = "Lamp could not use that video: \(error.localizedDescription)"
-                return
-            }
             let directory = LampPresentationDeckStore.assetsDirectoryName
             block.assetPath = "\(directory)/\(stillName)"
             // A picture plays a loop or a clip, never both: with both, the
@@ -1966,6 +1958,18 @@ struct SlideStudioView: View {
             block.videoRange = tones
             if block.altText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 block.altText = source.deletingPathExtension().lastPathComponent
+            }
+            // Judged on the slide as it is now, which may have changed while
+            // the video was prepared: dropped, with why, where the slide
+            // would lose a picture it draws (record 0082).
+            if case .dropped(let reason) = SlideStudioPictureChoices.attaching(block, to: slide) {
+                errorMessage = "Lamp didn't add that video. " + reason
+                return
+            }
+            // Both moved in and there, or neither, before the block names them.
+            do { _ = try SlideStudioVideoImport.publish([video, stillFile], into: assets) } catch {
+                errorMessage = "Lamp could not use that video: \(error.localizedDescription)"
+                return
             }
             place(block, in: slideIndex)
         }
@@ -2021,7 +2025,8 @@ struct SlideStudioView: View {
             guard preparingVideos[preparing] == token,
                   deck?.id == deckID,
                   let slideIndex = deck?.slides.firstIndex(where: { $0.id == slideID }),
-                  var block = Self.target(blockID, in: deck?.slides[slideIndex])
+                  var block = Self.target(blockID, in: deck?.slides[slideIndex]),
+                  let slide = deck?.slides[slideIndex]
             else {
                 try? FileManager.default.removeItem(at: stillFile)
                 return
@@ -2041,6 +2046,12 @@ struct SlideStudioView: View {
             // Described by its title, as a file is by its name.
             if block.altText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 block.altText = videoTitle ?? LampSlideBlockEditor.clipSummary(block.clip!)
+            }
+            // As a file's import is judged (record 0082).
+            if case .dropped(let reason) = SlideStudioPictureChoices.attaching(block, to: slide) {
+                try? FileManager.default.removeItem(at: stillFile)
+                errorMessage = "Lamp didn't add that video. " + reason
+                return
             }
             place(block, in: slideIndex)
         }
@@ -2213,35 +2224,12 @@ struct SlideStudioView: View {
         if let purpose { chooseMovie(for: nil, as: purpose) } else { addClipLink(for: nil) }
     }
 
-    /// Whether the Placement control offers "Beside the text" for the
-    /// picture `blockID`: where the slide draws a picture beside its words,
-    /// and on an arranged slide where a frame would hold this one once it
-    /// is put beside them again (core record 0080), so a held picture moved
-    /// behind the slide can be moved back. Asked of core with the placement
-    /// flipped, not worked out here.
-    static func offersBeside(_ blockID: String, on slide: LampPresentationSlide) -> Bool {
-        if slide.drawsPictureBeside { return true }
-        guard slide.composedPlan != nil, let index = slide.blocks.firstIndex(where: { $0.id == blockID }),
-              slide.blocks[index].kind == .image else { return false }
-        var beside = slide
-        beside.blocks[index].placement = nil
-        return beside.composedPlan?.heldPicture?.id == blockID
-    }
-
-    /// Whether the picture `blockID` offers a video or clip of its own: not
-    /// where a frame holds it, since a frame draws its picture still and the
-    /// movie would leave the slide drawing neither (core record 0080). The
-    /// movie goes behind the slide instead.
-    static func addsVideo(to blockID: String, on slide: LampPresentationSlide) -> Bool {
-        slide.composedPlan?.heldPicture?.id != blockID
-    }
-
     /// Whether a new picture goes behind `slide` rather than beside its
     /// words: where it draws none beside them, as an arranged slide never
     /// does. Asked of core, which says what a slide draws in one place
     /// (record 0058).
     static func placesBehind(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
-        !slide.drawsPictureBeside
+        SlideStudioPictureChoices.placesBehind(picture, on: slide)
     }
 
     /// Where a new still picture goes on `slide`: behind it where it draws
@@ -2326,6 +2314,10 @@ struct SlideStudioView: View {
         }
         func works(_ way: Placing) -> Bool {
             guard draws(way) else { return false }
+            // It loses nothing the slide draws but the picture it replaces
+            // (record 0082).
+            guard SlideStudioPictureChoices.lost(from: slide, to: way.slide).allSatisfy({ $0.block.id == way.replaced })
+            else { return false }
             let after = way.slide.playback(locate: locate, exists: exists)
             if picture.clip != nil, after.clip?.blockID != way.pictureID { return false }
             if picture.clip == nil, picture.video != nil, after.loop?.blockID != way.pictureID { return false }
@@ -2616,19 +2608,15 @@ private struct LampSlideBlockEditor: View {
     let chooseClip: () -> Void
     let addClipLink: () -> Void
     var isPreparingVideo = false
-    /// Whether this picture may go beside the words: where the slide draws
-    /// one there, or a frame would hold this one (`offersBeside`); else it
-    /// can only go behind the slide.
-    var besideWords = true
-    /// Whether a frame holds this picture, which it draws still: its own
-    /// video and clip are not offered (`addsVideo`).
-    var isHeld = false
-    /// Whether the slide draws this block at all.
-    var isShown = true
+    /// The choices this picture's row offers: each only where the slide it
+    /// makes still draws what it draws now (`SlideStudioPictureChoices`,
+    /// record 0082).
+    var offers = SlideStudioPictureChoices.Offers()
+    /// Why the slide doesn't draw this picture, where it doesn't.
+    var undrawnReason: String?
     /// Whether the slide is arranged in frames, which draw a picture only
     /// behind them and no chart.
     var isArranged = false
-    var layoutName = ""
     let remove: () -> Void
     /// Whether the picture's file could not be read.
     @State private var isPictureMissing = false
@@ -2760,19 +2748,26 @@ private struct LampSlideBlockEditor: View {
                                     .buttonStyle(.borderless)
                                     .help("Show the picture alone")
                             }
-                        } else if isHeld {
-                            Text("A frame holds this picture, so it is drawn still. To show a movie, add it behind the slide.")
+                        } else if !offers.offers(.video), !offers.offers(.clip) {
+                            // Neither would leave the slide drawing what it
+                            // draws now: why, in core's words where it has some.
+                            Text(offers.reason(.video) ?? offers.reason(.clip) ?? "")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Menu {
                                 Button("Looping Video…", systemImage: "film", action: chooseVideo)
-                                    .help("A short video that plays silently in the picture's place while presenting")
+                                    .disabled(!offers.offers(.video))
+                                    .help(offers.reason(.video)
+                                        ?? "A short video that plays silently in the picture's place while presenting")
                                 Button("Clip with Sound…", systemImage: "play.rectangle", action: chooseClip)
-                                    .help("A video the talk stops to watch, played once with its sound")
+                                    .disabled(!offers.offers(.clip))
+                                    .help(offers.reason(.clip) ?? "A video the talk stops to watch, played once with its sound")
                                 Button("YouTube or Vimeo…", systemImage: "play.tv", action: addClipLink)
-                                    .help("A clip played from the site, which needs an internet connection while presenting")
+                                    .disabled(!offers.offers(.clip))
+                                    .help(offers.reason(.clip)
+                                        ?? "A clip played from the site, which needs an internet connection while presenting")
                             } label: {
                                 Label("Add Video", systemImage: "film")
                             }
@@ -2797,26 +2792,19 @@ private struct LampSlideBlockEditor: View {
                 // red segment was one more red mark in the window.
                 StudioStackedField("Placement") {
                     VStack(alignment: .leading, spacing: 4) {
-                        // Only the places this slide draws a picture: a title
-                        // slide frames none beside its words.
+                        // Only the places that keep what the slide draws, and
+                        // where it is now (record 0082).
                         StudioChoiceTiles(
                             selection: $block.placement,
-                            choices: (besideWords
+                            choices: (offers.offers(.beside)
                                 ? [.init(value: nil, title: "Beside the text", systemImage: "rectangle.split.2x1")]
                                 : [])
-                                + [.init(
-                                    value: .background,
-                                    title: "Behind the slide",
-                                    systemImage: "rectangle.inset.filled"
-                                )]
+                                + (offers.offers(.behind)
+                                    ? [.init(value: .background, title: "Behind the slide", systemImage: "rectangle.inset.filled")]
+                                    : [])
                         )
-                        if !isShown {
-                            Text(!besideWords && block.placement != .background
-                                ? (isArranged
-                                    ? "An arranged slide shows a picture beside its words only where one of its frames "
-                                        + "holds it, so this one is not shown. Choose Behind the slide, or remove the arrangement."
-                                    : "A \(layoutName) slide shows a picture only behind it, so this one is not shown yet.")
-                                : "This slide already shows another picture there, so this one is not shown.")
+                        if let undrawnReason {
+                            Text(undrawnReason)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
