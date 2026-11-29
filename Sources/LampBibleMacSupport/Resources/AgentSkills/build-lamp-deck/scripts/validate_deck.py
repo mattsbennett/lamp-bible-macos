@@ -1010,6 +1010,192 @@ def readability_issues(frame: dict, theme: object, frame_path: str) -> list[str]
     return warnings
 
 
+# Type tokens (record 0066): each role's weights, and the ranges Lamp
+# clamps to. A passage and a citation go no heavier than semibold, so their
+# emphasis, drawn bold, is always heavier than the words around it.
+TYPE_WEIGHTS = {
+    "heading": ["regular", "medium", "semibold", "bold", "heavy"],
+    "body": ["regular", "medium", "semibold"],
+    "citation": ["regular", "medium", "semibold"],
+}
+TYPE_CASES = {"none", "uppercase", "small-caps"}
+TYPE_TRACKING = (-0.02, 0.25)
+TYPE_LEADING = (0.0, 0.5)
+TYPE_SCALE = (1.0, 2.5)
+
+
+def type_number(value: object):
+    """A number Lamp reads, or None: not a true or false, and finite."""
+    return frame_number({"value": value}, "value")
+
+
+def clamped(value: float, bounds: tuple[float, float]) -> float:
+    return min(max(value, bounds[0]), bounds[1])
+
+
+def type_issues(tokens: dict, path: str) -> list[str]:
+    """Mirrors core's `typeIssues`: what Lamp won't draw, or draws other
+    than written, of type tokens at `path`. A value Lamp doesn't draw is
+    read as absent, so the layer before gives it; a number out of range is
+    clamped. Every one is a warning."""
+    warnings: list[str] = []
+    for role in ("heading", "body", "citation"):
+        style = tokens.get(role)
+        if style is None:
+            continue
+        at = f"{path}.{role}"
+        if not isinstance(style, dict):
+            warnings.append(
+                f"{at}: a role's type is an object of weight, case, tracking and leading; "
+                "this one isn't, so it is read as if absent"
+            )
+            continue
+        names = TYPE_WEIGHTS[role]
+        allowed = ", ".join(names[:-1]) + " or " + names[-1]
+        weight = style.get("weight")
+        if weight is not None:
+            if not isinstance(weight, str):
+                warnings.append(f"{at}.weight: a weight is a word: {allowed}. This one is read as if absent")
+            elif weight not in names:
+                warnings.append(
+                    f"{at}.weight: a {role} is set {allowed}, so its emphasis, drawn bold, is heavier than "
+                    f"the words around it; {weight!r} is read as if absent"
+                    if weight in TYPE_WEIGHTS["heading"]
+                    else f"{at}.weight: {weight!r} is not a weight Lamp sets; use {allowed}. "
+                    "It is read as if absent"
+                )
+        case = style.get("case")
+        if case is not None:
+            if role == "body":
+                warnings.append(
+                    f"{at}.case: body text is never set in capitals or small capitals: uppercase would "
+                    "erase the difference between LORD and Lord. This case is read as if absent"
+                )
+            elif not isinstance(case, str) or case not in TYPE_CASES:
+                warnings.append(f"{at}.case: a case is none, uppercase or small-caps; this one is read as if absent")
+        tracking = style.get("tracking")
+        if tracking is not None:
+            if role == "body":
+                warnings.append(
+                    f"{at}.tracking: tracking is drawn on headings and citations; body text keeps its "
+                    "spacing, and this is read as if absent"
+                )
+            elif type_number(tracking) is None:
+                warnings.append(
+                    f"{at}.tracking: tracking is a number of em from -0.02 to 0.25; this one is read as if absent"
+                )
+            elif not TYPE_TRACKING[0] <= tracking <= TYPE_TRACKING[1]:
+                warnings.append(
+                    f"{at}.tracking: tracking runs from -0.02 to 0.25 em; this is set at "
+                    f"{clamped(tracking, TYPE_TRACKING):g}"
+                )
+        leading = style.get("leading")
+        if leading is not None:
+            if role != "body":
+                warnings.append(
+                    f"{at}.leading: leading is set on body text; a {role} keeps Lamp's, and this is read as if absent"
+                )
+            elif type_number(leading) is None:
+                warnings.append(
+                    f"{at}.leading: leading is a fraction of the size from 0 to 0.5; this one is read as if absent"
+                )
+            elif not TYPE_LEADING[0] <= leading <= TYPE_LEADING[1]:
+                warnings.append(
+                    f"{at}.leading: leading runs from 0 to 0.5 of the size; this is set at "
+                    f"{clamped(leading, TYPE_LEADING):g}"
+                )
+    scale = tokens.get("scale")
+    if scale is not None:
+        if type_number(scale) is None:
+            warnings.append(f"{path}.scale: a heading's scale is a number from 1 to 2.5; this one is read as if absent")
+        elif not TYPE_SCALE[0] <= scale <= TYPE_SCALE[1]:
+            warnings.append(
+                f"{path}.scale: a heading's scale, its size over the frame's prose, runs from 1 to 2.5; "
+                f"this is set at {clamped(scale, TYPE_SCALE):g}"
+            )
+    return warnings
+
+
+def type_value_issues(value: object, path: str) -> list[str]:
+    """A `type` wherever it stands: read as absent where it isn't an object."""
+    if value is None:
+        return []
+    if not isinstance(value, dict):
+        return [
+            f"{path}: type is an object of heading, body and citation, and a scale; "
+            "this one isn't, so it is read as if absent"
+        ]
+    return type_issues(value, path)
+
+
+def slide_theme_issues(theme: dict, ground: str, path: str) -> list[str]:
+    """Mirrors core's `slideThemeIssues` (record 0065): what Lamp won't draw
+    of a slide's own theme, held to the deck theme's floors on the slide's
+    ground. Every one is a warning: a value Lamp can't draw leaves the
+    deck's."""
+    warnings: list[str] = []
+    colour = "use a six-digit hexadecimal colour such as #111827; this slide takes the deck's"
+    if "backgroundColor" in theme:
+        warnings.append(
+            f"{path}.backgroundColor: a slide's ground is its own backgroundColor, beside its theme, so a "
+            "Lamp that doesn't know slide themes draws it too; this one is ignored"
+        )
+    for key, floor, role in (("foregroundColor", 4.5, "body text"), ("accentColor", 3.0, "accent text")):
+        value = theme.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or HEX_COLOR.fullmatch(value) is None:
+            warnings.append(f"{path}.{key}: {colour}")
+            continue
+        ratio = contrast_ratio(value, ground)
+        if ratio is not None and ratio < floor:
+            warnings.append(
+                f"{path}.{key}: {role} contrasts with this slide's background at only {ratio:.1f}:1; "
+                f"aim for {floor:.1f}:1 or more"
+            )
+    for key in ("typeface", "headingTypeface"):
+        value = theme.get(key)
+        if value is not None and not nonempty(value):
+            warnings.append(f"{path}.{key}: a typeface names a font family or system style; this slide takes the deck's")
+    highlights = theme.get("highlights")
+    if highlights is not None and not isinstance(highlights, dict):
+        warnings.append(
+            f"{path}.highlights: a slide's highlights are an object of names and colours; "
+            "these are read as if absent"
+        )
+    elif isinstance(highlights, dict):
+        for name in sorted(highlights):
+            value = highlights[name]
+            if not isinstance(value, str):
+                warnings.append(f"{path}.highlights.{name}: {colour}")
+            elif not name.strip():
+                warnings.append(f"{path}.highlights: a highlight needs a name for emphasis to give; this one is left out")
+            elif HEX_COLOR.fullmatch(value) is None:
+                warnings.append(f"{path}.highlights.{name}: {colour}")
+            else:
+                ratio = contrast_ratio(value, ground)
+                if ratio is not None and ratio < 3.0:
+                    warnings.append(
+                        f"{path}.highlights.{name}: highlighted words contrast with this slide's background "
+                        f"at only {ratio:.1f}:1; aim for 3.0:1 or more"
+                    )
+    warnings.extend(type_value_issues(theme.get("type"), f"{path}.type"))
+    return warnings
+
+
+def slide_highlight_names(slide: dict, deck_names: set[str]) -> set[str]:
+    """The highlights a slide's emphasis may name: the deck's, and those its
+    own theme gives as colours Lamp draws, as core's `applying` lays them."""
+    theme = slide.get("theme")
+    highlights = theme.get("highlights") if isinstance(theme, dict) else None
+    if not isinstance(highlights, dict):
+        return deck_names
+    return deck_names | {
+        name for name, value in highlights.items()
+        if name.strip() and isinstance(value, str) and HEX_COLOR.fullmatch(value) is not None
+    }
+
+
 def composition_issues(slide: dict, composed, path: str, theme: object = None) -> tuple[list[str], list[str]]:
     """Mirrors core's `compositionIssues`. Every fault is a warning, since
     Lamp opens the deck and draws what it can: a frame it can't draw is left
@@ -1068,6 +1254,8 @@ def composition_issues(slide: dict, composed, path: str, theme: object = None) -
                     f"{frame_path}.align: '{align}' is not an alignment Lamp draws; use leading, center "
                     "or trailing. This frame is aligned leading"
                 )
+        # Type tokens (record 0066).
+        warnings.extend(type_value_issues(frame.get("type"), f"{frame_path}.type"))
         anchor = frame.get("anchor")
         if anchor is not None:
             if not isinstance(anchor, str):
@@ -1891,6 +2079,8 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                             f"theme.highlights.{name}: highlighted words contrast with the "
                             f"background at only {ratio:.1f}:1; aim for 3.0:1 or more"
                         )
+        # The deck's type (record 0066): nothing in it stops a deck opening.
+        warnings.extend(type_value_issues(theme.get("type"), "theme.type"))
 
     notes_source = deck.get("speakerNotesSource")
     follows_manuscript = notes_source == "manuscript"
@@ -1969,6 +2159,23 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                         f"{path}.backgroundColor: neither of the theme's colours reads well on "
                         f"this background: the words contrast at only {best:.1f}:1; aim for 4.5:1 or more"
                     )
+        # A slide's own theme (record 0065), laid over the deck's, on the
+        # slide's ground: its own where it has one Lamp reads, else the deck's.
+        slide_theme = slide.get("theme")
+        if slide_theme is not None:
+            if not isinstance(slide_theme, dict):
+                warnings.append(
+                    f"{path}.theme: a slide's theme is an object of colours, typefaces, highlights and type; "
+                    "this one isn't, so the slide takes the deck's"
+                )
+            else:
+                slide_ground = (
+                    ground if isinstance(ground, str) and HEX_COLOR.fullmatch(ground) is not None
+                    else (theme.get("backgroundColor") if isinstance(theme, dict) else None)
+                )
+                slide_ground = slide_ground if isinstance(slide_ground, str) else ""
+                warnings.extend(slide_theme_issues(slide_theme, slide_ground, f"{path}.theme"))
+        slide_highlights = slide_highlight_names(slide, highlight_names)
         variant = slide.get("variant")
         if variant is not None:
             if not isinstance(variant, str):
@@ -2261,7 +2468,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                         f"{block_path}.manuscriptCheck: only quotation and scripture "
                         "content is checked against the manuscript, so this has no effect"
                     )
-            emphasis_errors, emphasis_warnings = emphasis_issues(block, highlight_names)
+            emphasis_errors, emphasis_warnings = emphasis_issues(block, slide_highlights)
             errors.extend(f"{block_path}.{issue}" for issue in emphasis_errors)
             warnings.extend(f"{block_path}.{issue}" for issue in emphasis_warnings)
 

@@ -16,7 +16,7 @@
 
 ## Theme
 
-Theme fields are `id`, `backgroundColor`, `foregroundColor`, `accentColor`, and optional `typeface`, `headingTypeface` and `highlights` (see Emphasis). Colours use `#RRGGBB`.
+Theme fields are `id`, `backgroundColor`, `foregroundColor`, `accentColor`, and optional `typeface`, `headingTypeface`, `highlights` (see Emphasis) and `type` (see "Type by role"). Colours use `#RRGGBB`. A slide can lay a theme of its own over this one (see "A slide's own theme").
 
 ### Typefaces
 
@@ -31,6 +31,45 @@ A heading face apart from the body is the simplest way to give a deck
 character: a serif title over sans body text, or the reverse. Keep to two
 faces. A family another device does not have is drawn in its system font
 there, so prefer the `system-` styles for a deck that will travel.
+
+### Type by role: `type`
+
+Lamp sets titles bold, subtitles and passages regular, and citations medium,
+with emphasis bold. To set the deck's words otherwise, give the theme a
+`type`, by role. Every key is optional; leave out what Lamp's type does well.
+
+```json
+"type": { "heading":  { "weight": "semibold", "case": "uppercase", "tracking": 0.08 },
+          "body":     { "weight": "regular", "leading": 0.18 },
+          "citation": { "weight": "medium", "case": "small-caps", "tracking": 0.04 },
+          "scale": 1.8 }
+```
+
+- **`heading`** is titles and the headings of columns. Its `weight` is
+  `regular`, `medium`, `semibold`, `bold` or `heavy`; without one a title is
+  bold and a statement slide's heavy. Its `case` is `none`, `uppercase` or
+  `small-caps`, and its `tracking` the letter spacing in em, from -0.02 to
+  0.25. A capitalised heading wants some tracking, about 0.05 to 0.1.
+- **`body`** is every passage: body, scripture, quotation, subtitle and
+  caption. Its `weight` is `regular`, `medium` or `semibold`, and its
+  `leading` the line spacing as a fraction of the size, from 0 to 0.5 (0.12
+  if left out). Body text takes no `case` or `tracking`: uppercase scripture
+  would erase the difference between LORD and Lord.
+- **`citation`** takes a `weight` of `regular`, `medium` or `semibold`, a
+  `case` and a `tracking`, as a heading does.
+- **Emphasis is drawn bold,** always heavier than the passage around it,
+  which is why a passage goes no heavier than semibold.
+- **`scale`** is how much larger than a frame's prose its title is set, from 1
+  to 2.5 (1.6 if left out). It sets frames only (see "Arranging a slide
+  yourself"); a layout keeps its own sizes.
+- **Case is drawn, not stored.** The words stay as written, so VoiceOver and
+  the manuscript check read them as they are. A word slide's word, Hebrew or
+  Greek, is set as it is spelled, whatever the heading's case or tracking.
+- A slide's own theme can give a `type`, and so can a frame; each gives only
+  what it changes, and the rest comes from the one before. A value Lamp
+  doesn't draw (a weight it doesn't know, a case on body text) is warned of
+  and read as if absent; a number out of range is warned of and set at the
+  nearest end of its range.
 
 ### Built-in themes
 
@@ -93,7 +132,8 @@ Every slide has:
 - `isHidden`: boolean.
 
 It may also have a `composition`, which places its words in frames of your own
-(see "Arranging a slide yourself").
+(see "Arranging a slide yourself"), a `backgroundColor` (see "A slide's own
+background"), and a `theme` of its own (see "A slide's own theme").
 
 Supported layouts:
 
@@ -230,6 +270,38 @@ everything on one slide shares one size. There is nothing to set and nothing to
 pad: do not add words, split a point across lines, or merge slides to change the
 size of the type. A composed slide's frames take a size of their own (below).
 
+### A slide's own theme: `theme`
+
+A slide can set itself apart in more than its ground: give it a `theme` with
+any of `foregroundColor`, `accentColor`, `typeface`, `headingTypeface`,
+`highlights` and `type`, laid over the deck's theme for this slide alone.
+Highlights join the deck's by name, and one of the same name takes its place;
+`type` is laid over the deck's, value by value.
+
+```json
+{ "id": "…", "layout": "title", "backgroundColor": "#0B1220",
+  "theme": { "foregroundColor": "#FDE68A", "accentColor": "#F59E0B",
+             "headingTypeface": "system-serif",
+             "type": { "heading": { "case": "uppercase", "tracking": 0.1 } } },
+  "blocks": [{ "id": "…", "kind": "title", "text": "Part Two: The Response" }],
+  "speakerNotes": "", "isHidden": false }
+```
+
+- **The ground is always the slide's `backgroundColor`,** beside the theme,
+  never in it. A phone that doesn't yet know slide themes draws the slide on
+  that ground in the deck theme's colours, so choose a ground the deck's
+  colours read on too: Lamp warns of one they don't, whatever the slide's
+  theme says. Check it with `render_deck`'s `plain` option.
+- **On the slide's own ground,** its `foregroundColor` is drawn where it reaches
+  4.5:1 there; otherwise the words take the deck's, as on any slide with a
+  ground of its own.
+- **Held to the theme's floors:** words 4.5:1 against the slide's ground (its
+  own, else the deck's), the accent and each highlight 3:1. A colour that
+  isn't `#RRGGBB`, or doesn't read, is warned of; one that isn't a colour
+  leaves the deck's in its place.
+- Use it as sparingly as a slide's own ground: for a section break, or one
+  slide set apart.
+
 ### Arranging a slide yourself: `composition`
 
 A layout arranges a slide for you. To put its words where you choose instead,
@@ -255,7 +327,8 @@ each block the `frame` it is drawn in.
 
 - **A frame** has a `name`, and `x`, `y`, `width` and `height` as fractions of
   the slide from its top left, so one composition serves a widescreen and a
-  standard deck. It must lie on the slide.
+  standard deck. It must lie on the slide. It may give a `type` of its own,
+  laid over the theme's for its words (see "Type by role").
 - **`align`** is `leading` (the default), `center` or `trailing`. **`anchor`**
   is `top` (the default), `middle` or `bottom`: where in the frame its words
   sit when they are shorter than it.
@@ -265,7 +338,7 @@ each block the `frame` it is drawn in.
   frame's edge, and `render_deck` names the frame: make it larger or its words
   fewer. A frame much too small for its words reads small, and `render_deck`
   names that frame too. A title is set 1.6
-  times as large; a citation follows its passage, a
+  times as large, or the theme's `type` `scale`; a citation follows its passage, a
   subtitle and a citation are in the accent, and a caption is smaller.
 - **Which frame a block is in.** A block names its frame with `frame`. A block
   that names none, or names one the slide doesn't draw, goes in the frame of

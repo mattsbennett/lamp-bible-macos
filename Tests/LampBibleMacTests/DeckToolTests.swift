@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import LampCore
 import Testing
@@ -562,12 +563,14 @@ struct DeckToolTests {
         #expect(found[4].draws == nil && found[4].candidates.isEmpty)
     }
     /// `render_deck`'s plain drawing takes out a slide's composition and
-    /// its blocks' frames, and nothing else, not even what this build
-    /// doesn't read (record 0058).
+    /// its blocks' frames, its own theme and the deck's type, and nothing
+    /// else, not even what this build doesn't read (records 0058, 0065,
+    /// 0066).
     @Test func aPlainDrawingTakesOutCompositionAndNothingElse() throws {
         let json = #"""
-        {"title":"D","later":{"kept":true},"slides":[
+        {"title":"D","later":{"kept":true},"theme":{"id":"t","type":{"scale":2}},"slides":[
          {"id":"s","layout":"title","composition":{"frames":[{"name":"f"}]},"futureKey":1,
+          "theme":{"foregroundColor":"#FFFFFF"},"backgroundColor":"#111111",
           "blocks":[{"id":"b","kind":"title","text":"Hi","frame":"f","newer":"yes"}]},
          "not a slide"]}
         """#
@@ -578,6 +581,12 @@ struct DeckToolTests {
         let block = try #require((slide["blocks"] as? [[String: Any]])?.first)
         #expect(slide["composition"] == nil)
         #expect(block["frame"] == nil)
+        // Nor a slide's own theme or the deck's type (records 0065, 0066),
+        // though the slide keeps its ground, which a shipped phone draws.
+        #expect(slide["theme"] == nil)
+        #expect(slide["backgroundColor"] as? String == "#111111")
+        let theme = try #require(deck["theme"] as? [String: Any])
+        #expect(theme["type"] == nil && theme["id"] as? String == "t")
         #expect(slide["futureKey"] as? Int == 1)
         #expect(block["newer"] as? String == "yes")
         #expect((deck["later"] as? [String: Any])?["kept"] as? Bool == true)
@@ -589,6 +598,36 @@ struct DeckToolTests {
             try LampDeckTools.withoutComposition(Data(#"{"slides":[],"huge":1e400}"#.utf8))
         }
     }
+    /// `render_deck` draws a slide in its own theme (record 0065), and its
+    /// `plain` drawing in the deck's, as a phone that knows no slide theme
+    /// shows it.
+    @Test func renderDeckDrawsASlidesOwnThemeAndPlainLeavesItOut() async throws {
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Grace"),
+                .init(kind: .body, text: "By grace you have been saved through faith."),
+            ], theme: .init(foregroundColor: "#FF2020")),
+        ])
+        let json = try JSONEncoder().encode(deck)
+        func red(plain: Bool) async throws -> Int {
+            let drawn = try await LampDeckTools.render(
+                deckJSON: json, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, plain: plain
+            )
+            let png = try #require(drawn.images.first?.pngData)
+            let bitmap = try #require(NSBitmapImageRep(data: png))
+            var count = 0
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if color.redComponent > 0.8 && color.greenComponent < 0.25 && color.blueComponent < 0.25 { count += 1 }
+                }
+            }
+            return count
+        }
+        #expect(try await red(plain: false) > 50)
+        #expect(try await red(plain: true) == 0)
+    }
+
     /// A composed slide's drawing is reported for what it draws: words in
     /// frames on an image layout are not "not drawn", a frame its words
     /// overrun is named, and drawn plain the layout's own account returns.

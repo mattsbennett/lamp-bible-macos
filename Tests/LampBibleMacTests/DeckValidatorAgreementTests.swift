@@ -768,6 +768,11 @@ struct DeckValidatorAgreementTests {
                       rule: .init(edge: "bottom", weight: 16)),
             ])),
         ]),
+        // A slide's own theme (record 0065) and type tokens (record 0066):
+        // colours that aren't, or don't read on the slide's ground; a blank
+        // typeface; highlights unnamed, faint or only the slide's; and type
+        // Lamp draws otherwise, on the deck, a slide and a frame.
+        DeckValidatorAgreementTests.themedDeck,
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -784,6 +789,88 @@ struct DeckValidatorAgreementTests {
             fromPython == fromSwift,
             "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())"
         )
+    }
+
+    static var themedDeck: LampPresentationDeck {
+        var theme = LampPresentationTheme.lampDark
+        theme.highlights = ["grace": "#60A5FA"]
+        theme.type = .init(
+            heading: .init(weight: "black", textCase: "title", tracking: 0.4, leading: 0.2),
+            body: .init(weight: "bold", textCase: "uppercase", tracking: 0.1, leading: 0.8),
+            citation: .init(weight: "semibold", textCase: "small-caps", tracking: -0.5),
+            scale: 3
+        )
+        return LampPresentationDeck(title: "Theme and type", theme: theme, slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading"),
+                .init(kind: .body, text: "Grace and faith and law", emphasis: [
+                    .init(text: "faith", highlight: "faith"), .init(text: "law", highlight: "law"),
+                    .init(text: "Grace", highlight: "grace"),
+                ]),
+            ], theme: .init(
+                foregroundColor: "#333333", accentColor: "blue", typeface: " ", headingTypeface: "Georgia",
+                highlights: ["faith": "#C4B5FD", "law": "#12345", "dim": "#1F2937", " ": "#FFFFFF"],
+                type: .init(heading: .init(weight: "heavy"), body: .init(weight: "semibold"), scale: 0.5)
+            )),
+            // On its own ground: one the deck's ink can't read on, though
+            // the slide's does, which a phone that knows no slide theme
+            // draws in the deck's; and one both read on.
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Heading")], backgroundColor: "#777777",
+                  theme: .init(foregroundColor: "#000000", accentColor: "#F9FAFB")),
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Heading")], backgroundColor: "#F4EBD8",
+                  theme: .init(foregroundColor: "#29221B", accentColor: "#8B4513", highlights: ["grace": "#1E5A8C"])),
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .title, text: "Heading", frame: "f"),
+                .init(kind: .citation, text: "John 1:1"),
+            ], composition: .init(frames: [
+                .init(name: "f", x: 0.1, y: 0.1, width: 0.6, height: 0.6, type: .init(
+                    heading: .init(weight: "semibold", textCase: "uppercase", tracking: 0.1),
+                    body: .init(leading: 0.6),
+                    citation: .init(weight: "heavy", textCase: "none", leading: 0.1),
+                    scale: 2.6
+                )),
+            ])),
+        ])
+    }
+
+    /// A slide's theme and a type of shapes Lamp doesn't read: Lamp opens
+    /// the deck and reads each as absent, and both validators say so in the
+    /// same places (records 0065, 0066).
+    @Test func bothValidatorsReadAMalformedThemeAndTypeAlike() throws {
+        let json = #"""
+        {"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"D","aspectRatio":"widescreen",
+         "theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB",
+                  "type":{"heading":"bold","body":{"weight":5,"case":[],"leading":true},"citation":{"tracking":"wide","case":7},"scale":"big"}},
+         "slides":[
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cc8","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "theme":"dark",
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd64","kind":"title","text":"Heading"}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cc9","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "theme":{"foregroundColor":5,"accentColor":null,"typeface":[],"highlights":{"a":1,"b":"#60A5FA"},"type":"big",
+                    "backgroundColor":"#000000","later":{"x":1}},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd65","kind":"title","text":"Heading"}]},
+          {"id":"3b184129-31c5-48c8-962e-fe79e2862cca","layout":"title-and-body","isHidden":false,"speakerNotes":"",
+           "theme":{"highlights":"blue","headingTypeface":true,"type":{"heading":{"weight":"bold","case":"uppercase"},"later":1}},
+           "composition":{"frames":[{"name":"f","x":0,"y":0,"width":1,"height":1,"type":[1]},
+                                    {"name":"g","x":0,"y":0,"width":0.5,"height":0.5,"type":{"heading":{"tracking":false}}}]},
+           "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd66","kind":"title","text":"Heading","frame":"f"},
+                     {"id":"3921b8a7-335a-4424-945b-bcb9d949bd67","kind":"body","text":"Words","frame":"g"}]}]}
+        """#
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        #expect(fromSwift.isSuperset(of: [
+            "theme.type.heading", "theme.type.body.weight", "theme.type.body.case", "theme.type.body.leading",
+            "theme.type.citation.tracking", "theme.type.citation.case", "theme.type.scale",
+            "slides[0].theme",
+            "slides[1].theme.foregroundColor", "slides[1].theme.typeface", "slides[1].theme.highlights.a",
+            "slides[1].theme.type", "slides[1].theme.backgroundColor",
+            "slides[2].theme.highlights", "slides[2].theme.headingTypeface",
+            "slides[2].composition.frames[0].type", "slides[2].composition.frames[1].type.heading.tracking",
+        ]))
+        #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
+        #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }
 
     /// A composition of a shape Lamp doesn't read, and a frame that isn't an

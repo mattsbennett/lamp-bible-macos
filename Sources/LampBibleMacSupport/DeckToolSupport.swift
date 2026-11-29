@@ -235,7 +235,9 @@ public enum LampDeckTools {
 
     /// `deckJSON` with every slide's composition and every block's frame
     /// taken out, and nothing else changed, so its slides draw by their
-    /// layouts as an app that knows no composition draws them (record 0058).
+    /// layouts as an app that knows no composition draws them (record 0058);
+    /// and every slide's own theme and the theme's type, which such an app
+    /// doesn't know either (records 0065, 0066).
     /// Edited as JSON rather than decoded, which would drop what this build
     /// doesn't read either. JSON that isn't a deck's is left for the
     /// renderer to refuse; JSON this can't edit but the renderer might still
@@ -246,9 +248,14 @@ public enum LampDeckTools {
             throw PlainDrawingError.unreadable
         }
         guard var deck = parsed as? [String: Any], let slides = deck["slides"] as? [Any] else { return deckJSON }
+        if var theme = deck["theme"] as? [String: Any] {
+            theme.removeValue(forKey: "type")
+            deck["theme"] = theme
+        }
         deck["slides"] = slides.map { value -> Any in
             guard var slide = value as? [String: Any] else { return value }
             slide.removeValue(forKey: "composition")
+            slide.removeValue(forKey: "theme")
             if let blocks = slide["blocks"] as? [Any] {
                 slide["blocks"] = blocks.map { value -> Any in
                     guard var block = value as? [String: Any] else { return value }
