@@ -11,6 +11,17 @@ import SwiftUI
 /// crushed to half the size of the prose beside it — was invisible to the
 /// validator and obvious in a picture. This gives whoever wrote the deck the
 /// same look before anyone stands up to present it.
+/// A contrast ratio written into a message that it falls short: rounded
+/// down to a tenth, so a ratio short of a target never reads as reaching
+/// it (4.47 is 4.4, not 4.5).
+public enum LampContrastText {
+    public static func shortfall(_ ratio: Double) -> String {
+        // A hair over, so a ratio written in tenths, such as 2.3, which a
+        // double holds as 22.999… tenths, isn't taken down a tenth.
+        String(format: "%.1f", (ratio * 10 + 1e-9).rounded(.down) / 10)
+    }
+}
+
 @MainActor
 enum LampDeckPreview {
     /// A frame's prose below this, in design units, is set as small as a
@@ -140,7 +151,7 @@ enum LampDeckPreview {
         default:
             break
         }
-        func reach(_ contrast: Double) -> String { String(format: "%.1f", contrast) }
+        func reach(_ contrast: Double) -> String { LampContrastText.shortfall(contrast) }
         switch short {
         case let .short(asked, drawn, contrast, kept)?:
             // Kept only where the ink named is the colour drawn; a name Lamp
@@ -169,7 +180,7 @@ enum LampDeckPreview {
         frames.flatMap { frame in
             frame.verdicts.compactMap { verdict -> String? in
                 guard case let .ruleShort(contrast) = verdict else { return nil }
-                return "Frame '\(frame.name)''s rule reaches only \(String(format: "%.1f", contrast)):1 where it "
+                return "Frame '\(frame.name)''s rule reaches only \(LampContrastText.shortfall(contrast)):1 where it "
                     + "stands, in every colour Lamp has; move the frame, give it a backing, or take the rule away."
             }
         }
@@ -339,7 +350,7 @@ enum LampDeckPreview {
             if let treatment {
                 if treatment.contrast < LampPresentationBackdrop.targetContrast {
                     notes.append(
-                        "The words reach only \(String(format: "%.1f", treatment.contrast)):1 over "
+                        "The words reach only \(LampContrastText.shortfall(treatment.contrast)):1 over "
                             + "the picture behind them, even with it covered; check the theme's colours."
                     )
                 } else if treatment.scrimOpacity >= 0.7 {

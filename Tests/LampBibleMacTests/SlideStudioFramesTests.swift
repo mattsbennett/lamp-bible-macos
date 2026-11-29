@@ -591,6 +591,25 @@ struct SlideStudioFramesTests {
         ]).count == 2)
     }
 
+    /// A shortfall is never written as reaching its target: #F9FAFB on
+    /// #747474 is about 4.473:1, said as 4.4, not 4.5, and a rule just under
+    /// 3:1 as 2.9, in Studio's lines and render_deck's notes alike.
+    @Test @MainActor func aShortfallIsRoundedDown() {
+        typealias V = LampPresentationFrameVerdict
+        let ink = SlideStudioFrames.lines([V.short(asked: "foreground", drawn: "#F9FAFB", contrast: 4.473, kept: true)]).ink
+        #expect(ink == "Reaches only 4.4:1 here, and nothing in the theme reads better.")
+        #expect(SlideStudioFrames.lines([V.ruleShort(contrast: 2.97)]).rule?.contains("only 2.9:1") == true)
+        #expect(LampDeckPreview.notes("f", [V.inheritedShort(inherited: "#F9FAFB", contrast: 4.473, unknownAsked: nil)])
+            .first?.contains("reaches only 4.4:1") == true)
+        let rule = LampPresentationFrameTreatment(
+            name: "f", text: "#F9FAFB", accent: "#F59E0B", scrim: nil, cover: 0, form: .auto, contrast: 9,
+            askedInk: nil, askedColor: nil, usedPreferred: false, treatment: nil, ruleContrast: 2.97
+        )
+        #expect(LampDeckPreview.shortRuleNotes([rule]).first?.contains("only 2.9:1") == true)
+        // A ratio in tenths stays itself.
+        #expect(LampContrastText.shortfall(2.3) == "2.3" && LampContrastText.shortfall(4.5) == "4.5")
+    }
+
     /// Each verdict is said under its own control.
     @Test func eachVerdictHasItsLine() {
         typealias V = LampPresentationFrameVerdict

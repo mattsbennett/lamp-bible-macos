@@ -240,7 +240,7 @@ enum SlideStudioFrames {
 
     static func lines(_ verdicts: [LampPresentationFrameVerdict]) -> Lines {
         var lines = Lines()
-        func reach(_ value: Double) -> String { String(format: "%.1f", value) }
+        func reach(_ value: Double) -> String { LampContrastText.shortfall(value) }
         /// The frame's ink name Lamp couldn't read, where it named one.
         func unknown(_ asked: String?) -> String {
             asked.map { "‘\($0)’ isn’t a colour Lamp knows. " } ?? ""
