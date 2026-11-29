@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import LampCore
 import SwiftUI
@@ -239,6 +240,35 @@ struct SlideStudioFramesTests {
         one.composition!.frames.removeFirst()
         #expect(SlideStudioFrames.activeFrame("top", on: one) == "low")
         #expect(SlideStudioFrames.activeFrame(nil, on: LampPresentationSlide(layout: .titleAndBody)) == nil)
+    }
+
+    /// An outline stands over its frame in a right-to-left layout too: the
+    /// canvas places a frame from the slide's left (record 0058), so the
+    /// outline mustn't be mirrored to the other side.
+    @Test @MainActor func anOutlineStandsOverItsFrameRightToLeft() throws {
+        let slide = LampPresentationSlide(
+            layout: .titleAndBody,
+            blocks: [.init(kind: .body, text: "Words", frame: "f")],
+            composition: .init(frames: [.init(name: "f", x: 0.1, y: 0.3, width: 0.2, height: 0.4)])
+        )
+        for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+            let renderer = ImageRenderer(content: SlideStudioFrameOutlines(slide: slide)
+                .frame(width: 200, height: 100)
+                .environment(\.layoutDirection, direction))
+            renderer.scale = 1
+            let image = try #require(renderer.cgImage)
+            var pixels = [UInt8](repeating: 0, count: 200 * 100 * 4)
+            let context = try #require(CGContext(
+                data: &pixels, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 200 * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 200, height: 100))
+            func drawn(_ x: Int, _ y: Int) -> Bool { pixels[(y * 200 + x) * 4 + 3] > 0 }
+            // The frame's left edge, at x 20, and the mirrored frame's right
+            // edge, at x 180, halfway down.
+            #expect(drawn(21, 50), "\(direction): no outline over the frame")
+            #expect(!drawn(178, 50), "\(direction): an outline on the mirrored side")
+        }
     }
 
     // MARK: Undo

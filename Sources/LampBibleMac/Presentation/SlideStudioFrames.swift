@@ -310,6 +310,8 @@ struct SlideStudioFrameOutlines: View {
     let slide: LampPresentationSlide
     @AppStorage(SlideStudioFrames.showsOutlinesKey) private var showsOutlines = true
     @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
+    /// The reading direction around the preview, which the names keep.
+    @Environment(\.layoutDirection) private var readingDirection
 
     var body: some View {
         GeometryReader { proxy in
@@ -326,6 +328,10 @@ struct SlideStudioFrameOutlines: View {
                 }
             }
         }
+        // Placed from the slide's left whatever the reading direction, as
+        // the canvas places frames (record 0058), so each outline lies over
+        // its own frame; a right-to-left layout would mirror the offsets.
+        .environment(\.layoutDirection, .leftToRight)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -349,6 +355,7 @@ struct SlideStudioFrameOutlines: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(isLit ? Color.lampAccentMuted : Color.black.opacity(0.6), in: Capsule())
+                .environment(\.layoutDirection, readingDirection)
                 .alignmentGuide(above ? .top : .bottom) { above ? $0[.bottom] + 3 : $0[.top] - 3 }
         }
     }
