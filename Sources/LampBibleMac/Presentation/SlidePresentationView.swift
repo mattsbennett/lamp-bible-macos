@@ -3,9 +3,74 @@ import LampCore
 import LampPresentationUI
 import SwiftUI
 
+/// Where Play asks a presenter to begin: the slide chosen in Slide Studio.
+///
+/// Handed over beside the window's request rather than in it.
+/// `openWindow(value:)` brings forward a window whose value is equal, so a
+/// request naming the slide would open a second presenter on a deck
+/// already being shown each time Play was pressed on another slide. Naming
+/// the deck alone, the presenter already open comes forward and hears the
+/// cue here, and the request keeps the coded form it has always had.
+@MainActor
+final class SlidePresenterCues: ObservableObject {
+    static let shared = SlidePresenterCues()
+
+    struct Cue: Equatable {
+        let slideID: String?
+        /// Each press of Play its own, so pressing it again on the same
+        /// slide still brings an open presenter back to it.
+        let token = UUID()
+    }
+
+    /// The last cue for each deck, by its id.
+    @Published private(set) var cues: [String: Cue] = [:]
+
+    func cue(_ slideID: String?, for deckID: String) {
+        cues[deckID] = Cue(slideID: slideID)
+    }
+}
+
+/// The slide a presentation begins at.
+enum SlidePresentationStart {
+    /// Where among the slides shown, those not skipped while presenting, a
+    /// presentation of `slides` begins when Play is pressed with `slideID`
+    /// chosen: at that slide; where it is skipped, at the next one shown
+    /// after it; else, or with no slide of the deck's chosen, at the first.
+    static func index(of slideID: String?, in slides: [LampPresentationSlide]) -> Int {
+        guard let slideID, let chosen = slides.firstIndex(where: { $0.id == slideID }),
+              let shown = slides[chosen...].firstIndex(where: { !$0.isHidden }) else { return 0 }
+        return slides[..<shown].filter { !$0.isHidden }.count
+    }
+
+    /// What Play does to a presentation already open: it presents the cued
+    /// slide from its start, as arriving at any new slide does. The slide
+    /// arrives afresh at its first step, its own view rebuilt, the screen
+    /// lit and its clip unpaused, whatever was on screen before: the same
+    /// slide, another in its place, or the slide with its clip replaced.
+    ///
+    /// Asked of the presenter's state so a test can hold that none of it
+    /// carries over (Codex, rounds 1 to 3: a blackout, then a pause, kept
+    /// by a cue the presenter took for staying where it was).
+    struct Cued: Equatable {
+        var position: LampPresentationPosition
+        var isBlack = false
+        var isClipPaused = false
+        /// Always: the slide's view is made anew, as for a new slide.
+        var arrivesAfresh = true
+    }
+
+    static func cued(
+        _ slideID: String?, in slides: [LampPresentationSlide],
+        from position: LampPresentationPosition, isBlack: Bool, isClipPaused: Bool
+    ) -> Cued {
+        Cued(position: LampPresentationPosition(slide: index(of: slideID, in: slides), step: 0))
+    }
+}
+
 struct SlidePresentationView: View {
     @EnvironmentObject private var model: LibraryModel
     @EnvironmentObject private var remoteHost: LampPresentationRemoteHost
+    @ObservedObject private var cues = SlidePresenterCues.shared
 
     let request: SlidePresentationRequest
 
@@ -54,7 +119,9 @@ struct SlidePresentationView: View {
                     // One view per slide, so a change of slide is the old one
                     // giving way to the new — a dissolve when animated, a cut
                     // when not — while a step within it fades its parts in.
-                    .id(currentSlide.id)
+                    // Its arrival too, so a slide Play presents again from
+                    // its start is made anew, as a new slide is.
+                    .id("\(currentSlide.id)#\(slideLayer)")
                     // The arriving slide fades in over the one leaving, which
                     // stays whole beneath it until it has gone. Both fading
                     // at once over the black dimmed the screen midway, even
@@ -87,6 +154,11 @@ struct SlidePresentationView: View {
         .contentShape(Rectangle())
         .onTapGesture { advance() }
         .task(id: request.deckID) { loadDeck() }
+        // Play pressed again while this presenter is open: it comes forward
+        // with the deck as Studio has just saved it, at the slide chosen.
+        .onChange(of: cues.cues[request.deckID]) { _, cue in
+            if let cue { takeCue(cue) }
+        }
         .task {
             remoteHost.commandHandler = handleRemoteCommand
             remoteHost.start()
@@ -139,12 +211,45 @@ struct SlidePresentationView: View {
                 return
             }
             deck = loaded
-            position = LampPresentationPosition()
+            position = LampPresentationPosition(
+                slide: SlidePresentationStart.index(of: cues.cues[request.deckID]?.slideID, in: loaded.slides)
+            )
             presentationStartedAt = Date()
             broadcastRemoteState()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Moves an open presentation to where `cue` asks, in the deck as it is
+    /// now on disk: Studio saves before it cues, and the slide chosen may be
+    /// one this presenter's copy doesn't have yet. The clock keeps running;
+    /// a deck no longer presentable stays as it was on screen.
+    private func takeCue(_ cue: SlidePresenterCues.Cue) {
+        guard deck != nil else {
+            loadDeck()
+            return
+        }
+        let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
+        guard let loaded = try? store.deck(id: request.deckID),
+              loaded.slides.contains(where: { !$0.isHidden }) else { return }
+        deck = loaded
+        let cued = SlidePresentationStart.cued(
+            cue.slideID, in: loaded.slides, from: position, isBlack: isBlack, isClipPaused: isClipPaused
+        )
+        let animation = (loaded.transition ?? .dissolve).animation(
+            changesSlide: true,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        )
+        withAnimation(animation) {
+            if cued.arrivesAfresh { slideLayer += 1 }
+            position = cued.position
+            isBlack = cued.isBlack
+        }
+        isClipPaused = cued.isClipPaused
+        // Told whatever changed: the remote hears the cue though the
+        // position compares equal (Codex, round 3).
+        broadcastRemoteState()
     }
 
     private func advance() {

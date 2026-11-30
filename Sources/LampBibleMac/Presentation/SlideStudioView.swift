@@ -2482,6 +2482,10 @@ struct SlideStudioView: View {
         saveNow()
         guard let deck, LampPresentationDeckValidator.errors(in: deck.withoutEmptyTextBlocks).isEmpty else { return }
         remoteHost.start()
+        // From the slide chosen here, not the deck's first; the request
+        // names the deck alone, so a presenter already open on it is the
+        // one brought forward (`SlidePresenterCues`).
+        SlidePresenterCues.shared.cue(selectedSlide?.id, for: deck.id)
         openWindow(id: "slide-presenter", value: SlidePresentationRequest(deckID: deck.id))
     }
 
