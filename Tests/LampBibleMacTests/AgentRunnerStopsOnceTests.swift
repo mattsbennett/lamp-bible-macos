@@ -260,6 +260,11 @@ struct AgentRunnerStopsOnceTests {
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
             try await Task.sleep(for: .milliseconds(20))
         }
+        // Nothing comes of the first Stop: no SIGTERM, and no SIGKILL once
+        // the stop's grace is out.
+        try await Task.sleep(for: .seconds(AgentCLIProcessRunner.stopGraceSeconds + 0.5))
+        #expect(!process.waitUntilExit(within: 0))
+        #expect(!FileManager.default.fileExists(atPath: log.path))
         runner.stop(process)
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: log.path) {
             try await Task.sleep(for: .milliseconds(20))

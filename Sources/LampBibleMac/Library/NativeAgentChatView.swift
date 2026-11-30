@@ -301,7 +301,14 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             lock.unlock()
             return
         }
-        if interruptsFirst === process, process.signalGroup(SIGINT) {
+        if interruptsFirst === process {
+            // Not yet started, nothing is sent, not even the group stop's
+            // SIGKILL later, which would cut the interrupt's grace short:
+            // the run's own check after its start sends the interrupt.
+            guard process.signalGroup(SIGINT) else {
+                lock.unlock()
+                return
+            }
             interrupting = process
             lock.unlock()
             DispatchQueue.global().asyncAfter(deadline: .now() + Self.acpCancelGraceSeconds) {
