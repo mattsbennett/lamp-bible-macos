@@ -2132,38 +2132,60 @@ extension LibrarySyncController {
         )
         passLibrary.placement.set(placement)
         let commentariesWithFiles = Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id))
-        var commentaryPictures = LampSyncLocalFiles.commentaryMedia(
+        let commentaryPictures = LampSyncLocalFiles.commentaryMedia(
             commentaries: commentariesWithFiles,
             remotePaths: manifest.members.map(\.path),
             placement: placement,
             fileManager: fileManager
         )
-        // A first copy goes up from a folder this placement says is its
-        // commentary's. The pass may yet find, in the server's listing, a
-        // commentary no manifest names that shares the folder, and install
-        // it, after the uploads were planned; core's pass has no point at
-        // which an upload already planned can be asked again. So where
-        // anything would go up for the first time, the commentaries the
-        // server lists are counted first, one listing of their folder,
-        // and the pictures gathered again if one of them changes whose a
-        // folder is. A pass with nothing new to send lists nothing.
-        let members = Set(manifest.members.map(\.path))
-        if commentaryPictures.candidates.contains(where: { !members.contains($0.path) }) {
-            let listed = (try? await store.list(directory: LampSyncContentKind.commentaries.folder + "/")) ?? []
-            var counted = false
-            for entry in listed where !entry.isDirectory {
-                let path = "\(LampSyncContentKind.commentaries.folder)/\(entry.name)"
-                guard LampSyncFolderLayout.kind(of: path) == .module(.commentaries),
-                      let moduleID = LampSyncFolderLayout.remoteModuleID(of: path) else { continue }
-                counted = placement.add(commentary: moduleID) || counted
+        // A picture's first copy goes up only in a pass that installs no
+        // commentary new to this Mac, and whose listing of `Commentaries/`
+        // was read. A commentary installed in the pass can share the folder
+        // a picture is sent from, as the volume compares names, and core's
+        // pass has no point at which an upload already planned can be asked
+        // again: its upload loop copies each planned file and sends it. So
+        // where anything could go up for the first time, which is any
+        // picture this Mac has no revision of, member or not, every such
+        // upload is held back for the next pass while a commentary is
+        // arriving, by the manifest or by the listing, or while the listing
+        // cannot be read. A listing error is an error, never an empty folder.
+        // The next pass's placement is built from what is then installed.
+        // The cost: a first copy waits one pass after a commentary new to
+        // this Mac arrives. One already installed and changed is no new
+        // name, and changes no folder's owner.
+        let installedCommentaries = modulesHere.filter { $0.kind == .commentary }.map(\.id)
+        func isInstalled(_ moduleID: String) -> Bool {
+            installedCommentaries.contains { $0.utf8.elementsEqual(moduleID.utf8) }
+        }
+        let firstCopies = commentaryPictures.candidates.filter {
+            agreed.record($0.path, in: source)?.effectiveRevision == nil
+        }
+        if !firstCopies.isEmpty {
+            var holdBack: String?
+            let named = manifest.members.compactMap { member -> String? in
+                guard LampSyncFolderLayout.kind(of: member.path) == .module(.commentaries) else { return nil }
+                return LampSyncFolderLayout.remoteModuleID(of: member.path)
             }
-            if counted {
-                commentaryPictures = LampSyncLocalFiles.commentaryMedia(
-                    commentaries: commentariesWithFiles,
-                    remotePaths: manifest.members.map(\.path),
-                    placement: placement,
-                    fileManager: fileManager
-                )
+            if let arriving = named.first(where: { !isInstalled($0) }) {
+                holdBack = "\(arriving) arrives by the manifest"
+            } else {
+                do {
+                    let folder = LampSyncContentKind.commentaries.folder
+                    for entry in try await store.list(directory: folder + "/") ?? [] where !entry.isDirectory {
+                        let path = "\(folder)/\(entry.name)"
+                        guard LampSyncFolderLayout.kind(of: path) == .module(.commentaries),
+                              let moduleID = LampSyncFolderLayout.remoteModuleID(of: path),
+                              !isInstalled(moduleID) else { continue }
+                        holdBack = "\(moduleID) arrives by the listing"
+                        break
+                    }
+                } catch {
+                    holdBack = "the server's list of commentaries could not be read"
+                }
+            }
+            if let holdBack {
+                Self.log.notice("Holding back \(firstCopies.count, privacy: .public) commentary pictures until the next pass: \(holdBack, privacy: .private)")
+                result.gathered.withheld.formUnion(firstCopies.map(\.path))
             }
         }
         candidates += commentaryPictures.candidates

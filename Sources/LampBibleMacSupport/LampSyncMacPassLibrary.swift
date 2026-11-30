@@ -97,13 +97,19 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         public var rename: @Sendable (_ from: String, _ to: String) -> Int32
         /// Gives a file a second name where nothing is (`link(2)`).
         public var link: @Sendable (_ from: String, _ to: String) -> Int32
+        /// Moves a file, over whatever is there (`rename(2)`): asked only
+        /// where neither of the others is supported, and only once the place
+        /// is seen empty.
+        public var plainRename: @Sendable (_ from: String, _ to: String) -> Int32
 
         public init(
             rename: @escaping @Sendable (String, String) -> Int32,
-            link: @escaping @Sendable (String, String) -> Int32
+            link: @escaping @Sendable (String, String) -> Int32,
+            plainRename: @escaping @Sendable (String, String) -> Int32 = { Darwin.rename($0, $1) == 0 ? 0 : errno }
         ) {
             self.rename = rename
             self.link = link
+            self.plainRename = plainRename
         }
 
         public static let system = ExclusiveMoves(
@@ -406,61 +412,83 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// What is already there may be the person's: a picture of another
     /// spelling the volume takes for this one (`Map.png` for `map.png`), one
     /// put there while the download ran, or a folder. So the picture is
-    /// written beside it under a hidden name and moved in only where the
-    /// place is still empty (`RENAME_EXCL`), and nothing at the destination
-    /// is ever removed. The same bytes already there are the install done;
-    /// other bytes, or anything but a file, are left alone and reported
-    /// (`decisions/0013`), and the pass records nothing.
+    /// staged whole, and moved in only where the place is still empty
+    /// (`RENAME_EXCL`); nothing at the destination is ever removed, and the
+    /// final path never holds part of a picture. The same bytes already
+    /// there are the install done; other bytes, or anything but a file, are
+    /// left alone and reported (`decisions/0013`), and the pass records
+    /// nothing.
     ///
-    /// `beforePlacingAPicture` runs between the copy and the move, for a
-    /// test to put something in the place mid-install.
+    /// Staged in sync's own folder at the library's root,
+    /// `stagingFolderName`, not beside its place: making and removing a
+    /// file in a commentary's folder moves the folder's date, which
+    /// `LampSyncLocalWork` reads as work here, so a picture that kept
+    /// failing to go in would start a pass for ever. Where that folder is on
+    /// another volume than the picture's (`EXDEV`), it is staged beside its
+    /// place after all, and the folder's date put back if it does not go in.
+    ///
+    /// A volume without an exclusive rename, as SMB's is: a second name for
+    /// the staged copy, which `link` gives only where nothing is. Without
+    /// links either, the place is looked at and, still empty, the staged
+    /// copy renamed in. A file put there in the instant between the look and
+    /// the rename would be replaced; that is the one window left, on such a
+    /// volume alone, and the bytes at the final path are still never partial.
+    ///
+    /// `beforePlacingAPicture` runs between staging and the move, for a test
+    /// to put something in the place mid-install.
     private func placeIfAbsent(_ url: URL, at destination: URL, remotePath: String) throws {
         if try isHeld(url, at: destination, remotePath: remotePath) { return }
         let folder = destination.deletingLastPathComponent()
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let incoming = folder.appendingPathComponent(".lamp-incoming-\(UUID().uuidString)")
+        let staging = library.rootURL.appendingPathComponent(Self.stagingFolderName, isDirectory: true)
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
+        var incoming = staging.appendingPathComponent(UUID().uuidString)
         try fileManager.copyItem(at: url, to: incoming)
-        defer { try? fileManager.removeItem(at: incoming) }
-        beforePlacingAPicture?(destination)
-        var failure = exclusiveMoves.rename(incoming.path, destination.path)
-        // A volume without an exclusive rename, as SMB's is: a second name
-        // for the copy, which `link` gives only where nothing is, and then
-        // the hidden one goes. Without links either, the place is made new
-        // (`O_EXCL`) and the copy written into it. Never one that replaces.
-        if Self.isUnsupported(failure) {
-            failure = exclusiveMoves.link(incoming.path, destination.path)
-            if Self.isUnsupported(failure) {
-                failure = writeExclusively(from: incoming, to: destination)
+        var folderDate: Date?
+        var placed = false
+        defer {
+            try? fileManager.removeItem(at: incoming)
+            if !placed, let folderDate {
+                try? fileManager.setAttributes([.modificationDate: folderDate], ofItemAtPath: folder.path)
             }
         }
-        guard failure != 0 else { return }
+        beforePlacingAPicture?(destination)
+        var failure = exclusiveMoves.rename(incoming.path, destination.path)
+        if failure == EXDEV {
+            folderDate = (try? fileManager.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
+            let beside = folder.appendingPathComponent("\(Self.stagingFolderName)-\(UUID().uuidString)")
+            try fileManager.moveItem(at: incoming, to: beside)
+            incoming = beside
+            failure = exclusiveMoves.rename(incoming.path, destination.path)
+        }
+        if Self.isUnsupported(failure) {
+            failure = exclusiveMoves.link(incoming.path, destination.path)
+        }
+        if Self.isUnsupported(failure) {
+            if try isHeld(url, at: destination, remotePath: remotePath) {
+                placed = true
+                return
+            }
+            failure = exclusiveMoves.plainRename(incoming.path, destination.path)
+        }
+        if failure == 0 {
+            placed = true
+            return
+        }
         guard failure == EEXIST, try isHeld(url, at: destination, remotePath: remotePath) else {
             throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
         }
+        placed = true
     }
+
+    /// Sync's own folder at the library's root, where a picture is staged
+    /// before it goes in (`placeIfAbsent`), and the prefix of one staged
+    /// beside its place. Hidden, and nothing `LampSyncLocalWork` reads.
+    public static let stagingFolderName = ".lamp-sync-staging"
 
     /// The `errno` a volume answers for a call it does not support.
     private static func isUnsupported(_ failure: Int32) -> Bool {
-        failure == ENOTSUP || failure == EINVAL || failure == EPERM || failure == EOPNOTSUPP || failure == EXDEV
-    }
-
-    /// Copies `source` into a file made new at `destination`, failing with
-    /// `EEXIST` where anything is there. What it made is removed if the copy
-    /// fails part way, and nothing else ever is.
-    private func writeExclusively(from source: URL, to destination: URL) -> Int32 {
-        let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
-        guard descriptor >= 0 else { return errno }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        do {
-            try handle.write(contentsOf: Data(contentsOf: source, options: .mappedIfSafe))
-            try handle.synchronize()
-            try handle.close()
-            return 0
-        } catch {
-            try? handle.close()
-            unlink(destination.path)
-            return EIO
-        }
+        failure == ENOTSUP || failure == EINVAL || failure == EPERM || failure == EOPNOTSUPP
     }
 
     /// Whether what is at `destination` is already this picture: true for

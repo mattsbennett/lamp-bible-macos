@@ -363,6 +363,62 @@ struct LampSyncMacPassLibraryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["one.png", "two.png"])
     }
 
+    /// With neither an exclusive rename nor links, the staged picture is
+    /// renamed in once the place is seen empty; a rename that fails leaves
+    /// nothing at the final path, never part of a picture.
+    @Test func aPictureThatCannotGoInLeavesNothingAtItsPlace() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let moves = LampSyncMacPassLibrary.ExclusiveMoves(
+            rename: { _, _ in ENOTSUP }, link: { _, _ in ENOTSUP }, plainRename: { _, _ in EIO }
+        )
+        let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, exclusiveMoves: moves) { _ in Data() }
+        let picture = workspace.appendingPathComponent("downloaded-picture")
+        try Data("theirs".utf8).write(to: picture)
+
+        await #expect(throws: POSIXError.self) {
+            try await pass.install("CommentaryMedia/R/one.png", from: picture)
+        }
+        let folder = root.appendingPathComponent("Media/Commentaries/R", isDirectory: true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        let staging = root.appendingPathComponent(LampSyncMacPassLibrary.stagingFolderName, isDirectory: true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: staging.path).isEmpty, "the staged copy goes")
+    }
+
+    /// A picture that keeps failing to go in is no work of this Mac's to
+    /// publish: sync's staging is not where `LampSyncLocalWork` looks, and
+    /// staged beside its place, on another volume, the folder's date is put
+    /// back. Otherwise every failure would start another pass.
+    @Test(arguments: [false, true])
+    func aPictureThatKeepsFailingToGoInIsNoLocalWork(stagedBeside: Bool) async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Media/Commentaries/R", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = Date(timeIntervalSince1970: 1_600_000_000)
+        for url in [folder, folder.deletingLastPathComponent()] {
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
+        }
+        let staging = LampSyncMacPassLibrary.stagingFolderName
+        let moves = LampSyncMacPassLibrary.ExclusiveMoves(
+            rename: { from, _ in stagedBeside && from.contains("/\(staging)/") ? EXDEV : EIO },
+            link: { _, _ in EIO }
+        )
+        let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, exclusiveMoves: moves) { _ in Data() }
+        let picture = workspace.appendingPathComponent("downloaded-picture")
+        try Data("theirs".utf8).write(to: picture)
+        let before = LampSyncLocalWork.marks(inLibraryAt: root)
+
+        for _ in 0..<3 {
+            await #expect(throws: POSIXError.self) {
+                try await pass.install("CommentaryMedia/R/one.png", from: picture)
+            }
+        }
+
+        #expect(LampSyncLocalWork.marks(inLibraryAt: root) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     /// A removed commentary's folder is not another's of its spelling: a
     /// picture for `Study` is not put over `study`'s.
     @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {

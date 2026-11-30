@@ -660,15 +660,15 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     public let libraryRoot: URL
     /// Every commentary ID this pass knows of, each spelling once.
     private var known: LampBookMediaFiles.CommentaryIDs
-    /// The folders in `Media/Commentaries`, as one listing gave them, and by
-    /// the folder each names.
-    private let held: [String]
+    /// The folders in `Media/Commentaries`, as one listing gave them, by the
+    /// folder each names.
     private let heldByKey: [String: [String]]
     private let fileManager: FileManager
     private let lock = NSLock()
     private var cached: [String: LampBookMediaFiles.Folders] = [:]
     private var indexed: [String: [String: [String]]] = [:]
     private var clearFolders: [String: Bool] = [:]
+    private var namedAsItself: [String: Bool] = [:]
     private let countLock = NSLock()
     private var _folds = 0
 
@@ -695,7 +695,6 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
         let held = (try? fileManager.contentsOfDirectory(atPath: Self.directory(in: libraryRoot).path)) ?? []
         // Core's index takes the manifest's pictures from the paths itself.
         known = LampBookMediaFiles.CommentaryIDs(commentaries: commentariesHere + named + held, remotePaths: remotePaths)
-        self.held = held
         var heldByKey: [String: [String]] = [:]
         for name in held { heldByKey[Self.volumeKey(name), default: []].append(name) }
         self.heldByKey = heldByKey
@@ -811,8 +810,18 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     /// Core's rule for a folder used only under its own spelling
     /// (`LampBookMediaFiles.names(_:itselfAmong:)`), asked of this
     /// placement's one listing of `Media/Commentaries`.
+    ///
+    /// Asked once an ID a pass, and of the names that fold as the ID does
+    /// alone (`heldByKey`): core's rule looks at no other name, so its
+    /// answer is the same, and the folder isn't folded again for each
+    /// picture.
     private func isNamedAsItselfHere(_ moduleID: String) -> Bool {
-        LampBookMediaFiles.names(moduleID, itselfAmong: held)
+        if let named = lock.withLock({ namedAsItself[moduleID] }) { return named }
+        let alike = heldByKey[fold(moduleID)] ?? []
+        countLock.withLock { _folds += alike.count + 1 }
+        let named = LampBookMediaFiles.names(moduleID, itselfAmong: alike)
+        lock.withLock { namedAsItself[moduleID] = named }
+        return named
     }
 
     /// The commentaries here whose pictures this Mac holds but cannot sync,

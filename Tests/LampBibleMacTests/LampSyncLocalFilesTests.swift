@@ -650,6 +650,9 @@ struct LampSyncLocalFilesTests {
         #expect(found.refused.isEmpty)
         #expect(found.candidates.count == folders * each)
         #expect(counting.listings <= 2 * folders + 5, "\(counting.listings) listings for \(paths.count) pictures")
+        // And folds each name about once: a folder's spelling is asked once
+        // an ID, of the names that fold as it does.
+        #expect(placement.folds <= 3 * paths.count + 4 * folders, "\(placement.folds) folds for \(paths.count) pictures")
     }
 
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
