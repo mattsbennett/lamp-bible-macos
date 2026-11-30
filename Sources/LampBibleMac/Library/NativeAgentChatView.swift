@@ -2872,24 +2872,51 @@ struct QueuedMessagesView: View {
     /// What each one's button does now, while a reply runs: Steer, or Stop
     /// and Send; nil for none.
     var way: (AgentChatQueue.Message) -> AgentChatSteering.Way? = { _ in nil }
-    var sendNow: (UUID) -> Void = { _ in }
+    /// The button pressed, with what it showed, which is what is done.
+    var sendNow: (UUID, AgentChatSteering.Way) -> Void = { _, _ in }
+    /// Steers a running turn took that the conversation doesn't hold yet:
+    /// sent, and shown so, never to be sent again.
+    var taken: [AgentChatQueue.Message] = []
 
     var body: some View {
-        if !messages.isEmpty {
+        if !messages.isEmpty || !taken.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                Text(messages.count == 1 ? "1 message waiting" : "\(messages.count) messages waiting")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                if !messages.isEmpty {
+                    Text(messages.count == 1 ? "1 message waiting" : "\(messages.count) messages waiting")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(taken) { message in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "checkmark")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Text(message.text)
+                            .font(.callout)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Sent")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Remove", systemImage: "xmark") { remove(message.id) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Stop showing this sent message here")
+                    }
+                }
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                    let shown = way(message)
                     QueuedMessageRow(
                         message: message,
                         sending: isReserved(message.id),
                         canMoveUp: index > 0,
-                        way: way(message),
+                        way: shown,
                         edit: { edit(message.id, $0) },
                         remove: { remove(message.id) },
                         moveUp: { moveUp(message.id) },
-                        sendNow: { sendNow(message.id) }
+                        sendNow: { if let shown { sendNow(message.id, shown) } }
                     )
                 }
             }
@@ -3305,6 +3332,9 @@ final class NativeAgentChatModel: ObservableObject {
     private var removedAt: Date?
     /// Messages written while a reply was still arriving, in the order they
     /// will be sent.
+    /// Steers a running turn took, kept until the conversation holds them
+    /// (`AgentChatQueue.taken`): shown as sent, never sent again.
+    @Published private(set) var takenSteers: [AgentChatQueue.Message] = []
     @Published private(set) var queued: [AgentChatQueue.Message] = [] {
         didSet {
             // Nothing left that was held: the hold goes with it, so it
@@ -3619,6 +3649,7 @@ final class NativeAgentChatModel: ObservableObject {
             try? AgentChatQueueStore.save(waiting, providerID: provider.rawValue, in: workspace)
         }
         queued = waiting.messages
+        takenSteers = waiting.taken ?? []
         // What was restored may be waiting with nothing about to run, and
         // the queue is otherwise drained only by a reply landing. Without
         // this, messages recovered at launch sat there until the next one.
@@ -3828,7 +3859,7 @@ final class NativeAgentChatModel: ObservableObject {
         )
         // The conversation the provider's session is launched with: what
         // the chat held before this question, as known.
-        runLaunch = AgentChatSessionContinuity.Launch(knownTranscript)
+        runLaunch = AgentChatSessionContinuity.Launch(knownTranscript, conversationID: conversationID)
         addedThisRun = [userMessage.id]
         messages.append(userMessage)
         currentTurn = userMessage.id
@@ -4752,14 +4783,18 @@ final class NativeAgentChatModel: ObservableObject {
             // A steer still being made, or not taken, is the next turn.
             let wasSteer = steering != nil && steering?.token == reservationToken
             steering = nil
-            if result.acceptedSteers.contains(reserved.uuidString)
-                || knownTranscript?.messages.contains(where: { $0.id == reserved }) == true {
+            if result.acceptedSteers.contains(reserved.uuidString) {
+                // Kept as sent until the conversation holds it.
+                reservedQueued = nil
+                changeQueue { [conversationID] in $0.take(reserved, in: conversationID) }
+            } else if knownTranscript?.messages.contains(where: { $0.id == reserved }) == true {
                 completeQueued(reserved)
             } else {
                 releaseQueued(reserved)
                 if wasSteer { changeQueue { $0.sendFirst(reserved) } }
             }
         }
+        settleTakenSteers()
         // A reply arriving was the other thing a pending release waited
         // for, and this is where it stops arriving.
         defer { letGoIfFinishedWith() }
@@ -4826,6 +4861,7 @@ final class NativeAgentChatModel: ObservableObject {
             .union(transcript.messages.map(\.id))
         return transcript.turns.flatMap { turn -> [NativeAgentChatMessage] in
             var rows: [NativeAgentChatMessage] = []
+            var stepsShown = false
             for event in turn.events {
                 if event.kind == AgentChatTranscript.Event.fullAccess {
                     rows.append(NativeAgentChatMessage(
@@ -4855,7 +4891,11 @@ final class NativeAgentChatModel: ObservableObject {
                 )))
                 // The steps go under the question, where they happened,
                 // rather than under the answer they produced.
-                if role == .user, !turn.toolsUsed.isEmpty {
+                // Under the question that began the turn only: a steer said
+                // later in it is a user message too, and a second steps row
+                // would carry the same identity.
+                if role == .user, !stepsShown, !turn.toolsUsed.isEmpty {
+                    stepsShown = true
                     rows.append(NativeAgentChatMessage(
                         // Its own identity. The question's event is stored
                         // under the turn's id, so giving the steps row the
@@ -4973,9 +5013,10 @@ final class NativeAgentChatModel: ObservableObject {
     var hasWaitingMessage: Bool { reservedQueued == nil && !queued.isEmpty }
 
     private func changeQueue(_ change: (inout AgentChatQueue) -> Void) {
-        var queue = AgentChatQueue(messages: queued)
+        var queue = AgentChatQueue(messages: queued, taken: takenSteers.isEmpty ? nil : takenSteers)
         change(&queue)
         queued = queue.messages
+        takenSteers = queue.taken ?? []
         try? AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)
     }
 
@@ -5088,7 +5129,7 @@ final class NativeAgentChatModel: ObservableObject {
             errorMessage = "Lamp couldn’t read this chat’s saved copy to check the message belongs to it, so it didn’t stop the reply."
             return
         }
-        var queue = AgentChatQueue(messages: queued)
+        var queue = AgentChatQueue(messages: queued, taken: takenSteers.isEmpty ? nil : takenSteers)
         queue.sendFirst(id)
         do {
             try AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)
@@ -5105,7 +5146,16 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// The one button a waiting message offers while a reply runs, or nil
     /// where neither may be done now (`AgentChatSteering`).
+    /// Steer only once the runner can take it: until Codex has named the
+    /// turn, a turn being started reads Stop and Send.
     func steerWay(for message: AgentChatQueue.Message, paneCanSend: Bool = true, reserved: Bool = false) -> AgentChatSteering.Way? {
+        guard let way = wayIgnoringTheRunner(for: message, paneCanSend: paneCanSend, reserved: reserved) else { return nil }
+        return way == .steer && runner.steeringHandle() == nil ? .stopAndSend : way
+    }
+
+    private func wayIgnoringTheRunner(
+        for message: AgentChatQueue.Message, paneCanSend: Bool = true, reserved: Bool = false
+    ) -> AgentChatSteering.Way? {
         guard offersStopAndSend(for: message, paneCanSend: paneCanSend, reserved: reserved) else { return nil }
         return AgentChatSteering.way(
             provider: provider.wireProvider, mode: mode, origin: runningTurnOrigin,
@@ -5118,11 +5168,16 @@ final class NativeAgentChatModel: ObservableObject {
     /// The running turn's handle is read now, before anything waits, so the
     /// steer can only reach the turn it was made for. The token names this
     /// reservation, for `steer` and `missSteer`.
+    /// A click that finds the runner unable to take it (the turn has just
+    /// ended, or not yet begun) is a missed steer: the message goes first.
     func beginSteer(_ id: UUID, paneCanSend: Bool = true) -> (message: AgentChatQueue.Message, token: UUID)? {
         guard let message = queued.first(where: { $0.id == id }),
-              steerWay(for: message, paneCanSend: paneCanSend) == .steer,
-              let handle = runner.steeringHandle()
+              wayIgnoringTheRunner(for: message, paneCanSend: paneCanSend) == .steer
         else { return nil }
+        guard let handle = runner.steeringHandle() else {
+            changeQueue { $0.sendFirst(id) }
+            return nil
+        }
         reservedQueued = id
         guard let token = reservationToken else { return nil }
         steering = (token, handle)
@@ -5164,9 +5219,23 @@ final class NativeAgentChatModel: ObservableObject {
             return false
         }
         steering = nil
+        // Taken: out of the waiting messages, and kept, on disk, as sent
+        // until the conversation holds it.
+        reservedQueued = nil
+        changeQueue { [conversationID] in $0.take(message.id, in: conversationID) }
         recordSteer(message, at: Date())
-        if persistTranscript() { completeQueued(message.id) }
+        if persistTranscript(duringRun: true) { settleTakenSteers() }
         return true
+    }
+
+    /// Lets go of the taken steers the conversation now holds, and of those
+    /// whose conversation has been put away, with the turn they went into.
+    private func settleTakenSteers() {
+        guard !takenSteers.isEmpty, let knownTranscript else { return }
+        changeQueue {
+            $0.removeAlreadySaid(in: knownTranscript)
+            $0.removeWrittenElsewhere(than: knownTranscript.conversationID)
+        }
     }
 
     /// A steer the provider took, said in its turn, before the reply that
@@ -5304,9 +5373,16 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// `endingRun`: at a turn's end, the conversation it was launched with
     /// and what it added, which decide whether its session is kept.
+    /// `duringRun`: the steer's save, the one a running turn makes. It never
+    /// changes the chat's conversation: if the merge would take in another
+    /// (a replacement from another Mac, newer), nothing is written, the
+    /// replacement on disk is left as it is, and the chat keeps its own until
+    /// the turn's end, whose merge decides. The steer is kept as sent in the
+    /// queue meanwhile.
     @discardableResult
     private func persistTranscript(
-        endingRun: (launch: AgentChatSessionContinuity.Launch, added: Set<UUID>)? = nil
+        endingRun: (launch: AgentChatSessionContinuity.Launch, added: Set<UUID>)? = nil,
+        duringRun: Bool = false
     ) -> Bool {
         // A session this Mac cannot resume is still somebody's session.
         // `sessionID` here is what *this* install may hand back to its
@@ -5342,6 +5418,7 @@ final class NativeAgentChatModel: ObservableObject {
             // Macs' copies, so neither side's turns are lost.
             transcript = AgentChatTranscriptMerge.merge(local: transcript, incoming: onDisk)
         }
+        if duringRun, transcript.conversationID != conversationID { return false }
         // Judged on what is being saved, however it came to differ: merged
         // in now, at a steer's save during the turn, or at its first save.
         if let endingRun, !AgentChatSessionContinuity.survives(endingRun.launch, now: transcript, addedThisRun: endingRun.added) {
@@ -5549,11 +5626,11 @@ struct NativeAgentChatView: View {
     /// A waiting message's one button, only where this pane could send it:
     /// steered into the running turn, its prompt made as any message's is
     /// (`preparePrompt`), or the reply stopped and the message sent first.
-    private func sendWaitingNow(_ id: UUID) {
-        guard let message = model.queued.first(where: { $0.id == id }),
-              let way = model.steerWay(for: message, paneCanSend: paneCanSendNow)
-        else { return }
-        switch way {
+    /// What the button showed is what is done: a Steer the runner can no
+    /// longer take is a missed steer (`beginSteer`), never a Stop.
+    private func sendWaitingNow(_ id: UUID, shown: AgentChatSteering.Way) {
+        guard model.queued.contains(where: { $0.id == id }) else { return }
+        switch shown {
         case .stopAndSend:
             model.stopAndSend(id, paneCanSend: paneCanSendNow)
         case .steer:
@@ -5787,7 +5864,8 @@ struct NativeAgentChatView: View {
                 remove: { model.removeQueued($0) },
                 moveUp: { model.sendQueuedSooner($0) },
                 way: { model.steerWay(for: $0, paneCanSend: paneCanSendNow) },
-                sendNow: { sendWaitingNow($0) }
+                sendNow: { sendWaitingNow($0, shown: $1) },
+                taken: model.takenSteers
             )
             ZStack {
                 ChatView(messages: shownMessages, scrollToBottom: $scrollToBottom) {

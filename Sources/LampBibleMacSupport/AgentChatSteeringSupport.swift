@@ -151,17 +151,24 @@ public struct AgentChatSteerLedger: Equatable, Sendable {
 /// the next message carries on from a recap.
 public enum AgentChatSessionContinuity {
     public struct Launch: Equatable, Sendable {
+        /// The conversation the turn was sent in.
+        public let conversationID: UUID?
         public let messageIDs: Set<UUID>
         public let removedTurns: Set<UUID>
 
-        public init(_ transcript: AgentChatTranscript?) {
+        public init(_ transcript: AgentChatTranscript?, conversationID: UUID?) {
+            self.conversationID = conversationID
             messageIDs = Set(transcript?.messages.map(\.id) ?? [])
             removedTurns = Set(transcript?.removedTurns ?? [])
         }
     }
 
+    /// Only the finishing turn's own session is judged: a transcript of
+    /// another conversation, which won the merge at the end, keeps the
+    /// session it carries, which is that conversation's.
     public static func survives(_ launch: Launch, now: AgentChatTranscript, addedThisRun: Set<UUID>) -> Bool {
-        Set(now.messages.map(\.id)).subtracting(addedThisRun) == launch.messageIDs
+        guard now.conversationID == launch.conversationID else { return true }
+        return Set(now.messages.map(\.id)).subtracting(addedThisRun) == launch.messageIDs
             && Set(now.removedTurns ?? []) == launch.removedTurns
     }
 }

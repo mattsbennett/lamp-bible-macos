@@ -527,9 +527,29 @@ public struct AgentChatQueue: Codable, Equatable, Sendable {
     }
 
     public var messages: [Message]
+    /// Steered into a running turn and taken by it, kept here until the
+    /// conversation holds them: shown as sent, never sent again, and gone
+    /// once the transcript has them (`removeAlreadySaid`) or their
+    /// conversation is put away (`removeWrittenElsewhere`). Apart from
+    /// `messages`, so a Lamp that doesn't know this list loses the record
+    /// of a steer rather than sending it again.
+    public var taken: [Message]?
 
-    public init(messages: [Message] = []) {
+    public init(messages: [Message] = [], taken: [Message]? = nil) {
         self.messages = messages
+        self.taken = taken
+    }
+
+    /// A waiting message a running turn has taken as a steer: out of the
+    /// waiting messages, kept as sent, under the conversation of the turn
+    /// that took it (one written before the chat had a conversation has
+    /// none of its own), so it goes with that conversation if another
+    /// replaces it.
+    public mutating func take(_ id: UUID, in conversation: UUID?) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        var message = messages.remove(at: index)
+        message.conversation = message.conversation ?? conversation
+        taken = (taken ?? []) + [message]
     }
 
     /// Adds a message, ignoring one that is only whitespace.
@@ -548,10 +568,14 @@ public struct AgentChatQueue: Codable, Equatable, Sendable {
     public mutating func removeWrittenElsewhere(than conversation: UUID?) {
         guard let conversation else { return }
         messages.removeAll { $0.conversation.map { $0 != conversation } ?? false }
+        taken?.removeAll { $0.conversation.map { $0 != conversation } ?? false }
+        if taken?.isEmpty == true { taken = nil }
     }
 
     public mutating func remove(_ id: UUID) {
         messages.removeAll { $0.id == id }
+        taken?.removeAll { $0.id == id }
+        if taken?.isEmpty == true { taken = nil }
     }
 
     /// Drops anything the conversation already holds.
@@ -566,6 +590,8 @@ public struct AgentChatQueue: Codable, Equatable, Sendable {
         let said = Set(transcript.messages.map(\.id))
         guard !said.isEmpty else { return }
         messages.removeAll { said.contains($0.id) }
+        taken?.removeAll { said.contains($0.id) }
+        if taken?.isEmpty == true { taken = nil }
     }
 
     /// Rewrites a waiting message, or drops it where the rewrite empties it:
@@ -622,7 +648,7 @@ public enum AgentChatQueueStore {
         let url = url(providerID: providerID, in: workspace)
         // Nothing waiting leaves no file, so a queue that has been worked
         // through does not look like one that was never read.
-        guard !queue.messages.isEmpty else {
+        guard !queue.messages.isEmpty || !(queue.taken ?? []).isEmpty else {
             try? FileManager.default.removeItem(at: url)
             return
         }
