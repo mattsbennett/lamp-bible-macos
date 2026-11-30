@@ -80,6 +80,19 @@ struct SlideStudioPictureChoicesTests {
                     .init(name: "picture", x: next(2) == 0 ? 0.55 : 0.4, y: 0.1, width: 0.4, height: 0.5),
                 ])
             )
+            // The credits read from the one plan are what each picture's
+            // own question answers (Codex, round 2 on 0094).
+            var asked: [String: String] = [:]
+            for block in slide.blocks where block.kind == .image || block.kind == .chart {
+                if let caption = slide.credit(of: block.id) { asked[caption.id] = block.id }
+            }
+            let reading = Choices.Reading(slide)
+            #expect(reading.credits.mapValues(\.id) == asked, "\(slide)")
+            // And where each block stands, from one pass over the frames
+            // (Codex, round 3 on 0094).
+            if let composed = slide.composedPlan {
+                #expect(slide.blocks.allSatisfy { reading.home(of: $0.id) == composed.home(of: $0.id) }, "\(slide)")
+            }
             for block in slide.blocks where block.kind == .image {
                 let offers = Choices.offers(for: block.id, on: slide)
                 for choice in Choices.Choice.allCases {
@@ -93,6 +106,9 @@ struct SlideStudioPictureChoicesTests {
                     // changes nothing.
                     let current = edited == slide
                     #expect(current || lost.isEmpty, "\(choice) on \(block.id): \(lost.map(\.block.id)) of \(slide)")
+                    // Nor moves the slide's words or a credit (Codex, round
+                    // 1 on 0094).
+                    #expect(current || Choices.displaced(from: slide, to: edited).isEmpty, "\(choice) on \(block.id)")
                     checked += 1
                 }
             }
@@ -117,7 +133,7 @@ struct SlideStudioPictureChoicesTests {
         #expect(!Choices.lost(from: slide, to: Self.choosing(.beside, on: "behind", in: slide)).isEmpty)
     }
 
-    /// A chart a frame holds (record 0085) is lost as a held picture is:
+    /// A chart a frame holds (record 0094) is lost as a held picture is:
     /// a picture behind the slide, listed before it and naming the chart's
     /// frame, isn't offered Beside, where it would take the chart's place,
     /// and the line says it would hide the chart, by its heading.
@@ -195,7 +211,7 @@ struct SlideStudioPictureChoicesTests {
             (.withinRuleReach("f"), slide(frames: reached)),
             (.ruleReaches("f"), slide(frames: reaching, extra: [.init(id: "cap", kind: .caption, text: "Photo")])),
             (.moving, slide(moving)),
-            // A chart is refused as a picture is (record 0085).
+            // A chart is refused as a picture is (record 0094).
             (.unframed, slide(.init(id: "pic", kind: .chart))),
             (.notBeside, slide(extra: [.init(id: "first", kind: .image, assetPath: "Assets/f.jpg", altText: "F")])),
             (.noSideSlot, slide(layout: .title)),
@@ -288,6 +304,274 @@ struct SlideStudioPictureChoicesTests {
     }
 
     // MARK: - Asked in one place
+
+    // MARK: - Add Chart (record 0094)
+
+    /// Over generated slides, laid out and arranged: where Add Chart is
+    /// offered, the slide it makes draws the new chart and loses nothing it
+    /// drew; where it is withheld, no frame and no frame at all would, and
+    /// the reason is said.
+    @Test func anOfferedAddChartDrawsTheChartAndLosesNothing() {
+        var state: UInt64 = 0xc4a7
+        func next(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+        let layouts: [LampPresentationSlideLayout] = [.titleAndBody, .title, .blank, .image, .twoColumn, .scripture]
+        let frameNames: [String?] = [nil, "picture", "f", "nowhere"]
+        var offered = 0
+        var withheld = 0
+        var framed = 0
+        for _ in 0..<1_500 {
+            var blocks: [LampPresentationBlock] = [
+                .init(id: "t", kind: .title, text: "Heading", frame: "f"),
+                .init(id: "b", kind: .body, text: "Words", frame: next(5) == 0 ? "picture" : nil),
+            ]
+            for index in 0..<next(3) {
+                blocks.insert(.init(
+                    id: "p\(index)", kind: .image, assetPath: "Assets/\(index).jpg", altText: "P",
+                    placement: next(2) == 0 ? nil : .background, video: next(4) == 0 ? "Assets/\(index).mp4" : nil,
+                    frame: frameNames[next(frameNames.count)]
+                ), at: next(blocks.count + 1))
+            }
+            if next(4) == 0 { blocks.append(.init(id: "chart", kind: .chart, frame: frameNames[next(frameNames.count)])) }
+            if next(2) == 0 { blocks.append(.init(id: "cap", kind: .caption, text: "Photo")) }
+            let slide = LampPresentationSlide(
+                layout: layouts[next(layouts.count)], blocks: blocks,
+                composition: next(4) == 0 ? nil : .init(frames: [
+                    .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5, rule: next(3) == 0 ? .init(weight: 16) : nil),
+                    .init(name: "picture", x: next(2) == 0 ? 0.55 : 0.4, y: 0.1, width: 0.4, height: 0.5),
+                    .init(name: "spare", x: 0.55, y: 0.65, width: 0.4, height: 0.3),
+                ])
+            )
+            let chart = LampPresentationBlock(id: "new", kind: .chart)
+            if let added = Choices.addingChart(chart, to: slide) {
+                offered += 1
+                let new = added.blocks.first { $0.id == "new" }
+                #expect(new.map(added.draws) == true, "\(slide)")
+                #expect(Choices.lost(from: slide, to: added).isEmpty, "\(slide)")
+                #expect(Choices.displaced(from: slide, to: added).isEmpty, "\(slide)")
+                #expect(added.blocks.dropLast() == slide.blocks[...], "only the chart is added")
+                #expect(Choices.chartWithheld(on: slide) == nil)
+                if new?.frame != nil { framed += 1 }
+            } else {
+                withheld += 1
+                for frame in [nil] + (slide.composedPlan?.frames.map(\.id) ?? []) {
+                    var probe = slide
+                    var added = chart
+                    added.frame = frame
+                    probe.blocks.append(added)
+                    #expect(!probe.draws(added) || !Choices.lost(from: slide, to: probe).isEmpty
+                        || !Choices.displaced(from: slide, to: probe).isEmpty)
+                }
+                #expect(Choices.chartWithheld(on: slide)?.isEmpty == false, "\(slide)")
+            }
+        }
+        #expect(offered > 100 && withheld > 100 && framed > 50, "\(offered) \(withheld) \(framed)")
+    }
+
+    /// On an arranged slide Add Chart puts the chart in the first frame
+    /// that holds it, held there; laid out, beside the words where the
+    /// layout has room; and it is withheld, with why, where the place is
+    /// taken or the layout has none.
+    @Test func addChartPlacesTheChartWhereTheSlideDrawsIt() throws {
+        let chart = LampPresentationBlock(id: "new", kind: .chart)
+        // The first frame holds words, so the second takes it.
+        let arranged = LampPresentationSlide(layout: .titleAndBody, blocks: [Self.words], composition: Self.frames)
+        let added = try #require(Choices.addingChart(chart, to: arranged))
+        #expect(added.blocks.last?.frame == "picture" && added.composedPlan?.heldPicture?.id == "new")
+        // Laid out, unframed, beside the words.
+        let laidOut = LampPresentationSlide(layout: .titleAndBody, blocks: [.init(kind: .body, text: "Words")])
+        let beside = try #require(Choices.addingChart(chart, to: laidOut))
+        #expect(beside.blocks.last?.frame == nil && beside.pictureBeside?.id == "new")
+        // A picture already beside the words, laid out or held.
+        var taken = laidOut
+        taken.blocks.append(.init(kind: .image, assetPath: "Assets/s.jpg", altText: "S"))
+        #expect(Choices.addingChart(chart, to: taken) == nil)
+        #expect(Choices.chartWithheld(on: taken)
+            == "This slide already shows a picture or chart beside its words, so this chart is not shown.")
+        #expect(Choices.addingChart(chart, to: Self.held()) == nil)
+        #expect(Choices.chartWithheld(on: Self.held())?.contains("This chart is not drawn") == true)
+        // A layout with no place for one.
+        var title = laidOut
+        title.layout = .title
+        #expect(Choices.chartWithheld(on: title) == "A \(LampPresentationSlideLayout.title.displayName) slide shows no chart, so this one is not shown.")
+    }
+
+    // MARK: - Words stay where they stand (Codex, round 1 on 0094)
+
+    /// Add Chart doesn't take the frame unframed words fell into: their
+    /// first frame would hold the chart, and push them into the next; the
+    /// next, empty, takes it.
+    @Test func addChartLeavesFallenWordsInTheirFrame() throws {
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(id: "lead", kind: .body, text: "Opening words that name no frame"),
+            .init(id: "t", kind: .title, text: "Heading", frame: "c"),
+        ], composition: .init(frames: [
+            .init(name: "a", x: 0.05, y: 0.1, width: 0.4, height: 0.55),
+            .init(name: "b", x: 0.5, y: 0.1, width: 0.45, height: 0.55),
+            .init(name: "c", x: 0.05, y: 0.7, width: 0.9, height: 0.25),
+        ]))
+        #expect(slide.composedPlan?.home(of: "lead") == .frame("a"))
+        // Held in the first, it would push them on.
+        var first = slide
+        first.blocks.append(.init(kind: .chart, frame: "a"))
+        #expect(first.composedPlan?.heldPicture != nil && first.composedPlan?.home(of: "lead") == .frame("b"))
+        let moved = try #require(Choices.displaced(from: slide, to: first).first)
+        #expect(Choices.sentence(for: moved, doing: "Adding a chart here")
+            == "Adding a chart here would move this slide's words (“Opening words that name no frame”) to another frame; "
+                + "name their frame first.")
+        let added = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: slide))
+        #expect(added.blocks.last?.frame == "b" && added.composedPlan?.home(of: "lead") == .frame("a"))
+        // With no other frame to take it, it is withheld, saying so.
+        var crowded = slide
+        crowded.composition?.frames.remove(at: 1)
+        #expect(Choices.addingChart(.init(kind: .chart), to: crowded) == nil)
+        #expect(Choices.chartWithheld(on: crowded)?.contains("would move this slide's words") == true)
+    }
+
+    /// Add Chart doesn't make a photo's credit the chart's caption, laid
+    /// out or arranged.
+    @Test func addChartKeepsThePhotosCreditWithThePhoto() throws {
+        let photo = LampPresentationBlock(id: "photo", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background)
+        let credit = LampPresentationBlock(id: "credit", kind: .caption, text: "Photo: someone")
+        let laidOut = LampPresentationSlide(layout: .titleAndBody, blocks: [photo, .init(kind: .body, text: "Words"), credit])
+        #expect(laidOut.credit(of: "photo")?.id == "credit")
+        #expect(Choices.addingChart(.init(kind: .chart), to: laidOut) == nil)
+        #expect(Choices.chartWithheld(on: laidOut)
+            == "Adding a chart here would put the picture's credit (“Photo: someone”) under the chart; give the chart a "
+                + "slide of its own.")
+        let arranged = LampPresentationSlide(
+            layout: .titleAndBody, blocks: [photo, Self.words, credit], composition: Self.frames
+        )
+        #expect(arranged.composedPlan?.credit?.id == "credit")
+        #expect(Choices.addingChart(.init(kind: .chart), to: arranged) == nil)
+        #expect(Choices.chartWithheld(on: arranged)?.contains("under the chart") == true)
+        // A caption no picture draws may become the new chart's.
+        let uncredited = LampPresentationSlide(layout: .titleAndBody, blocks: [.init(kind: .body, text: "Words"), credit])
+        #expect(!uncredited.draws(credit))
+        let charted = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: uncredited))
+        #expect(charted.credit(of: "new")?.id == "credit")
+    }
+
+    /// A caption the author wrote before the chart, on a blank slide with
+    /// no picture, credits nothing the slide draws, so Add Chart may make
+    /// it the chart's (Codex, round 2 on 0094): the layout takes it as its
+    /// caption, but nothing draws it without a picture or chart beside.
+    @Test func addChartTakesACaptionWrittenBeforeIt() throws {
+        let caption = LampPresentationBlock(id: "cap", kind: .caption, text: "Counted in the BSB")
+        let blank = LampPresentationSlide(layout: .blank, blocks: [.init(kind: .body, text: "Words"), caption])
+        #expect(blank.plan.caption?.id == "cap" && blank.plan.image == nil && blank.plan.background == nil)
+        let added = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: blank))
+        #expect(added.credit(of: "new")?.id == "cap")
+        #expect(Choices.chartWithheld(on: blank) == nil)
+    }
+
+    /// An image slide with no picture draws its caption under the
+    /// placeholder, so Add Chart there would make words already shown the
+    /// chart's caption (Codex, round 7 on 0094): withheld, as the plan
+    /// says, not as a blank slide's caption drawn nowhere is.
+    @Test func addChartLeavesAnImageSlidesShownCaption() throws {
+        let caption = LampPresentationBlock(id: "cap", kind: .caption, text: "Awaiting photo")
+        let image = LampPresentationSlide(layout: .image, blocks: [.init(kind: .title, text: "Heading"), caption])
+        #expect(image.plan.caption?.id == "cap" && image.plan.image == nil && !image.plan.captionUndrawn)
+        #expect(Choices.addingChart(.init(id: "new", kind: .chart), to: image) == nil)
+        #expect(Choices.chartWithheld(on: image)
+            == "Adding a chart here would make this slide's caption (“Awaiting photo”) the chart's, arriving with it "
+                + "rather than as words of its own; give the chart a slide of its own.")
+    }
+
+    // MARK: - A new picture beside a held chart (Codex, round 3 on 0094)
+
+    /// Add Content's Picture on an arranged slide whose chart a frame holds:
+    /// the chart can't be taken, so the picture goes behind the slide,
+    /// taking the still there; where the picture behind plays a video, it
+    /// is withheld, with what is said of a picture the slide doesn't draw.
+    /// A movie takes the still behind, and drawn, plays.
+    @Test func aNewPictureBesideAHeldChartGoesBehindOrIsWithheld() throws {
+        let still = LampPresentationBlock(id: "behind", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background)
+        let chart = LampPresentationBlock(id: "chart", kind: .chart, frame: "picture")
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [still, Self.words, chart], composition: Self.frames)
+        #expect(slide.composedPlan?.heldPicture?.id == "chart")
+        let picture = LampPresentationBlock(kind: .image)
+        let placement = SlideStudioView.placement(for: picture, on: slide)
+        #expect(placement == .background)
+        var placed = picture
+        placed.placement = placement
+        #expect(SlideStudioView.stillTaking(placed, on: slide) == "behind")
+        #expect(SlideStudioView.pictureWithheld(on: slide) == nil)
+        // A looping picture behind is no still to take: withheld.
+        var looping = slide
+        looping.blocks[0].video = "Assets/b.mp4"
+        let withheld = try #require(SlideStudioView.pictureWithheld(on: looping))
+        #expect(withheld.contains("this image is not drawn"), "\(withheld)")
+        // With no picture behind, behind is free.
+        var bare = slide
+        bare.blocks.removeFirst()
+        #expect(SlideStudioView.placement(for: picture, on: bare) == .background && SlideStudioView.pictureWithheld(on: bare) == nil)
+        // A movie goes in the still's place behind, drawn and played.
+        let movie = LampPresentationBlock(kind: .image, assetPath: "Assets/m.jpg", altText: "M", video: "Assets/m.mp4")
+        let moved = SlideStudioView.placing(
+            movie, on: slide, locate: { URL(fileURLWithPath: "/deck/\($0.assetPath ?? "")") }, exists: { _ in true }
+        )
+        #expect(moved.replaced == "behind" && moved.slide.composedPlan?.heldPicture?.id == "chart")
+        #expect(moved.slide.blocks.first { $0.id == moved.pictureID }.map(moved.slide.draws) == true)
+    }
+
+    /// On a stepwise arranged slide, a caption drawn as words of its own,
+    /// arriving on its click, isn't made the new chart's caption, which
+    /// would bring it with the chart from the start (Codex, round 6 on
+    /// 0094): Add Chart is withheld, saying so.
+    @Test func addChartKeepsADrawnCaptionsStep() throws {
+        var slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            Self.words,
+            .init(id: "cap", kind: .caption, text: "A note of its own", frame: "f"),
+        ], composition: Self.frames)
+        slide.reveal = .stepwise
+        #expect(slide.revealPlan.units.contains { $0.contains(.block("cap")) })
+        // Added, the chart would take it as its caption, in its frame still.
+        var probe = slide
+        probe.blocks.append(.init(id: "new", kind: .chart, frame: "picture"))
+        #expect(probe.composedPlan?.pictureCaption?.id == "cap" && probe.composedPlan?.home(of: "cap") == .frame("f"))
+        #expect(!probe.revealPlan.units.contains { $0.contains(.block("cap")) })
+        let moved = try #require(Choices.displaced(from: slide, to: probe).first)
+        #expect(moved.block.id == "cap" && moved.becomesCaption && moved.willCredit?.id == "new")
+        #expect(Choices.addingChart(.init(kind: .chart), to: slide) == nil)
+        #expect(Choices.chartWithheld(on: slide)
+            == "Adding a chart here would make this slide's caption (“A note of its own”) the chart's, arriving with "
+                + "it rather than as words of its own; give the chart a slide of its own.")
+    }
+
+    /// A picture's choice is held to the same (0084): a second picture
+    /// behind the slide isn't offered Beside where the first's credit
+    /// would become its caption.
+    @Test func aPictureChoiceKeepsTheOtherPicturesCredit() throws {
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(id: "photo", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background),
+            .init(id: "second", kind: .image, assetPath: "Assets/c.jpg", altText: "C", placement: .background),
+            .init(kind: .body, text: "Words"),
+            .init(id: "credit", kind: .caption, text: "Photo: someone"),
+        ])
+        #expect(slide.credit(of: "photo")?.id == "credit")
+        let edited = Self.choosing(.beside, on: "second", in: slide)
+        #expect(Choices.lost(from: slide, to: edited).isEmpty && edited.credit(of: "second")?.id == "credit")
+        #expect(Choices.offers(for: "second", on: slide).reason(.beside)
+            == "Putting it beside the text would put the picture's credit (“Photo: someone”) under another picture; "
+                + "move one of them to another slide.")
+        // A caption following its own picture stands where it did.
+        let own = Self.choosing(.beside, on: "photo", in: slide)
+        #expect(own.credit(of: "photo")?.id == "credit" && Choices.displaced(from: slide, to: own).isEmpty)
+    }
+
+    /// The probe Add Chart's reason is asked of is a new chart, whatever
+    /// ids the slide's blocks have (Codex, round 1 on 0094).
+    @Test func addChartsProbeSharesNoBlocksID() {
+        let slide = LampPresentationSlide(layout: .title, blocks: [
+            .init(id: "studio-probe-chart", kind: .title, text: "Heading"),
+        ])
+        #expect(Choices.chartWithheld(on: slide)
+            == "A \(LampPresentationSlideLayout.title.displayName) slide shows no chart, so this one is not shown.")
+    }
 
     /// Only the choices' file reads what core says of a picture beside the
     /// words; every other Studio file asks it.

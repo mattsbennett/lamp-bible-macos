@@ -20,34 +20,163 @@ enum SlideStudioPictureChoices {
         var message: String?
     }
 
+    /// What one slide draws, read from its plan once, so a row's probes
+    /// each work out one plan, their edited slide's, and share the slide's
+    /// own (Codex: a plan a block, on the main thread, was over a second for
+    /// thirty pictures).
+    struct Reading {
+        let slide: LampPresentationSlide
+        let composed: LampPresentationComposedPlan?
+        /// The ids of what the slide carries and doesn't draw.
+        let undrawn: Set<String>
+        /// Each caption drawn as the credit of a picture or chart the slide
+        /// draws, by the caption's id, with that block: what `credit(of:)`
+        /// answers, from the one plan.
+        let credits: [String: LampPresentationBlock]
+        /// Captions a laid-out slide's layout takes but nothing draws, there
+        /// being no picture or chart to caption (the plan's
+        /// `captionUndrawn`, a blank slide's); a new chart may take one as
+        /// its own.
+        let uncredited: Set<String>
+        /// Where each block an arranged slide draws stands, by its id: what
+        /// `home(of:)` answers, from one pass over the frames (Codex, round 3
+        /// on 0094: asked block by block it scanned every frame each time).
+        let homes: [String: LampPresentationComposedPlan.Home]
+
+        init(_ slide: LampPresentationSlide) {
+            self.slide = slide
+            let composed = slide.composedPlan
+            self.composed = composed
+            var credits: [String: LampPresentationBlock] = [:]
+            var homes: [String: LampPresentationComposedPlan.Home] = [:]
+            var uncredited: Set<String> = []
+            if let composed {
+                // In the order `home(of:)` asks: the first frame drawing a
+                // block, then the credit, then the picture behind.
+                for placed in composed.frames {
+                    for block in placed.drawn where homes[block.id] == nil { homes[block.id] = .frame(placed.id) }
+                }
+                if let credit = composed.credit, homes[credit.id] == nil { homes[credit.id] = .credit }
+                if let behind = composed.background, homes[behind.id] == nil { homes[behind.id] = .behind }
+                undrawn = Set(composed.ignored.map(\.id))
+                if let caption = composed.credit, let picture = composed.background { credits[caption.id] = picture }
+                if let caption = composed.pictureCaption, let picture = composed.heldPicture { credits[caption.id] = picture }
+            } else {
+                let plan = slide.plan
+                undrawn = Set(plan.ignored.map(\.id))
+                // A caption with no picture or chart to credit, as on a blank
+                // slide, is drawn by nothing.
+                if let caption = plan.caption {
+                    if let picture = plan.image ?? plan.background { credits[caption.id] = picture }
+                    // As the plan says it: an image slide draws a caption
+                    // under its placeholder (Codex, round 7 on 0094).
+                    if plan.captionUndrawn { uncredited.insert(caption.id) }
+                }
+            }
+            self.credits = credits
+            self.uncredited = uncredited
+            self.homes = homes
+        }
+
+        func draws(_ block: LampPresentationBlock) -> Bool { !undrawn.contains(block.id) }
+
+        /// Where the block `blockID` stands on an arranged slide.
+        func home(of blockID: String) -> LampPresentationComposedPlan.Home { homes[blockID] ?? .undrawn }
+    }
+
     /// The pictures and charts `slide` draws that `edited` still carries and
     /// doesn't draw. A block `edited` no longer carries was removed, not
     /// lost.
     static func lost(from slide: LampPresentationSlide, to edited: LampPresentationSlide) -> [Loss] {
-        lost(from: slide, undrawn: undrawnIDs(of: slide), to: edited)
+        lost(from: Reading(slide), to: Reading(edited))
     }
 
-    /// As `lost(from:to:)`, with what `slide` leaves undrawn already worked
-    /// out, so a row's probes share it: each probe then works out one plan,
-    /// its edited slide's (Codex: a plan a block, on the main thread, was
-    /// over a second for thirty pictures).
-    static func lost(
-        from slide: LampPresentationSlide, undrawn before: Set<String>, to edited: LampPresentationSlide
-    ) -> [Loss] {
-        let composed = edited.composedPlan
-        let after = Set((composed?.ignored ?? edited.plan.ignored).map(\.id))
-        let carried = Dictionary(edited.blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return slide.blocks.compactMap { block -> Loss? in
-            guard block.kind == .image || block.kind == .chart, !before.contains(block.id),
-                  let kept = carried[block.id], after.contains(kept.id) else { return nil }
-            return Loss(block: kept, refusal: composed?.refusals[kept.id], message: composed?.undrawnMessage(for: kept))
+    /// As `lost(from:to:)`, from plans already read.
+    static func lost(from before: Reading, to after: Reading) -> [Loss] {
+        let carried = Dictionary(after.slide.blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return before.slide.blocks.compactMap { block -> Loss? in
+            guard block.kind == .image || block.kind == .chart, before.draws(block),
+                  let kept = carried[block.id], !after.draws(kept) else { return nil }
+            return Loss(
+                block: kept, refusal: after.composed?.refusals[kept.id], message: after.composed?.undrawnMessage(for: kept)
+            )
         }
     }
 
-    /// The ids of what `slide` carries and doesn't draw, from one plan:
-    /// what `draws(_:)` asks of each block (`undrawn`).
-    static func undrawnIDs(of slide: LampPresentationSlide) -> Set<String> {
-        Set(slide.undrawn.map(\.id))
+    /// A words block an edit would draw elsewhere than it stands now
+    /// (Codex, round 1 on 0094): in another frame, or a caption crediting
+    /// another block, or none. A caption that follows the picture it
+    /// credits to a new place stands where it did.
+    struct Displacement: Equatable {
+        var block: LampPresentationBlock
+        /// The picture or chart a caption credited, and would credit after
+        /// the edit; both nil for words moved to another frame.
+        var credited: LampPresentationBlock?
+        var willCredit: LampPresentationBlock?
+        /// A caption drawn as words of its own, crediting nothing, that
+        /// would become the new picture's or chart's (Codex, round 6 on
+        /// 0094): arriving with it, not on its own step.
+        var becomesCaption = false
+        var isCaption: Bool { credited != nil || becomesCaption }
+    }
+
+    /// Every words block `slide` draws that `edited` still carries and
+    /// draws elsewhere: on an arranged slide in another frame, and on any
+    /// slide a caption crediting another picture or chart than it did.
+    static func displaced(from slide: LampPresentationSlide, to edited: LampPresentationSlide) -> [Displacement] {
+        displaced(from: Reading(slide), to: Reading(edited))
+    }
+
+    /// As `displaced(from:to:)`, from plans already read.
+    static func displaced(from before: Reading, to after: Reading) -> [Displacement] {
+        let carried = Dictionary(after.slide.blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return before.slide.blocks.compactMap { block -> Displacement? in
+            // Words not drawn yet stand nowhere: a caption with no picture
+            // may become the new one's.
+            guard block.kind.isFramed, before.draws(block), !before.uncredited.contains(block.id),
+                  let kept = carried[block.id] else { return nil }
+            // A caption crediting a block the slide draws stays its credit,
+            // wherever that block goes. One crediting nothing is words, and
+            // only where they stand counts.
+            if let was = before.credits[block.id] {
+                let will = after.credits[kept.id]
+                return was.id == will?.id ? nil : Displacement(block: kept, credited: was, willCredit: will)
+            }
+            // Drawn as words crediting nothing, it becomes a credit, the
+            // drawn words of its frame no longer: a reveal brings it with
+            // its picture, not on its own click.
+            if block.kind == .caption, let will = after.credits[kept.id] {
+                return Displacement(block: kept, credited: nil, willCredit: will, becomesCaption: true)
+            }
+            guard before.composed != nil, after.composed != nil else { return nil }
+            let home = before.home(of: block.id)
+            guard home != .undrawn, after.home(of: kept.id) != home else { return nil }
+            return Displacement(block: kept, credited: nil, willCredit: nil)
+        }
+    }
+
+    /// What `displacement` would do, said as `doing` doing it.
+    static func sentence(for displacement: Displacement, doing: String) -> String {
+        let text = displacement.block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quoted = text.isEmpty ? "" : " (“\(text.count > 40 ? String(text.prefix(40)) + "…" : text)”)"
+        guard displacement.isCaption else {
+            return "\(doing) would move this slide's words\(quoted) to another frame; name their frame first."
+        }
+        if displacement.credited == nil {
+            let chart = displacement.willCredit?.kind == .chart
+            return "\(doing) would make this slide's caption\(quoted) \(chart ? "the chart's" : "the picture's"), "
+                + "arriving with it rather than as words of its own; "
+                + (chart ? "give the chart a slide of its own." : "move one of them to another slide.")
+        }
+        let whose = displacement.credited?.kind == .chart ? "the chart's caption" : "the picture's credit"
+        switch displacement.willCredit?.kind {
+        case .chart?:
+            return "\(doing) would put \(whose)\(quoted) under the chart; give the chart a slide of its own."
+        case .image?:
+            return "\(doing) would put \(whose)\(quoted) under another picture; move one of them to another slide."
+        default:
+            return "\(doing) would take \(whose)\(quoted) from its picture; move one of them to another slide."
+        }
     }
 
     /// A choice on a picture's row.
@@ -71,7 +200,7 @@ enum SlideStudioPictureChoices {
         guard let index = slide.blocks.firstIndex(where: { $0.id == blockID }),
               slide.blocks[index].kind == .image else { return Offers() }
         let block = slide.blocks[index]
-        let before = undrawnIDs(of: slide)
+        let before = Reading(slide)
         // Whether the slide's layout, arranged or not, has a place beside
         // the words at all.
         let layoutHasRoomBeside = slide.composedPlan == nil
@@ -81,10 +210,15 @@ enum SlideStudioPictureChoices {
             guard !current else { return }
             var edited = slide
             change(&edited.blocks[index])
-            if let loss = lost(from: slide, undrawn: before, to: edited).first {
+            let after = Reading(edited)
+            if let loss = lost(from: before, to: after).first {
                 offers.withheld[choice] = sentence(
                     for: loss, choosing: choice, on: blockID, layoutHasRoomBeside: layoutHasRoomBeside
                 )
+            } else if let moved = displaced(from: before, to: after).first {
+                // Nor one that moves the slide's words or a credit (Codex,
+                // round 1 on 0094).
+                offers.withheld[choice] = sentence(for: moved, doing: doing(choice))
             }
         }
         judge(.beside, current: block.placement != .background) { $0.placement = nil }
@@ -102,14 +236,9 @@ enum SlideStudioPictureChoices {
     static func sentence(
         for loss: Loss, choosing choice: Choice, on blockID: String, layoutHasRoomBeside: Bool = true
     ) -> String {
-        let doing = switch choice {
-        case .beside: "Putting it beside the text"
-        case .behind: "Putting it behind the slide"
-        case .video: "Adding a video here"
-        case .clip: "Adding a clip here"
-        }
+        let doing = doing(choice)
         guard loss.block.id == blockID else {
-            // A chart a frame holds is lost as a picture is (record 0085),
+            // A chart a frame holds is lost as a picture is (record 0094),
             // and named by its heading.
             let chart = loss.block.kind == .chart
             let named = (chart ? loss.block.text : loss.block.altText)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -132,6 +261,16 @@ enum SlideStudioPictureChoices {
         }
     }
 
+    /// `choice` as the start of a sentence saying what it would do.
+    static func doing(_ choice: Choice) -> String {
+        switch choice {
+        case .beside: "Putting it beside the text"
+        case .behind: "Putting it behind the slide"
+        case .video: "Adding a video here"
+        case .clip: "Adding a clip here"
+        }
+    }
+
     /// The lines under a picture's Placement: why the slide doesn't draw it,
     /// where it doesn't; else why each place it isn't offered is withheld,
     /// so an option never goes missing unexplained (Codex).
@@ -148,11 +287,71 @@ enum SlideStudioPictureChoices {
         guard let block = slide.blocks.first(where: { $0.id == blockID }),
               block.kind == .image || block.kind == .chart, !slide.draws(block) else { return nil }
         if let composed = slide.composedPlan { return composed.undrawnMessage(for: block) }
-        guard block.kind == .image else { return nil }
+        // A chart stands only beside the words, in the place a picture
+        // takes (record 0094).
+        if block.kind == .chart {
+            return slide.drawsPictureBeside
+                ? "This slide already shows a picture or chart beside its words, so this chart is not shown."
+                : "A \(slide.layout.displayName) slide shows no chart, so this one is not shown."
+        }
         if block.placement != .background, !slide.drawsPictureBeside {
             return "A \(slide.layout.displayName) slide shows a picture only behind it, so this one is not shown yet."
         }
         return "This slide already shows another picture there, so this one is not shown."
+    }
+
+    /// The slides Add Chart tries, in order: `chart`, a new chart, added
+    /// naming no frame, then naming each frame the slide draws.
+    private static func chartProbes(
+        _ chart: LampPresentationBlock, on slide: LampPresentationSlide
+    ) -> [(slide: LampPresentationSlide, chart: LampPresentationBlock)] {
+        ([nil] + (slide.composedPlan?.frames.map(\.id) ?? [])).map { frame in
+            var added = chart
+            added.frame = frame
+            var edited = slide
+            edited.blocks.append(added)
+            return (edited, added)
+        }
+    }
+
+    /// What Add Chart makes of `slide` (record 0094, applying 0084): the
+    /// first of `chartProbes` whose slide draws the new chart, loses no
+    /// picture or chart it drew, and keeps every words block where it
+    /// stands (`displaced`); nil where none does, and Add Chart is withheld
+    /// (`chartWithheld(on:)`).
+    static func addingChart(_ chart: LampPresentationBlock, to slide: LampPresentationSlide) -> LampPresentationSlide? {
+        let before = Reading(slide)
+        return chartProbes(chart, on: slide).first { probe in
+            let after = Reading(probe.slide)
+            return after.draws(probe.chart) && lost(from: before, to: after).isEmpty
+                && displaced(from: before, to: after).isEmpty
+        }?.slide
+    }
+
+    /// Why Add Chart is withheld on `slide`, where it is: what the first
+    /// way that draws a chart would hide or move; where none draws one,
+    /// what is said of a chart added naming no frame.
+    static func chartWithheld(on slide: LampPresentationSlide) -> String? {
+        // Made as Add Chart makes its chart, so no block of the slide's can
+        // share its id.
+        let chart = LampPresentationBlock(kind: .chart)
+        guard addingChart(chart, to: slide) == nil else { return nil }
+        let doing = "Adding a chart here"
+        let before = Reading(slide)
+        for probe in chartProbes(chart, on: slide) {
+            let after = Reading(probe.slide)
+            guard after.draws(probe.chart) else { continue }
+            if let hidden = lost(from: before, to: after).first?.block {
+                let named = (hidden.kind == .chart ? hidden.text : hidden.altText ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return "\(doing) would hide this slide's \(hidden.kind == .chart ? "chart" : "picture")"
+                    + "\(named.isEmpty ? "" : " (“\(named)”)"); move or remove that one first."
+            }
+            if let moved = displaced(from: before, to: after).first { return sentence(for: moved, doing: doing) }
+        }
+        var probe = slide
+        probe.blocks.append(chart)
+        return reason(for: chart.id, on: probe) ?? "This slide can't show a chart."
     }
 
     /// Whether a new picture goes behind `slide` rather than beside its

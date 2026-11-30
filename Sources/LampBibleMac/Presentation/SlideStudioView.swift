@@ -937,10 +937,18 @@ struct SlideStudioView: View {
                                     }
 
                                     Menu("Add Content", systemImage: "plus") {
+                                        // A chart is offered only where the slide
+                                        // it makes draws it and loses nothing
+                                        // (records 0084 and 0094).
+                                        let chartWithheld = SlideStudioPictureChoices.chartWithheld(on: slideBinding.wrappedValue)
+                                        // And a picture only where it is drawn
+                                        // (record 0084).
+                                        let pictureWithheld = Self.pictureWithheld(on: slideBinding.wrappedValue)
                                         ForEach(LampPresentationBlockKind.authorableHere) { kind in
+                                            let withheld = kind == .chart ? chartWithheld : kind == .image ? pictureWithheld : nil
                                             Button(kind.displayName) { addBlock(kind) }
-                                                // An arranged slide draws no chart.
-                                                .disabled(kind == .chart && slideBinding.wrappedValue.composedPlan != nil)
+                                                .disabled(withheld != nil)
+                                                .help(withheld ?? "")
                                         }
                                         // A video is a picture that moves, so
                                         // each of these adds a picture block
@@ -2196,8 +2204,10 @@ struct SlideStudioView: View {
         } else if kind == .chart {
             // With a translation already chosen, so the block is one field
             // short of valid rather than two. The key has no sensible default
-            // — it is the whole question the chart asks.
-            block = .init(
+            // — it is the whole question the chart asks. Placed where the
+            // slide draws it, in a frame of its own on an arranged slide
+            // (record 0094).
+            let chart = LampPresentationBlock(
                 kind: .chart,
                 text: "",
                 chart: LampPresentationChart(
@@ -2210,6 +2220,9 @@ struct SlideStudioView: View {
                     by: .book
                 )
             )
+            guard let slide = deck?.slides[index], let added = SlideStudioPictureChoices.addingChart(chart, to: slide) else { return }
+            deck?.slides[index] = added
+            return
         } else {
             block = .init(kind: kind, text: kind == .title ? "New Title" : "New content")
         }
@@ -2235,18 +2248,37 @@ struct SlideStudioView: View {
     /// Where a new still picture goes on `slide`: behind it where it draws
     /// none beside the words, and where the place beside them is taken but
     /// none is behind, so the new one is drawn and the one there kept; else
-    /// beside. A movie is placed by what the slide would play instead
-    /// (`placing(_:on:locate:exists:)`).
+    /// beside, where it takes the still there. A chart there can't be taken
+    /// (`stillTaking`), so the new picture goes behind, drawn there or
+    /// taking the still behind (Codex, round 3 on 0094). A movie is placed
+    /// by what the slide would play instead (`placing(_:on:locate:exists:)`).
     static func placement(
         for picture: LampPresentationBlock, on slide: LampPresentationSlide
     ) -> LampPresentationImagePlacement? {
         if placesBehind(picture, on: slide) { return .background }
-        // An image slide's picture is the slide, not a picture beside its
-        // words: a new one takes its place there.
-        if slide.layout == .image { return nil }
         var beside = picture
         beside.placement = nil
-        return !slide.wouldDraw(beside) && slide.pictureBehind == nil ? .background : nil
+        let takesBeside = slide.pictureBeside.map { $0.kind == .image && $0.video == nil && $0.clip == nil } ?? false
+        // An image slide's picture is the slide, not a picture beside its
+        // words: a new one takes its place there, a still's.
+        if slide.layout == .image, takesBeside || slide.wouldDraw(beside) { return nil }
+        if slide.wouldDraw(beside) { return nil }
+        return takesBeside && slide.pictureBehind != nil ? nil : .background
+    }
+
+    /// Why Add Content's Picture is withheld on `slide`, where it is: where
+    /// a new still would be neither drawn where `placement` puts it nor take
+    /// a still's place there, as where a chart a frame holds fills the place
+    /// beside the words and the picture behind plays a video. A picture is
+    /// offered only where it is drawn (record 0084); the reason is what is
+    /// said of a picture the slide doesn't draw.
+    static func pictureWithheld(on slide: LampPresentationSlide) -> String? {
+        var picture = LampPresentationBlock(kind: .image)
+        picture.placement = placement(for: picture, on: slide)
+        if slide.wouldDraw(picture) || stillTaking(picture, on: slide) != nil { return nil }
+        var probe = slide
+        probe.blocks.append(picture)
+        return SlideStudioPictureChoices.reason(for: picture.id, on: probe) ?? "This slide can't show another picture."
     }
 
     /// A new picture put on a slide: the slide it makes, the picture's id
@@ -2614,8 +2646,8 @@ private struct LampSlideBlockEditor: View {
     var offers = SlideStudioPictureChoices.Offers()
     /// Why the slide doesn't draw this picture, where it doesn't.
     var undrawnReason: String?
-    /// Whether the slide is arranged in frames, which draw a picture only
-    /// behind them and no chart.
+    /// Whether the slide is arranged in frames, where a picture or chart is
+    /// added by Add Content, which places it where the slide draws it.
     var isArranged = false
     let remove: () -> Void
     /// Whether the picture's file could not be read.
@@ -2632,9 +2664,10 @@ private struct LampSlideBlockEditor: View {
                 // is: as a bordered pop-up it read as one more form field.
                 Menu {
                     Picker("Role", selection: $block.kind) {
-                        // An arranged slide draws no chart, and a picture only
-                        // behind it, which Add Content places; so a block
-                        // can't become either there.
+                        // On an arranged slide a picture or chart is drawn
+                        // only where Add Content places it, behind the slide
+                        // or in a frame of its own (records 0080 and 0094);
+                        // so a block can't become either there.
                         // A block that still carries a chart's data may go
                         // back to being one.
                         ForEach(LampPresentationBlockKind.authorableHere(including: block.kind).filter {
