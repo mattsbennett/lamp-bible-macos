@@ -212,7 +212,11 @@ public enum LampMCPPromptCatalog {
        the manuscript and gives anything new an identifier, and returns the \
        filled-in deck. Running it twice changes nothing. When its report says \
        `resolved` is false, a slide's `notesAnchor` is no longer in the \
-       manuscript: it names the slide, and the anchor has to be corrected.
+       manuscript: it names the slide, and the anchor has to be corrected. \
+       Then read where each slide's notes begin and end: they run from its \
+       anchor to the next anchored slide's, so an anchor set partway into a \
+       sentence strands a word or two at the end of the slide before it. \
+       Start every anchor at the start of a sentence.
     6. Call `render_deck` and look at the pictures. A format check cannot see a \
        layout, and most layout faults are invisible until something is drawn: a \
        block that will not draw, text shrunk to fit, content running off the \
@@ -220,7 +224,10 @@ public enum LampMCPPromptCatalog {
        every `note`. `slidesWithProblems` names the slides that have one, out of \
        the slides the run drew — so a run narrowed with `slides` says nothing \
        about the ones it skipped, and the last run should be a full one.
-    7. Hand back the finished deck as JSON.
+    7. Review the design as a whole: draw every slide small (`render_deck` \
+       with `width` 480) and look at them together, as a contact sheet, \
+       against the rubric under "Design review". Fix what fails and redraw.
+    8. Hand back the finished deck as JSON.
 
     ## Authoring rules
 
@@ -269,15 +276,26 @@ public enum LampMCPPromptCatalog {
       simplified, and do not describe a picture of something whose real form you \
       cannot check — say it in words instead.
     - To put a picture behind a whole slide, set `"placement": "background"` on \
-      its image block. Do not add a darkening layer to the picture: Lamp sets the \
-      words to read over it, on a composed slide frame by frame. A composed \
-      slide's frame may ask for an `ink`, a `backing` and a `rule`, which Lamp \
+      its image block. Lamp makes the words read over it, on a composed slide \
+      frame by frame, by covering the picture behind them as far as reading \
+      needs; a slide reads best where that cover is none. Survey the picture \
+      first with `survey_backdrop` and put the words in its `clear` areas. \
+      Where a picture is too bright behind the words for that, darken or tone \
+      the picture itself rather than leaning on Lamp's cover: a `tint` of \
+      `muted` washes it toward the theme's ground and `duotone` draws it in \
+      the theme's two colours; in a session opened on a writing's workspace, \
+      a darkening of your own can be drawn over it on a canvas page made a \
+      still with `render_animation`, and a video's frames darkened before \
+      `prepare_video` brings it in, since a tint sets a video's measured \
+      range aside. Keep a plate for a busy photograph. A composed slide's \
+      frame may ask for an `ink`, a `backing` and a `rule`, which Lamp \
       checks and overrules where they wouldn't read; `render_deck` says when it \
       does. Credit the picture in a `caption` block.
     - Choose one of Lamp's themes, and take any highlights from its palette. \
       Give a slide its own `backgroundColor` only to set it apart, such as a \
       section break, and its own `theme` (colours, faces, highlights, type) only \
-      on such a slide, on a ground the deck's colours read on too. The theme's \
+      on such a slide, on a ground the deck's colours read on too, or to set a \
+      quotation in the serif (below). The theme's \
       `type` sets weight, case and spacing by role; never put `case` on body \
       text, and leave out what Lamp's type does well.
     - An epigraph belongs on the title slide, not on a slide of its own that the \
@@ -304,5 +322,53 @@ public enum LampMCPPromptCatalog {
       slide a `notesAnchor`. Do not paste the manuscript into `speakerNotes` \
       yourself: Lamp derives it, and keeps deriving it when the writing is \
       edited later.
+    - Give a slide no `reveal` unless the writer asks for one, or the order of \
+      its parts is the point: each slide arrives whole. Lamp's phone remote \
+      shows the slide only as far as the room has seen it and marks no click \
+      still to come.
+
+    ## Design
+
+    Do these unasked.
+
+    - **Type for a room.** Give a frame of prose a `size` of at least 34 design \
+      units (of the slide's 900 rows), and a label in a frame of its own at \
+      least 28. A title is set at its frame's `size` times the theme's `type` \
+      `scale` (1.6 unless given, up to 2.5); a citation at about three-fifths \
+      of its passage, never over 30; a caption at 0.6 of its frame's `size` \
+      and never under 14, so a credit alone in a frame of 14 to 23 is set at 14.
+    - **One accent, for meaning**: key words, a number, a citation, never \
+      decoration. Name the theme's colours in a frame (`foreground`, \
+      `accent`, a highlight) rather than `#RRGGBB`, so a later theme \
+      re-colours them.
+    - **Serif for headings and anything quoted**: `headingTypeface` \
+      `system-serif` over a `system-sans` body, and a slide carrying a \
+      quotation or scripture given its own `theme` with `"typeface": \
+      "system-serif"`.
+    - **Words straight on the picture**: `backing` left at `auto`, words where \
+      the survey says they need no cover, and no plate or shade on a section \
+      title, statement or quotation.
+    - **Room for a cover's fade**: where words need cover, Lamp lays it out to \
+      the backing's `padding` (24 unless given), fades it over 24 units past \
+      that and cuts it straight at the frame's edge, so keep the frame that \
+      much larger than its words.
+    - **A drawn background for structure**: cards, bands, tables, steps and \
+      timelines drawn on a canvas page at the slide's shape, made a still \
+      with `render_animation` in a workspace session, put behind the slide, \
+      with frames placed over the shapes from the same fractions. Take its \
+      colours from the deck's theme, mixing any other shade from them, and \
+      render it again when the theme changes. Keep fine lines away from the \
+      words, which Lamp softens the picture under.
+    - **Copy**: headings as plain phrases, never a label and a colon; no `·` \
+      or `≈`; a quotation as a whole sentence rather than a clipped phrase.
+
+    ## Design review
+
+    Judge each slide of the contact sheet, then the sheet: one idea read at a \
+    glance; no prose under 34 or label under 28, and nothing `render_deck` \
+    calls small; each frame's `cover` near 0; one accent, the same faces and \
+    one treatment of pictures; margins, headings and columns at the same places \
+    from slide to slide; a change of slide type where the talk turns; clean \
+    copy, quotations whole and exact, every picture credited.
     """
 }

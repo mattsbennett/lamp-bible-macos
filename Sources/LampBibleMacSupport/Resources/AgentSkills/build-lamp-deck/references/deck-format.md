@@ -113,7 +113,7 @@ Nothing else needs setting:
 
 ```json
 { "id": "…", "layout": "title", "backgroundColor": "#C8B35A",
-  "blocks": [{ "id": "…", "kind": "title", "text": "Part Two: The Response" }],
+  "blocks": [{ "id": "…", "kind": "title", "text": "The Response" }],
   "speakerNotes": "", "isHidden": false }
 ```
 
@@ -283,7 +283,7 @@ Highlights join the deck's by name, and one of the same name takes its place;
   "theme": { "foregroundColor": "#FDE68A", "accentColor": "#F59E0B",
              "headingTypeface": "system-serif",
              "type": { "heading": { "case": "uppercase", "tracking": 0.1 } } },
-  "blocks": [{ "id": "…", "kind": "title", "text": "Part Two: The Response" }],
+  "blocks": [{ "id": "…", "kind": "title", "text": "The Response" }],
   "speakerNotes": "", "isHidden": false }
 ```
 
@@ -341,13 +341,16 @@ each block the `frame` it is drawn in.
   is `top` (the default), `middle` or `bottom`: where in the frame its words
   sit when they are shorter than it.
 - **`size`** is the frame's prose size, from 14 to 160 design units on the
-  900-high slide; 48 if left out. Lamp steps it down until the frame's words
-  fit. Words that don't fit even at the smallest size are cut off at the
+  900-high slide; 48 if left out. For a room, keep prose at 34 or more and a
+  label (a `subtitle` in a frame of its own) at 28 or more. Lamp steps it down
+  until the frame's words fit. Words that don't fit even at the smallest size are cut off at the
   frame's edge, and `render_deck` names the frame: make it larger or its words
   fewer. A frame much too small for its words reads small, and `render_deck`
   names that frame too. A title is set 1.6
-  times as large, or the theme's `type` `scale`; a citation follows its passage, a
-  subtitle and a citation are in the accent, and a caption is smaller.
+  times as large, or the theme's `type` `scale`; a citation follows its passage
+  (about three-fifths of its size, from 14 to 30), a subtitle and a citation
+  are in the accent, and a caption is 0.6 of the size and never under 14, so a
+  caption alone in a frame of 14 to 23 is a credit at 14.
 - **Which frame a block is in.** A block names its frame with `frame`. A block
   that names none, or names one the slide doesn't draw, goes in the frame of
   the block before it, else the first frame, so a citation needs no `frame`
@@ -471,7 +474,12 @@ each block the `frame` it is drawn in.
     need. A shade's or a plate's words stand in from the frame by its
     `padding`, and every backing is kept within its frame, so size the frame
     for the words and the padding together, and keep a frame with a backing
-    clear of the other frames.
+    clear of the other frames. A cover that isn't a plate fades out over 24
+    design units past its padding, and the frame's edge cuts that fade
+    straight, which shows as a hard line: where cover may fall, keep the
+    frame larger than its words by the padding plus 24 on every side. Words
+    that wrap come close to their frame's width, so that room is left beside
+    short lines, and above and below.
   - **`rule`** is a bar in the frame's accent beside its words: `edge` is
     `leading` (the default; the right, right to left), `top` or `bottom`, and
     `weight` runs from 1 to 16 design units (6). It arrives with the frame's
@@ -504,7 +512,18 @@ each block the `frame` it is drawn in.
 - **Design the picture, place the words.** Panels, gradients, textures, shapes
   and the rest of a slide's design are drawn into its background picture or
   video, made with `render_animation` or any tool you have; the words stay
-  blocks, so the writer can still edit them in Slide Studio.
+  blocks, so the writer can still edit them in Slide Studio. For cards, header
+  bands, banded tables, steps and timelines, write a page in `Assets` that
+  draws them on a canvas (a 2D one is enough) at the slide's shape, 1920 by
+  1080 widescreen or 1440 by 1080 standard, make it a still with
+  `render_animation` (`still: true`), put it behind the slide, and place the
+  frames over the shapes it drew, working out both from the same fractions of
+  the slide. Take the page's colours from the deck's theme, its
+  `backgroundColor`, `foregroundColor`, `accentColor` and highlights, mixing
+  any other shade from them: Lamp doesn't pass the theme to the page, so
+  render it again when the theme changes. Keep fine lines away from where
+  words fall, since Lamp softens the picture slightly under a frame's words
+  and its cover.
 
 ## Content block
 
@@ -818,6 +837,14 @@ whole slide behind everything else, on any layout:
   how much of the picture was covered. A picture that needs most of itself
   covered for the words to read is named: a quieter picture, or one with open
   space where the words fall, will show more of it.
+- A slide reads best where that cover is none. Survey the picture first with
+  `survey_backdrop` (see "Arranging a slide yourself") and put the words where
+  it says they need no cover. Where the picture is too bright behind the words
+  for that, darken or tone the picture itself rather than leaning on the
+  cover: a `tint` (below), a darkening of your own drawn over the picture on a
+  canvas page and made a still with `render_animation`, or, for a video, its
+  frames darkened with a tool you have before `prepare_video` brings it in.
+  Keep a plate for a busy photograph that no darkening quiets.
 
 ### Where the subject is: `focus`
 
@@ -852,7 +879,10 @@ Pictures from different sources rarely look as if they belong together. Set
 
 Absent, a picture is drawn as it is. The words over a tinted picture are
 coloured for it as tinted. Prefer one tint across a deck to a different one on
-each slide.
+each slide. A tint is also the simplest way to quiet a picture too bright
+behind its words. Not for a video, though: a tint sets aside the range its file
+was measured to show (see `videoRange`), so its words are set over every grey;
+darken the video's frames before `prepare_video` brings it in instead.
 
 ### A picture that drifts: `motion`
 
@@ -1440,11 +1470,12 @@ click while presenting:
 - **Everywhere but the presenter**, including Slide Studio, thumbnails, the
   remote's next slide and every PDF, shows the slide complete.
 
-Use it where the order of the words matters to the talk, such as a passage
-read a verse at a time, a list built point by point, or a contrast given one
-side before the other. Leave it off where the room needs the whole slide at
-once to follow you. A slide with fewer than two parts arrives whole, and Lamp
-warns.
+Leave it off unless the writer asks for it, or the order of the parts is the
+point, such as a list the talk builds point by point: a slide that arrives
+whole is the default. Lamp's phone remote shows the slide only as far as the
+room has seen it and marks no click still to come, so a presenter reading from
+the phone cannot tell that one remains. A slide with fewer than two parts
+arrives whole, and Lamp warns.
 
 ### Emphasis that lights up
 
@@ -1500,7 +1531,9 @@ Set on each spoken slide:
 ```
 
 The opening words of the passage spoken over that slide. Its notes run from
-there to the next anchored slide's phrase. A slide with no anchor is silent and
+there to the next anchored slide's phrase. Start every anchor at the start of
+a sentence: one set partway into a sentence leaves the slide before it ending
+on a word or two of a sentence that carries on. A slide with no anchor is silent and
 its passage stays with the slide before it, which is how a title slide carries
 no notes.
 
