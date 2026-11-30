@@ -879,6 +879,11 @@ struct DeckValidatorAgreementTests {
         // A frame holding the picture its layout draws beside the words
         // (record 0080), and each reason one can't.
         DeckValidatorAgreementTests.heldPictureDeck,
+        // A frame holding a chart (record 0094), each reason one can't, and
+        // the three warnings of a held chart's frame.
+        DeckValidatorAgreementTests.heldChartDeck,
+        // The same on a standard slide, whose grid is 1,200 across.
+        { var deck = DeckValidatorAgreementTests.heldChartDeck; deck.aspectRatio = .standard; return deck }(),
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -1015,6 +1020,196 @@ struct DeckValidatorAgreementTests {
             slide(.image),
             slide(picture: behind),
         ])
+    }
+
+    /// A chart held as a picture is (record 0094), over a picture and on
+    /// the plain ground, and each reason a frame can't hold one; its
+    /// frame's backing fields the plate doesn't read, given and unreadable;
+    /// a frame smaller than a layout's room for a chart (an unreadable
+    /// field, which isn't written back, is held apart); a chart's stray
+    /// video; its emphasis, which lights nothing; and a stray caption told
+    /// it stands under the chart.
+    static var heldChartDeck: LampPresentationDeck {
+        let words = LampPresentationFrame(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.35)
+        // Room for the chart inside the plate's padding over a picture.
+        let frame = LampPresentationFrame(name: "chart", x: 0.5, y: 0.1, width: 0.42, height: 0.75)
+        let chart = LampPresentationBlock(
+            kind: .chart, chart: .init(source: .init(strongs: "G26", translationID: "BSB"), by: .book), frame: "chart"
+        )
+        func slide(
+            _ layout: LampPresentationSlideLayout = .titleAndBody, chart side: LampPresentationBlock = chart,
+            frames: [LampPresentationFrame] = [words, frame], extra: [LampPresentationBlock] = [],
+            caption: String? = nil, behind: Bool = false
+        ) -> LampPresentationSlide {
+            var blocks: [LampPresentationBlock] = [
+                .init(kind: .title, text: "Heading", frame: "words"),
+                .init(kind: .body, text: "Words."),
+                side,
+            ] + extra
+            blocks.append(.init(kind: .caption, text: "Counted in the BSB", frame: caption))
+            if behind {
+                blocks.append(.init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background))
+            }
+            return LampPresentationSlide(layout: layout, blocks: blocks, composition: .init(frames: frames))
+        }
+        func backed(_ backing: LampPresentationFrameBacking, width: Double = 0.42, height: Double = 0.75) -> [LampPresentationFrame] {
+            [words, .init(name: "chart", x: 0.5, y: 0.1, width: width, height: height, backing: backing)]
+        }
+        var moving = chart
+        moving.video = "Assets/c.mp4"
+        var emphasised = chart
+        emphasised.text = "Love by book"
+        emphasised.emphasis = [.init(text: "Love")]
+        var lightsNothing = slide(chart: emphasised)
+        lightsNothing.revealsEmphasis = true
+        var undrawn = chart
+        undrawn.frame = "elsewhere"
+        var unframed = chart
+        unframed.frame = nil
+        return LampPresentationDeck(title: "Held charts", slides: [
+            slide(),
+            slide(behind: true),
+            lightsNothing,
+            slide(chart: moving),
+            slide(frames: backed(.init(form: "plate", fit: "text", padding: 30, color: "accent", opacity: 0.4)), behind: true),
+            // Words Lamp can't read, and a fit on a shade: said once, by
+            // the chart's warning, not as advice for any frame.
+            slide(frames: backed(.init(form: "glass", fit: "frame", opacity: 4)), behind: true),
+            // Padding that leaves the chart too little room on its plate.
+            slide(frames: backed(.init(padding: 64)), behind: true),
+            // Room enough on a widescreen slide's 1,600 units, not on a
+            // standard one's 1,200 (Codex, round 2 on 0094).
+            slide(frames: backed(.init(), width: 0.395), behind: true),
+            // A plate colour no ink of the theme reads on gives way to the
+            // theme's background, said by both (Codex, round 3 on 0094); one
+            // that reads, or on the plain ground, isn't.
+            slide(frames: backed(.init(color: "#777777")), behind: true),
+            slide(frames: backed(.init(color: "#203A5C")), behind: true),
+            slide(frames: backed(.init(color: "#777777"))),
+            // The grey stands where black reads on it, named by the frame or
+            // as the slide's own words' colour (Codex, round 4 on 0094).
+            slide(frames: { var frames = backed(.init(color: "#777777")); frames[1].ink = "#000000"; return frames }(), behind: true),
+            { var inked = slide(frames: backed(.init(color: "#777777")), behind: true)
+              inked.theme = .init(foregroundColor: "#000000"); return inked }(),
+            slide(frames: backed(.init(padding: 30, radius: 8, color: "accent")), behind: true),
+            slide(frames: backed(.init(form: "plate", fit: "text", padding: 30, color: "accent", opacity: 0.4))),
+            slide(frames: backed(.init(), width: 0.35)),
+            // Below and at the least room down, title-and-body's chart slot,
+            // 574 of 900 rows (Codex, round 8 on 0094); 0.6, room enough at
+            // the old least, half the slide, is not now.
+            slide(frames: backed(.init(), height: 0.6)),
+            slide(frames: backed(.init(), height: 573.0 / 900)),
+            slide(frames: backed(.init(), width: 0.36, height: 574.0 / 900)),
+            slide(caption: "missing"),
+            slide(caption: "words"),
+            slide(extra: [.init(kind: .body, text: "More words.", frame: "chart")]),
+            slide(frames: [words, frame, .init(name: "over", x: 0.6, y: 0.3, width: 0.3, height: 0.3)]),
+            slide(frames: [.init(name: "words", x: 0.05, y: 0.1, width: 0.42, height: 0.35, rule: .init(weight: 16)), frame]),
+            slide(frames: [words, .init(name: "chart", x: 0.42, y: 0.1, width: 0.4, height: 0.55, rule: .init(weight: 16))]),
+            slide(extra: [.init(kind: .image, assetPath: "Assets/q.jpg", altText: "Q", frame: "chart")]),
+            slide(chart: undrawn),
+            slide(chart: unframed),
+            slide(.title),
+            slide(.twoColumn),
+            slide(.blank),
+            slide(.image),
+        ] + heldChartRuleSlides)
+    }
+
+    /// A rule held on a held chart's plate (after Codex's fifth to seventh
+    /// rounds): the padding grown, the radius cut, both, neither, on the
+    /// plain ground; and a frame of a layout's room at 24 units of padding,
+    /// too small at the rule's reach. Kept apart, so a test can word them
+    /// alone.
+    static var heldChartRuleSlides: [LampPresentationSlide] {
+        func slide(
+            _ backing: LampPresentationFrameBacking, weight: Double? = nil, width: Double = 0.5, height: Double = 0.8,
+            behind: Bool = true
+        ) -> LampPresentationSlide {
+            var blocks: [LampPresentationBlock] = [
+                .init(kind: .title, text: "Heading", frame: "words"),
+                .init(kind: .body, text: "Words."),
+                .init(kind: .chart, chart: .init(source: .init(strongs: "G26", translationID: "BSB"), by: .book), frame: "chart"),
+                .init(kind: .caption, text: "Counted in the BSB"),
+            ]
+            if behind {
+                blocks.append(.init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background))
+            }
+            return LampPresentationSlide(layout: .titleAndBody, blocks: blocks, composition: .init(frames: [
+                .init(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.35),
+                .init(name: "chart", x: 0.48, y: 0.1, width: width, height: height, backing: backing, rule: .init(weight: weight)),
+            ]))
+        }
+        return [
+            slide(.init(), width: 0.42, height: 0.8),
+            slide(.init(), width: 0.41, height: 0.7),
+            slide(.init(padding: 40, radius: 30), weight: 16),
+            slide(.init(padding: 64, radius: 10), weight: 1),
+            slide(.init(), width: 0.42, height: 0.8, behind: false),
+        ]
+    }
+
+    /// Both say where a held chart's plate grows its padding or cuts its
+    /// radius to hold its rule, in the same words, and the size that then
+    /// follows (after Codex's fifth to seventh rounds).
+    @Test func bothValidatorsWordAHeldChartsRuleAlike() throws {
+        let deck = LampPresentationDeck(title: "Ruled", slides: Self.heldChartRuleSlides)
+        let python = try pythonWarnings(forJSON: try JSONEncoder().encode(deck)).filter { $0.contains("holds a chart") }
+        let swift = LampPresentationDeckValidator.validate(deck, assetExists: { _ in false })
+            .filter { $0.message.contains("holds a chart") }
+            .map { "\($0.path): \($0.message.prefix(1).lowercased())\($0.message.dropFirst().dropLast())" }
+        #expect(python == [
+            "slides[0].composition.frames[1]: this frame holds a chart over the picture behind the slide, on a solid plate "
+                + "that holds its rule and the room the rule is read in, so its padding is drawn at 38 design units and its "
+                + "radius at 0",
+            "slides[1].composition.frames[1]: this frame holds a chart over the picture behind the slide, on a solid plate "
+                + "that holds its rule and the room the rule is read in, so its padding is drawn at 38 design units and its "
+                + "radius at 0",
+            "slides[1].composition.frames[1]: this frame holds a chart, whose type is set for the room a layout gives one, "
+                + "so its labels can crowd or be cut where the frame, inside its backing's padding, is narrower than 0.36 of "
+                + "the slide or lower than 0.64 of it. Make the frame at least that size, with its padding",
+            "slides[2].composition.frames[1]: this frame holds a chart over the picture behind the slide, on a solid plate "
+                + "that holds its rule and the room the rule is read in, so its padding is drawn at 48 design units and its "
+                + "radius at 0",
+        ], "\(python)")
+        #expect(Set(python) == Set(swift), "python said \(python), swift said \(swift)")
+    }
+
+    /// Both say a held chart's frame's three warnings in the same words.
+    @Test func bothValidatorsWordAHeldChartsFrameAlike() throws {
+        let deck = Self.heldChartDeck
+        let python = try pythonWarnings(forJSON: try JSONEncoder().encode(deck)).filter { $0.contains("holds a chart") }
+        let swift = LampPresentationDeckValidator.validate(deck, assetExists: { _ in false })
+            .filter { $0.message.contains("holds a chart") }
+            .map { "\($0.path): \($0.message.prefix(1).lowercased())\($0.message.dropFirst().dropLast())" }
+        #expect(python.count == 10, "\(python)")
+        #expect(Set(python) == Set(swift), "python said \(python), swift said \(swift)")
+    }
+
+    /// An opacity Lamp can't read is one given, to both, read from the same
+    /// file: Swift doesn't write an unreadable value back. Apart from the
+    /// test above, whose frame with this in it, and the deck grown, left a
+    /// debug build's validation of a two-column slide past a test thread's
+    /// stack.
+    @Test func bothValidatorsReadAHeldChartsUnreadableOpacityAlike() throws {
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(kind: .title, text: "Heading", frame: "words"),
+            .init(kind: .chart, chart: .init(source: .init(strongs: "G26", translationID: "BSB"), by: .book), frame: "chart"),
+            .init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background),
+        ], composition: .init(frames: [
+            .init(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.35),
+            .init(name: "chart", x: 0.5, y: 0.1, width: 0.42, height: 0.75, backing: .init(padding: 30, opacity: 0.4)),
+        ]))
+        let text = String(decoding: try JSONEncoder().encode(LampPresentationDeck(title: "D", slides: [slide])), as: UTF8.self)
+        #expect(text.contains(#""opacity":0.4"#))
+        let json = Data(text.replacingOccurrences(of: #""opacity":0.4"#, with: #""opacity":"solid""#).utf8)
+        let read = try LampPresentationDeckStore.decodeUnvalidated(json)
+        let unreadPython = try pythonWarnings(forJSON: json).filter { $0.contains("holds a chart") }
+        let unreadSwift = LampPresentationDeckValidator.validate(read, assetExists: { _ in false })
+            .filter { $0.message.contains("holds a chart") }
+            .map { "\($0.path): \($0.message.prefix(1).lowercased())\($0.message.dropFirst().dropLast())" }
+        #expect(unreadPython.count == 1 && unreadPython.first?.contains("opacity is not read") == true, "\(unreadPython)")
+        #expect(unreadPython == unreadSwift, "python said \(unreadPython), swift said \(unreadSwift)")
     }
 
     static var attributionDeck: LampPresentationDeck {

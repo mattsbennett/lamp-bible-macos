@@ -756,6 +756,112 @@ struct DeckToolTests {
         #expect(!plain[0].contains { $0.contains("not drawn") || $0.contains("does not draw") }, "\(plain[0])")
     }
 
+    /// A chart a frame holds (record 0094) over a picture is reported as
+    /// its frame's solid plate, in the theme's background; that plate is
+    /// not the cover the slide's words needed, so the slide's picture
+    /// report is the words' frame's, over black, needing none, not the
+    /// chart's over white, and no "covered at" note can come of it; and
+    /// drawn plain, the layout draws the chart beside the words.
+    @MainActor
+    @Test func renderDeckReportsAHeldChartsPlate() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        // Black where the words stand, white under the chart.
+        let image = NSImage(size: NSSize(width: 1_600, height: 900), flipped: false) { _ in
+            NSColor.black.setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 900).fill()
+            NSColor.white.setFill()
+            NSRect(x: 800, y: 0, width: 800, height: 900).fill()
+            return true
+        }
+        let rep = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        try #require(rep.representation(using: .png, properties: [:])).write(to: workspace.appendingPathComponent("Assets/half.png"))
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/half.png", altText: "Half", placement: .background),
+                .init(kind: .title, text: "Love", frame: "words"),
+                .init(kind: .chart, text: "Love by book", chart: .init(
+                    source: .init(strongs: "G26", translationID: "BSB"), by: .book,
+                    values: [.init(label: "John", value: 7), .init(label: "Romans", value: 9)]
+                ), frame: "chart"),
+                .init(kind: .caption, text: "Counted in the BSB"),
+            ], composition: .init(frames: [
+                .init(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.4),
+                .init(name: "chart", x: 0.52, y: 0.1, width: 0.43, height: 0.8),
+            ])),
+        ])
+        #expect(deck.slides[0].composedPlan?.heldPicture?.kind == .chart)
+        let json = try JSONEncoder().encode(deck)
+        func slide(plain: Bool) async throws -> [String: Any] {
+            let drawn = try await LampDeckTools.render(
+                deckJSON: json, manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800, workspace: workspace, plain: plain
+            )
+            let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+            return try #require((report["slides"] as? [[String: Any]])?.first)
+        }
+        let composed = try await slide(plain: false)
+        let frames = try #require(composed["frames"] as? [[String: Any]])
+        let chart = try #require(frames.first { $0["name"] as? String == "chart" }, "\(frames)")
+        #expect(chart["backing"] as? String == "plate" && chart["cover"] as? Double == 1, "\(chart)")
+        #expect(chart["scrim"] as? String == deck.theme.backgroundColor, "\(chart)")
+        let notes = try #require(composed["notes"] as? [String])
+        #expect(!notes.contains { $0.contains("covered at") }, "\(notes)")
+        #expect(!notes.contains { $0.contains("not drawn") }, "\(notes)")
+        // The slide's picture report is the words' frame's, over black.
+        let background = try #require(composed["background"] as? [String: Any])
+        #expect(background["scrimOpacity"] as? Double == 0, "\(background)")
+        // A caption that leaves the chart less than a layout's room is
+        // said to (Codex, round 5 on 0094).
+        var crowded = deck
+        crowded.slides[0].blocks[3].text = String(repeating: "Counted in the BSB, every occurrence of the word. ", count: 16)
+        let crowdedDrawn = try await LampDeckTools.render(
+            deckJSON: try JSONEncoder().encode(crowded), manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800,
+            workspace: workspace, plain: false
+        )
+        let crowdedReport = try #require(try JSONSerialization.jsonObject(with: crowdedDrawn.reportJSON) as? [String: Any])
+        let crowdedNotes = try #require((crowdedReport["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
+        #expect(crowdedNotes.contains {
+            $0 == "The caption in frame 'chart' leaves the chart it holds less room than a layout gives one, so its labels "
+                + "can crowd or be cut. Shorten the caption, or make the frame larger."
+        }, "\(crowdedNotes)")
+        // A frame too narrow whatever its caption is told so, not to
+        // shorten its caption (Codex, round 6 on 0094).
+        var narrow = deck
+        narrow.slides[0].blocks[3].text = "Counted"
+        narrow.slides[0].composition?.frames[1].width = 0.2
+        let narrowDrawn = try await LampDeckTools.render(
+            deckJSON: try JSONEncoder().encode(narrow), manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800,
+            workspace: workspace, plain: false
+        )
+        let narrowReport = try #require(try JSONSerialization.jsonObject(with: narrowDrawn.reportJSON) as? [String: Any])
+        let narrowNotes = try #require((narrowReport["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
+        #expect(narrowNotes.contains {
+            $0 == "Frame 'chart' is narrower or lower, inside its padding, than the room a layout gives a chart, so the "
+                + "chart it holds can crowd or be cut. Make the frame larger."
+        }, "\(narrowNotes)")
+        #expect(!narrowNotes.contains { $0.contains("Shorten the caption") }, "\(narrowNotes)")
+        // A frame holding a chart and no caption has its room said too
+        // (Codex, round 7 on 0094).
+        var wordless = narrow
+        wordless.slides[0].blocks.remove(at: 3)
+        let wordlessDrawn = try await LampDeckTools.render(
+            deckJSON: try JSONEncoder().encode(wordless), manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800,
+            workspace: workspace, plain: false
+        )
+        let wordlessReport = try #require(try JSONSerialization.jsonObject(with: wordlessDrawn.reportJSON) as? [String: Any])
+        let wordlessNotes = try #require((wordlessReport["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
+        #expect(wordlessNotes.contains {
+            $0 == "Frame 'chart' is narrower or lower, inside its padding, than the room a layout gives a chart, so the "
+                + "chart it holds can crowd or be cut. Make the frame larger."
+        }, "\(wordlessNotes)")
+        // Drawn plain, the layout draws the same chart beside the words.
+        let plain = try await slide(plain: true)
+        #expect(plain["frames"] == nil)
+        #expect(!((plain["notes"] as? [String]) ?? []).contains { $0.contains("does not draw") }, "\(plain)")
+        #expect(deck.slides[0].removingArrangement().plan.image?.kind == .chart)
+    }
+
     /// Each of a composed slide's frames is reported with its ink and
     /// cover, and an ink Lamp overruled is said to be, frame by frame
     /// (record 0071).

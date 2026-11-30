@@ -371,18 +371,18 @@ each block the `frame` it is drawn in.
   frame. A block that names no frame takes the frame of the block
   before it, so name its frame before moving it.
 - **What a composed slide draws:** words in its frames, one picture behind
-  them, and the still picture its layout draws beside the words where a frame
-  holds it. Nothing else: a chart is not drawn, nor a second picture, so don't
-  put one on a composed slide; Lamp warns of it, and says why. A figure (a
-  timeline, a structure or a map) is drawn as its lines of text, so give
-  those a slide of their own.
-- **A frame can hold the picture beside the words.** Give the picture the
-  layout draws beside its words (the first that isn't behind the slide, on a
-  `title-and-body`, `blank`, `scripture`, `quotation` or `image` slide) a
-  `frame` of its own, as words name theirs. It is drawn whole, placed in the
-  frame by its `align` and `anchor` together with its caption directly
-  under it, and a phone that draws the layout shows the same picture beside
-  the words. Lamp holds
+  them, and the still picture or chart its layout draws beside the words
+  where a frame holds it. Nothing else: a second picture or chart is not
+  drawn, so don't put one on a composed slide; Lamp warns of it, and says
+  why. A figure (a timeline, a structure or a map) is drawn as its lines of
+  text, so give those a slide of their own.
+- **A frame can hold the picture or chart beside the words.** Give the
+  picture or chart the layout draws beside its words (the first that isn't
+  behind the slide, on a `title-and-body`, `blank`, `scripture`, `quotation`
+  or `image` slide) a `frame` of its own, as words name theirs. A picture is
+  drawn whole, placed in the frame by its `align` and `anchor` together with
+  its caption directly under it, and a phone that draws the layout shows the
+  same picture or chart beside the words. Lamp holds
   it only where nothing else can lie over it, and otherwise leaves it out
   and says which of these it is:
   - its frame holds no other words than the caption: no block names it, and
@@ -392,17 +392,42 @@ each block the `frame` it is drawn in.
     design units, taken on a standard slide's 1,200 across, so it holds at
     either ratio); a rule counts only where its frame draws words, so the
     picture frame's rule with no caption there, or an empty frame's, doesn't;
-  - it plays no `video` or `clip` (a frame's picture is drawn still: put a
-    moving picture behind the slide);
-  - it is a picture, not a chart.
+  - a picture plays no `video` or `clip` (a frame's picture is drawn still:
+    put a moving picture behind the slide).
   Size the frame for the caption as well: a caption that fills it leaves the
   picture no room.
+- **A chart in a frame** stands, over a picture behind the slide, on a solid
+  plate filling its frame, in the theme's background unless the frame's
+  `backing` names another `color`. That colour stands where the frame's
+  `ink`, the slide's own words' colour or the theme's reads on it at 4.5:1;
+  where none does, the plate takes the theme's ground that reads best, and
+  Lamp warns. The chart's words are chosen for that plate as on a plain
+  ground, never for the picture. The backing's `padding` and `radius` are
+  read; its `form`, `fit` and `opacity` are not, and Lamp warns where they
+  are given. A frame with a `rule` keeps the rule on its plate: the padding
+  is at least the rule's reach (32 design units and the rule's weight, 38
+  by default) and the radius no more than the padding leaves past that,
+  and Lamp warns where either changes. On the slide's plain ground there is
+  no plate, unless the frame asks for one in a colour of its own. The
+  frame's `size`, `align` and `anchor` are its caption's: the chart itself
+  is drawn at the type sizes a layout gives one, so give its frame at least
+  the room a layout does inside its padding (the plate's over a picture, 24
+  design units unless the backing gives another or a rule needs more): 0.36
+  of the slide across and about two-thirds of it down (0.64, the room the
+  title-and-body layout gives a chart); Lamp warns of a smaller frame.
+  The chart's room comes first: the caption gets what is left of the frame
+  past that 0.64 of the slide's height and is set smaller to fit there, so
+  keep it short; `render_deck` says where even its smallest size leaves the chart
+  less room, or where the frame itself is too small.
+  Its words are drawn in the frame's ink, held to 4.5:1 on what lies under
+  them, and its quieter text is drawn quieter only where that still reads
+  at 3:1.
 - **A caption credits the picture its layout gives it to.** An unframed
   caption is the credit of the picture behind a composed slide, at its foot,
-  or, where a frame holds the picture beside the words, that picture's
+  or, where a frame holds the picture or chart beside the words, that one's
   caption, under it; it may name another frame to stand there instead, and
-  is still the picture's. A held picture's caption is there from the first
-  step, as a layout's is. Reveals, emphasis, quotation marks and the manuscript
+  is still its caption. A held picture's or chart's caption is there from
+  the first step, as a layout's is. Reveals, emphasis, quotation marks and the manuscript
   check work as on any slide; a slide revealed `stepwise` arrives frame by
   frame in the order the frames are listed.
 - **Lamp makes every frame readable.** Each frame's words take their own
@@ -1367,6 +1392,9 @@ A chart takes the same slot as a picture, so a slide draws one or the other,
 never both. It is drawn on `title-and-body`, `scripture`, `quotation`, `blank`,
 and `image` slides, and not at all on `two-column`. A `caption` block goes with
 it exactly as it would with a picture, and is where the translation belongs.
+On a composed slide a chart may stand in a frame of its own where its layout
+draws it beside the words, on a solid plate over a picture behind the slide;
+see "A chart in a frame" under "Arranging a slide yourself".
 
 Keep a *bar* chart under about 24 bars; past that it cannot be read from the
 back of a room, and `"by": "section"` is usually the better picture. That limit

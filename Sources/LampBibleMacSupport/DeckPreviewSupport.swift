@@ -410,6 +410,21 @@ enum LampDeckPreview {
                     notes.append("The words in frame '\(name)' don't fit it even at the smallest size, "
                         + "and run past it. Make the frame larger or its words fewer.")
                 }
+                // A held chart with less than a layout's room for one (record
+                // 0094): its caption's doing, said so, or the frame's own,
+                // whatever its caption (Codex, round 6).
+                for fit in frameFits {
+                    switch fit.chartRoom {
+                    case .enough: break
+                    case .captionTakesIt:
+                        notes.append("The caption in frame '\(fit.name)' leaves the chart it holds less room than a "
+                            + "layout gives one, so its labels can crowd or be cut. Shorten the caption, or make the "
+                            + "frame larger.")
+                    case .frameTooSmall:
+                        notes.append("Frame '\(fit.name)' is narrower or lower, inside its padding, than the room a "
+                            + "layout gives a chart, so the chart it holds can crowd or be cut. Make the frame larger.")
+                    }
+                }
             } else {
                 for ignored in slide.plan.ignored {
                     notes.append("A \(slide.layout.rawValue) slide does not draw this slide's "

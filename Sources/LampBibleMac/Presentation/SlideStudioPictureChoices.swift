@@ -109,9 +109,12 @@ enum SlideStudioPictureChoices {
         case .clip: "Adding a clip here"
         }
         guard loss.block.id == blockID else {
-            let named = loss.block.altText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return "\(doing) would hide this slide's other picture\(named.isEmpty ? "" : " (“\(named)”)"); "
-                + "move or remove that one first."
+            // A chart a frame holds is lost as a picture is (record 0085),
+            // and named by its heading.
+            let chart = loss.block.kind == .chart
+            let named = (chart ? loss.block.text : loss.block.altText)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return "\(doing) would hide this slide's \(chart ? "chart" : "other picture")"
+                + "\(named.isEmpty ? "" : " (“\(named)”)"); move or remove that one first."
         }
         switch loss.refusal {
         case .moving?:

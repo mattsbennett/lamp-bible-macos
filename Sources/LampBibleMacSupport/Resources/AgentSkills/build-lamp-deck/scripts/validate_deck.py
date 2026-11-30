@@ -544,9 +544,11 @@ def nothing_to_light(slide: dict) -> bool:
     # light.
     composed = composed_plan(slide, blocks)
     if composed is not None:
-        # A held picture's emphasis lights nothing (record 0080).
+        # A held picture's or chart's emphasis lights nothing (records 0080
+        # and 0094).
         return not any(
-            blocks[index].get("emphasis") for index in composed["drawn"] if blocks[index].get("kind") != "image"
+            blocks[index].get("emphasis") for index in composed["drawn"]
+            if blocks[index].get("kind") not in ("image", "chart")
         )
     def drawn_map(block: dict) -> bool:
         # A map prints its places' names plain.
@@ -846,36 +848,34 @@ def refusal_reason(refusal: tuple) -> str:
         return f"the slide draws no frame named '{name}'. Name a frame the slide draws, one of its own"
     if kind == "words-in-frame":
         return (
-            f"frame '{name}' would hold words other than the picture's caption. A frame holding a picture holds "
-            "only it and its caption; name another frame for the words, or give the picture a frame of its own"
+            f"frame '{name}' would hold words other than its caption. A frame holding a picture or chart holds "
+            "only it and its caption; name another frame for the words, or give it a frame of its own"
         )
     if kind == "overlaps":
-        return f"its frame overlaps frame '{name}'. Keep a frame holding a picture clear of the others"
+        return f"its frame overlaps frame '{name}'. Keep a frame holding a picture or chart clear of the others"
     if kind == "within-rule-reach":
         return (
-            f"frame '{name}''s rule can reach into its frame. Keep a frame holding a picture clear of a rule by "
-            f"the rule's weight and {2 * RULE_GAP} design units"
+            f"frame '{name}''s rule can reach into its frame. Keep a frame holding a picture or chart clear of a "
+            f"rule by the rule's weight and {2 * RULE_GAP} design units"
         )
     if kind == "rule-reaches":
         return (
-            f"its frame's rule can reach into frame '{name}'. Keep a frame holding a picture, with its rule, clear "
-            f"of the others by the rule's weight and {2 * RULE_GAP} design units, or take its rule away"
+            f"its frame's rule can reach into frame '{name}'. Keep a frame holding a picture or chart, with its "
+            f"rule, clear of the others by the rule's weight and {2 * RULE_GAP} design units, or take its rule away"
         )
     if kind == "moving":
         return (
             "a picture in a frame is drawn still, and this one plays a video or clip. Put it behind the slide "
             "to play it, or take its video away"
         )
-    if kind == "chart":
-        return "a frame holds a still picture, not yet a chart. Give the chart a slide of its own"
     if kind == "not-beside":
         return (
             "a frame holds only the picture or chart the slide's layout draws beside its words, and this is "
             "not it. Move it to another slide"
         )
     return (
-        "a frame holds only the picture the slide's layout draws beside its words, and this layout draws none. "
-        "Choose a layout that does, such as title-and-body, or move it to another slide"
+        "a frame holds only the picture or chart the slide's layout draws beside its words, and this layout "
+        "draws none. Choose a layout that does, such as title-and-body, or move it to another slide"
     )
 
 
@@ -977,9 +977,7 @@ def composed_plan(slide: dict, blocks: list):
             continue
         raw = block.get("frame")
         named = frame_name_key(raw) if isinstance(raw, str) else None
-        if block.get("kind") == "chart":
-            refusals[index] = ("chart", None)
-        elif index != side:
+        if index != side:
             refusals[index] = ("no-side-slot" if side is None else "not-beside", None)
         elif named is None:
             refusals[index] = ("unframed", None)
@@ -989,7 +987,9 @@ def composed_plan(slide: dict, blocks: list):
             frame = next(all_frames[i] for i, name in frames if name == named)
             rest = [(i, name) for i, name in frames if name != named]
             overlapping = next((name for i, name in rest if frames_overlap(frame, all_frames[i])), None)
-            if block.get("video") is not None or block.get("clip") is not None:
+            # A chart's stray video plays nothing, so only a picture is
+            # moving (record 0094).
+            if block.get("kind") == "image" and (block.get("video") is not None or block.get("clip") is not None):
                 refusals[index] = ("moving", None)
             elif overlapping is not None:
                 refusals[index] = ("overlaps", overlapping)
@@ -1097,7 +1097,13 @@ def plain_number(value) -> str:
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
-def readability_issues(frame: dict, theme: object, frame_path: str, grounds: object = None) -> list[str]:
+def blocks_of(slide: dict) -> list:
+    return slide.get("blocks") if isinstance(slide.get("blocks"), list) else []
+
+
+def readability_issues(
+    frame: dict, theme: object, frame_path: str, grounds: object = None, stands_a_chart: bool = False
+) -> list[str]:
     """Mirrors core's `readabilityIssues`: every fault a warning, since Lamp
     draws a default for each. Colours are named by the slide's drawn
     `theme`; the grounds Lamp chooses between are `grounds`', the deck's."""
@@ -1164,12 +1170,15 @@ def readability_issues(frame: dict, theme: object, frame_path: str, grounds: obj
             "and opacity in one. Lamp covers the picture as reading needs",
         )
     if isinstance(backing, dict):
-        word("backing.form", backing, "form", BACKING_FORMS, "backing form", "This frame's backing is auto")
-        word("backing.fit", backing, "fit", BACKING_FITS, "backing fit", "This frame's backing fits its text")
+        # A held chart's plate reads none of form, fit and opacity, which its
+        # own warning says in place of these (record 0094).
+        if not stands_a_chart:
+            word("backing.form", backing, "form", BACKING_FORMS, "backing form", "This frame's backing is auto")
+            word("backing.fit", backing, "fit", BACKING_FITS, "backing fit", "This frame's backing fits its text")
         # A shade, and Lamp's own cover, lie around the words shown; only a
         # plate fills its frame (record 0071).
         form = backing.get("form") if backing.get("form") in BACKING_FORMS else "auto"
-        if backing.get("fit") in BACKING_FITS and form != "plate":
+        if not stands_a_chart and backing.get("fit") in BACKING_FITS and form != "plate":
             warn(
                 "backing.fit",
                 f"a backing's fit is a plate's; this frame's {form} lies around its words whatever its fit. "
@@ -1184,10 +1193,11 @@ def readability_issues(frame: dict, theme: object, frame_path: str, grounds: obj
             f"This frame's is drawn at {drawn(backing, 'radius', BACKING_RADII, 0)} design units",
         )
         colour("backing.color", backing, "color", "backing color", "Lamp chooses the backing's colour")
-        number(
-            "backing.opacity", backing, "opacity", BACKING_OPACITIES, "backing opacity",
-            "It is the least cover Lamp lays, never the most",
-        )
+        if not stands_a_chart:
+            number(
+                "backing.opacity", backing, "opacity", BACKING_OPACITIES, "backing opacity",
+                "It is the least cover Lamp lays, never the most",
+            )
 
     rule = frame.get("rule")
     if rule is not None and not isinstance(rule, dict):
@@ -1715,7 +1725,7 @@ def open_size(deck_directory: Path, relative: str):
 
 
 def composition_issues(
-    slide: dict, composed, path: str, theme: object = None, grounds: object = None
+    slide: dict, composed, path: str, theme: object = None, grounds: object = None, grid_width: float = 1600
 ) -> tuple[list[str], list[str]]:
     """Mirrors core's `compositionIssues`. Every fault is a warning, since
     Lamp opens the deck and draws what it can: a frame it can't draw is left
@@ -1788,7 +1798,14 @@ def composition_issues(
                     f"{frame_path}.anchor: '{anchor}' is not an anchor Lamp draws; use top, middle or "
                     "bottom. This frame's words start at the top"
                 )
-        warnings.extend(readability_issues(frame, theme, frame_path, grounds))
+        # A chart's frame over a picture stands on a solid plate whatever its
+        # form, fit and opacity, which its own warning says (record 0094).
+        held = composed["held"] if composed is not None else None
+        stands_a_chart = (
+            held is not None and held[0] == index and composed["background"] is not None
+            and blocks_of(slide)[held[2]].get("kind") == "chart"
+        )
+        warnings.extend(readability_issues(frame, theme, frame_path, grounds, stands_a_chart))
     # Readability (record 0071): a backing is kept within its own frame, but
     # a frame lying over another can still put it under that frame's words.
     # Over a picture every frame has a cover, its own backing or Lamp's
@@ -1816,7 +1833,140 @@ def composition_issues(
         for index, _, members in composed["frames"]:
             if not members and index != held:
                 warnings.append(f"{base}.frames[{index}]: no block is drawn in this frame")
+        warnings.extend(held_chart_issues(slide, composed, base, grid_width, theme, grounds))
     return errors, warnings
+
+
+# The least room a frame holding a chart should give it, as fractions of the
+# slide. Mirrors core's `LampPresentationFrame.leastChartSize`.
+CHART_LEAST_WIDTH = 0.36
+CHART_LEAST_HEIGHT = 574.0 / 900
+
+
+def held_chart_issues(
+    slide: dict, composed: dict, base: str, grid_width: float = 1600, theme: object = None, grounds: object = None
+) -> list[str]:
+    """Mirrors core's `heldChartIssues` (record 0094): over a picture, the
+    backing's form, fit and opacity a held chart's frame names, which its
+    plate doesn't read; and a frame smaller than a layout's room for a
+    chart."""
+    held = composed["held"]
+    blocks = slide.get("blocks") if isinstance(slide.get("blocks"), list) else []
+    if held is None or blocks[held[2]].get("kind") != "chart":
+        return []
+    warnings: list[str] = []
+    index = held[0]
+    frame = composition_frames(slide)[index]
+    frame_path = f"{base}.frames[{index}]"
+    backing = frame.get("backing")
+    # A rule's ring kept on the plate: said where that grows the padding or
+    # cuts the radius. Mirrors core's `ruleHeld(by:reach:)`.
+    reach = rule_reach(frame)
+    if composed["background"] is not None and reach is not None:
+        padding, radius = backing_padding(frame), backing_radius(frame)
+        held_padding, held_radius = rule_held(frame)
+        if held_padding > padding or held_radius < radius:
+            warnings.append(
+                f"{frame_path}: this frame holds a chart over the picture behind the slide, on a solid plate that "
+                "holds its rule and the room the rule is read in, so its padding is drawn at "
+                f"{plain_number(held_padding)} design units and its radius at {plain_number(held_radius)}"
+            )
+    if composed["background"] is not None and isinstance(backing, dict):
+        # Given, whether or not Lamp could read what was given.
+        named = [key for key in ("form", "fit", "opacity") if backing.get(key) is not None]
+        if named:
+            listed = named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]
+            warnings.append(
+                f"{frame_path}.backing: this frame holds a chart over the picture behind the slide, so it stands "
+                f"on a solid plate filling the frame, and its backing's {listed} "
+                f"{'is' if len(named) == 1 else 'are'} not read; its padding, radius and color are"
+            )
+        # The plate's colour, decided as the canvas decides it, with no part
+        # for the picture: the frame's plain-ground look on its plate. The
+        # colour stands where the frame's ink reads on it at 4.5:1, else
+        # where Lamp's does, the slide's own words' colour before the deck's
+        # better; else the plate is the first of the drawn background and
+        # foreground Lamp's ink reads best on. Mirrors core's
+        # `heldChartLook(in:over:)`, text colours only.
+        grounds = theme if grounds is None else grounds
+        color = frame_color(theme, backing.get("color"))
+        if isinstance(color, str) and HEX_COLOR.fullmatch(color) and isinstance(grounds, dict) and isinstance(theme, dict):
+            own = slide.get("theme").get("foregroundColor") if isinstance(slide.get("theme"), dict) else None
+
+            def ratio(ink: object, on: str) -> float:
+                found = contrast_ratio(ink, on) if isinstance(ink, str) and HEX_COLOR.fullmatch(ink) else None
+                return found if found is not None else 0
+
+            def lamp(on: str) -> float:
+                if ratio(own, on) >= 4.5:
+                    return ratio(own, on)
+                return max(ratio(grounds.get("foregroundColor"), on), ratio(grounds.get("backgroundColor"), on))
+
+            if ratio(frame_color(theme, frame.get("ink")), color) < 4.5 and lamp(color) < 4.5:
+                choices = [value for value in (theme.get("backgroundColor"), theme.get("foregroundColor")) if isinstance(value, str)]
+                plate = max(choices, key=lamp) if choices else None
+                if plate is not None and plate.upper() != color.upper():
+                    warnings.append(
+                        f"{frame_path}.backing.color: neither this frame's ink, the slide's nor the theme's reads at "
+                        f"4.5:1 on this frame's backing color {color}, so the chart it holds stands on {plate} instead"
+                    )
+    # The room inside its padding, as the frame is drawn: on a plate over a
+    # picture, else as written, on the deck's own grid, as the canvas lays
+    # it out. Mirrors core's `gridWidth(of:)`.
+    width, height = frame_number(frame, "width") or 0, frame_number(frame, "height") or 0
+    inset = words_inset(frame, grid_width, plate=composed["background"] is not None)
+    if width * grid_width - 2 * inset < CHART_LEAST_WIDTH * grid_width or height * 900 - 2 * inset < CHART_LEAST_HEIGHT * 900:
+        warnings.append(
+            f"{frame_path}: this frame holds a chart, whose type is set for the room a layout gives one, so its "
+            "labels can crowd or be cut where the frame, inside its backing's padding, is narrower than "
+            f"{plain_number(CHART_LEAST_WIDTH)} of the slide or lower than {plain_number(round(CHART_LEAST_HEIGHT, 2))} of it. "
+            "Make the frame at least that size, with its padding"
+        )
+    return warnings
+
+
+def backing_padding(frame: dict) -> float:
+    """A frame's backing's padding as drawn. Mirrors core's `drawnPadding`."""
+    backing = frame.get("backing") if isinstance(frame.get("backing"), dict) else None
+    padding = frame_number(backing, "padding") if backing else None
+    return 24 if padding is None else min(max(padding, BACKING_PADDINGS[0]), BACKING_PADDINGS[1])
+
+
+def backing_radius(frame: dict) -> float:
+    """A frame's backing's radius as a plate draws it, within its padding."""
+    backing = frame.get("backing") if isinstance(frame.get("backing"), dict) else None
+    radius = frame_number(backing, "radius") if backing else None
+    radius = 0 if radius is None else min(max(radius, BACKING_RADII[0]), BACKING_RADII[1])
+    return min(radius, backing_padding(frame))
+
+
+def rule_held(frame: dict) -> tuple[float, float]:
+    """The padding and radius of the plate a held chart stands on over a
+    picture: with a rule, the padding at least its reach and the radius no
+    more than the padding leaves past it. Mirrors core's
+    `ruleHeld(by:reach:)` as `standingAChart` uses it."""
+    padding, radius = backing_padding(frame), backing_radius(frame)
+    reach = rule_reach(frame)
+    if reach is None:
+        return padding, radius
+    grown = max(padding, reach)
+    return grown, max(min(radius, grown - reach), 0)
+
+
+def words_inset(frame: dict, grid_width: float, plate: bool = False) -> float:
+    """How far a frame's words stand in from its edges on a grid
+    `grid_width` wide: a shade's or a plate's padding, held to what leaves
+    them a unit of room. Mirrors core's `wordsInset(onGrid:)`, with `plate`
+    reading the frame as `standingAChart` draws it, its padding grown to
+    hold its rule."""
+    backing = frame.get("backing") if isinstance(frame.get("backing"), dict) else None
+    form = "plate" if plate else (backing.get("form") if backing and backing.get("form") in BACKING_FORMS else "auto")
+    if form == "auto":
+        return 0
+    padding = rule_held(frame)[0] if plate else backing_padding(frame)
+    across = (frame_number(frame, "width") or 0) * grid_width
+    down = (frame_number(frame, "height") or 0) * 900
+    return max(0, min(padding, (across - 1) / 2, (down - 1) / 2))
 
 
 def is_background(block: object) -> bool:
@@ -2776,7 +2926,8 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
         composed = composed_plan(slide, blocks)
         if slide.get("composition") is not None:
             composition_errors, composition_warnings = composition_issues(
-                slide, composed, path, drawn_theme(theme, slide) if isinstance(theme, dict) else theme, theme
+                slide, composed, path, drawn_theme(theme, slide) if isinstance(theme, dict) else theme, theme,
+                1200 if deck.get("aspectRatio") == "standard" else 1600,
             )
             errors.extend(composition_errors)
             warnings.extend(composition_warnings)
@@ -2784,8 +2935,8 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             # With why, for a picture or chart (record 0080). Mirrors core's
             # `undrawnMessage(for:)`.
             draws = (
-                "a composed slide draws words in its frames, one picture behind them, and the picture its "
-                "layout draws beside the words where a frame holds it"
+                "a composed slide draws words in its frames, one picture behind them, and the picture or chart "
+                "its layout draws beside the words where a frame holds it"
             )
             # Removing the composition is suggested only where the stored
             # layout would draw the block. Mirrors core's `layoutDrawn`.
@@ -2943,7 +3094,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 elif is_background(block):
                     warnings.append(
                         f"{block_path}.frame: a picture behind the slide fills it, so its frame is not read; a "
-                        "frame holds words, and the picture the layout draws beside them"
+                        "frame holds words, and the picture or chart the layout draws beside them"
                     )
                 elif kind not in FRAMED_KINDS:
                     # A picture or chart a frame doesn't hold is said not to
@@ -2962,7 +3113,10 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     under = block_index == composed["picture_caption"] and held is not None and held[1] == home
                     warnings.append(
                         f"{block_path}.frame: this slide draws no frame named '{frame}'; the block is drawn in frame "
-                        f"'{home}'" + (", under the picture it captions" if under else "")
+                        f"'{home}'" + (
+                            f", under the {'chart' if blocks[held[2]].get('kind') == 'chart' else 'picture'} it captions"
+                            if under else ""
+                        )
                     )
             map_options = block.get("map")
             if map_options is not None:

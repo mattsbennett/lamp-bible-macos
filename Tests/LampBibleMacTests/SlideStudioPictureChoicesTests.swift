@@ -117,6 +117,24 @@ struct SlideStudioPictureChoicesTests {
         #expect(!Choices.lost(from: slide, to: Self.choosing(.beside, on: "behind", in: slide)).isEmpty)
     }
 
+    /// A chart a frame holds (record 0085) is lost as a held picture is:
+    /// a picture behind the slide, listed before it and naming the chart's
+    /// frame, isn't offered Beside, where it would take the chart's place,
+    /// and the line says it would hide the chart, by its heading.
+    @Test func aHeldChartIsNamedWhereAChoiceWouldHideIt() throws {
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            Self.words,
+            .init(id: "behind", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background, frame: "picture"),
+            .init(id: "chart", kind: .chart, text: "Love by book", frame: "picture"),
+        ], composition: Self.frames)
+        #expect(slide.composedPlan?.heldPicture?.id == "chart")
+        let offers = Choices.offers(for: "behind", on: slide)
+        #expect(offers.reason(.beside)
+            == "Putting it beside the text would hide this slide's chart (“Love by book”); move or remove that one first.")
+        let lost = Choices.lost(from: slide, to: Self.choosing(.beside, on: "behind", in: slide))
+        #expect(lost.map(\.block.id) == ["chart"] && lost.first?.refusal == .notBeside)
+    }
+
     /// An import that finishes onto a block that became a held still while
     /// it was prepared is dropped, with core's reason, rather than leaving
     /// the slide drawing neither (Codex, round 3).
@@ -177,7 +195,8 @@ struct SlideStudioPictureChoicesTests {
             (.withinRuleReach("f"), slide(frames: reached)),
             (.ruleReaches("f"), slide(frames: reaching, extra: [.init(id: "cap", kind: .caption, text: "Photo")])),
             (.moving, slide(moving)),
-            (.chart, slide(.init(id: "pic", kind: .chart, frame: "picture"))),
+            // A chart is refused as a picture is (record 0085).
+            (.unframed, slide(.init(id: "pic", kind: .chart))),
             (.notBeside, slide(extra: [.init(id: "first", kind: .image, assetPath: "Assets/f.jpg", altText: "F")])),
             (.noSideSlot, slide(layout: .title)),
         ]
