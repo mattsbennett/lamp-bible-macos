@@ -1,0 +1,461 @@
+import AppKit
+import Foundation
+import LampCore
+import LampModuleKit
+import LampBibleMacSupport
+import Testing
+@testable import LampBibleMac
+
+/// What the commentary pane spends building a chapter and laying it out the
+/// first time, taken before it draws a unit's blocks (tables, pictures,
+/// figures), so that work has a number to be held to. The book pane has its
+/// own measurement (`BookPaneMeasurementTests`); this is the commentary
+/// pane's.
+///
+/// Skipped unless `LAMP_SCALE=1`:
+///
+///     LAMP_SCALE=1 swift test --filter CommentaryPaneMeasurementTests
+///
+/// Four chapters, each one module's page of units:
+///
+/// - (a) `nic-2.2`: 90,000 characters of comment in 2.2 columns, shaped as
+///   NIC's Galatians 2:15 group is (99 pericopes of about 950 characters
+///   under four titled sections, three references each, two notes on two of
+///   every three).
+/// - (b) `esvsb-2.3`: the same words as 2.3 paragraph blocks, one verse
+///   unit a paragraph, as ESVSB stores them, and no notes, as ESVSB has
+///   none.
+/// - (c) `esvsb-2.3+figures`: (b) with five figures among the units: two
+///   11-column, 16-row tables with row-spanning cells (ESVSB's largest),
+///   two captioned pictures and one 4-column table.
+/// - (d) `esvsb-2.3+figures+24x40`: (c) with the book pane's 24-column,
+///   40-row table as a bare table block in the middle.
+///
+/// Until the pane draws blocks, a unit with them draws its stored copy for
+/// an older reader — core's projection, the column a 2.3 compiler writes —
+/// and so does this: (c) and (d) are measured as the pane draws them today,
+/// their figures as lines of text, and are not yet a "before" for drawing
+/// them. Each line says which (`draws=`).
+///
+/// Each chapter is built as the pane builds one (`CommentaryDocument.build`,
+/// which the app runs off the main thread), from fresh units each run, since
+/// a unit keeps the references it reads. It is then shown in the pane, as
+/// `clicksOverTheTextReachTheTextView` shows one, in a window that is never
+/// put on screen, at 410 and 760 points wide, and laid out directly, so
+/// nothing runs the run loop or waits for a frame:
+///
+/// - `showMs`: the text set in the pane.
+/// - `viewportMs`: the first viewport laid out (`layoutViewport`).
+/// - `wholeMs`: the whole text laid out (`ensureLayout` over the document).
+/// - `longestFragmentMs`: the longest any one paragraph took, in a second
+///   pane laid out paragraph by paragraph from the top; no slice of the
+///   pane's layout ahead can be shorter than that paragraph.
+/// - `attachments`, `attachmentHeight`: attachment characters in the text,
+///   and the height of the paragraphs holding them.
+///
+/// `LAMP_SCALE_COMMENTARY_RUNS` repeats each chapter at each width (default
+/// 5), and a `mean` line follows the runs. Every line of output begins
+/// `SCALE commentaryPane`. Nothing asserts a timing; it asserts only that
+/// each chapter decoded whole and was laid out.
+struct CommentaryPaneMeasurementTests {
+    private static func enabled() -> Bool {
+        ProcessInfo.processInfo.environment["LAMP_SCALE"] == "1"
+    }
+
+    private static let widths: [CGFloat] = [410, 760]
+    private static let height: CGFloat = 800
+    private static let style = CommentaryTextStyle(fontSize: 15, lineSpacing: 4, typeface: .serif)
+
+    private var runs: Int {
+        ProcessInfo.processInfo.environment["LAMP_SCALE_COMMENTARY_RUNS"].flatMap(Int.init) ?? 5
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) * 1_000
+            + Double(duration.components.attoseconds) / 1e15
+    }
+
+    // MARK: Fixtures
+
+    private static func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    /// A pericope's comment: three references, each written where its
+    /// annotation says, as NIC's columns mark them.
+    private struct Comment {
+        let text: String
+        /// `{"text":…,"annotations":[…]}`, the column's and the paragraph
+        /// block's content alike.
+        let json: String
+    }
+
+    private static func comment(length: Int) -> Comment {
+        let lead = "Paul turns to Gal. 2:16 here, "
+        let middle = "and the argument runs back through Rom. 3:28 and on, "
+        let filler = "for the one who is justified is justified by faith and not by works of the law. "
+        var text = lead + middle
+        while text.count < length - 20 {
+            text += filler
+        }
+        text = String(text.prefix(length - 20)) + " (see Hab. 2:4)."
+        func offset(of needle: String) -> (Int, Int) {
+            let range = text.range(of: needle)!
+            let start = text.unicodeScalars.distance(from: text.unicodeScalars.startIndex, to: range.lowerBound)
+            return (start, start + needle.unicodeScalars.count)
+        }
+        let gal = offset(of: "Gal. 2:16")
+        let rom = offset(of: "Rom. 3:28")
+        let hab = offset(of: "Hab. 2:4")
+        let json = #"""
+        {"text":"\#(escaped(text))","annotations":[\#
+        {"type":"scripture","start":\#(gal.0),"end":\#(gal.1),"text":"Gal. 2:16","data":{"sv":48002016,"ev":48002016}},\#
+        {"type":"scripture","start":\#(rom.0),"end":\#(rom.1),"text":"Rom. 3:28","data":{"sv":45003028,"ev":45003028}},\#
+        {"type":"scripture","start":\#(hab.0),"end":\#(hab.1),"text":"Hab. 2:4","data":{"sv":35002004,"ev":35002004}}]}
+        """#
+        return Comment(text: text, json: json)
+    }
+
+    /// Two notes, as NIC stores a pericope's: an array of labelled notes.
+    private static func notes(_ index: Int) -> (text: String, json: String) {
+        let first = "On the phrase in v. 16, see the discussion of the works of the law above, and the literature cited there (\(index))."
+        let second = "Some manuscripts read the name the other way round; the sense is not affected."
+        let json = #"""
+        [{"id":"\#(index)a","label":"\#(index * 2 + 1)","content":{"text":"\#(first)"}},\#
+        {"id":"\#(index)b","label":"\#(index * 2 + 2)","content":{"text":"\#(second)"}}]
+        """#
+        return (first + "\n\n" + second, json)
+    }
+
+    /// One cell's JSON, where its row puts it.
+    private static func cell(_ column: Int, _ text: String, header: Bool = false, rowSpan: Int? = nil) -> String {
+        let header = header ? #","header":true"# : ""
+        let span = rowSpan.map { #","rowSpan":\#($0)"# } ?? ""
+        return #"{"column":\#(column),"content":{"text":"\#(escaped(text))"}\#(header)\#(span)}"#
+    }
+
+    /// A table of `columns` and `rows`, its first row headers, as ESVSB
+    /// draws its charts; with `spans`, the first column's cells each span
+    /// three rows, and the two rows under each leave that column out.
+    private static func table(id: Int, columns: Int, rows: Int, spans: Bool = false) -> String {
+        let rowsJSON = (0..<rows).map { row -> String in
+            let cells = (0..<columns).compactMap { column -> String? in
+                if row == 0 { return cell(column, "Column \(column + 1)", header: true) }
+                if spans, column == 0 {
+                    // Rows 1, 4, 7… begin a span over three rows.
+                    guard (row - 1).isMultiple(of: 3) else { return nil }
+                    return cell(0, "Period \(row / 3 + 1)", rowSpan: min(3, rows - row))
+                }
+                let text = column.isMultiple(of: 3)
+                    ? "T\(id) r\(row) c\(column): 2 Kings \(row):\(column + 1)"
+                    : "T\(id) r\(row) c\(column): a value"
+                return cell(column, text)
+            }.joined(separator: ",")
+            return #"{"cells":[\#(cells)]}"#
+        }.joined(separator: ",")
+        return #"{"type":"table","columnCount":\#(columns),"rows":[\#(rowsJSON)]}"#
+    }
+
+    private static func figure(id: String, role: String, title: String, caption: String?, child: String) -> String {
+        let caption = caption.map { #","caption":{"text":"\#(escaped($0))"}"# } ?? ""
+        return #"""
+        {"type":"figure","id":"\#(id)","role":"\#(role)","title":{"text":"\#(escaped(title))"}\#(caption),"children":[\#(child)]}
+        """#
+    }
+
+    private static func paragraphBlock(_ comment: Comment) -> String {
+        #"{"type":"paragraph","content":\#(comment.json)}"#
+    }
+
+    /// The five figures (c) adds, each a unit of its own.
+    private static func figures() -> [String] {
+        [
+            figure(id: "chart-1", role: "chart", title: "The Kings of Judah and Israel", caption: nil,
+                   child: table(id: 1, columns: 11, rows: 16, spans: true)),
+            figure(id: "map-1", role: "map", title: "Paul's Journeys", caption:
+                    "Paul went up to Jerusalem by way of Syria and Cilicia, and from there to Antioch, where he opposed Cephas to his face.",
+                   child: #"{"type":"image","mediaId":"map-1"}"#),
+            figure(id: "chart-2", role: "chart", title: "The Chronology of Galatians", caption: nil,
+                   child: table(id: 2, columns: 11, rows: 16, spans: true)),
+            figure(id: "map-2", role: "map", title: "Antioch of Syria", caption:
+                    "Antioch on the Orontes, the city where the disciples were first called Christians.",
+                   child: #"{"type":"image","mediaId":"map-2"}"#),
+            figure(id: "chart-3", role: "chart", title: "Works and Faith", caption: nil,
+                   child: table(id: 3, columns: 4, rows: 12)),
+        ]
+    }
+
+    /// A unit's stored body: its blocks, and the copy of them a 2.3
+    /// compiler stores for an older reader, which is what the pane draws.
+    private struct Body {
+        let blocksJSON: String
+        let commentary: String
+        let commentaryJSON: String
+    }
+
+    private static func body(blocks: [String]) throws -> Body {
+        let json = "[" + blocks.joined(separator: ",") + "]"
+        let decoded = LampPortableBookJSON.decodeArray(json, as: LampBookContentBlock.self)
+        // A fixture that fails to decode would time an empty unit.
+        #expect(decoded.discardedCount == 0 && decoded.items.count == blocks.count, "the blocks decode whole")
+        #expect(LampCommentaryStoredBody.drawnBlocks(blocksJSON: json) != nil, "the blocks draw")
+        let projection = LampBookDrawnText.projection(of: decoded.items, figures: .asParts)
+        let projected = try #require(String(data: JSONEncoder().encode(projection), encoding: .utf8))
+        return Body(blocksJSON: json, commentary: projection.text, commentaryJSON: projected)
+    }
+
+    private struct Fixture {
+        let name: String
+        /// What the pane draws of its blocks: their projection until it draws
+        /// blocks, so not yet a "before" for (c) and (d).
+        let draws: String
+        let makeUnits: () throws -> [LampCommentaryUnit]
+    }
+
+    private static let sectionTitles = [
+        "1. Justification by Faith (2:15–16)",
+        "2. An Objection Answered (2:17–18)",
+        "3. Dead to the Law (2:19–20)",
+        "4. Grace Not Set Aside (2:21)",
+    ]
+
+    /// How many pericopes, of what length, make 90,000 characters.
+    private static let pericopes = 99
+    private static let commentLength = 90_000 / 99
+
+    private static func fixtures() -> [Fixture] {
+        func unit(
+            _ id: String, order: Int, type: String, level: Int, parent: String? = nil, hasChildren: Bool = false,
+            title: String? = nil, commentary: String? = nil, commentaryJSON: String? = nil,
+            footnotes: String? = nil, footnotesJSON: String? = nil, blocksJSON: String? = nil, start: Int = 48_002_015
+        ) -> LampCommentaryUnit {
+            LampCommentaryUnit(
+                unitID: id, moduleID: "SCALE", moduleName: "Scale", bookNumber: 48, chapterNumber: 2,
+                startReference: start, endReference: type == "section" ? 48_002_021 : nil, unitType: type, level: level,
+                parentID: parent, title: title, commentary: commentary, footnotes: footnotes,
+                orderIndex: order, hasChildren: hasChildren,
+                commentaryJSON: commentaryJSON, footnotesJSON: footnotesJSON, blocksJSON: blocksJSON
+            )
+        }
+        /// The section a pericope sits under: a quarter of them each.
+        func section(of index: Int) -> Int { min(index * sectionTitles.count / pericopes, sectionTitles.count - 1) }
+
+        let nic: () throws -> [LampCommentaryUnit] = {
+            var units: [LampCommentaryUnit] = []
+            var order = 0
+            for index in 0..<pericopes {
+                if index == 0 || section(of: index) != section(of: index - 1) {
+                    order += 1
+                    units.append(unit("s\(section(of: index))", order: order, type: "section", level: 2,
+                                      hasChildren: true, title: sectionTitles[section(of: index)]))
+                }
+                let comment = Self.comment(length: commentLength)
+                let notes = index % 3 == 2 ? nil : Self.notes(index)
+                order += 1
+                units.append(unit("p\(index)", order: order, type: "pericope", level: 1, parent: "s\(section(of: index))",
+                                  commentary: comment.text, commentaryJSON: comment.json,
+                                  footnotes: notes?.text, footnotesJSON: notes?.json))
+            }
+            return units
+        }
+
+        /// ESVSB's shape: titled sections, and a verse unit a paragraph,
+        /// each its verse; `extra` units of blocks at their places among
+        /// the paragraphs.
+        func esvsb(extra: [(after: Int, blocks: [String])]) -> () throws -> [LampCommentaryUnit] {
+            {
+                var units: [LampCommentaryUnit] = []
+                var order = 0
+                for index in 0..<pericopes {
+                    let verse = 48_002_015 + index * 6 / pericopes
+                    if index == 0 || section(of: index) != section(of: index - 1) {
+                        order += 1
+                        units.append(unit("s\(section(of: index))", order: order, type: "section", level: 1,
+                                          hasChildren: true, title: sectionTitles[section(of: index)], start: verse))
+                    }
+                    let comment = Self.comment(length: commentLength)
+                    order += 1
+                    units.append(unit("v\(index)", order: order, type: "verse", level: 2, parent: "s\(section(of: index))",
+                                      commentary: comment.text, commentaryJSON: comment.json,
+                                      blocksJSON: "[" + paragraphBlock(comment) + "]", start: verse))
+                    for (number, piece) in extra.enumerated() where piece.after == index {
+                        let body = try Self.body(blocks: piece.blocks)
+                        order += 1
+                        units.append(unit("x\(number)", order: order, type: "verse", level: 2, parent: "s\(section(of: index))",
+                                          commentary: body.commentary, commentaryJSON: body.commentaryJSON,
+                                          blocksJSON: body.blocksJSON, start: verse))
+                    }
+                }
+                return units
+            }
+        }
+        let figureUnits = figures().enumerated().map { (after: ($0.offset + 1) * pericopes / 6, blocks: [$0.element]) }
+        let bigTable = (after: pericopes / 2 + 3, blocks: [table(id: 9, columns: 24, rows: 40)])
+        return [
+            Fixture(name: "a-nic-2.2", draws: "text", makeUnits: nic),
+            Fixture(name: "b-esvsb-2.3", draws: "text", makeUnits: esvsb(extra: [])),
+            Fixture(name: "c-esvsb-2.3+figures", draws: "projection", makeUnits: esvsb(extra: figureUnits)),
+            Fixture(name: "d-esvsb-2.3+figures+24x40", draws: "projection", makeUnits: esvsb(extra: figureUnits + [bigTable])),
+        ]
+    }
+
+    // MARK: Measurement
+
+    /// The pane in a window never put on screen, at `width`.
+    @MainActor
+    private final class Pane {
+        let window: NSWindow
+        let coordinator = CommentaryTextPane.Coordinator()
+        let scrollView: CommentaryScrollView
+        let textView: CommentaryTextView
+        let layoutManager: NSTextLayoutManager
+
+        init(width: CGFloat) throws {
+            window = NSWindow(
+                contentRect: NSRect(x: -10_000, y: -10_000, width: width, height: CommentaryPaneMeasurementTests.height),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let content = try #require(window.contentView)
+            scrollView = CommentaryScrollView(frame: content.bounds)
+            content.addSubview(scrollView)
+            coordinator.attach(to: scrollView)
+            textView = try #require(scrollView.documentView as? CommentaryTextView)
+            layoutManager = try #require(textView.textLayoutManager)
+            scrollView.tile()
+            content.layoutSubtreeIfNeeded()
+        }
+
+        func close() {
+            coordinator.detach()
+            window.close()
+        }
+    }
+
+    private struct Numbers {
+        var buildMs = 0.0
+        var showMs = 0.0
+        var viewportMs = 0.0
+        var wholeMs = 0.0
+        var longestFragmentMs = 0.0
+        var longestFragmentCharacters = 0
+        var height = 0.0
+        var attachments = 0
+        var attachmentHeight = 0.0
+
+        static func mean(_ all: [Numbers]) -> Numbers {
+            let count = Double(max(all.count, 1))
+            var mean = Numbers()
+            mean.buildMs = all.map(\.buildMs).reduce(0, +) / count
+            mean.showMs = all.map(\.showMs).reduce(0, +) / count
+            mean.viewportMs = all.map(\.viewportMs).reduce(0, +) / count
+            mean.wholeMs = all.map(\.wholeMs).reduce(0, +) / count
+            mean.longestFragmentMs = all.map(\.longestFragmentMs).reduce(0, +) / count
+            mean.longestFragmentCharacters = all.last?.longestFragmentCharacters ?? 0
+            mean.height = all.map(\.height).reduce(0, +) / count
+            mean.attachments = all.last?.attachments ?? 0
+            mean.attachmentHeight = all.map(\.attachmentHeight).reduce(0, +) / count
+            return mean
+        }
+
+        var line: String {
+            func ms(_ value: Double) -> String { String(format: "%.1f", value) }
+            return "buildMs=\(ms(buildMs)) showMs=\(ms(showMs)) viewportMs=\(ms(viewportMs)) wholeMs=\(ms(wholeMs)) "
+                + "longestFragmentMs=\(ms(longestFragmentMs)) longestFragmentChars=\(longestFragmentCharacters) "
+                + "attachments=\(attachments) attachmentHeight=\(Int(attachmentHeight)) height=\(Int(height))"
+        }
+    }
+
+    @Test(.enabled(if: enabled()))
+    @MainActor
+    func measuresBuildingAndFirstLayingOutACommentaryChapter() throws {
+        let clock = ContinuousClock()
+        for fixture in Self.fixtures() {
+            for width in Self.widths {
+                var all: [Numbers] = []
+                var unitCount = 0
+                var characters = 0
+                for run in 1...max(runs, 1) {
+                    var numbers = Numbers()
+                    // Fresh units: a unit keeps the references it has read.
+                    let units = try fixture.makeUnits()
+                    unitCount = units.count
+                    let pages = [LampCommentaryPage(units: units)]
+                    var built: CommentaryDocument?
+                    numbers.buildMs = Self.milliseconds(clock.measure {
+                        built = CommentaryDocument.build(title: "Galatians 2", pages: pages, style: Self.style)
+                    })
+                    let document = try #require(built)
+                    characters = document.text.length
+                    #expect(document.anchors.count >= Self.pericopes, "\(fixture.name) drew every unit")
+                    var attachmentRanges: [NSRange] = []
+                    document.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: document.text.length)) { value, range, _ in
+                        if value != nil { attachmentRanges.append(range) }
+                    }
+                    numbers.attachments = attachmentRanges.count
+
+                    // The first viewport, then the whole text.
+                    let pane = try Pane(width: width)
+                    numbers.showMs = Self.milliseconds(clock.measure { pane.coordinator.show(document) })
+                    numbers.viewportMs = Self.milliseconds(clock.measure {
+                        pane.scrollView.tile()
+                        pane.window.contentView?.layoutSubtreeIfNeeded()
+                        pane.layoutManager.textViewportLayoutController.layoutViewport()
+                    })
+                    #expect(pane.layoutManager.textViewportLayoutController.viewportRange != nil, "a viewport was laid out")
+                    let layoutManager = pane.layoutManager
+                    numbers.wholeMs = Self.milliseconds(clock.measure {
+                        layoutManager.ensureLayout(for: layoutManager.documentRange)
+                    })
+                    var bottom: CGFloat = 0
+                    layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.endLocation, options: [.reverse]) { fragment in
+                        bottom = fragment.layoutFragmentFrame.maxY
+                        return false
+                    }
+                    numbers.height = bottom
+                    #expect(bottom > Self.height, "\(fixture.name) laid out")
+                    for range in attachmentRanges {
+                        guard let location = layoutManager.location(layoutManager.documentRange.location, offsetBy: range.location),
+                              let fragment = layoutManager.textLayoutFragment(for: location) else { continue }
+                        numbers.attachmentHeight += fragment.layoutFragmentFrame.height
+                    }
+                    #expect(pane.textView.textLayoutManager != nil, "still TextKit 2")
+                    pane.close()
+
+                    // Paragraph by paragraph from the top, in a pane laid out
+                    // nowhere yet: what each paragraph took on its own.
+                    let second = try Pane(width: width)
+                    second.coordinator.show(document)
+                    let manager = second.layoutManager
+                    var last = clock.now
+                    var longest = Duration.zero
+                    var longestCharacters = 0
+                    manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
+                        let now = clock.now
+                        let took = now - last
+                        if took > longest {
+                            longest = took
+                            longestCharacters = manager.offset(from: fragment.rangeInElement.location, to: fragment.rangeInElement.endLocation)
+                        }
+                        last = clock.now
+                        return true
+                    }
+                    numbers.longestFragmentMs = Self.milliseconds(longest)
+                    numbers.longestFragmentCharacters = longestCharacters
+                    second.close()
+
+                    all.append(numbers)
+                    print("""
+                        SCALE commentaryPane fixture=\(fixture.name) draws=\(fixture.draws) width=\(Int(width)) run=\(run) \
+                        units=\(unitCount) characters=\(characters) \(numbers.line)
+                        """)
+                }
+                print("""
+                    SCALE commentaryPane fixture=\(fixture.name) draws=\(fixture.draws) width=\(Int(width)) mean=\(all.count) \
+                    units=\(unitCount) characters=\(characters) \(Numbers.mean(all).line)
+                    """)
+            }
+        }
+    }
+}

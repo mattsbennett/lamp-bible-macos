@@ -9,7 +9,8 @@ import Testing
 /// What the book pane spends getting a section ready and laying it out the
 /// first time, taken before the figure, row-span and link work changes how a
 /// section is prepared and drawn, so that work has a number to be held to.
-/// The commentary pane has its own measurement; this is the book pane's.
+/// This is the book pane's; the commentary pane's, which had none until
+/// its blocks were to be drawn, is `CommentaryPaneMeasurementTests`.
 ///
 /// Skipped unless `LAMP_SCALE=1`:
 ///
