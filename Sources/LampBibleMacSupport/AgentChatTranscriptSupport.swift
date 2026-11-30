@@ -148,6 +148,15 @@ public struct AgentChatTranscript: Codable, Equatable, Sendable {
 
     /// The most recent thing that happened in this conversation, including it
     /// being cleared.
+    /// The steers said in these events: user messages said inside a turn
+    /// its own question began (the question's event carries the turn's id; a
+    /// steer's carries its own). A paired device is never told one.
+    public static func steerIDs(in events: [Event]) -> Set<UUID> {
+        Set(events.lazy.filter { $0.kind == Event.said && $0.role == .user && $0.id != $0.turn }.map(\.id))
+    }
+
+    public var steerIDs: Set<UUID> { Self.steerIDs(in: events ?? []) }
+
     public var lastActivity: Date {
         max(
             startedAt ?? .distantPast,

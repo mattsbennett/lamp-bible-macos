@@ -1159,6 +1159,9 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             // the requests' numbering.
             var steers = AgentChatSteerLedger()
             var steerReplies: [Int: (key: String, done: @Sendable (Bool) -> Void)] = [:]
+            /// Steers already settled, whose answer, if it comes later, is
+            /// the runner's to drop.
+            var settledSteerIDs: Set<Int> = []
             var nextSteerID = 2_000_000
             /// Whether the turn can take a steer, as last told; called with
             /// `stateLock` held, so what is told keeps its order.
@@ -1176,6 +1179,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     stateLock.unlock()
                     return
                 }
+                settledSteerIDs.insert(id)
                 if taken { steers.accept(entry.key) } else { steers.miss(entry.key) }
                 stateLock.unlock()
                 entry.done(taken)
@@ -1326,10 +1330,32 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 guard let message, message["method"] == nil, let id = message["id"] as? Int else { return false }
                 stateLock.lock()
                 let isSteer = steerReplies[id] != nil
+                let settledBefore = settledSteerIDs.contains(id)
                 stateLock.unlock()
+                // Taken already by its item: the answer is dropped.
+                if !isSteer, settledBefore { return true }
                 guard isSteer else { return false }
                 finishSteer(id, taken: message["error"] == nil && (message["result"] as? [String: Any])?["turnId"] != nil)
                 return true
+            }
+            /// A steer Codex took, told by its own `userMessage` item, whose
+            /// `clientId` is the steer's and whose `turnId` is this turn's: a
+            /// steer written, and not yet settled. Observed with codex-cli
+            /// 0.170.0 to follow the answer and come before `turn/completed`;
+            /// only the field is in the schema, not when it comes. Either
+            /// settles it, once.
+            func noteSteerItem(_ message: [String: Any]?) {
+                guard let message, let method = message["method"] as? String,
+                      method == "item/started" || method == "item/completed",
+                      let params = message["params"] as? [String: Any],
+                      let item = params["item"] as? [String: Any], item["type"] as? String == "userMessage",
+                      let key = item["clientId"] as? String, let turnID = params["turnId"] as? String
+                else { return }
+                stateLock.lock()
+                let id = turnID == turn && steers.states[key] == .written
+                    ? steerReplies.first { $0.value.key == key }?.key : nil
+                stateLock.unlock()
+                if let id { finishSteer(id, taken: true) }
             }
 
             let handle = output.fileHandleForReading
@@ -1347,6 +1373,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     // turn's output: a refused one would read as the turn
                     // failing.
                     if settledSteer(message) { continue }
+                    noteSteerItem(message)
                     if let message, AgentCodexRun.isUnread(message) || commentary.isCommentary(message) { continue }
                     collected += Data(line.utf8) + Data([0x0A])
                     onLine?(line)
@@ -4739,7 +4766,7 @@ final class NativeAgentChatModel: ObservableObject {
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
         // was launched with, plus what this turn added.
-        let endSaved = persistTranscript(endingRun: runLaunch.map { ($0, addedThisRun) })
+        persistTranscript(endingRun: runLaunch.map { ($0, addedThisRun) })
         runLaunch = nil
         addedThisRun = []
         // A reservation outlives nothing. If the save that should have
@@ -4752,20 +4779,10 @@ final class NativeAgentChatModel: ObservableObject {
             // A steer still being made, or not taken, is the next turn.
             let wasSteer = steering != nil && steering?.token == reservationToken
             steering = nil
-            let held = knownTranscript?.messages.contains(where: { $0.id == reserved }) == true
-            if result.acceptedSteers.contains(reserved.uuidString) {
-                // A steer Codex took: sent where the conversation holds it,
-                // or where the end's save was made, a replacement or an undo
-                // having taken its turn. Where nothing could be saved, it
-                // waits again, first, for the person's Send.
-                if held || endSaved {
-                    completeQueued(reserved)
-                } else {
-                    releaseQueued(reserved)
-                    changeQueue { $0.sendFirst(reserved) }
-                    holdQueue()
-                }
-            } else if held {
+            // A steer Codex took, recorded above if it wasn't yet, is part
+            // of the turn just saved, and never sent again.
+            if result.acceptedSteers.contains(reserved.uuidString)
+                || knownTranscript?.messages.contains(where: { $0.id == reserved }) == true {
                 completeQueued(reserved)
             } else {
                 releaseQueued(reserved)
@@ -5172,10 +5189,8 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// Puts a reserved message into the running turn. Taken, it is a user
     /// message inside that turn, under its own id, dated as the provider took
-    /// it, and saved; not taken, it goes back to waiting and is sent as the
-    /// next turn. The steer's save is the one save a turn makes while it
-    /// runs; whether the session survives what it merged is the turn's end's
-    /// to judge (`AgentChatSessionContinuity`).
+    /// it, off the queue, and saved with the turn at its end; not taken, it
+    /// goes back to waiting and is sent as the next turn.
     @discardableResult
     func steer(_ message: AgentChatQueue.Message, token: UUID, contextualPrompt: String) async -> Bool {
         // Settled already, by the turn's end, and perhaps reserved again
@@ -5198,11 +5213,10 @@ final class NativeAgentChatModel: ObservableObject {
             return false
         }
         steering = nil
+        // Part of its turn now, said in it, and saved with it at the turn's
+        // end, as everything else in the turn is. Nothing is saved mid-turn.
         recordSteer(message, at: Date())
-        // The transcript is the receipt. Saved, it is sent; not (the write
-        // failed, or a replacement would have won), it stays reserved, shown
-        // as being sent, until the turn's end decides.
-        if persistTranscript(duringRun: true) { completeQueued(message.id) }
+        completeQueued(message.id)
         return true
     }
 
@@ -5210,11 +5224,7 @@ final class NativeAgentChatModel: ObservableObject {
     /// its own question began (the question's event carries the turn's id; a
     /// steer's carries its own). Never told to a paired device
     /// (`AgentRemoteHost.followerMessages`).
-    var steerIDs: Set<UUID> {
-        Set(events.lazy.filter {
-            $0.kind == AgentChatTranscript.Event.said && $0.role == .user && $0.id != $0.turn
-        }.map(\.id))
-    }
+    var steerIDs: Set<UUID> { AgentChatTranscript.steerIDs(in: events) }
 
     /// A steer the provider took, said in its turn, before the reply that
     /// is still arriving.
@@ -5351,16 +5361,9 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// `endingRun`: at a turn's end, the conversation it was launched with
     /// and what it added, which decide whether its session is kept.
-    /// `duringRun`: the steer's save, the one a running turn makes. It never
-    /// changes the chat's conversation: if the merge would take in another
-    /// (a replacement from another Mac, newer), nothing is written, the
-    /// replacement on disk is left as it is, and the chat keeps its own until
-    /// the turn's end, whose merge decides. The steer is kept as sent in the
-    /// queue meanwhile.
     @discardableResult
     private func persistTranscript(
-        endingRun: (launch: AgentChatSessionContinuity.Launch, added: Set<UUID>)? = nil,
-        duringRun: Bool = false
+        endingRun: (launch: AgentChatSessionContinuity.Launch, added: Set<UUID>)? = nil
     ) -> Bool {
         // A session this Mac cannot resume is still somebody's session.
         // `sessionID` here is what *this* install may hand back to its
@@ -5396,9 +5399,8 @@ final class NativeAgentChatModel: ObservableObject {
             // Macs' copies, so neither side's turns are lost.
             transcript = AgentChatTranscriptMerge.merge(local: transcript, incoming: onDisk)
         }
-        if duringRun, transcript.conversationID != conversationID { return false }
         // Judged on what is being saved, however it came to differ: merged
-        // in now, at a steer's save during the turn, or at its first save.
+        // in now, or at the turn's first save.
         if let endingRun, !AgentChatSessionContinuity.survives(endingRun.launch, now: transcript, addedThisRun: endingRun.added) {
             transcript.sessionID = nil
             transcript.sessionInstallID = nil
@@ -5408,19 +5410,6 @@ final class NativeAgentChatModel: ObservableObject {
         }
         do {
             try AgentChatTranscriptStore.save(transcript, providerID: provider.rawValue, in: workspace)
-            // The steer's save writes the merged receipt and adopts nothing:
-            // what the chat shows, its conversation and its turns, the running
-            // question included, stays as it is until the turn's end, whose
-            // merge takes in what this one found. The file it wrote is this
-            // chat's own, though: its date is known, so a reload doesn't take
-            // it for an edit from elsewhere and put it in place of what is
-            // shown (the reply, where the end's save then fails). The contents
-            // stay unknown, so the end's merge still takes in this save and
-            // anything written after it.
-            if duringRun {
-                knownModificationDate = transcriptModificationDate()
-                return true
-            }
             // Shown only once it is saved. Adopted before the write, a
             // failed save left this pane describing a conversation that is
             // not on disk — and the receipt check reads what this pane

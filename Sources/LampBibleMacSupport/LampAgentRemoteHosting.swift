@@ -123,7 +123,10 @@ public enum LampAgentRemoteHosting {
         guard let shown = own ?? newest(transcripts) else {
             return isRunning ? untitled(chat, continuing, writing: writing, isRunning: true) : nil
         }
-        let messages = shown.transcript.messages
+        // As a device is told the conversation: never a steer, so the preview
+        // is never of a message it can't find there.
+        let steers = shown.transcript.steerIDs
+        let messages = shown.transcript.messages.filter { !steers.contains($0.id) }
         let opening = messages.first { $0.role == .user }?.text
         var summary = untitled(
             chat, continuing, title: opening.map { ReaderChatWorkspaceStore.label($0) } ?? "New Chat",

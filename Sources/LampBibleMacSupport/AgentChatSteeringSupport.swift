@@ -146,9 +146,9 @@ public struct AgentChatSteerLedger: Equatable, Sendable {
 /// turn's end, holds what it held when the turn was launched and what the
 /// turn itself added, and nothing else: the same messages, less this run's
 /// own (its question, its steers, its reply), and the same turns removed.
-/// Anything another Mac merged in while it ran — its turns, at a steer's save
-/// or at the end, or an undo — is a conversation the session never saw, and
-/// the next message carries on from a recap.
+/// Anything another Mac merged in while it ran — its turns, at the turn's
+/// first save or at its end, or an undo — is a conversation the session never
+/// saw, and the next message carries on from a recap.
 public enum AgentChatSessionContinuity {
     public struct Launch: Equatable, Sendable {
         /// The conversation the turn was sent in.

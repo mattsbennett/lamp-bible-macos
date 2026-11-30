@@ -361,9 +361,12 @@ struct AgentChatSteerTurnTests {
     /// `go` appears after the steer is answered too. With
     /// `holdsPreparation`, `--version` (asked while the turn is prepared)
     /// answers only once `let-preparation-go` appears.
+    /// With `answersByItemOnly`, Codex never answers the steer: it says the
+    /// steer's `userMessage` item, under the steer's own `clientId`, and the
+    /// turn completes.
     func fake(
         answerAfterTheTurnEnds: Bool = false, holdsAfterTheSteer: Bool = false, holdsPreparation: Bool = false,
-        holdsTheTurnStart: Bool = false
+        holdsTheTurnStart: Bool = false, answersByItemOnly: Bool = false
     ) throws -> Fake {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("steer-\(UUID().uuidString)", isDirectory: true)
         let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
@@ -371,7 +374,9 @@ struct AgentChatSteerTurnTests {
         let log = root.appendingPathComponent("sent.log")
         func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
         let script = root.appendingPathComponent("codex")
-        let answer = #"echo "{\"id\":$sid,\"result\":{\"turnId\":\"u1\"}}""#
+        let answer = answersByItemOnly
+            ? #"cid=$(printf '%s' "$l" | sed -E 's/.*"clientUserMessageId":"([^"]*)".*/\1/'); echo "{\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"userMessage\",\"id\":\"um1\",\"clientId\":\"$cid\",\"content\":[]},\"threadId\":\"t1\",\"turnId\":\"u1\"}}""#
+            : #"echo "{\"id\":$sid,\"result\":{\"turnId\":\"u1\"}}""#
         try ([
             "#!/bin/sh",
             #"if [ "$1" = "--version" ]; then \#(holdsPreparation ? #"n=0; while [ ! -f \#(quoted(root.appendingPathComponent("let-preparation-go").path)) ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done"# : ":"); echo "codex-cli 0.170.0"; exit 0; fi"#,
@@ -458,9 +463,9 @@ struct AgentChatSteerTurnTests {
     }
 
     /// Another Mac's turn, or its undo of an earlier turn, synced in while
-    /// the turn ran and merged as the steer was saved: the session never
-    /// saw it, so the turn's end keeps none, and the next message carries on
-    /// from a recap.
+    /// a steered turn ran and merged at its end: the session never saw it, so
+    /// the turn's end keeps none, and the next message carries on from a
+    /// recap.
     @Test(arguments: [false, true])
     func aMergeOrUndoSyncedDuringTheTurnLeavesTheNextMessageARecap(undo: Bool) async throws {
         let fake = try fake()
@@ -535,53 +540,6 @@ struct AgentChatSteerTurnTests {
         #expect(model.queued.map(\.id) == [chosen, earlier])
     }
 
-    /// Another Mac's newer conversation replaces the chat on disk while the
-    /// turn runs, and would win the steer's save. That save never changes the
-    /// chat's conversation: nothing is written over the replacement, the chat
-    /// keeps its own, and the steer is kept, on disk, as sent. At the turn's
-    /// end the merge decides, as for any turn: the replacement wins, and the
-    /// turn's reply goes with the conversation it belongs to, never into the
-    /// replacement.
-    @Test func aReplacementWinningTheSteersSaveIsLeftToTheTurnsEnd() async throws {
-        let fake = try fake(holdsAfterTheSteer: true)
-        defer { try? FileManager.default.removeItem(at: fake.root) }
-        let providerID = AIProviderCLI.codex.rawValue
-        let model = chat(fake)
-        let chosen = try #require(model.enqueue("Use the blue theme"))
-        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-        try #require(model.arrivingReply == "Working")
-        let ours = try #require(model.conversationID)
-        let replacement = UUID(), later = Date().addingTimeInterval(3_600)
-        try AgentChatTranscriptStore.save(AgentChatTranscript(
-            conversationID: replacement, startedAt: later, messages: [.init(role: .user, text: "A new chat", date: later)]
-        ), providerID: providerID, in: fake.workspace)
-        let (reserved, token) = try #require(model.beginSteer(chosen))
-        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
-
-        // Mid-run: the chat's own conversation, the replacement untouched,
-        // and the steer, unsaved, still reserved: shown as being sent.
-        #expect(model.isRunning)
-        #expect(model.conversationID == ours)
-        #expect(saved(fake).conversationID == replacement)
-        #expect(!saved(fake).messages.contains { $0.id == chosen })
-        #expect(model.isReserved(chosen))
-        #expect(AgentChatQueueStore.load(providerID: providerID, in: fake.workspace).messages.map(\.id) == [chosen])
-
-        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
-        #expect(await sending.value)
-        // The end's merge: the replacement wins, and has none of the turn.
-        let end = saved(fake)
-        #expect(end.conversationID == replacement)
-        #expect(!end.messages.contains { $0.text.contains("Done.") || $0.id == chosen })
-        #expect(model.conversationID == replacement)
-        #expect(!model.messages.contains { $0.text?.contains("Done.") == true })
-        // The end's save was made: the steer went with its turn, sent, and
-        // isn't sent again.
-        #expect(model.queued.isEmpty)
-        #expect(!model.isReserved(chosen))
-    }
-
     /// A newer conversation from another Mac wins the merge at the turn's
     /// end and carries a session of its own: only the finishing turn's
     /// session is judged, so that one is kept.
@@ -607,9 +565,9 @@ struct AgentChatSteerTurnTests {
     }
 
     /// Codex took the steer, and nothing can be saved (a read-only `.lamp`):
-    /// the transcript, the only receipt, never holds it, so at the turn's end
-    /// it waits again, first, held for the person's Send.
-    @Test func aTakenSteerThatCantBeSavedWaitsAgainHeld() async throws {
+    /// the steer is part of its turn, in the chat, and never waits to be sent
+    /// again, whether or not the turn's end can save it.
+    @Test func aTakenSteerStaysInTheChatNotWaiting() async throws {
         let fake = try fake(holdsAfterTheSteer: true)
         defer { try? FileManager.default.removeItem(at: fake.root) }
         let providerID = AIProviderCLI.codex.rawValue
@@ -623,16 +581,18 @@ struct AgentChatSteerTurnTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
         let (reserved, token) = try #require(model.beginSteer(chosen))
         #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
-        // Mid-run: unsaved, so still reserved.
-        #expect(model.isReserved(chosen))
+        // Mid-run: said in the turn, and off the queue; nothing saved.
+        #expect(model.messages.contains { $0.id == chosen })
+        #expect(model.queued.isEmpty)
+        #expect(!model.isReserved(chosen))
         FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
         _ = await sending.value
+        #expect(model.errorMessage != nil)
         #expect(!saved(fake).messages.contains { $0.id == chosen })
-        #expect(model.queued.map(\.id) == [chosen])
-        #expect(!model.isReserved(chosen))
-        #expect(model.queueHeld)
-        // And on disk, where it was all along, for a chat opened again.
-        #expect(AgentChatQueueStore.load(providerID: providerID, in: fake.workspace).messages.map(\.id) == [chosen])
+        #expect(model.messages.contains { $0.id == chosen })
+        #expect(model.queued.isEmpty)
+        #expect(!model.queueHeld)
+        _ = providerID
     }
 
     /// While a turn is still being started, before Codex has named it, the
@@ -711,56 +671,6 @@ struct AgentChatSteerTurnTests {
         #expect(!model.steeringReady)
     }
 
-    /// Another Mac undoes the running turn, and the steer's save picks the
-    /// undo up. The save writes what it merged and adopts nothing: the
-    /// running question stays where it is, and a paired device following the
-    /// chat still names that turn, so its answer to an approval waiting in
-    /// it is taken. The turn's end takes the undo in.
-    @Test func anUndoOfTheRunningTurnPickedUpByTheSteersSaveLeavesItsQuestion() async throws {
-        let fake = try fake(holdsAfterTheSteer: true)
-        defer { try? FileManager.default.removeItem(at: fake.root) }
-        let providerID = AIProviderCLI.codex.rawValue
-        let model = chat(fake)
-        let chosen = try #require(model.enqueue("Use the blue theme"))
-        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-        try #require(model.arrivingReply == "Working")
-        let question = try #require(model.currentTurn)
-        let onDisk = AgentChatTranscriptStore.load(providerID: providerID, in: fake.workspace)
-        try AgentChatTranscriptStore.save(onDisk.removing(turns: [question], at: Date()), providerID: providerID, in: fake.workspace)
-        let (reserved, token) = try #require(model.beginSteer(chosen))
-        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
-
-        // Written: the merge, the undo in it.
-        #expect(saved(fake).removedTurns?.contains(question) == true)
-        // Shown: unchanged, the running question included.
-        #expect(model.messages.contains { $0.id == question })
-        let followed = AgentRemoteHost.followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn, steers: model.steerIDs)
-        #expect(followed.last?.id == question)
-        let state = LampAgentRemoteHosting.state(
-            messages: followed.compactMap { message in
-                message.text.map { AgentChatTranscript.Message(id: message.id, role: message.isSender ? .user : .assistant, text: $0, date: message.date) }
-            },
-            arriving: "", activity: nil, isRunning: true, failure: nil,
-            approvals: [AgentToolApprovalRequest(id: "codex-0", toolName: AgentCodexRun.commandToolName, toolInputJSON: #"{"command":"blender -b","cwd":"/w"}"#)],
-            provider: "codex"
-        )
-        #expect(state.runningTurn == question)
-        let shown = try #require(state.approvals.first)
-        #expect(LampAgentRemoteApprovalAnswer.decide(
-            decision: LampAgentRemoteApprovalAnswer.deny, approvalID: shown.id,
-            digest: LampAgentRemoteApproval.digest(chatID: "writing:w1", turnID: question, approval: shown),
-            shownTurn: question, chatID: "writing:w1", currentTurn: state.runningTurn, waiting: state.approvals
-        ) == .deny)
-
-        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
-        #expect(await sending.value)
-        // The turn's end takes the undo in, the steer with its turn, which
-        // was sent: the steer's save was made.
-        #expect(!model.messages.contains { $0.id == question || $0.id == chosen })
-        #expect(model.queued.isEmpty)
-    }
-
     /// Something from another Mac was merged in while the turn ran, so its
     /// session doesn't survive, and the save at its end fails (a read-only
     /// `.lamp`): the next message carries on from a recap all the same.
@@ -820,37 +730,9 @@ struct AgentChatSteerTurnTests {
         #expect(AgentChatQueueStore.load(providerID: providerID, in: fake.workspace).messages.isEmpty)
     }
 
-    /// The steer's save is made, and the end's save fails (a read-only
-    /// `.lamp`): the file holds this chat's own mid-turn write, which a
-    /// reload doesn't take for an edit from elsewhere, so the reply shown
-    /// stays shown.
-    @Test func aReloadAfterAFailedEndSaveKeepsTheReply() async throws {
-        let fake = try fake(holdsAfterTheSteer: true)
-        defer { try? FileManager.default.removeItem(at: fake.root) }
-        let lamp = AgentChatTranscriptStore.directory(in: fake.workspace)
-        let model = chat(fake)
-        let chosen = try #require(model.enqueue("Use the blue theme"))
-        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-        try #require(model.arrivingReply == "Working")
-        let (reserved, token) = try #require(model.beginSteer(chosen))
-        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
-        #expect(saved(fake).messages.contains { $0.id == chosen })
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lamp.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
-        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
-        #expect(await sending.value)
-        #expect(model.errorMessage != nil)
-        #expect(model.messages.contains { $0.text?.contains("Done.") == true })
-        model.reloadIfChangedOnDisk()
-        #expect(model.messages.contains { $0.text?.contains("Done.") == true })
-        #expect(model.messages.contains { $0.id == chosen })
-    }
-
-    /// Another Mac writes to the chat after the steer's save: the end's merge
-    /// still takes that in, the date of the chat's own write being known and
-    /// its contents not.
-    @Test func anEditAfterTheSteersSaveIsTakenInAtTheEnd() async throws {
+    /// Another Mac writes to the chat after a steer was taken: the turn's
+    /// end saves the steer with the reply, and its merge takes the edit in.
+    @Test func anEditDuringASteeredTurnIsTakenInAtTheEnd() async throws {
         let fake = try fake(holdsAfterTheSteer: true)
         defer { try? FileManager.default.removeItem(at: fake.root) }
         let providerID = AIProviderCLI.codex.rawValue
@@ -873,5 +755,48 @@ struct AgentChatSteerTurnTests {
         #expect(end.messages.contains { $0.id == chosen })
         #expect(end.messages.contains { $0.text.contains("Done.") })
         #expect(model.messages.contains { $0.id == theirs })
+    }
+
+    /// Codex says a steer's `userMessage` item, under the steer's id and in
+    /// this turn, and the turn completes with no answer to the steer: the
+    /// item is the receipt. The steer is said in the turn and saved with it,
+    /// and isn't sent again as a turn of its own.
+    @Test func aSteersItemWithNoAnswerIsTaken() async throws {
+        let fake = try fake(answersByItemOnly: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let model = chat(fake)
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let outcome = try await steer(chosen, in: model)
+        #expect(outcome == (true, true))
+        #expect(model.queued.isEmpty)
+        let transcript = saved(fake)
+        let question = try #require(transcript.messages.first { $0.text == "Build the deck" })
+        #expect(transcript.events?.contains { $0.id == chosen && $0.turn == question.id } == true)
+        #expect(fake.sent.components(separatedBy: #""method":"turn/start""#).count == 2)
+    }
+
+    /// A turn stopped with a steer as its last message: the chat list a
+    /// paired device reads previews the conversation as the device is told
+    /// it, never the steer it can't find there.
+    @Test func theDevicesChatListNeverPreviewsASteer() {
+        let question = UUID(), steer = UUID(), at = Date(timeIntervalSince1970: 1_800_000_000)
+        let transcript = AgentChatTranscript(
+            conversationID: UUID(), startedAt: at,
+            messages: [
+                .init(id: question, role: .user, text: "Build the deck", date: at),
+                .init(id: steer, role: .user, text: "Use the blue theme", date: at.addingTimeInterval(5)),
+            ],
+            events: [
+                .init(id: question, turn: question, date: at, kind: AgentChatTranscript.Event.said, role: .user, text: "Build the deck"),
+                .init(id: steer, turn: question, date: at.addingTimeInterval(5), kind: AgentChatTranscript.Event.said, role: .user, text: "Use the blue theme"),
+            ]
+        )
+        #expect(transcript.steerIDs == [steer])
+        let codex = LampAgentRemoteHosting.Provider(id: "codex", name: "Codex")
+        let summary = LampAgentRemoteHosting.summary(
+            chatID: UUID(), transcripts: [.init(provider: codex, transcript: transcript)], continuing: codex, isRunning: false
+        )
+        #expect(summary?.preview == "Build the deck")
+        #expect(summary?.updatedAt == at)
     }
 }

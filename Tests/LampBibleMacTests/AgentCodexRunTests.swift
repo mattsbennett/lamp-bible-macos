@@ -240,6 +240,7 @@ struct AgentCodexRunnerTests {
         threadReply: String? = nil,
         steerable: Bool = false,
         steerAnsweredAfterTheTurnEnds: Bool = false,
+        steerItemThenALateRefusal: Bool = false,
         requests: [String] = [#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","command":"/bin/zsh -lc 'blender -b'","cwd":"/w","reason":"GPU"}}"#]
     ) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-fake-\(UUID().uuidString)", isDirectory: true)
@@ -264,6 +265,18 @@ struct AgentCodexRunnerTests {
                 #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"c1","delta":"Checking the folder first."}}'"#,
                 #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"c1","text":"Checking the folder first.","phase":"commentary"}}}'"#,
             ]
+            if steerItemThenALateRefusal {
+                // Codex says the steer's item, then (as no Codex has been
+                // seen to) refuses it, and the turn ends.
+                lines += [
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/steer"'*) sid=$(printf '%s' "$l" | sed -E 's/.*"id":([0-9]+).*/\1/'); break;; esac; done"#,
+                    #"echo '{"method":"item/completed","params":{"item":{"type":"userMessage","id":"um1","clientId":"q1","content":[]},"threadId":"t1","turnId":"u1"}}'"#,
+                    #"echo "{\"id\":$sid,\"error\":{\"code\":-32600,\"message\":\"too late to steer\"}}""#,
+                    #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Done.","phase":"final_answer"}}}'"#,
+                    #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
+                ]
+            }
             if steerAnsweredAfterTheTurnEnds {
                 // Codex takes the steer, the turn ends, and only then does
                 // the answer to the steer come.
@@ -558,6 +571,25 @@ struct AgentCodexRunnerTests {
         #expect(accepted.value == false)
         #expect(result.acceptedSteers.isEmpty)
         #expect(result.exitCode == 0)
+    }
+
+    /// The steer's own item settles it, and an answer after that, even a
+    /// refusal, is the runner's to drop: never the turn's output, where it
+    /// would read as the turn failing.
+    @Test func aSteerSettledByItsItemIgnoresALaterAnswer() async throws {
+        let fake = try fake(steerItemThenALateRefusal: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let accepted = Locked<Bool?>(nil)
+        let result = await run(fake) { runner, line in
+            guard line.contains(#""turn/started""#) else { return }
+            let handle = runner.steeringHandle()
+            Task { let taken = await handle?.steer("Use the blue theme", clientMessageID: "q1") ?? false; accepted.mutate { $0 = taken } }
+        }
+        for _ in 0..<60 where accepted.value == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(accepted.value == true)
+        #expect(result.acceptedSteers == ["q1"])
+        #expect(!result.output.contains("too late to steer"))
+        #expect(AgentChatRunSummary.summarize(output: result.output, provider: .codex).response == "Done.")
     }
 
     /// A steer made for one turn and sent after it ended is refused by that
