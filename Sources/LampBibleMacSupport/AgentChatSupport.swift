@@ -454,16 +454,39 @@ public enum AgentChatCLIVersion {
         return major < 2
     }
 
-    /// Whether Stop may have left an OpenCode turn's work running. From
-    /// version 2, `opencode run` is only a client of a background service
-    /// shared by every session, `opencode serve --service`, which goes on
-    /// with the turn's step and its tools after the client is ended, unless
-    /// the client interrupted the session first (`AgentCLIStopOrder`).
-    /// That is confirmed only when the client exited within the interrupt's
-    /// grace, before the SIGTERM that ends it without interrupting. An
-    /// unknown version is read as the current one.
-    public static func openCodeStopMayLeaveWorkRunning(major: Int?, interruptConfirmed: Bool) -> Bool {
-        !interruptConfirmed && (major ?? 2) >= 2
+    /// Whether Stop may have left an OpenCode turn's work running: a stop
+    /// that reached a run Lamp started, on version 2 or later, or an unknown
+    /// version, read as the current one. From version 2, `opencode run` is
+    /// only a client of a background service shared by every session,
+    /// `opencode serve --service`, which goes on with the turn's step and
+    /// its tools after the client is ended unless the client's interrupt
+    /// reached it (`AgentCLIStopOrder`). Nothing documented says whether it
+    /// did: the client exits on SIGINT either way, as 2.0.32 ignores its
+    /// interrupt request's errors, and the service acknowledges nothing a
+    /// client is documented to receive.
+    public static func openCodeStopMayLeaveWorkRunning(major: Int?, started: Bool) -> Bool {
+        started && (major ?? 2) >= 2
+    }
+}
+
+/// What a chat says when the person has stopped its reply.
+public enum AgentChatStopNotice {
+    /// The words, and whether the messages waiting are held for the
+    /// person's Send: where the stopped work may still be going on, so the
+    /// next message would reach a session still at work, and the words would
+    /// go with it.
+    public static func after(
+        provider: String, partialReply: Bool, mayStillBeWorking: Bool
+    ) -> (text: String, holdsQueue: Bool) {
+        let stopped = partialReply
+            ? "That reply was stopped partway through."
+            : "That reply was stopped. \(provider) still has the conversation, so your next message carries on from it."
+        guard mayStillBeWorking else { return (stopped, false) }
+        return (stopped + " " + stillWorking(provider: provider), true)
+    }
+
+    public static func stillWorking(provider: String) -> String {
+        "\(provider) may still be finishing the step it was on."
     }
 }
 
@@ -497,8 +520,8 @@ public enum AgentChatCLIHelp {
 /// again unasked ("The server restarted while you were working…"), seen
 /// with 2.0.32. The group stop still follows if the run hasn't ended. Ctrl-C
 /// is how a CLI is interrupted, but what OpenCode's handler does isn't
-/// documented: a release without it would leave the turn running on the
-/// service after Stop, as before this, and Stop's notice says it may
+/// documented, and nothing confirms it reached the service, so Stop says
+/// the step may still be going on and holds what waits
 /// (`AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning`).
 public enum AgentCLIStopOrder {
     public static func interruptsFirst(executable: URL, arguments: [String]) -> Bool {

@@ -115,12 +115,14 @@ struct AgentCLIProcessResult: Sendable {
     let launchError: String?
     /// Lamp stopped it for saying nothing for too long.
     var stalled = false
+    /// Whether the provider was started; false for `stoppedBeforeStarting`.
+    var started = true
 
     /// Stopped in the moment before the provider was launched, so it never
     /// ran at all. Read as a stop rather than a failure: nothing went
     /// wrong, and nothing was done.
     static let stoppedBeforeStarting = AgentCLIProcessResult(
-        exitCode: 0, output: "", launchError: nil
+        exitCode: 0, output: "", launchError: nil, started: false
     )
 }
 
@@ -163,15 +165,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// OpenCode run; see `AgentCLIStopOrder`), and the one interrupted.
     private weak var interruptsFirst: AgentSpawnedProcess?
     private weak var interrupting: AgentSpawnedProcess?
-    private var interruptConfirmed = false
-
-    /// Whether the run ended on its interrupt: it was interrupted, and
-    /// exited before the stop that follows was sent.
-    var stopInterruptConfirmed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return interruptConfirmed
-    }
     /// Set while a Codex app-server or Antigravity turn runs: how the card's
     /// answer reaches the request waiting on it.
     /// Answers a waiting request: its key, the answer, and whether it is
@@ -381,7 +374,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         cancelled = false
         stalled = false
         waitingOnPerson = false
-        interruptConfirmed = false
         lastOutput = Date()
         lock.unlock()
     }
@@ -478,9 +470,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             }
             if let onLine, let last = reader.flush() { onLine(last) }
             process.waitUntilExit()
-            lock.lock()
-            interruptConfirmed = interrupting === process && stopping !== process
-            lock.unlock()
             endWhatTheRunLeft(process)
             AgentHelperProcesses.untrack(process)
             process.release()
@@ -3745,7 +3734,8 @@ final class NativeAgentChatModel: ObservableObject {
     /// Why Lamp, rather than the person, stopped the running reply.
     private var stoppedByLamp: String?
     /// Whether the running turn is OpenCode's, and the version it found,
-    /// for what Stop says (`AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning`).
+    /// for what Stop says and whether what waits is held
+    /// (`AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning`).
     private var runIsOpenCode = false
     private var runMajorVersion: Int?
     /// Counts runs, so an answer that arrives late is applied only to the
@@ -4426,19 +4416,23 @@ final class NativeAgentChatModel: ObservableObject {
             appendAgentMarkdown(reply)
         case .stopped(let partialReply):
             if !partialReply.isEmpty { appendAgentMarkdown(partialReply) }
+            // Not before OpenCode started: then there is no step to finish.
+            let mayStillBeWorking = runIsOpenCode && AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(
+                major: runMajorVersion, started: result.started
+            )
             if let lampReason {
                 record(AgentChatTranscript.Event.failed, text: lampReason)
-                errorMessage = lampReason
+                errorMessage = mayStillBeWorking
+                    ? lampReason + " " + AgentChatStopNotice.stillWorking(provider: provider.shortName)
+                    : lampReason
                 queueHeld = true
             } else {
-                stoppedNotice = (partialReply.isEmpty
-                    ? "That reply was stopped. \(provider.shortName) still has the conversation, so your next message carries on from it."
-                    : "That reply was stopped partway through.")
-                    + (runIsOpenCode && AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(
-                        major: runMajorVersion, interruptConfirmed: runner.stopInterruptConfirmed
-                    )
-                        ? " \(provider.shortName) may still be finishing the step it was on."
-                        : "")
+                let notice = AgentChatStopNotice.after(
+                    provider: provider.shortName, partialReply: !partialReply.isEmpty,
+                    mayStillBeWorking: mayStillBeWorking
+                )
+                stoppedNotice = notice.text
+                if notice.holdsQueue { queueHeld = true }
             }
         case .failed(let failure):
             record(AgentChatTranscript.Event.failed, text: failure)

@@ -365,16 +365,27 @@ struct ReaderChatSupportTests {
         #expect(AgentChatCLIHelp.lists("--color", in: "      --color=<WHEN>  Colour"))
     }
 
-    @Test func stopSaysOpenCodeMayGoOnUnlessItsInterruptWasConfirmed() {
-        // Confirmed: the client exited on its interrupt, before the SIGTERM
-        // that ends it without telling the service.
-        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 2, interruptConfirmed: true))
-        #expect(AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 2, interruptConfirmed: false))
+    @Test func aStoppedOpenCodeTurnMayStillBeWorkingAndHoldsWhatWaits() {
+        // Nothing documented confirms the interrupt reached the service, so
+        // any stop of a started run on version 2 or later may have left it.
+        #expect(AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 2, started: true))
+        #expect(AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: nil, started: true))
         // Version 1 had no background service.
-        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 1, interruptConfirmed: false))
-        // An unknown version is read as the current one.
-        #expect(AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: nil, interruptConfirmed: false))
-        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: nil, interruptConfirmed: true))
+        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 1, started: true))
+        // Stopped before it started, there is no step to finish.
+        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: 2, started: false))
+        #expect(!AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(major: nil, started: false))
+
+        let working = AgentChatStopNotice.after(provider: "OpenCode", partialReply: false, mayStillBeWorking: true)
+        #expect(working.text.hasSuffix(" OpenCode may still be finishing the step it was on."))
+        #expect(working.text.hasPrefix("That reply was stopped. OpenCode still has the conversation"))
+        // Held, so the next message can't reach a session still at work,
+        // and the words stay until the person sends.
+        #expect(working.holdsQueue)
+        #expect(AgentChatStopNotice.after(provider: "OpenCode", partialReply: true, mayStillBeWorking: true).holdsQueue)
+        let done = AgentChatStopNotice.after(provider: "Codex", partialReply: true, mayStillBeWorking: false)
+        #expect(done.text == "That reply was stopped partway through.")
+        #expect(!done.holdsQueue)
     }
 
     @Test func aVersionIsReadOutOfWhatACLIPrints() {

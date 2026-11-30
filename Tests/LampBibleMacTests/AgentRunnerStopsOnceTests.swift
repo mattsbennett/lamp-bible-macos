@@ -160,13 +160,10 @@ struct AgentRunnerStopsOnceTests {
         _ = await run.value
         let sent = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
         #expect(sent == (openCode ? ["INT", "TERM"] : ["TERM"]))
-        // Still running after its interrupt, it was stopped: not confirmed.
-        #expect(!runner.stopInterruptConfirmed)
     }
 
-    /// An OpenCode run that ends on its interrupt is not sent the stop, and
-    /// the interrupt counts as confirmed, so Stop says nothing more.
-    @Test func anInterruptTheRunEndsOnIsConfirmed() async throws {
+    /// An OpenCode run that ends on its interrupt is not sent the stop.
+    @Test func aRunThatEndsOnItsInterruptIsNotStopped() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("interrupt-confirmed-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -198,7 +195,6 @@ struct AgentRunnerStopsOnceTests {
         _ = await run.value
         let sent = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
         #expect(sent == ["INT"])
-        #expect(runner.stopInterruptConfirmed)
     }
 
     @Test func theInterruptIsOpenCodesRunAlone() {
