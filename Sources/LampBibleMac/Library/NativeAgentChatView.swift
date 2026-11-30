@@ -490,7 +490,10 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 stalled: wasStalled
             )
         } catch {
-            return AgentCLIProcessResult(exitCode: -1, output: "", launchError: error.localizedDescription)
+            // Not found, or not spawned: nothing ran.
+            return AgentCLIProcessResult(
+                exitCode: -1, output: "", launchError: error.localizedDescription, started: false
+            )
         }
     }
 
@@ -3749,6 +3752,28 @@ final class NativeAgentChatModel: ObservableObject {
         if !queueHeld { queueHeld = true }
     }
 
+    /// What a stopped reply leaves: Lamp's reason for stopping it, or the
+    /// person's notice, and, where the stopped work may still be going on,
+    /// the waiting messages held for the person's Send, a hold kept across
+    /// a quit (`holdQueue`), so the next message can't reach a session still
+    /// at work (`AgentChatStopNotice`).
+    func settleStop(partialReply: String, stopReason: String?, mayStillBeWorking: Bool) {
+        if !partialReply.isEmpty { appendAgentMarkdown(partialReply) }
+        if let stopReason {
+            record(AgentChatTranscript.Event.failed, text: stopReason)
+            errorMessage = stopReason
+            queueHeld = true
+            if mayStillBeWorking { holdQueue() }
+        } else {
+            let notice = AgentChatStopNotice.after(
+                provider: provider.shortName, partialReply: !partialReply.isEmpty,
+                mayStillBeWorking: mayStillBeWorking
+            )
+            stoppedNotice = notice.text
+            if notice.holdsQueue { holdQueue() }
+        }
+    }
+
     /// Why Lamp, rather than the person, stopped the running reply.
     private var stoppedByLamp: String?
     /// Whether the running turn is OpenCode's, and the version it found,
@@ -4046,7 +4071,8 @@ final class NativeAgentChatModel: ObservableObject {
                 return RunOutcome(
                     result: AgentCLIProcessResult(
                         exitCode: -1, output: "",
-                        launchError: "Lamp could not write this chat's instructions, so it did not start Claude: \(error.localizedDescription)"
+                        launchError: "Lamp could not write this chat's instructions, so it did not start Claude: \(error.localizedDescription)",
+                        started: false
                     ),
                     proposedSessionID: proposedSessionID,
                     resumedSessionID: resumedSessionID
@@ -4074,7 +4100,8 @@ final class NativeAgentChatModel: ObservableObject {
                 return RunOutcome(
                     result: AgentCLIProcessResult(
                         exitCode: -1, output: "",
-                        launchError: "Lamp could not write this chat's OpenCode settings, so it did not start OpenCode: \(error.localizedDescription)"
+                        launchError: "Lamp could not write this chat's OpenCode settings, so it did not start OpenCode: \(error.localizedDescription)",
+                        started: false
                     ),
                     proposedSessionID: proposedSessionID,
                     resumedSessionID: resumedSessionID
@@ -4098,7 +4125,8 @@ final class NativeAgentChatModel: ObservableObject {
                 return RunOutcome(
                     result: AgentCLIProcessResult(
                         exitCode: -1, output: "",
-                        launchError: "Lamp could not write this chat's settings, so it did not start Claude: \(error.localizedDescription)"
+                        launchError: "Lamp could not write this chat's settings, so it did not start Claude: \(error.localizedDescription)",
+                        started: false
                     ),
                     proposedSessionID: proposedSessionID,
                     resumedSessionID: resumedSessionID
@@ -4418,11 +4446,20 @@ final class NativeAgentChatModel: ObservableObject {
                 ?? (wasStopped ? sessionID : nil)
         }
 
+        // Not before OpenCode started: then there is no step to finish.
+        let mayStillBeWorking = runIsOpenCode && AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(
+            major: runMajorVersion, started: result.started
+        )
+        // Said once, for the notification and the pane alike.
+        let stopReason = lampReason.map {
+            AgentChatStopNotice.lampReason($0, provider: provider.shortName, mayStillBeWorking: mayStillBeWorking)
+        }
+
         // What the notification would say, if nobody is watching. Not for
         // a Stop the reader pressed: they were there to press it.
         let notified: AgentTurnNotifications.Outcome? = switch disposition {
         case .replied(let reply): .replied(reply)
-        case .stopped: lampReason.map { .stoppedByLamp($0) }
+        case .stopped: stopReason.map { .stoppedByLamp($0) }
         case .failed(let failure): .failed(failure)
         case .silent(let notice): .notice(notice)
         }
@@ -4440,25 +4477,7 @@ final class NativeAgentChatModel: ObservableObject {
             queueHeld = heldForTheirWord || result.exitCode != 0 || summary.failure != nil
             appendAgentMarkdown(reply)
         case .stopped(let partialReply):
-            if !partialReply.isEmpty { appendAgentMarkdown(partialReply) }
-            // Not before OpenCode started: then there is no step to finish.
-            let mayStillBeWorking = runIsOpenCode && AgentChatCLIVersion.openCodeStopMayLeaveWorkRunning(
-                major: runMajorVersion, started: result.started
-            )
-            if let lampReason {
-                record(AgentChatTranscript.Event.failed, text: lampReason)
-                errorMessage = mayStillBeWorking
-                    ? lampReason + " " + AgentChatStopNotice.stillWorking(provider: provider.shortName)
-                    : lampReason
-                queueHeld = true
-            } else {
-                let notice = AgentChatStopNotice.after(
-                    provider: provider.shortName, partialReply: !partialReply.isEmpty,
-                    mayStillBeWorking: mayStillBeWorking
-                )
-                stoppedNotice = notice.text
-                if notice.holdsQueue { queueHeld = true }
-            }
+            settleStop(partialReply: partialReply, stopReason: stopReason, mayStillBeWorking: mayStillBeWorking)
         case .failed(let failure):
             record(AgentChatTranscript.Event.failed, text: failure)
             let setupVerdict = AgentChatSetupRequirement.verdict(

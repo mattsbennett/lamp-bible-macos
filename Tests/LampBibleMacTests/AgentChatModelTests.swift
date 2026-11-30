@@ -79,6 +79,43 @@ struct AgentChatModelTests {
         #expect(model.sendingPlaceholder.isEmpty)
     }
 
+    /// A stopped OpenCode turn that may still be at work holds what waits
+    /// for the person's Send, and the hold outlasts a quit: a model made
+    /// again for the chat, as after a relaunch, is held too. The person's
+    /// Stop and Lamp's watchdog alike; a stop that left nothing running
+    /// holds nothing.
+    @Test func aStoppedOpenCodeTurnThatMayGoOnHoldsWhatWaitsAcrossAQuit() throws {
+        for lampStopped in [false, true] {
+            let workspace = try workspace()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            let model = NativeAgentChatModel(provider: .openCode, workspace: workspace, mode: .writing)
+            model.load()
+            // A message waiting behind the stopped reply.
+            #expect(model.enqueue("And then this") != nil)
+            let reason = lampStopped
+                ? AgentChatStopNotice.lampReason("No word for 10 minutes.", provider: "OpenCode", mayStillBeWorking: true)
+                : nil
+            model.settleStop(partialReply: "", stopReason: reason, mayStillBeWorking: true)
+            defer { model.releaseQueue() }
+            #expect(model.queueHeld)
+            #expect(NativeAgentChatModel.holdWasKept(provider: .openCode, workspace: workspace))
+            let said = lampStopped ? model.errorMessage : model.stoppedNotice
+            #expect(said?.hasSuffix("may still be finishing the step it was on.") == true)
+            let relaunched = NativeAgentChatModel(provider: .openCode, workspace: workspace, mode: .writing)
+            relaunched.load()
+            #expect(relaunched.queued.count == 1)
+            #expect(relaunched.queueHeld)
+        }
+        let workspace = try workspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let model = NativeAgentChatModel(provider: .openCode, workspace: workspace, mode: .writing)
+        model.load()
+        #expect(model.enqueue("And then this") != nil)
+        model.settleStop(partialReply: "Half", stopReason: nil, mayStillBeWorking: false)
+        #expect(!model.queueHeld)
+        #expect(!NativeAgentChatModel.holdWasKept(provider: .openCode, workspace: workspace))
+    }
+
     /// Every turn a writing begins is counted, from a pane or the phone, so
     /// a Terminal launch can tell one began while it checked; nothing is
     /// refused for it (`decisions/0038`).

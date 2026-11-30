@@ -491,6 +491,12 @@ public enum AgentChatStopNotice {
         return (stopped + " " + stillWorking(provider: provider), true)
     }
 
+    /// Lamp's own reason for stopping a reply, as the pane and the
+    /// notification both say it.
+    public static func lampReason(_ reason: String, provider: String, mayStillBeWorking: Bool) -> String {
+        mayStillBeWorking ? reason + " " + stillWorking(provider: provider) : reason
+    }
+
     public static func stillWorking(provider: String) -> String {
         "\(provider) may still be finishing the step it was on."
     }

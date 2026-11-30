@@ -386,6 +386,11 @@ struct ReaderChatSupportTests {
         let done = AgentChatStopNotice.after(provider: "Codex", partialReply: true, mayStillBeWorking: false)
         #expect(done.text == "That reply was stopped partway through.")
         #expect(!done.holdsQueue)
+        // Lamp's own reason says it too, once, for the pane and the
+        // notification alike.
+        #expect(AgentChatStopNotice.lampReason("No word for 10 minutes.", provider: "OpenCode", mayStillBeWorking: true)
+            == "No word for 10 minutes. OpenCode may still be finishing the step it was on.")
+        #expect(AgentChatStopNotice.lampReason("No word.", provider: "Codex", mayStillBeWorking: false) == "No word.")
     }
 
     @Test func aVersionIsReadOutOfWhatACLIPrints() {

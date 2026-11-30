@@ -301,4 +301,18 @@ struct AgentRunnerStopsOnceTests {
         #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: second) == 1)
         #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: nil) == 1)
     }
+
+    /// A run that couldn't be found or spawned never started, so no Stop
+    /// after it says a step may still be finishing or holds what waits.
+    @Test func aRunThatCouldNotStartIsNotStarted() async {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("missing-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("opencode").path
+        let result = await AgentCLIProcessRunner().run(
+            executableName: missing, arguments: ["run"], workingDirectory: FileManager.default.temporaryDirectory
+        )
+        #expect(result.launchError != nil)
+        #expect(!result.started)
+        #expect(AgentCLIProcessResult.stoppedBeforeStarting.started == false)
+    }
 }
