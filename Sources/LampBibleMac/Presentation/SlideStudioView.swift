@@ -1155,7 +1155,7 @@ struct SlideStudioView: View {
                                             isArranged: slideBinding.wrappedValue.composedPlan != nil,
                                             remove: { removeBlock(block.id) }
                                         )
-                                        .slideStudioFramedBlock(block.id, on: slideBinding.wrappedValue)
+                                        .slideStudioFramedBlock(block.id, on: slideBinding.wrappedValue, in: deckBinding.wrappedValue)
                                         if block.kind == .chart,
                                            let reason = SlideStudioPictureChoices.reason(for: block.id, on: slideBinding.wrappedValue) {
                                             Text(reason)
@@ -1173,15 +1173,17 @@ struct SlideStudioView: View {
                                         // A chart is offered only where the slide
                                         // it makes draws it and loses nothing
                                         // (records 0084 and 0094).
-                                        let chartWithheld = SlideStudioPictureChoices.chartWithheld(on: slideBinding.wrappedValue)
+                                        let chartWithheld = SlideStudioPictureChoices.chartWithheld(
+                                            on: slideBinding.wrappedValue, aspectRatio: deckBinding.wrappedValue.aspectRatio,
+                                            theme: deckBinding.wrappedValue.theme
+                                        )
                                         // And a picture only where it is drawn
                                         // (record 0084).
                                         let pictureWithheld = Self.pictureWithheld(on: slideBinding.wrappedValue)
                                         ForEach(LampPresentationBlockKind.authorableHere) { kind in
                                             let withheld = kind == .chart ? chartWithheld : kind == .image ? pictureWithheld : nil
-                                            Button(kind.displayName) { addBlock(kind) }
-                                                .disabled(withheld != nil)
-                                                .help(withheld ?? "")
+                                            // Withheld, it says why as its second line.
+                                            SlideStudioWithholdableItem(kind.displayName, withheld: withheld) { addBlock(kind) }
                                         }
                                         // A video is a picture that moves, so
                                         // each of these adds a picture block
@@ -2463,7 +2465,9 @@ struct SlideStudioView: View {
                     by: .book
                 )
             )
-            guard let slide = deck?.slides[index], let added = SlideStudioPictureChoices.addingChart(chart, to: slide) else { return }
+            guard let current = deck, let added = SlideStudioPictureChoices.addingChart(
+                chart, to: current.slides[index], aspectRatio: current.aspectRatio, theme: current.theme
+            ) else { return }
             deck?.slides[index] = added
             return
         } else {
@@ -3049,17 +3053,21 @@ private struct LampSlideBlockEditor: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Menu {
-                                Button("Looping Video…", systemImage: "film", action: chooseVideo)
-                                    .disabled(!offers.offers(.video))
-                                    .help(offers.reason(.video)
-                                        ?? "A short video that plays silently in the picture's place while presenting")
-                                Button("Clip with Sound…", systemImage: "play.rectangle", action: chooseClip)
-                                    .disabled(!offers.offers(.clip))
-                                    .help(offers.reason(.clip) ?? "A video the talk stops to watch, played once with its sound")
-                                Button("YouTube or Vimeo…", systemImage: "play.tv", action: addClipLink)
-                                    .disabled(!offers.offers(.clip))
-                                    .help(offers.reason(.clip)
-                                        ?? "A clip played from the site, which needs an internet connection while presenting")
+                                // A withheld one says why as its second line.
+                                SlideStudioWithholdableItem(
+                                    "Looping Video…", systemImage: "film", withheld: offers.reason(.video),
+                                    help: "A short video that plays silently in the picture's place while presenting",
+                                    action: chooseVideo
+                                )
+                                SlideStudioWithholdableItem(
+                                    "Clip with Sound…", systemImage: "play.rectangle", withheld: offers.reason(.clip),
+                                    help: "A video the talk stops to watch, played once with its sound", action: chooseClip
+                                )
+                                SlideStudioWithholdableItem(
+                                    "YouTube or Vimeo…", systemImage: "play.tv", withheld: offers.reason(.clip),
+                                    help: "A clip played from the site, which needs an internet connection while presenting",
+                                    action: addClipLink
+                                )
                             } label: {
                                 Label("Add Video", systemImage: "film")
                             }

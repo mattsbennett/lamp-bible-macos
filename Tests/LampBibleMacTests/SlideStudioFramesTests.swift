@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import LampCore
@@ -76,6 +77,98 @@ struct SlideStudioFramesTests {
         slide.blocks.append(.init(id: "new", kind: .body, text: ""))
         #expect(slide.composedPlan?.home(of: "new") == .undrawn)
         #expect(SlideStudioFrames.home(of: slide.blocks[5], on: slide) == .frame("low"))
+    }
+
+    // MARK: A withheld menu item says why where it is seen
+
+    /// The native items AppKit is given for `content`, as a menu built from
+    /// it holds them.
+    @available(macOS 15, *)
+    @MainActor
+    private static func menuItems<Content: View>(_ content: Content) -> [NSMenuItem] {
+        let menu = NSHostingMenu(rootView: content)
+        menu.update()
+        return menu.items.filter { !$0.isSeparatorItem }
+    }
+
+    /// macOS shows no tooltip on a disabled menu item (Codex, round 2 on
+    /// item 8's step 4), so a withheld Add Content or Add Video item, and a
+    /// withheld Frame menu choice, carries its reason as the native item's
+    /// subtitle, read back from the menu built from Studio's own views.
+    @MainActor
+    @Test func aWithheldMenuItemSaysWhyAsItsSubtitle() throws {
+        guard #available(macOS 15, *) else { return }
+        let added = Self.menuItems(Group {
+            SlideStudioWithholdableItem("Chart", withheld: "Frame “x” is too small.") {}
+            SlideStudioWithholdableItem("Picture", withheld: nil, help: "Adds one") {}
+            SlideStudioWithholdableItem("Looping Video…", systemImage: "film", withheld: "It would hide a picture.") {}
+        })
+        #expect(added.map(\.title) == ["Chart", "Picture", "Looping Video…"])
+        #expect(added.map(\.subtitle) == ["Frame “x” is too small.", nil, "It would hide a picture."])
+        #expect(added.map(\.isEnabled) == [false, true, false])
+        #expect(added[2].image != nil && added[1].toolTip == "Adds one")
+
+        // The Frame menu of a picture held beside words: the frame holding
+        // the words withheld, No Frame withheld, its own frame checked.
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(id: "words", kind: .body, text: "Words", frame: "f"),
+            .init(id: "held", kind: .image, assetPath: "Assets/held.jpg", altText: "Held", frame: "picture"),
+        ], composition: .init(frames: [
+            .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.7),
+            .init(name: "picture", x: 0.55, y: 0.1, width: 0.4, height: 0.7),
+        ]))
+        let offers = try #require(SlideStudioPictureChoices.frameOffers(for: "held", on: slide, aspectRatio: .widescreen, theme: .lampDark))
+        let frames = Self.menuItems(SlideStudioHoldingMenuItems(offers: offers) { _ in })
+        #expect(frames.map(\.title) == ["f", "picture", "No Frame"])
+        #expect(frames.map(\.subtitle) == [offers.reason(.frame("f")), nil, offers.reason(.unframed)])
+        #expect(frames.allSatisfy { $0.subtitle?.isEmpty != true })
+        #expect(frames.map(\.isEnabled) == [false, true, false])
+        #expect(frames.map(\.state) == [.off, .on, .off])
+    }
+
+    // MARK: The Frame menu of a held picture is probed only as it opens
+
+    /// While closed, the Frame menu of the picture beside the words reads no
+    /// frame's slide: its label is only where the picture is drawn. Built,
+    /// as it opens, it probes each frame once (Codex, round 4 on item 8's
+    /// step 4: on a slide of 250 frames every edit elsewhere on it probed
+    /// all 250, 0.6 seconds a keystroke in Debug).
+    @MainActor
+    @Test func aClosedHoldingMenuProbesNoFrame() throws {
+        var frames: [LampPresentationFrame] = [
+            .init(name: "f", x: 0.02, y: 0.02, width: 0.4, height: 0.4),
+            .init(name: "picture", x: 0.55, y: 0.02, width: 0.4, height: 0.4),
+        ]
+        for index in 0..<40 {
+            frames.append(.init(name: "s\(index)", x: 0.005 + 0.024 * Double(index), y: 0.6, width: 0.02, height: 0.04))
+        }
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(id: "words", kind: .body, text: "Words", frame: "f"),
+            .init(id: "held", kind: .image, assetPath: "Assets/held.jpg", altText: "Held", frame: "picture"),
+        ], composition: .init(frames: frames))
+        #expect(slide.composedPlan?.frames.count == 42 && slide.composedPlan?.heldPicture?.id == "held")
+        let deck = Self.deck([slide])
+        let host = NSHostingView(rootView: SlideStudioFrameMenu(block: .constant(slide.blocks[1]))
+            .slideStudioFramedBlock("held", on: slide, in: deck))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 300, height: 80),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        let closed = SlideStudioPictureChoices.PlanCount()
+        SlideStudioPictureChoices.$plansRead.withValue(closed) {
+            host.layoutSubtreeIfNeeded()
+            host.display()
+        }
+        #expect(closed.count == 0, "plans read while closed: \(closed.count)")
+        guard #available(macOS 15, *) else { return }
+        // Built as it opens: the slide, and the slide each choice makes.
+        let built = SlideStudioPictureChoices.PlanCount()
+        SlideStudioPictureChoices.$plansRead.withValue(built) {
+            NSHostingMenu(rootView: SlideStudioHoldingMenuContent(
+                blockID: "held", slide: slide, aspectRatio: .widescreen, theme: .lampDark
+            ) { _ in }).update()
+        }
+        #expect(built.count == 1 + 42, "plans read as it opens: \(built.count)")
     }
 
     // MARK: Every edit

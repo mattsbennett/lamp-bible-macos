@@ -349,7 +349,10 @@ public enum LampMCPToolCatalog {
             theme's two inks, cover is what words in it in a cell need laid \
             behind them, from 0 to 1, and clear lists up to three rects, as \
             fractions of the slide, where they need none. Clear is exact; \
-            outside it cover is a guide that render_deck confirms. Put the \
+            outside it cover is a guide that render_deck confirms. Where a \
+            frame holds the picture or chart beside the words, held gives \
+            that frame and its rect: no other frame may overlap it, and a \
+            ruled frame of words keeps clear by the rule's reach. Put the \
             picture behind first, survey, write frames inside one ink's \
             clear rect in that ink, then confirm with render_deck.
             """,

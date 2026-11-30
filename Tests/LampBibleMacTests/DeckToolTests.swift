@@ -1230,6 +1230,94 @@ struct DeckToolTests {
         }
     }
 
+    /// Where a frame holds the picture or chart the layout draws beside the
+    /// words, `survey_backdrop` names that frame and its rect and says to
+    /// keep word frames clear of it, a rule's reach included; the survey
+    /// itself is core's, the same either way (composition plan, item 8,
+    /// step 4).
+    @MainActor
+    @Test func surveyBackdropEchoesTheFrameHoldingThePictureBeside() throws {
+        let workspace = try surveyWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        func survey(_ beside: LampPresentationBlock, sideX: Double = 0.55) throws -> LampDeckTools.BackdropSurveyReport {
+            let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+                .init(id: "picture", kind: .image, assetPath: "Assets/picture.png", altText: "A picture", placement: .background),
+                .init(kind: .title, text: "Grace", frame: "words"),
+                beside,
+            ], composition: .init(frames: [
+                .init(name: "words", x: 0.05, y: 0.1, width: 0.4, height: 0.6),
+                .init(name: "side", x: sideX, y: 0.1, width: 0.4, height: 0.7),
+            ]))
+            let deck = LampPresentationDeck(title: "D", slides: [slide])
+            return try LampDeckTools.surveyBackdrop(
+                deckJSON: try JSONEncoder().encode(deck), slideNumber: 1, libraryRoot: nil, workspace: workspace
+            )
+        }
+        let photo = LampPresentationBlock(id: "photo", kind: .image, assetPath: "Assets/side.png", altText: "Side", frame: "side")
+        let report = try survey(photo)
+        let held = try #require(report.held)
+        #expect(held.frame == "side" && held.kind == "image")
+        #expect(held.rect == .init(x: 0.55, y: 0.1, width: 0.4, height: 0.7))
+        // Any other frame, an empty one too, unholds it (Codex, round 2 on
+        // step 4); the rule's reach is a frame of words'.
+        #expect(held.note.contains("no other frame may overlap it, whatever clear says there, an empty one included"),
+                "\(held.note)")
+        #expect(held.note.contains("A frame with a rule and words keeps farther off by the rule's reach"), "\(held.note)")
+        #expect(held.note.contains("its weight and 32 design units (38 by default, 48 at the heaviest)"), "\(held.note)")
+        #expect(held.note.contains("0.033 of the slide across and 0.043 down by default, 0.041 and 0.054 at the heaviest"),
+                "\(held.note)")
+        #expect(!held.note.contains("plate"))
+        let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
+        #expect((json["held"] as? [String: Any])?["frame"] as? String == "side")
+        // A chart there stands on its plate over the picture (record 0094).
+        let chart = try #require(try survey(.init(id: "chart", kind: .chart, text: "Love by book", frame: "side")).held)
+        #expect(chart.frame == "side" && chart.kind == "chart" && chart.note.contains("solid plate"))
+        // Overlapping the words' frame, it isn't held, and nothing is said:
+        // the slide's own warnings say why. The survey is the same.
+        let refused = try survey(photo, sideX: 0.4)
+        #expect(refused.held == nil)
+        #expect(refused.inks == report.inks)
+        let plain = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(refused)) as? [String: Any])
+        #expect(plain["held"] == nil)
+    }
+
+    /// A ruled frame of words placed exactly as far off as the survey says,
+    /// beside or below the held frame, at the default and the heaviest
+    /// rule, keeps the picture held (Codex, round 1 on step 4: 38 of 900
+    /// rows printed as 0.042 put a frame inside the reach).
+    @Test func aFrameAtTheSurveysGapKeepsTheHold() throws {
+        let side = (x: 0.55, y: 0.1, width: 0.4, height: 0.35)
+        func slide(words: LampPresentationFrame) -> LampPresentationSlide {
+            LampPresentationSlide(layout: .titleAndBody, blocks: [
+                .init(id: "picture", kind: .image, assetPath: "Assets/picture.png", altText: "A picture", placement: .background),
+                .init(kind: .title, text: "Grace", frame: "words"),
+                .init(id: "photo", kind: .image, assetPath: "Assets/side.png", altText: "Side", frame: "side"),
+            ], composition: .init(frames: [
+                words, .init(name: "side", x: side.x, y: side.y, width: side.width, height: side.height),
+            ]))
+        }
+        for weight in [nil, LampPresentationFrameRule.weights.upperBound] {
+            let rule = LampPresentationFrameRule(weight: weight)
+            let across = LampDeckTools.clearance(rule.reach, of: 1_200)
+            let down = LampDeckTools.clearance(rule.reach, of: 900)
+            let below = slide(words: .init(name: "words", x: side.x, y: side.y + side.height + down, width: side.width,
+                                           height: 0.2, rule: rule))
+            let beside = slide(words: .init(name: "words", x: side.x - across - 0.4, y: side.y, width: 0.4,
+                                            height: side.height, rule: rule))
+            for placed in [below, beside] {
+                #expect(placed.composedPlan?.heldPicture?.id == "photo", "\(String(describing: weight)): \(placed)")
+            }
+            // What the note prints is what was placed by.
+            let note = try #require(LampDeckTools.heldFrame(on: below)?.note)
+            #expect(note.contains(String(format: "%.3f", across)) && note.contains(String(format: "%.3f", down)), "\(note)")
+        }
+        // The edge is real: placed by 38/900 rounded to the nearest
+        // thousandth, 0.042, the frame reaches the picture's.
+        let short = slide(words: .init(name: "words", x: side.x, y: side.y + side.height + 0.042, width: side.width,
+                                       height: 0.2, rule: .init()))
+        #expect(short.composedPlan?.heldPicture == nil)
+    }
+
     /// The tool reads the picture only through the canvas, so it can't read
     /// it differently from a render.
     @Test func theDeckToolsNameNoSampler() throws {

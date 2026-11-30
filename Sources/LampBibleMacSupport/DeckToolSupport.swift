@@ -415,7 +415,20 @@ public enum LampDeckTools {
         /// them, apart from whether its range is read; nil without a video.
         public var videoTinted: Bool?
         public var inks: [Ink]
+        /// The frame holding the picture or chart the slide's layout draws
+        /// beside the words, where one holds it (records 0080 and 0094):
+        /// word frames keep clear of it. The survey itself doesn't change.
+        public var held: Held?
         public var note: String
+
+        public struct Held: Codable, Sendable, Equatable {
+            public var frame: String
+            /// `image` or `chart`, as the block's kind.
+            public var kind: String
+            /// The frame as it is stored, in fractions of the slide.
+            public var rect: Rect
+            public var note: String
+        }
     }
 
     /// Surveys the picture behind slide `slideNumber` of the deck, as the
@@ -475,6 +488,7 @@ public enum LampDeckTools {
                         clear: ink.clear.map { .init(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
                     )
                 },
+                held: Self.heldFrame(on: slide),
                 note: """
                 The slide is cut into \(survey.columns) by \(survey.rows) cells. For each ink, cover is what \
                 words in it in a cell need laid behind them, from 0 to 1, a row at a time from the top; clear \
@@ -485,6 +499,48 @@ public enum LampDeckTools {
                 """
             )
         }
+    }
+
+    /// The frame on `slide` that holds the picture or chart its layout
+    /// draws beside the words, as the slide's plan places it, and what other
+    /// frames keep clear of: the frame itself, which no drawn frame may
+    /// overlap, an empty one included, and a rule's reach beside words, as
+    /// core refuses the hold otherwise (record 0080; Codex, round 2 on item
+    /// 8's step 4).
+    static func heldFrame(on slide: LampPresentationSlide) -> BackdropSurveyReport.Held? {
+        guard let placed = slide.composedPlan?.frames.first(where: { $0.picture != nil }),
+              let held = placed.picture, let rect = placed.frame.unitRect else { return nil }
+        let usual = LampPresentationFrameRule().reach
+        let most = LampPresentationFrameRule(weight: LampPresentationFrameRule.weights.upperBound).reach
+        func share(_ units: Double, of whole: Double) -> String { String(format: "%.3f", clearance(units, of: whole)) }
+        let noun = held.kind == .chart ? "chart" : "picture"
+        let plate = held.kind == .chart && slide.pictureBehind != nil
+            ? " The chart stands on a solid plate filling the frame, so the survey's cover under it isn't used." : ""
+        return .init(
+            frame: placed.id,
+            kind: held.kind.rawValue,
+            rect: .init(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height),
+            note: """
+            Frame '\(placed.id)' holds the slide's \(noun) beside its words, at rect: no other frame may \
+            overlap it, whatever clear says there, an empty one included, or Lamp stops holding the \(noun) \
+            and it isn't drawn. A frame with a rule and words keeps farther off by the rule's reach, its \
+            weight and \(Int(2 * LampPresentationFrameRule.gap)) design units (\(Int(usual)) by default, \
+            \(Int(most)) at the heaviest), taken on 1,200 units across and 900 down: \
+            \(share(usual, of: 1_200)) of the slide across and \(share(usual, of: 900)) down by default, \
+            \(share(most, of: 1_200)) and \(share(most, of: 900)) at the heaviest. Where \
+            '\(placed.id)' has a rule and a caption, its own rule reaches as far into the others.\(plate)
+            """
+        )
+    }
+
+    /// `units` of `whole` as a fraction of the slide to keep clear by, as
+    /// the survey prints it to three places: rounded up past at least half
+    /// a thousandth more, so a frame placed at it is clear of the reach
+    /// with room to spare, never on its edge or inside it (Codex, round 1
+    /// on step 4: 38 of 900 printed 0.042, short of 0.0422 by more than
+    /// a frame's tolerance, and a frame there unheld the picture).
+    static func clearance(_ units: Double, of whole: Double) -> Double {
+        ((units / whole * 1_000) + 0.5).rounded(.up) / 1_000
     }
 
     /// The files a survey of `slide` reads: the picture behind it, and the

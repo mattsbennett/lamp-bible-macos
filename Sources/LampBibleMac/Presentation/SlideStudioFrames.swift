@@ -8,9 +8,10 @@ import Observation
 import SwiftUI
 
 /// Slide Studio's frames (core records 0058 and 0071): their outlines on
-/// the preview, a Frame menu on each block, and each frame's backing, rule
-/// and ink. Studio edits what an arranged slide's frames hold and how they
-/// look; it doesn't add or move a frame.
+/// the preview, a Frame menu on each words block and on the picture or chart
+/// the layout draws beside the words (records 0080, 0084 and 0094), and each
+/// frame's backing, rule and ink. Studio edits what an arranged slide's
+/// frames hold and how they look; it doesn't add or move a frame.
 ///
 /// Where a block is drawn comes from core (`composedPlan.home(of:)`), and
 /// what Lamp makes of a frame's look is the canvas's: nothing here measures
@@ -308,6 +309,14 @@ private struct SlideStudioFramedSlideKey: EnvironmentKey {
     static let defaultValue: LampPresentationSlide? = nil
 }
 
+private struct SlideStudioDeckAspectRatioKey: EnvironmentKey {
+    static let defaultValue = LampPresentationAspectRatio.widescreen
+}
+
+private struct SlideStudioDeckThemeKey: EnvironmentKey {
+    static let defaultValue = LampPresentationTheme.lampDark
+}
+
 extension FocusedValues {
     fileprivate var slideStudioFocusedBlock: SlideStudioFocusedBlock? {
         get { self[SlideStudioFocusedBlockKey.self] }
@@ -320,6 +329,19 @@ extension EnvironmentValues {
     fileprivate var slideStudioFramedSlide: LampPresentationSlide? {
         get { self[SlideStudioFramedSlideKey.self] }
         set { self[SlideStudioFramedSlideKey.self] = newValue }
+    }
+
+    /// The shape of the deck that slide is in, whose grid a frame's room
+    /// for a chart is measured on.
+    fileprivate var slideStudioDeckAspectRatio: LampPresentationAspectRatio {
+        get { self[SlideStudioDeckAspectRatioKey.self] }
+        set { self[SlideStudioDeckAspectRatioKey.self] = newValue }
+    }
+
+    /// That deck's theme, whose face a held chart's caption is measured in.
+    fileprivate var slideStudioDeckTheme: LampPresentationTheme {
+        get { self[SlideStudioDeckThemeKey.self] }
+        set { self[SlideStudioDeckThemeKey.self] = newValue }
     }
 }
 
@@ -336,11 +358,16 @@ extension View {
         modifier(SlideStudioFrameFocusOwner())
     }
 
-    /// Marks this view as the editor of `blockID` on `slide`: its Frame menu
-    /// reads the slide, and while its words have the keyboard the frame it
-    /// is in, or will join, is the one worked on.
-    func slideStudioFramedBlock(_ blockID: String, on slide: LampPresentationSlide) -> some View {
+    /// Marks this view as the editor of `blockID` on `slide`, in `deck`:
+    /// its Frame menu reads the slide, and the deck's shape and theme, and
+    /// while its words have the keyboard the frame it is in, or will join,
+    /// is the one worked on.
+    func slideStudioFramedBlock(
+        _ blockID: String, on slide: LampPresentationSlide, in deck: LampPresentationDeck
+    ) -> some View {
         environment(\.slideStudioFramedSlide, slide)
+            .environment(\.slideStudioDeckAspectRatio, deck.aspectRatio)
+            .environment(\.slideStudioDeckTheme, deck.theme)
             .focusedValue(
                 \.slideStudioFocusedBlock,
                 SlideStudioFocusedBlock(blockID: blockID, frame: SlideStudioFrames.frame(of: blockID, on: slide))
@@ -439,12 +466,17 @@ struct SlideStudioFrameOutlines: View {
 
 // MARK: - A block's Frame menu
 
-/// Which frame a block is drawn in, on an arranged slide: each frame the
-/// slide draws, or with the block before it, which takes its `frame` away.
+/// Which frame a block is drawn in, on an arranged slide: for words, each
+/// frame the slide draws, or with the block before it, which takes its
+/// `frame` away; for the picture or chart the layout draws beside the words,
+/// the frame that holds it, or none, each offered only where the slide it
+/// makes keeps what it draws (`SlideStudioPictureChoices.frameOffers`).
 /// Shown as where the block is drawn.
 struct SlideStudioFrameMenu: View {
     @Binding var block: LampPresentationBlock
     @Environment(\.slideStudioFramedSlide) private var slide
+    @Environment(\.slideStudioDeckAspectRatio) private var aspectRatio
+    @Environment(\.slideStudioDeckTheme) private var deckTheme
     @Environment(\.slideStudioEditHistory) private var history
     @Environment(SlideStudioFrameFocus.self) private var focus: SlideStudioFrameFocus?
 
@@ -482,7 +514,49 @@ struct SlideStudioFrameMenu: View {
             .fixedSize()
             .accessibilityLabel("Frame")
             .help(Self.help(SlideStudioFrames.home(of: block, on: slide), choice: SlideStudioFrames.choice(of: block, on: slide)))
+        } else if let slide, SlideStudioPictureChoices.holdsAFrameMenu(block.id, on: slide),
+                  let composed = slide.composedPlan {
+            // The one picture or chart a frame can hold (records 0080 and
+            // 0094); any other keeps no Frame menu. Closed, it shows only
+            // where the block is drawn; each frame is probed as it opens.
+            holdingMenu(on: slide, home: composed.home(of: block.id))
         }
+    }
+
+    /// The Frame menu of the picture or chart beside the words: a choice
+    /// withheld is shown dimmed, saying why as its second line (record
+    /// 0084), since a disabled menu item shows no tooltip, and a choice made
+    /// is one step of Studio's undo. Its choices are worked out by
+    /// `SlideStudioHoldingMenuContent`, which SwiftUI evaluates only as the
+    /// menu is built, so a slide's edits don't probe every frame while it
+    /// is closed (Codex, round 4 on item 8's step 4: 0.6 seconds a keystroke
+    /// in Debug on a slide of 250 frames).
+    private func holdingMenu(on slide: LampPresentationSlide, home: LampPresentationComposedPlan.Home) -> some View {
+        Menu {
+            SlideStudioHoldingMenuContent(
+                blockID: block.id, slide: slide, aspectRatio: aspectRatio, theme: deckTheme
+            ) { choice in
+                SlideStudioUndo.write(
+                    SlideStudioPictureChoices.holding(block, choice), to: $block,
+                    as: .choice, history: history
+                )
+                // An offered frame draws it there.
+                if case .frame(let name) = choice { focus?.frameName = name }
+            }
+        } label: {
+            SlideStudioFrameMenuLabel(home: home)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Frame")
+        .help(Self.help(home))
+    }
+
+    private static func help(_ home: LampPresentationComposedPlan.Home) -> String {
+        if case .frame(let name) = home { return "Drawn in “\(name)”, beside the words" }
+        return "In no frame that holds it, so not shown on this slide"
     }
 
     private static func help(_ home: LampPresentationComposedPlan.Home, choice: SlideStudioFrames.Choice) -> String {
@@ -492,6 +566,91 @@ struct SlideStudioFrameMenu: View {
         case (.credit, _): "The credit of the picture behind the slide, at its foot"
         default: "Not shown on this slide"
         }
+    }
+}
+
+/// The items of the Frame menu of the picture or chart beside the words:
+/// each drawn frame and No Frame, checked where the block's file puts it,
+/// and a withheld one dimmed with why as its second line, the native item's
+/// subtitle, since a disabled menu item shows no tooltip (Codex, round 2 on
+/// item 8's step 4).
+struct SlideStudioHoldingMenuItems: View {
+    let offers: SlideStudioPictureChoices.FrameOffers
+    let choose: (SlideStudioPictureChoices.Holding) -> Void
+
+    var body: some View {
+        ForEach(offers.choices, id: \.self) { choice in
+            if choice == .unframed { Divider() }
+            Toggle(isOn: Binding(
+                get: { offers.current == choice },
+                set: { isOn in if isOn { choose(choice) } }
+            )) {
+                Text(Self.title(choice))
+                if let reason = offers.reason(choice) { Text(reason) }
+            }
+            .disabled(!offers.offers(choice))
+            .help(offers.reason(choice) ?? "")
+        }
+    }
+
+    static func title(_ choice: SlideStudioPictureChoices.Holding) -> String {
+        switch choice {
+        case .frame(let name): name
+        case .unframed: "No Frame"
+        }
+    }
+}
+
+/// The Frame menu's items for the picture or chart beside the words, each
+/// frame probed (`SlideStudioPictureChoices.frameOffers`) only when this
+/// body is evaluated: SwiftUI evaluates a `Menu`'s content as it builds the
+/// menu to open it, not while it is closed (measured: none while closed,
+/// once as `NSHostingMenu` builds it).
+struct SlideStudioHoldingMenuContent: View {
+    let blockID: String
+    let slide: LampPresentationSlide
+    let aspectRatio: LampPresentationAspectRatio
+    let theme: LampPresentationTheme
+    let choose: (SlideStudioPictureChoices.Holding) -> Void
+
+    var body: some View {
+        if let offers = SlideStudioPictureChoices.frameOffers(
+            for: blockID, on: slide, aspectRatio: aspectRatio, theme: theme
+        ) {
+            SlideStudioHoldingMenuItems(offers: offers, choose: choose)
+        }
+    }
+}
+
+/// A menu item Studio may withhold: dimmed, saying why as its second line,
+/// the native item's subtitle, since macOS shows no tooltip on a disabled
+/// menu item (Codex, round 2 on item 8's step 4). Its help, the tooltip, is
+/// what it does where it is offered.
+struct SlideStudioWithholdableItem: View {
+    let title: String
+    var systemImage: String?
+    let withheld: String?
+    var help: String?
+    let action: () -> Void
+
+    init(
+        _ title: String, systemImage: String? = nil, withheld: String?, help: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.withheld = withheld
+        self.help = help
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
+            if let withheld { Text(withheld) }
+        }
+        .disabled(withheld != nil)
+        .help(withheld ?? help ?? "")
     }
 }
 

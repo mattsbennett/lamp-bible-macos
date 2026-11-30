@@ -1,18 +1,25 @@
 import Foundation
 import LampCore
+import LampPresentationUI
 import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
 
 /// Slide Studio offers a picture only the choices that keep what the slide
 /// draws (record 0084), and says what isn't drawn in core's words.
+/// On the main actor, as Studio asks: Add Chart and the Frame menu measure a
+/// caption's line with AppKit's fonts (`LampHeldChartCaption`), and a first
+/// font set up off it beside a render on it deadlocked a run.
+@MainActor
 struct SlideStudioPictureChoicesTests {
     typealias Choices = SlideStudioPictureChoices
 
     private static let words = LampPresentationBlock(id: "words", kind: .body, text: "Words", frame: "f")
+    /// Tall enough for a chart, as Add Chart and the Frame menu ask
+    /// (`givesAChartItsRoom`), over a picture's plate too.
     private static let frames = LampPresentationComposition(frames: [
-        .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5),
-        .init(name: "picture", x: 0.55, y: 0.1, width: 0.4, height: 0.5),
+        .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.7),
+        .init(name: "picture", x: 0.55, y: 0.1, width: 0.4, height: 0.7),
     ])
 
     private static func held(_ blocks: [LampPresentationBlock] = []) -> LampPresentationSlide {
@@ -36,6 +43,27 @@ struct SlideStudioPictureChoicesTests {
         case .clip: edited.blocks[index].clip = .init(source: "Assets/m.mp4"); edited.blocks[index].video = nil
         }
         return edited
+    }
+
+    /// Whether a chart in frame `name` of `edited` has a layout's room, as
+    /// core's two questions put it: the frame's size, then, where the
+    /// chart's caption stands under it there, the room past one line of it.
+    private static func chartRoomy(_ name: String?, on edited: LampPresentationSlide, ratio: LampPresentationAspectRatio) -> Bool {
+        guard let name, let frame = edited.composition?.drawnFrames.first(where: { $0.trimmedName == name }) else { return true }
+        guard frame.givesAChartItsRoom(overAPicture: edited.pictureBehind != nil, aspectRatio: ratio) else { return false }
+        guard let plan = edited.composedPlan, let placed = plan.frames.first(where: { $0.id == name }),
+              placed.picture?.kind == .chart, let caption = plan.pictureCaption,
+              placed.blocks.contains(where: { $0.id == caption.id }) else { return true }
+        return LampHeldChartCaption.leavesTheChartItsRoom(
+            placed, caption: caption, theme: edited.drawnTheme(over: .lampDark), aspectRatio: ratio
+        )
+    }
+
+    /// Whether frame `name` of `edited` is big enough for a chart by its
+    /// size alone, so a room it lacks is its caption's.
+    private static func frameRoomy(_ name: String, on edited: LampPresentationSlide) -> Bool {
+        edited.composition?.drawnFrames.first { $0.trimmedName == name }?
+            .givesAChartItsRoom(overAPicture: edited.pictureBehind != nil, aspectRatio: .widescreen) ?? true
     }
 
     // MARK: - A property
@@ -335,7 +363,8 @@ struct SlideStudioPictureChoicesTests {
         var offered = 0
         var withheld = 0
         var framed = 0
-        for _ in 0..<1_500 {
+        var crowded = 0
+        for _ in 0..<3_000 {
             var blocks: [LampPresentationBlock] = [
                 .init(id: "t", kind: .title, text: "Heading", frame: "f"),
                 .init(id: "b", kind: .body, text: "Words", frame: next(5) == 0 ? "picture" : nil),
@@ -353,19 +382,29 @@ struct SlideStudioPictureChoicesTests {
                 layout: layouts[next(layouts.count)], blocks: blocks,
                 composition: next(4) == 0 ? nil : .init(frames: [
                     .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5, rule: next(3) == 0 ? .init(weight: 16) : nil),
-                    .init(name: "picture", x: next(2) == 0 ? 0.55 : 0.4, y: 0.1, width: 0.4, height: 0.5),
-                    .init(name: "spare", x: 0.55, y: 0.65, width: 0.4, height: 0.3),
+                    // Tall enough for a chart, or not (Codex, round 1 on
+                    // step 4).
+                    .init(name: "picture", x: next(3) == 0 ? 0.4 : 0.55, y: 0.1, width: [0.4, 0.395][next(2)],
+                          height: next(3) == 0 ? 0.5 : 0.7, backing: next(3) == 0 ? .init(form: "plate") : nil),
+                    // Under "f", clear of the tall picture frame.
+                    .init(name: "spare", x: 0.05, y: 0.65, width: 0.4, height: 0.3),
                 ])
             )
+            let ratio: LampPresentationAspectRatio = next(2) == 0 ? .widescreen : .standard
+            /// Core's own room for a chart in `frame` of `edited`.
+            func room(_ frame: String?, on edited: LampPresentationSlide) -> Bool {
+                Self.chartRoomy(frame, on: edited, ratio: ratio)
+            }
             let chart = LampPresentationBlock(id: "new", kind: .chart)
-            if let added = Choices.addingChart(chart, to: slide) {
+            if let added = Choices.addingChart(chart, to: slide, aspectRatio: ratio, theme: .lampDark) {
                 offered += 1
                 let new = added.blocks.first { $0.id == "new" }
                 #expect(new.map(added.draws) == true, "\(slide)")
                 #expect(Choices.lost(from: slide, to: added).isEmpty, "\(slide)")
                 #expect(Choices.displaced(from: slide, to: added).isEmpty, "\(slide)")
                 #expect(added.blocks.dropLast() == slide.blocks[...], "only the chart is added")
-                #expect(Choices.chartWithheld(on: slide) == nil)
+                #expect(room(new?.frame, on: added), "a frame too small: \(slide)")
+                #expect(Choices.chartWithheld(on: slide, aspectRatio: ratio, theme: .lampDark) == nil)
                 if new?.frame != nil { framed += 1 }
             } else {
                 withheld += 1
@@ -375,12 +414,14 @@ struct SlideStudioPictureChoicesTests {
                     added.frame = frame
                     probe.blocks.append(added)
                     #expect(!probe.draws(added) || !Choices.lost(from: slide, to: probe).isEmpty
-                        || !Choices.displaced(from: slide, to: probe).isEmpty)
+                        || !Choices.displaced(from: slide, to: probe).isEmpty || !room(frame, on: probe))
                 }
-                #expect(Choices.chartWithheld(on: slide)?.isEmpty == false, "\(slide)")
+                let reason = Choices.chartWithheld(on: slide, aspectRatio: ratio, theme: .lampDark)
+                #expect(reason?.isEmpty == false, "\(slide)")
+                if reason?.contains("smaller than the room a layout gives a chart") == true { crowded += 1 }
             }
         }
-        #expect(offered > 100 && withheld > 100 && framed > 50, "\(offered) \(withheld) \(framed)")
+        #expect(offered > 100 && withheld > 100 && framed > 50 && crowded > 20, "\(offered) \(withheld) \(framed) \(crowded)")
     }
 
     /// On an arranged slide Add Chart puts the chart in the first frame
@@ -391,24 +432,24 @@ struct SlideStudioPictureChoicesTests {
         let chart = LampPresentationBlock(id: "new", kind: .chart)
         // The first frame holds words, so the second takes it.
         let arranged = LampPresentationSlide(layout: .titleAndBody, blocks: [Self.words], composition: Self.frames)
-        let added = try #require(Choices.addingChart(chart, to: arranged))
+        let added = try #require(Choices.addingChart(chart, to: arranged, aspectRatio: .widescreen, theme: .lampDark))
         #expect(added.blocks.last?.frame == "picture" && added.composedPlan?.heldPicture?.id == "new")
         // Laid out, unframed, beside the words.
         let laidOut = LampPresentationSlide(layout: .titleAndBody, blocks: [.init(kind: .body, text: "Words")])
-        let beside = try #require(Choices.addingChart(chart, to: laidOut))
+        let beside = try #require(Choices.addingChart(chart, to: laidOut, aspectRatio: .widescreen, theme: .lampDark))
         #expect(beside.blocks.last?.frame == nil && beside.pictureBeside?.id == "new")
         // A picture already beside the words, laid out or held.
         var taken = laidOut
         taken.blocks.append(.init(kind: .image, assetPath: "Assets/s.jpg", altText: "S"))
-        #expect(Choices.addingChart(chart, to: taken) == nil)
-        #expect(Choices.chartWithheld(on: taken)
+        #expect(Choices.addingChart(chart, to: taken, aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: taken, aspectRatio: .widescreen, theme: .lampDark)
             == "This slide already shows a picture or chart beside its words, so this chart is not shown.")
-        #expect(Choices.addingChart(chart, to: Self.held()) == nil)
-        #expect(Choices.chartWithheld(on: Self.held())?.contains("This chart is not drawn") == true)
+        #expect(Choices.addingChart(chart, to: Self.held(), aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: Self.held(), aspectRatio: .widescreen, theme: .lampDark)?.contains("This chart is not drawn") == true)
         // A layout with no place for one.
         var title = laidOut
         title.layout = .title
-        #expect(Choices.chartWithheld(on: title) == "A \(LampPresentationSlideLayout.title.displayName) slide shows no chart, so this one is not shown.")
+        #expect(Choices.chartWithheld(on: title, aspectRatio: .widescreen, theme: .lampDark) == "A \(LampPresentationSlideLayout.title.displayName) slide shows no chart, so this one is not shown.")
     }
 
     // MARK: - Add Chart reads each probe once (Codex, on 0094)
@@ -426,19 +467,38 @@ struct SlideStudioPictureChoicesTests {
         }
     }
 
+    /// The old first step, with the room a frame gives a chart (core's two
+    /// questions, `chartRoomy`), as the one search asks it.
     private static func referenceAdding(_ chart: LampPresentationBlock, to slide: LampPresentationSlide)
         -> LampPresentationSlide? {
         probes(chart, on: slide).first { probe in
             probe.slide.draws(probe.chart) && Choices.lost(from: slide, to: probe.slide).isEmpty
                 && Choices.displaced(from: slide, to: probe.slide).isEmpty
+                && chartRoomy(probe.chart.frame, on: probe.slide, ratio: .widescreen)
         }?.slide
     }
 
+    /// The old second step: a fault of a frame big enough for a chart
+    /// first, then a frame whose only fault is its room, then one too small
+    /// by its size that would also hide or move something, then the reason
+    /// for the chart added naming no frame (Codex, round 4 on step 4).
     private static func referenceWithheld(on slide: LampPresentationSlide) -> String? {
         let chart = LampPresentationBlock(kind: .chart)
         guard referenceAdding(chart, to: slide) == nil else { return nil }
         let doing = "Adding a chart here"
+        var crowded: String?
+        var crowdedAndFaulty: String?
         for probe in probes(chart, on: slide) where probe.slide.draws(probe.chart) {
+            let short = probe.chart.frame.flatMap { name in
+                chartRoomy(name, on: probe.slide, ratio: .widescreen)
+                    ? nil : Choices.roomSentence(frame: name, withCaption: frameRoomy(name, on: probe.slide))
+            }
+            let small = probe.chart.frame.map { !frameRoomy($0, on: probe.slide) } ?? false
+            if small, !Choices.lost(from: slide, to: probe.slide).isEmpty
+                || !Choices.displaced(from: slide, to: probe.slide).isEmpty {
+                crowdedAndFaulty = crowdedAndFaulty ?? short
+                continue
+            }
             if let hidden = Choices.lost(from: slide, to: probe.slide).first?.block {
                 let named = (hidden.kind == .chart ? hidden.text : hidden.altText ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -448,7 +508,10 @@ struct SlideStudioPictureChoicesTests {
             if let moved = Choices.displaced(from: slide, to: probe.slide).first {
                 return Choices.sentence(for: moved, doing: doing)
             }
+            if crowded == nil { crowded = short }
         }
+        if let crowded { return crowded }
+        if let crowdedAndFaulty { return crowdedAndFaulty }
         var probe = slide
         probe.blocks.append(chart)
         guard !probe.draws(chart) else { return "This slide can't show a chart." }
@@ -470,7 +533,9 @@ struct SlideStudioPictureChoicesTests {
         let frameNames: [String?] = [nil, "picture", "f", "s1", "nowhere"]
         var offered = 0
         var withheld = 0
-        for _ in 0..<800 {
+        var framed = 0
+        var crowded = 0
+        for _ in 0..<1_600 {
             var blocks: [LampPresentationBlock] = [
                 .init(id: "t", kind: .title, text: "Heading", frame: "f"),
                 .init(id: "b", kind: .body, text: "Words", frame: next(5) == 0 ? "picture" : nil),
@@ -485,7 +550,9 @@ struct SlideStudioPictureChoicesTests {
             if next(2) == 0 { blocks.append(.init(id: "cap", kind: .caption, text: "Photo")) }
             var frames: [LampPresentationFrame] = [
                 .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5, rule: next(3) == 0 ? .init(weight: 16) : nil),
-                .init(name: "picture", x: next(2) == 0 ? 0.55 : 0.4, y: 0.1, width: 0.4, height: 0.5),
+                // Tall enough for a chart, or not, so both a frame found and
+                // one passed over as too small are compared.
+                .init(name: "picture", x: next(2) == 0 ? 0.55 : 0.4, y: 0.1, width: 0.4, height: next(2) == 0 ? 0.5 : 0.75),
             ]
             for index in 0..<next(6) {
                 frames.append(.init(name: "s\(index)", x: 0.05 + 0.15 * Double(index), y: 0.7, width: 0.12, height: 0.2))
@@ -495,13 +562,15 @@ struct SlideStudioPictureChoicesTests {
                 composition: next(4) == 0 ? nil : .init(frames: frames)
             )
             let chart = LampPresentationBlock(id: "new", kind: .chart)
-            let added = Choices.addingChart(chart, to: slide)
+            let added = Choices.addingChart(chart, to: slide, aspectRatio: .widescreen, theme: .lampDark)
             #expect(added == Self.referenceAdding(chart, to: slide), "\(slide)")
-            let reason = Choices.chartWithheld(on: slide)
+            let reason = Choices.chartWithheld(on: slide, aspectRatio: .widescreen, theme: .lampDark)
             #expect(reason == Self.referenceWithheld(on: slide), "\(slide)")
             if added == nil { withheld += 1 } else { offered += 1 }
+            if added?.blocks.last?.frame != nil { framed += 1 }
+            if reason?.contains("smaller than the room a layout gives a chart") == true { crowded += 1 }
         }
-        #expect(offered > 100 && withheld > 100, "\(offered) \(withheld)")
+        #expect(offered > 100 && withheld > 100 && framed > 20 && crowded > 20, "\(offered) \(withheld) \(framed) \(crowded)")
     }
 
     /// Where the layout's place beside the words is taken, no frame can
@@ -517,7 +586,7 @@ struct SlideStudioPictureChoicesTests {
         taken.composition?.frames += spares
         #expect(taken.composedPlan?.frames.count == 42)
         let count = Choices.PlanCount()
-        let reason = Choices.$plansRead.withValue(count) { Choices.chartWithheld(on: taken) }
+        let reason = Choices.$plansRead.withValue(count) { Choices.chartWithheld(on: taken, aspectRatio: .widescreen, theme: .lampDark) }
         #expect(reason == Self.referenceWithheld(on: taken))
         #expect(reason?.contains("This chart is not drawn") == true, "\(reason ?? "")")
         #expect(count.count == 2, "plans read: \(count.count)")
@@ -534,7 +603,7 @@ struct SlideStudioPictureChoicesTests {
         let drawn = try #require(crowded.composedPlan?.frames.count)
         #expect(drawn == 41)
         let searched = Choices.PlanCount()
-        let withheld = Choices.$plansRead.withValue(searched) { Choices.chartWithheld(on: crowded) }
+        let withheld = Choices.$plansRead.withValue(searched) { Choices.chartWithheld(on: crowded, aspectRatio: .widescreen, theme: .lampDark) }
         #expect(withheld != nil && withheld == Self.referenceWithheld(on: crowded))
         // The slide, the chart unframed, and the chart in each frame.
         #expect(searched.count == 1 + 1 + drawn, "plans read: \(searched.count)")
@@ -563,8 +632,8 @@ struct SlideStudioPictureChoicesTests {
             .init(id: "lead", kind: .body, text: "Opening words that name no frame"),
             .init(id: "t", kind: .title, text: "Heading", frame: "c"),
         ], composition: .init(frames: [
-            .init(name: "a", x: 0.05, y: 0.1, width: 0.4, height: 0.55),
-            .init(name: "b", x: 0.5, y: 0.1, width: 0.45, height: 0.55),
+            .init(name: "a", x: 0.05, y: 0.02, width: 0.4, height: 0.66),
+            .init(name: "b", x: 0.5, y: 0.02, width: 0.45, height: 0.66),
             .init(name: "c", x: 0.05, y: 0.7, width: 0.9, height: 0.25),
         ]))
         #expect(slide.composedPlan?.home(of: "lead") == .frame("a"))
@@ -576,13 +645,13 @@ struct SlideStudioPictureChoicesTests {
         #expect(Choices.sentence(for: moved, doing: "Adding a chart here")
             == "Adding a chart here would move this slide's words (“Opening words that name no frame”) to another frame; "
                 + "name their frame first.")
-        let added = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: slide))
+        let added = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: slide, aspectRatio: .widescreen, theme: .lampDark))
         #expect(added.blocks.last?.frame == "b" && added.composedPlan?.home(of: "lead") == .frame("a"))
         // With no other frame to take it, it is withheld, saying so.
         var crowded = slide
         crowded.composition?.frames.remove(at: 1)
-        #expect(Choices.addingChart(.init(kind: .chart), to: crowded) == nil)
-        #expect(Choices.chartWithheld(on: crowded)?.contains("would move this slide's words") == true)
+        #expect(Choices.addingChart(.init(kind: .chart), to: crowded, aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: crowded, aspectRatio: .widescreen, theme: .lampDark)?.contains("would move this slide's words") == true)
     }
 
     /// Add Chart doesn't make a photo's credit the chart's caption, laid
@@ -592,20 +661,20 @@ struct SlideStudioPictureChoicesTests {
         let credit = LampPresentationBlock(id: "credit", kind: .caption, text: "Photo: someone")
         let laidOut = LampPresentationSlide(layout: .titleAndBody, blocks: [photo, .init(kind: .body, text: "Words"), credit])
         #expect(laidOut.credit(of: "photo")?.id == "credit")
-        #expect(Choices.addingChart(.init(kind: .chart), to: laidOut) == nil)
-        #expect(Choices.chartWithheld(on: laidOut)
+        #expect(Choices.addingChart(.init(kind: .chart), to: laidOut, aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: laidOut, aspectRatio: .widescreen, theme: .lampDark)
             == "Adding a chart here would put the picture's credit (“Photo: someone”) under the chart; give the chart a "
                 + "slide of its own.")
         let arranged = LampPresentationSlide(
             layout: .titleAndBody, blocks: [photo, Self.words, credit], composition: Self.frames
         )
         #expect(arranged.composedPlan?.credit?.id == "credit")
-        #expect(Choices.addingChart(.init(kind: .chart), to: arranged) == nil)
-        #expect(Choices.chartWithheld(on: arranged)?.contains("under the chart") == true)
+        #expect(Choices.addingChart(.init(kind: .chart), to: arranged, aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: arranged, aspectRatio: .widescreen, theme: .lampDark)?.contains("under the chart") == true)
         // A caption no picture draws may become the new chart's.
         let uncredited = LampPresentationSlide(layout: .titleAndBody, blocks: [.init(kind: .body, text: "Words"), credit])
         #expect(!uncredited.draws(credit))
-        let charted = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: uncredited))
+        let charted = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: uncredited, aspectRatio: .widescreen, theme: .lampDark))
         #expect(charted.credit(of: "new")?.id == "credit")
     }
 
@@ -617,9 +686,9 @@ struct SlideStudioPictureChoicesTests {
         let caption = LampPresentationBlock(id: "cap", kind: .caption, text: "Counted in the BSB")
         let blank = LampPresentationSlide(layout: .blank, blocks: [.init(kind: .body, text: "Words"), caption])
         #expect(blank.plan.caption?.id == "cap" && blank.plan.image == nil && blank.plan.background == nil)
-        let added = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: blank))
+        let added = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: blank, aspectRatio: .widescreen, theme: .lampDark))
         #expect(added.credit(of: "new")?.id == "cap")
-        #expect(Choices.chartWithheld(on: blank) == nil)
+        #expect(Choices.chartWithheld(on: blank, aspectRatio: .widescreen, theme: .lampDark) == nil)
     }
 
     /// An image slide with no picture draws its caption under the
@@ -630,8 +699,8 @@ struct SlideStudioPictureChoicesTests {
         let caption = LampPresentationBlock(id: "cap", kind: .caption, text: "Awaiting photo")
         let image = LampPresentationSlide(layout: .image, blocks: [.init(kind: .title, text: "Heading"), caption])
         #expect(image.plan.caption?.id == "cap" && image.plan.image == nil && !image.plan.captionUndrawn)
-        #expect(Choices.addingChart(.init(id: "new", kind: .chart), to: image) == nil)
-        #expect(Choices.chartWithheld(on: image)
+        #expect(Choices.addingChart(.init(id: "new", kind: .chart), to: image, aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: image, aspectRatio: .widescreen, theme: .lampDark)
             == "Adding a chart here would make this slide's caption (“Awaiting photo”) the chart's, arriving with it "
                 + "rather than as words of its own; give the chart a slide of its own.")
     }
@@ -691,8 +760,8 @@ struct SlideStudioPictureChoicesTests {
         #expect(!probe.revealPlan.units.contains { $0.contains(.block("cap")) })
         let moved = try #require(Choices.displaced(from: slide, to: probe).first)
         #expect(moved.block.id == "cap" && moved.becomesCaption && moved.willCredit?.id == "new")
-        #expect(Choices.addingChart(.init(kind: .chart), to: slide) == nil)
-        #expect(Choices.chartWithheld(on: slide)
+        #expect(Choices.addingChart(.init(kind: .chart), to: slide, aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: slide, aspectRatio: .widescreen, theme: .lampDark)
             == "Adding a chart here would make this slide's caption (“A note of its own”) the chart's, arriving with "
                 + "it rather than as words of its own; give the chart a slide of its own.")
     }
@@ -718,14 +787,393 @@ struct SlideStudioPictureChoicesTests {
         #expect(own.credit(of: "photo")?.id == "credit" && Choices.displaced(from: slide, to: own).isEmpty)
     }
 
+    /// Add Chart passes over an empty frame too small for a chart where a
+    /// larger one holds it, as the Frame menu withholds it, and where every
+    /// frame that would draw it is too small, is withheld saying so (Codex,
+    /// round 1 on step 4).
+    @Test func addChartPassesOverAFrameTooSmallForIt() throws {
+        let small = LampPresentationFrame(name: "small", x: 0.02, y: 0.5, width: 0.25, height: 0.3)
+        let large = LampPresentationFrame(name: "large", x: 0.3, y: 0.1, width: 0.65, height: 0.8)
+        func slide(_ frames: [LampPresentationFrame]) -> LampPresentationSlide {
+            LampPresentationSlide(layout: .titleAndBody, blocks: [
+                .init(id: "t", kind: .title, text: "Heading", frame: "words"),
+            ], composition: .init(frames: [.init(name: "words", x: 0.02, y: 0.02, width: 0.25, height: 0.4)] + frames))
+        }
+        // The small frame is listed first, and would hold the chart.
+        let both = slide([small, large])
+        let wide = try #require(Choices.addingChart(.init(id: "new", kind: .chart), to: both, aspectRatio: .widescreen, theme: .lampDark))
+        #expect(wide.blocks.last?.frame == "large" && wide.composedPlan?.home(of: "new") == .frame("large"))
+        var inSmall = both
+        inSmall.blocks.append(.init(id: "new", kind: .chart, frame: "small"))
+        #expect(inSmall.composedPlan?.home(of: "new") == .frame("small"), "only the room is short there")
+        // With only the small one, withheld, with the Frame menu's sentence.
+        let onlySmall = slide([small])
+        #expect(Choices.addingChart(.init(kind: .chart), to: onlySmall, aspectRatio: .widescreen, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: onlySmall, aspectRatio: .widescreen, theme: .lampDark) == Choices.roomSentence(frame: "small"))
+        #expect(Choices.roomSentence(frame: "small") == "Frame “small” is smaller than the room a layout gives a chart, "
+            + "inside its padding (0.36 of the slide across and 0.64 down); make it larger to hold one.")
+        // On a plate, wide enough across 1,600 units but not 1,200: the
+        // deck's ratio decides.
+        let plated = slide([LampPresentationFrame(name: "plated", x: 0.55, y: 0.1, width: 0.395, height: 0.8,
+                                                  backing: .init(form: "plate"))])
+        #expect(Choices.addingChart(.init(kind: .chart), to: plated, aspectRatio: .widescreen, theme: .lampDark)?.blocks.last?.frame == "plated")
+        #expect(Choices.addingChart(.init(kind: .chart), to: plated, aspectRatio: .standard, theme: .lampDark) == nil)
+        #expect(Choices.chartWithheld(on: plated, aspectRatio: .standard, theme: .lampDark) == Choices.roomSentence(frame: "plated"))
+    }
+
     /// The probe Add Chart's reason is asked of is a new chart, whatever
     /// ids the slide's blocks have (Codex, round 1 on 0094).
     @Test func addChartsProbeSharesNoBlocksID() {
         let slide = LampPresentationSlide(layout: .title, blocks: [
             .init(id: "studio-probe-chart", kind: .title, text: "Heading"),
         ])
-        #expect(Choices.chartWithheld(on: slide)
+        #expect(Choices.chartWithheld(on: slide, aspectRatio: .widescreen, theme: .lampDark)
             == "A \(LampPresentationSlideLayout.title.displayName) slide shows no chart, so this one is not shown.")
+    }
+
+    // MARK: - The Frame menu beside the words (item 8, step 4)
+
+    /// `slide` with `holding` made on `blockID`, as the Frame menu makes it.
+    private static func holding(_ holding: Choices.Holding, on blockID: String, in slide: LampPresentationSlide)
+        -> LampPresentationSlide {
+        var edited = slide
+        guard let index = edited.blocks.firstIndex(where: { $0.id == blockID }) else { return edited }
+        edited.blocks[index] = Choices.holding(edited.blocks[index], holding)
+        return edited
+    }
+
+    /// Over generated slides, laid out and arranged, at both ratios: only
+    /// the picture or chart an arranged slide's layout draws beside the
+    /// words has a Frame menu; every frame it offers makes a slide that
+    /// draws the block, loses nothing it drew and keeps its words where they
+    /// stand, and gives a chart the room a layout does; no frame is offered
+    /// only where it loses nothing; and nothing is withheld that would keep
+    /// all of that, each withheld choice saying why.
+    @Test func everyOfferedFrameDrawsTheBlockAndLosesNothing() {
+        var state: UInt64 = 0xf4a3
+        func next(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+        let layouts: [LampPresentationSlideLayout] = [.titleAndBody, .title, .blank, .image, .twoColumn, .scripture]
+        let frameNames: [String?] = [nil, "picture", "f", "spare", "nowhere"]
+        var menus = 0
+        var movedInto = 0
+        var unframedOffered = 0
+        var withheld = 0
+        var chartsHeld = 0
+        var chartsCrowded = 0
+        var staleCleared = 0
+        for _ in 0..<1_500 {
+            let ratio: LampPresentationAspectRatio = next(2) == 0 ? .widescreen : .standard
+            var blocks: [LampPresentationBlock] = [
+                .init(id: "t", kind: .title, text: "Heading", frame: "f"),
+                .init(id: "b", kind: .body, text: "Words", frame: [nil, nil, "spare", "picture"][next(4)]),
+            ]
+            for index in 0..<next(3) {
+                blocks.insert(.init(
+                    id: "p\(index)", kind: .image, assetPath: "Assets/\(index).jpg", altText: "P",
+                    placement: next(3) == 0 ? .background : nil, video: next(4) == 0 ? "Assets/\(index).mp4" : nil,
+                    frame: frameNames[next(frameNames.count)]
+                ), at: next(blocks.count + 1))
+            }
+            if next(3) == 0 {
+                blocks.insert(.init(id: "chart", kind: .chart, frame: frameNames[next(frameNames.count)]), at: next(blocks.count + 1))
+            }
+            if next(2) == 0 { blocks.append(.init(id: "cap", kind: .caption, text: "Photo", frame: next(3) == 0 ? "spare" : nil)) }
+            let slide = LampPresentationSlide(
+                layout: layouts[next(layouts.count)], blocks: blocks,
+                composition: next(5) == 0 ? nil : .init(frames: [
+                    .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5, rule: next(3) == 0 ? .init(weight: 16) : nil),
+                    // Tall enough for a chart, or not; wide enough at both
+                    // ratios, at one, or only without a ruled plate.
+                    .init(name: "picture", x: next(3) == 0 ? 0.4 : 0.55, y: 0.1,
+                          width: [0.4, 0.395, 0.42][next(3)], height: next(2) == 0 ? 0.5 : 0.75,
+                          rule: next(4) == 0 ? .init() : nil),
+                    // Under "f", or overlapping it.
+                    .init(name: "spare", x: 0.05, y: next(3) == 0 ? 0.55 : 0.65, width: 0.4, height: 0.3,
+                          rule: next(3) == 0 ? .init() : nil),
+                ])
+            )
+            let beside = slide.composedPlan == nil ? nil : slide.plan.image?.id
+            for block in slide.blocks {
+                let offers = Choices.frameOffers(for: block.id, on: slide, aspectRatio: ratio, theme: .lampDark)
+                // A frame holds only the layout's picture or chart beside
+                // the words, so only it has the menu.
+                #expect((offers != nil) == (block.id == beside), "\(block.id) of \(slide)")
+                guard let offers else { continue }
+                menus += 1
+                let names = slide.composedPlan?.frames.map(\.id) ?? []
+                #expect(offers.choices == names.map(Choices.Holding.frame) + [.unframed])
+                if let current = offers.current {
+                    #expect(offers.choices.contains(current) && offers.offers(current))
+                } else {
+                    // A name the slide doesn't draw is still stored, so no
+                    // choice shows as made.
+                    #expect(block.frame.map { name in !names.contains(name) } == true, "\(block) of \(slide)")
+                }
+                for choice in offers.choices where choice != offers.current {
+                    let edited = Self.holding(choice, on: block.id, in: slide)
+                    let moved = edited.blocks.first { $0.id == block.id }!
+                    let keeps = Choices.lost(from: slide, to: edited).isEmpty
+                        && Choices.displaced(from: slide, to: edited).isEmpty
+                    let fit: Bool
+                    if case .frame(let name) = choice {
+                        // Core's own room for a chart, its caption counted.
+                        let room = block.kind != .chart || Self.chartRoomy(name, on: edited, ratio: ratio)
+                        fit = keeps && edited.draws(moved) && room
+                        if block.kind == .chart, keeps, edited.draws(moved) {
+                            if room { chartsHeld += 1 } else { chartsCrowded += 1 }
+                        }
+                        if offers.offers(choice) {
+                            #expect(edited.composedPlan?.home(of: block.id) == .frame(name), "\(choice) of \(slide)")
+                            movedInto += 1
+                        }
+                    } else {
+                        fit = keeps
+                        #expect(!edited.draws(moved), "an arranged slide draws no unframed picture beside its words")
+                        if offers.offers(choice) {
+                            #expect(!slide.draws(block), "no frame offered for a drawn block: \(slide)")
+                            unframedOffered += 1
+                            if offers.current == nil { staleCleared += 1 }
+                        }
+                    }
+                    #expect(offers.offers(choice) == fit, "\(choice) on \(block.id): \(offers.reason(choice) ?? "offered") of \(slide)")
+                    if !offers.offers(choice) {
+                        withheld += 1
+                        #expect(offers.reason(choice)?.isEmpty == false)
+                    }
+                }
+            }
+        }
+        #expect(menus > 300 && movedInto > 100 && unframedOffered > 50 && withheld > 300,
+                "\(menus) \(movedInto) \(unframedOffered) \(withheld)")
+        #expect(chartsHeld > 20 && chartsCrowded > 20 && staleCleared > 20, "\(chartsHeld) \(chartsCrowded) \(staleCleared)")
+    }
+
+    /// A held picture's menu: its frame chosen; a frame holding words
+    /// withheld with core's reason; no frame withheld, since it would hide
+    /// the picture. Chosen from no frame, the empty frame holds it.
+    @Test func aHeldPicturesFrameMenuSaysWhyEachWithheldChoiceIs() throws {
+        let slide = Self.held()
+        let offers = try #require(Choices.frameOffers(for: "held", on: slide, aspectRatio: .widescreen, theme: .lampDark))
+        #expect(offers.choices == [.frame("f"), .frame("picture"), .unframed])
+        #expect(offers.current == .frame("picture"))
+        #expect(offers.reason(.frame("f")) == "Putting it in “f” would leave this picture undrawn: "
+            + LampPresentationComposedPlan.Refusal.wordsInFrame("f").reason + ".")
+        #expect(offers.reason(.unframed) == "Taking it out of its frame would hide this picture: "
+            + LampPresentationComposedPlan.Refusal.unframed.reason + ".")
+        // Out of its frame, by hand: the menu offers the empty frame back,
+        // and that holds it.
+        let unheld = Self.holding(.unframed, on: "held", in: slide)
+        let back = try #require(Choices.frameOffers(for: "held", on: unheld, aspectRatio: .widescreen, theme: .lampDark))
+        #expect(back.current == .unframed && back.offers(.frame("picture")) && !back.offers(.frame("f")))
+        #expect(Self.holding(.frame("picture"), on: "held", in: unheld).composedPlan?.frames.last?.picture?.id == "held")
+        // A chart is said as a chart.
+        var chart = slide
+        chart.blocks[1] = .init(id: "held", kind: .chart, text: "Love by book", frame: "picture")
+        let chartOffers = try #require(Choices.frameOffers(for: "held", on: chart, aspectRatio: .widescreen, theme: .lampDark))
+        #expect(chartOffers.reason(.unframed)?.hasPrefix("Taking it out of its frame would hide this chart: ") == true)
+    }
+
+    /// A frame the slide's unframed words fell into isn't offered: holding
+    /// the picture there would push them into the next frame.
+    @Test func aFrameChoiceLeavesFallenWordsInTheirFrame() throws {
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(id: "lead", kind: .body, text: "Opening words that name no frame"),
+            .init(id: "pic", kind: .image, assetPath: "Assets/p.jpg", altText: "P", frame: "b"),
+            .init(id: "t", kind: .title, text: "Heading", frame: "c"),
+        ], composition: .init(frames: [
+            .init(name: "a", x: 0.05, y: 0.1, width: 0.4, height: 0.55),
+            .init(name: "b", x: 0.5, y: 0.1, width: 0.45, height: 0.55),
+            .init(name: "c", x: 0.05, y: 0.7, width: 0.9, height: 0.25),
+        ]))
+        #expect(slide.composedPlan?.home(of: "lead") == .frame("a"))
+        #expect(slide.composedPlan?.home(of: "pic") == .frame("b"))
+        // Held in "a" it would be drawn, and push the words into "b".
+        #expect(Self.holding(.frame("a"), on: "pic", in: slide).composedPlan?.home(of: "pic") == .frame("a"))
+        let offers = try #require(Choices.frameOffers(for: "pic", on: slide, aspectRatio: .widescreen, theme: .lampDark))
+        #expect(offers.reason(.frame("a"))
+            == "Putting it in “a” would move this slide's words (“Opening words that name no frame”) to another frame; "
+                + "name their frame first.")
+    }
+
+    /// A chart isn't offered a frame smaller than the room a layout gives
+    /// one, inside its padding as drawn and on the deck's own grid, as the
+    /// validator warns (Codex, round 1 on step 4: a frame a hundredth of the
+    /// slide high was offered, and the chart drawn in no height). A picture
+    /// scales whole into any room, so it is.
+    @Test func aChartIsNotOfferedAFrameTooSmallForIt() throws {
+        func slide(_ beside: LampPresentationBlock) -> LampPresentationSlide {
+            LampPresentationSlide(layout: .titleAndBody, blocks: [Self.words, beside], composition: .init(frames: [
+                    .init(name: "f", x: 0.02, y: 0.05, width: 0.1, height: 0.3),
+                    .init(name: "big", x: 0.14, y: 0.05, width: 0.42, height: 0.8),
+                    // A hundredth of the slide high.
+                    .init(name: "tiny", x: 0.14, y: 0.9, width: 0.42, height: 0.01),
+                    // On a plate, whose padding the words stand in by: wide
+                    // enough across 1,600 units, not across 1,200.
+                    .init(name: "narrow", x: 0.6, y: 0.05, width: 0.395, height: 0.8, backing: .init(form: "plate")),
+                    .init(name: "ruled", x: 0.02, y: 0.4, width: 0.1, height: 0.5, rule: .init()),
+                ]))
+        }
+        let chart = LampPresentationBlock(id: "chart", kind: .chart, text: "Love by book", frame: "big")
+        let wide = try #require(Choices.frameOffers(for: "chart", on: slide(chart), aspectRatio: .widescreen, theme: .lampDark))
+        #expect(wide.current == .frame("big"))
+        #expect(wide.reason(.frame("tiny")) == "Frame “tiny” is smaller than the room a layout gives a chart, inside "
+            + "its padding (0.36 of the slide across and 0.64 down); make it larger to hold one.")
+        #expect(wide.offers(.frame("narrow")))
+        // Drawn in it, all the same: only the room is short.
+        #expect(Self.holding(.frame("tiny"), on: "chart", in: slide(chart)).composedPlan?.home(of: "chart") == .frame("tiny"))
+        // On a standard deck's grid the narrow frame is short too.
+        let standard = try #require(Choices.frameOffers(for: "chart", on: slide(chart), aspectRatio: .standard, theme: .lampDark))
+        #expect(!standard.offers(.frame("narrow")) && standard.offers(.frame("big")))
+        // A picture there is offered both.
+        let picture = LampPresentationBlock(id: "chart", kind: .image, assetPath: "Assets/p.jpg", altText: "P", frame: "big")
+        let pictured = try #require(Choices.frameOffers(for: "chart", on: slide(picture), aspectRatio: .standard, theme: .lampDark))
+        #expect(pictured.offers(.frame("tiny")) && pictured.offers(.frame("narrow")))
+        // Over a picture, a ruled frame's plate grows its padding to the
+        // rule's reach, and the room inside is measured there.
+        var ruledBig = slide(chart)
+        ruledBig.composition?.frames[1].rule = .init()
+        ruledBig.composition?.frames[1].width = 0.4
+        ruledBig.blocks[1].frame = "narrow"
+        #expect(try #require(Choices.frameOffers(for: "chart", on: ruledBig, aspectRatio: .widescreen, theme: .lampDark)).offers(.frame("big")))
+        var ruledBehind = ruledBig
+        ruledBehind.blocks.append(.init(id: "photo", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background))
+        #expect(try #require(Choices.frameOffers(for: "chart", on: ruledBehind, aspectRatio: .widescreen, theme: .lampDark)).reason(.frame("big"))?
+            .hasPrefix("Frame “big” is smaller than the room") == true)
+    }
+
+    /// A chart whose caption follows it into a frame isn't offered one that
+    /// gives a layout's room only before the caption: 576 units inside
+    /// passes 574, but the caption and the room above it take 30 more, as
+    /// the canvas lays them out (Codex, round 3 on step 4). Without its
+    /// caption, that frame holds it; one tall enough for the chart, the gap
+    /// and a line of the caption at its smallest, measured as the canvas
+    /// measures words, is offered.
+    @Test func aChartsCaptionCountsInItsFramesRoom() throws {
+        func slide(height: Double) -> LampPresentationSlide {
+            LampPresentationSlide(layout: .titleAndBody, blocks: [
+                Self.words,
+                .init(id: "chart", kind: .chart, text: "Love by book"),
+                .init(id: "cap", kind: .caption, text: "Counted in the test translation"),
+            ], composition: .init(frames: [
+                .init(name: "f", x: 0.02, y: 0.05, width: 0.3, height: 0.5),
+                .init(name: "big", x: 0.4, y: 0.02, width: 0.55, height: height),
+            ]))
+        }
+        let tight = slide(height: 576.0 / 900)
+        let moved = Self.holding(.frame("big"), on: "chart", in: tight)
+        let plan = try #require(moved.composedPlan)
+        #expect(plan.home(of: "chart") == .frame("big") && plan.home(of: "cap") == .frame("big"), "the caption follows")
+        let offers = try #require(Choices.frameOffers(for: "chart", on: tight, aspectRatio: .widescreen, theme: .lampDark))
+        #expect(offers.reason(.frame("big")) == Choices.roomSentence(frame: "big", withCaption: true))
+        #expect(offers.reason(.frame("big")) == "Frame “big” is smaller than the room a layout gives a chart, inside its "
+            + "padding (0.36 of the slide across and 0.64 down), once a line of its caption stands under it; make it "
+            + "larger to hold one.")
+        // With no caption to follow it, the frame's own room is enough.
+        var bare = tight
+        bare.blocks.removeLast()
+        #expect(try #require(Choices.frameOffers(for: "chart", on: bare, aspectRatio: .widescreen, theme: .lampDark))
+            .offers(.frame("big")))
+        // Tall enough for the chart, the gap and one line: offered.
+        let placed = try #require(plan.frames.first { $0.id == "big" })
+        let caption = try #require(plan.pictureCaption)
+        let least = LampHeldChartCaption.leastHeight(of: caption, in: placed, theme: moved.drawnTheme(over: .lampDark))
+        #expect(least > 2 && least < 60, "\(least)")
+        let roomy = slide(height: (574 + least + 1) / 900)
+        #expect(try #require(Choices.frameOffers(for: "chart", on: roomy, aspectRatio: .widescreen, theme: .lampDark))
+            .offers(.frame("big")))
+        // A caption written over two lines asks one line too, whatever its
+        // breaks (Codex, round 4 on step 4).
+        var broken = roomy
+        broken.blocks[2].text = "Counted in\nthe test translation"
+        #expect(try #require(Choices.frameOffers(for: "chart", on: broken, aspectRatio: .widescreen, theme: .lampDark))
+            .offers(.frame("big")))
+    }
+
+    /// Two frames too small for a chart, one holding words that name no
+    /// frame and one empty: Add Chart says the size, naming the empty one,
+    /// not that the words should name their frame, since naming it leaves
+    /// Add Chart withheld and enlarging the empty frame doesn't (Codex,
+    /// round 4 on step 4).
+    @Test func addChartSaysTheSizeWhereOnlyTheSizeStopsIt() throws {
+        func slide(pinned: Bool, emptyHeight: Double) -> LampPresentationSlide {
+            LampPresentationSlide(layout: .titleAndBody, blocks: [
+                .init(id: "lead", kind: .body, text: "Opening words", frame: pinned ? "a" : nil),
+            ], composition: .init(frames: [
+                .init(name: "a", x: 0.05, y: 0.1, width: 0.4, height: 0.3),
+                .init(name: "b", x: 0.55, y: 0.1, width: 0.4, height: emptyHeight),
+            ]))
+        }
+        let inherited = slide(pinned: false, emptyHeight: 0.3)
+        #expect(inherited.composedPlan?.home(of: "lead") == .frame("a"))
+        // In "a" it would push the words on, and "a" is too small anyway.
+        var inA = inherited
+        inA.blocks.append(.init(id: "new", kind: .chart, frame: "a"))
+        #expect(!Choices.displaced(from: inherited, to: inA).isEmpty)
+        let reason = Choices.chartWithheld(on: inherited, aspectRatio: .widescreen, theme: .lampDark)
+        #expect(reason == Choices.roomSentence(frame: "b"), "\(reason ?? "")")
+        #expect(reason == Self.referenceWithheld(on: inherited))
+        // Pinning the words changes nothing; enlarging "b" lets the chart in.
+        #expect(Choices.chartWithheld(on: slide(pinned: true, emptyHeight: 0.3), aspectRatio: .widescreen, theme: .lampDark)
+            == Choices.roomSentence(frame: "b"))
+        let added = try #require(Choices.addingChart(
+            .init(id: "new", kind: .chart), to: slide(pinned: false, emptyHeight: 0.75), aspectRatio: .widescreen, theme: .lampDark
+        ))
+        #expect(added.blocks.last?.frame == "b")
+        // A frame with room that would move the words still says so first.
+        var roomy = inherited
+        roomy.composition?.frames[0].height = 0.75
+        #expect(Choices.chartWithheld(on: roomy, aspectRatio: .widescreen, theme: .lampDark)?
+            .contains("would move this slide's words") == true)
+    }
+
+    /// Where the picture beside the words names a frame the slide doesn't
+    /// draw, or a blank one, no choice shows as made, so No Frame clears the
+    /// name rather than reading as chosen while the deck keeps it (Codex,
+    /// round 1 on step 4).
+    @Test func noFrameClearsAFrameNameTheSlideDoesntDraw() throws {
+        for name in ["gone", "  "] {
+            var slide = Self.held()
+            slide.blocks[1].frame = name
+            let offers = try #require(Choices.frameOffers(for: "held", on: slide, aspectRatio: .widescreen, theme: .lampDark))
+            #expect(offers.current == nil, "\(name)")
+            #expect(offers.offers(.unframed) && offers.offers(.frame("picture")), "\(name)")
+            #expect(Self.holding(.unframed, on: "held", in: slide).blocks[1].frame == nil)
+        }
+        // A frame that isn't a name, such as a number, decodes as none but
+        // is still stored and said to be unreadable: No Frame clears it
+        // (Codex, round 3 on step 4).
+        var unreadable = Self.held()
+        unreadable.blocks[1] = try JSONDecoder().decode(LampPresentationBlock.self, from: Data(
+            #"{"id":"held","kind":"image","text":"","assetPath":"Assets/held.jpg","altText":"Held","frame":42}"#.utf8
+        ))
+        #expect(unreadable.blocks[1].frame == nil && unreadable.blocks[1].$frame.isUnreadable)
+        let unread = try #require(Choices.frameOffers(for: "held", on: unreadable, aspectRatio: .widescreen, theme: .lampDark))
+        #expect(unread.current == nil && unread.offers(.unframed))
+        let cleared = Self.holding(.unframed, on: "held", in: unreadable).blocks[1]
+        #expect(!cleared.$frame.isUnreadable && cleared != unreadable.blocks[1], "a write that changes the block")
+        // With no name stored, No Frame is the choice made.
+        var unframed = Self.held()
+        unframed.blocks[1].removeFrame()
+        #expect(try #require(Choices.frameOffers(for: "held", on: unframed, aspectRatio: .widescreen, theme: .lampDark)).current == .unframed)
+    }
+
+    /// No other block has the menu: words have their own, and a second
+    /// picture beside the words, a picture behind the slide and anything on
+    /// a laid-out slide have none.
+    @Test func onlyThePictureBesideTheWordsHasTheHoldingMenu() {
+        let slide = Self.held([
+            .init(id: "second", kind: .image, assetPath: "Assets/s.jpg", altText: "S", frame: "picture"),
+            .init(id: "behind", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background),
+            .init(id: "chart", kind: .chart, frame: "picture"),
+        ])
+        #expect(Choices.frameOffers(for: "held", on: slide, aspectRatio: .widescreen, theme: .lampDark) != nil)
+        for id in ["words", "second", "behind", "chart", "missing"] {
+            #expect(Choices.frameOffers(for: id, on: slide, aspectRatio: .widescreen, theme: .lampDark) == nil, "\(id)")
+        }
+        #expect(Choices.frameOffers(for: "held", on: slide.removingArrangement(), aspectRatio: .widescreen, theme: .lampDark) == nil)
     }
 
     /// Only the choices' file reads what core says of a picture beside the

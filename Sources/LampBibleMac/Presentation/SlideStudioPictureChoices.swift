@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import LampPresentationUI
 
 /// What Slide Studio offers a picture, judged by the slide each choice would
 /// make (record 0084): a choice is offered only where the slide it makes
@@ -329,17 +330,34 @@ enum SlideStudioPictureChoices {
         }
     }
 
-    /// What Add Chart makes of `slide`, or why it is withheld: one search,
-    /// each probe's plan read once, for both answers (Codex, on 0094: asked
-    /// in turn, the two read every frame's plan twice, and an arranged slide
-    /// of 250 frames took most of a second in Debug).
+    /// What Add Chart makes of `slide` in a deck of `aspectRatio` and
+    /// `theme`, or why it is withheld: one search, each probe's plan read
+    /// once, for both answers (Codex, on 0094: asked in turn, the two read
+    /// every frame's plan twice, and an arranged slide of 250 frames took
+    /// most of a second in Debug). A frame too small for the chart, or one
+    /// its caption would crowd (`chartCrowded`, as the Frame menu asks), is
+    /// passed over. What a frame big enough for a chart would hide or move
+    /// is said first, since a larger frame would still hide or move it,
+    /// even where the caption it would take crowds the chart; then a frame
+    /// whose only fault is its room, then one too small for a chart that
+    /// would also hide or move something, since for that one the size is
+    /// said, not what naming a frame would fix (Codex, round 4 on item 8's
+    /// step 4: pinning the words it would move left Add Chart withheld,
+    /// where enlarging the empty frame beside it would not have).
+    @MainActor
     private static func addChart(
-        _ chart: LampPresentationBlock, to slide: LampPresentationSlide
+        _ chart: LampPresentationBlock, to slide: LampPresentationSlide,
+        aspectRatio: LampPresentationAspectRatio, theme: LampPresentationTheme
     ) -> (slide: LampPresentationSlide?, withheld: String?) {
         let before = Reading(slide)
         let doing = "Adding a chart here"
-        // What the first way that draws the chart would hide or move.
+        // What the first way that draws the chart in room enough would hide
+        // or move.
         var fault: String?
+        // The first frame too small for it whose only fault that is, and
+        // the first too small that would also hide or move something.
+        var crowded: String?
+        var crowdedAndFaulty: String?
         var unframed: Reading?
         search: for probe in chartProbes(chart, on: slide) {
             let after = Reading(probe.slide)
@@ -354,8 +372,13 @@ enum SlideStudioPictureChoices {
                 }
             }
             guard after.draws(probe.chart) else { continue }
+            let short = chartCrowded(in: probe.chart.frame, on: after, aspectRatio: aspectRatio, theme: theme)
+            // Too small for a chart by its size, whatever caption it takes.
+            let small = short != nil && frameTooSmall(probe.chart.frame, on: after, aspectRatio: aspectRatio)
             if let hidden = lost(from: before, to: after).first?.block {
-                if fault == nil {
+                if small, let short {
+                    crowdedAndFaulty = crowdedAndFaulty ?? short
+                } else if fault == nil {
                     let named = (hidden.kind == .chart ? hidden.text : hidden.altText ?? "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     fault = "\(doing) would hide this slide's \(hidden.kind == .chart ? "chart" : "picture")"
@@ -364,32 +387,53 @@ enum SlideStudioPictureChoices {
                 continue
             }
             if let moved = displaced(from: before, to: after).first {
-                if fault == nil { fault = sentence(for: moved, doing: doing) }
+                if small, let short {
+                    crowdedAndFaulty = crowdedAndFaulty ?? short
+                } else if fault == nil {
+                    fault = sentence(for: moved, doing: doing)
+                }
+                continue
+            }
+            if let short {
+                crowded = crowded ?? short
                 continue
             }
             return (probe.slide, nil)
         }
         if let fault { return (nil, fault) }
+        if let crowded { return (nil, crowded) }
+        if let crowdedAndFaulty { return (nil, crowdedAndFaulty) }
         // None draws it: what is said of the chart added naming no frame.
         return (nil, unframed.flatMap { reason(for: chart.id, in: $0) } ?? "This slide can't show a chart.")
     }
 
-    /// What Add Chart makes of `slide` (record 0094, applying 0084): the
-    /// first of `chartProbes` whose slide draws the new chart, loses no
-    /// picture or chart it drew, and keeps every words block where it
-    /// stands (`displaced`); nil where none does, and Add Chart is withheld
-    /// (`chartWithheld(on:)`).
-    static func addingChart(_ chart: LampPresentationBlock, to slide: LampPresentationSlide) -> LampPresentationSlide? {
-        addChart(chart, to: slide).slide
+    /// What Add Chart makes of `slide`, in a deck of `aspectRatio` and
+    /// `theme` (record 0094, applying 0084): the first of `chartProbes`
+    /// whose slide draws the new chart, loses no picture or chart it drew,
+    /// keeps every words block where it stands (`displaced`), and, in a
+    /// frame, has the room a layout gives a chart there (`chartCrowded`);
+    /// nil where none does, and Add Chart is withheld
+    /// (`chartWithheld(on:aspectRatio:theme:)`).
+    @MainActor
+    static func addingChart(
+        _ chart: LampPresentationBlock, to slide: LampPresentationSlide, aspectRatio: LampPresentationAspectRatio,
+        theme: LampPresentationTheme
+    ) -> LampPresentationSlide? {
+        addChart(chart, to: slide, aspectRatio: aspectRatio, theme: theme).slide
     }
 
-    /// Why Add Chart is withheld on `slide`, where it is: what the first
-    /// way that draws a chart would hide or move; where none draws one,
-    /// what is said of a chart added naming no frame.
-    static func chartWithheld(on slide: LampPresentationSlide) -> String? {
+    /// Why Add Chart is withheld on `slide`, in a deck of `aspectRatio` and
+    /// `theme`, where it is: what the first way that draws a chart in room enough
+    /// would hide or move; where each way that draws one is a frame too
+    /// small, that; where none draws one, what is said of a chart added
+    /// naming no frame.
+    @MainActor
+    static func chartWithheld(
+        on slide: LampPresentationSlide, aspectRatio: LampPresentationAspectRatio, theme: LampPresentationTheme
+    ) -> String? {
         // Made as Add Chart makes its chart, so no block of the slide's can
         // share its id.
-        addChart(LampPresentationBlock(kind: .chart), to: slide).withheld
+        addChart(LampPresentationBlock(kind: .chart), to: slide, aspectRatio: aspectRatio, theme: theme).withheld
     }
 
     /// Whether a new picture goes behind `slide` rather than beside its
@@ -423,5 +467,180 @@ enum SlideStudioPictureChoices {
             return .dropped(sentence(for: loss, choosing: block.clip != nil ? .clip : .video, on: block.id))
         }
         return .inPlace(edited)
+    }
+}
+
+// MARK: - The Frame menu of the picture or chart beside the words
+
+extension SlideStudioPictureChoices {
+    /// Where the Frame menu of the picture or chart an arranged slide's
+    /// layout draws beside the words puts it (the composition plan's item 8,
+    /// step 4).
+    enum Holding: Hashable {
+        /// In the drawn frame of this name.
+        case frame(String)
+        /// In none: no `frame` key, so no frame holds it.
+        case unframed
+    }
+
+    /// What that Frame menu offers, and why each choice withheld is.
+    struct FrameOffers: Equatable {
+        /// The menu's choices in order: each frame the slide draws, then
+        /// no frame.
+        var choices: [Holding]
+        /// The choice the block's file makes, always offered: the frame it
+        /// names where the slide draws that frame, or none where it names
+        /// none. Nil where it names a frame the slide doesn't draw, or gives
+        /// one Lamp can't read (`$frame.isUnreadable`), so No Frame, which
+        /// clears it, is a choice to make, not one shown as made (Codex,
+        /// rounds 1 and 3 on step 4).
+        var current: Holding?
+        var withheld: [Holding: String] = [:]
+
+        func offers(_ holding: Holding) -> Bool { withheld[holding] == nil }
+        func reason(_ holding: Holding) -> String? { withheld[holding] }
+    }
+
+    /// `value` as an author reads it: 0.36, not 0.36000000000000004.
+    private static func plain(_ value: Double) -> String {
+        String(format: "%g", (value * 100).rounded() / 100)
+    }
+
+    /// Why a chart in the frame `name` of `edited`, a slide as an edit
+    /// makes it, read once (`Reading`), in a deck of `aspectRatio` and
+    /// `theme`, lacks the room a layout gives one; nil where it has it. First the frame's own size,
+    /// core's `givesAChartItsRoom`, the validator's question, on the frame
+    /// as it is drawn (its plate's over a picture behind the slide); then,
+    /// where the chart's caption will stand under it in that frame, whether
+    /// the frame leaves the chart that room past one line of the caption at
+    /// its smallest, measured as the canvas measures words
+    /// (`LampHeldChartCaption`; Codex, round 3 on step 4: a frame of the
+    /// room exactly had been offered, and the caption crowded the chart). A
+    /// longer caption is the fit report's to say. A chart naming no frame
+    /// is the layout's to place, and is judged by whether it is drawn. The
+    /// Frame menu and Add Chart both ask this.
+    @MainActor
+    static func chartCrowded(
+        in name: String?, on edited: Reading, aspectRatio: LampPresentationAspectRatio, theme: LampPresentationTheme
+    ) -> String? {
+        // Its plan already read: no frame's slide is read twice (the Studio
+        // fixes' one search).
+        guard let name, let composed = edited.composed,
+              edited.slide.composition?.drawnFrames.contains(where: { $0.trimmedName == name }) == true
+        else { return nil }
+        guard !frameTooSmall(name, on: edited, aspectRatio: aspectRatio) else { return roomSentence(frame: name) }
+        guard let placed = composed.frames.first(where: { $0.id == name }),
+              placed.picture?.kind == .chart, let caption = composed.pictureCaption,
+              placed.blocks.contains(where: { $0.id == caption.id }),
+              !LampHeldChartCaption.leavesTheChartItsRoom(
+                  placed, caption: caption, theme: edited.slide.drawnTheme(over: theme), aspectRatio: aspectRatio
+              )
+        else { return nil }
+        return roomSentence(frame: name, withCaption: true)
+    }
+
+    /// Whether the drawn frame `name` of `edited` is too small for a chart
+    /// by its size alone, core's `givesAChartItsRoom`, on the frame as it is
+    /// drawn (its plate's over a picture behind the slide).
+    static func frameTooSmall(
+        _ name: String?, on edited: Reading, aspectRatio: LampPresentationAspectRatio
+    ) -> Bool {
+        guard let name, let composed = edited.composed,
+              let frame = edited.slide.composition?.drawnFrames.first(where: { $0.trimmedName == name })
+        else { return false }
+        return !frame.givesAChartItsRoom(overAPicture: composed.background != nil, aspectRatio: aspectRatio)
+    }
+
+    /// Why a chart isn't put in the frame `name`: it is too small for one,
+    /// or, `withCaption`, for one and a line of its caption under it.
+    static func roomSentence(frame name: String, withCaption: Bool = false) -> String {
+        let least = LampPresentationFrame.leastChartSize
+        return "Frame “\(name)” is smaller than the room a layout gives a chart, inside its padding "
+            + "(\(plain(least.width)) of the slide across and \(plain(LampPresentationFrame.leastChartHeightSaid)) "
+            + "down)\(withCaption ? ", once a line of its caption stands under it" : ""); make it larger to hold one."
+    }
+
+    /// Whether `blockID` on `slide` has the Frame menu of the picture or
+    /// chart beside the words: on a slide with a composition, the block its
+    /// layout draws there (`plan.image`). Asked without probing a frame, so
+    /// the closed menu costs no more than its label (`frameOffers` asks it
+    /// first, and is nil wherever it is false, or where no frame is drawn).
+    static func holdsAFrameMenu(_ blockID: String, on slide: LampPresentationSlide) -> Bool {
+        slide.composition != nil && slide.plan.image?.id == blockID
+    }
+
+    /// `block` placed by `holding`.
+    static func holding(_ block: LampPresentationBlock, _ holding: Holding) -> LampPresentationBlock {
+        var block = block
+        switch holding {
+        case .frame(let name): block.frame = name
+        case .unframed: block.removeFrame()
+        }
+        return block
+    }
+
+    /// The Frame menu of `blockID` on `slide`, in a deck of `aspectRatio`
+    /// and `theme`, or nil where it has none: everywhere but the picture or chart an
+    /// arranged slide's layout draws beside the words (`plan.image`), the
+    /// one block a frame can hold (records 0080 and 0094). Judged as every
+    /// picture choice is (record 0084): a frame is offered only where the
+    /// slide it makes draws the block, loses no picture or chart it draws
+    /// and keeps every words block where it stands, and, for a chart, only
+    /// where the frame gives it the room a layout gives one (core's
+    /// `givesAChartItsRoom`, as the validator warns; Codex, round 1 on step
+    /// 4: a frame a hundredth of the slide high was offered a chart). No
+    /// frame, which leaves the block undrawn on any arranged slide, only
+    /// where it loses nothing, so only where the block isn't drawn now.
+    /// Withheld, each says why, in core's words where core has a reason.
+    @MainActor
+    static func frameOffers(
+        for blockID: String, on slide: LampPresentationSlide, aspectRatio: LampPresentationAspectRatio,
+        theme: LampPresentationTheme
+    ) -> FrameOffers? {
+        guard holdsAFrameMenu(blockID, on: slide),
+              let index = slide.blocks.firstIndex(where: { $0.id == blockID }) else { return nil }
+        let before = Reading(slide)
+        guard let composed = before.composed else { return nil }
+        let block = slide.blocks[index]
+        let names = composed.frames.map(\.id)
+        let named = block.frame?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Any name the slide doesn't draw, a blank one too, is still stored,
+        // and so is a value that isn't a name at all, such as a number.
+        let stored = block.frame != nil || block.$frame.isUnreadable
+        let current: Holding? = !stored ? .unframed : named.flatMap { names.contains($0) ? .frame($0) : nil }
+        var offers = FrameOffers(choices: names.map(Holding.frame) + [.unframed], current: current)
+        let noun = block.kind == .chart ? "chart" : "picture"
+        for choice in offers.choices where choice != current {
+            var edited = slide
+            edited.blocks[index] = holding(block, choice)
+            let after = Reading(edited)
+            let doing = switch choice {
+            case .frame(let name): "Putting it in “\(name)”"
+            case .unframed: "Taking it out of its frame"
+            }
+            if case .frame = choice, !after.draws(edited.blocks[index]) {
+                offers.withheld[choice] = after.composed?.refusals[blockID].map {
+                    "\(doing) would leave this \(noun) undrawn: \($0.reason)."
+                } ?? "\(doing) would leave this \(noun) undrawn."
+            } else if case .frame(let name) = choice, block.kind == .chart,
+                      let short = chartCrowded(in: name, on: after, aspectRatio: aspectRatio, theme: theme) {
+                // A picture has no least room: it scales whole into what
+                // its caption leaves.
+                offers.withheld[choice] = short
+            } else if let loss = lost(from: before, to: after).first {
+                if loss.block.id == blockID {
+                    offers.withheld[choice] = "\(doing) would hide this \(noun)"
+                        + (loss.refusal.map { ": \($0.reason)." } ?? ".")
+                } else {
+                    // No edit of this one block's frame is known to hide
+                    // another; asked still, as every choice is.
+                    let other = loss.block.kind == .chart ? "chart" : "picture"
+                    offers.withheld[choice] = "\(doing) would hide this slide's \(other); move or remove that one first."
+                }
+            } else if let moved = displaced(from: before, to: after).first {
+                offers.withheld[choice] = sentence(for: moved, doing: doing)
+            }
+        }
+        return offers
     }
 }

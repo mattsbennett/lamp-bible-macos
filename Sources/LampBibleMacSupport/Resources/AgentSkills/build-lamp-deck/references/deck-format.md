@@ -489,7 +489,11 @@ each block the `frame` it is drawn in.
   ink's `clear` rect, give it that `ink`, and confirm with `render_deck`.
   Outside `clear`, cover is a guide, not a bound: one cover laid across
   several cells can need more than any of them alone, so `render_deck` says
-  what a frame needs.
+  what a frame needs. Where a frame holds the picture or chart beside the
+  words, the survey names it and its rect (`held`, with a `note`): no other
+  frame may overlap that rect, whatever `clear` says there, an empty one
+  included, and a frame with a rule and words keeps farther off by the
+  rule's reach, or Lamp stops holding the picture.
 - **Choose the layout as if there were no composition.** A version of Lamp
   that does not know composition draws the slide by its layout, and so does a
   slide whose frames Lamp can't draw. Pick the layout, and the order of the
