@@ -799,4 +799,33 @@ struct AgentChatSteerTurnTests {
         #expect(summary?.preview == "Build the deck")
         #expect(summary?.updatedAt == at)
     }
+
+    /// The turn is stopped before any reply, and meanwhile another Mac
+    /// carried the conversation on from the saved question: its copy holds
+    /// all of this one and its own session, which the merge keeps. Only this
+    /// run's own session is judged at the end, so that Mac's is kept.
+    @Test func aSessionTheMergeTookFromAnotherMacIsKept() async throws {
+        let fake = try fake(holdsTheTurnStart: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let model = chat(fake)
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<400 where !fake.sent.contains(#""method":"turn/start""#) { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(fake.sent.contains(#""method":"turn/start""#))
+        var theirs = saved(fake)
+        let reply = UUID(), at = Date().addingTimeInterval(1)
+        let question = try #require(theirs.messages.first)
+        theirs.messages.append(.init(id: reply, role: .assistant, text: "Built on the other Mac.", date: at))
+        theirs.events = (theirs.events ?? []) + [.init(id: reply, turn: question.id, date: at, kind: AgentChatTranscript.Event.said, role: .assistant, text: "Built on the other Mac.")]
+        theirs.sessionID = "theirs"
+        theirs.sessionInstallID = "another-mac"
+        try AgentChatTranscriptStore.save(theirs, providerID: providerID, in: fake.workspace)
+        model.cancel()
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("let-turn-start-go").path, contents: nil)
+        _ = await sending.value
+        let end = saved(fake)
+        #expect(end.messages.contains { $0.id == reply })
+        #expect(end.sessionID == "theirs")
+        #expect(end.sessionInstallID == "another-mac")
+    }
 }

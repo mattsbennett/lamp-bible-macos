@@ -126,7 +126,14 @@ public struct AgentChatSteerLedger: Equatable, Sendable {
         states[key] = .accepted
     }
 
-    /// It never reached the turn: refused, or unanswered when the turn
+    /// Refused by the provider while the turn runs: no mark is left, so the
+    /// same message, changed, may be written again.
+    public mutating func forget(_ key: String) {
+        guard let state = states[key], state != .accepted else { return }
+        states[key] = nil
+    }
+
+    /// It never reached the turn: unwritten, or unanswered when the turn
     /// ended.
     public mutating func miss(_ key: String) {
         guard let state = states[key], state != .accepted else { return }

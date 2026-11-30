@@ -241,6 +241,7 @@ struct AgentCodexRunnerTests {
         steerable: Bool = false,
         steerAnsweredAfterTheTurnEnds: Bool = false,
         steerItemThenALateRefusal: Bool = false,
+        refusesTheFirstSteer: Bool = false,
         requests: [String] = [#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","command":"/bin/zsh -lc 'blender -b'","cwd":"/w","reason":"GPU"}}"#]
     ) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-fake-\(UUID().uuidString)", isDirectory: true)
@@ -265,6 +266,16 @@ struct AgentCodexRunnerTests {
                 #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"c1","delta":"Checking the folder first."}}'"#,
                 #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"c1","text":"Checking the folder first.","phase":"commentary"}}}'"#,
             ]
+            if refusesTheFirstSteer {
+                // The first steer refused, as an input too long would be;
+                // the next taken.
+                lines += [
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/steer"'*) sid=$(printf '%s' "$l" | sed -E 's/.*"id":([0-9]+).*/\1/'); break;; esac; done"#,
+                    #"echo "{\"id\":$sid,\"error\":{\"code\":-32602,\"message\":\"input too long\"}}""#,
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/steer"'*) sid=$(printf '%s' "$l" | sed -E 's/.*"id":([0-9]+).*/\1/'); break;; esac; done"#,
+                    #"echo "{\"id\":$sid,\"result\":{\"turnId\":\"u1\"}}""#,
+                ]
+            }
             if steerItemThenALateRefusal {
                 // Codex says the steer's item, then (as no Codex has been
                 // seen to) refuses it, and the turn ends.
@@ -557,7 +568,12 @@ struct AgentCodexRunnerTests {
 
     /// A steer whose answer hasn't come when the turn completes is missed:
     /// nothing is read past the turn's end, so it is sent again as the next
-    /// turn rather than recorded as said in one that ended without it.
+    /// turn rather than recorded as said in one that ended without it. The
+    /// fake answers after `turn/completed` on purpose, to test that missed
+    /// path: Codex 0.170.0 was never seen to (the steer probe saw the answer
+    /// within milliseconds and the item before the turn's end, every time),
+    /// and the window it would need, about 3 ms before the end, is a
+    /// recorded edge (`decisions/NNNN`).
     @Test func aSteerUnansweredWhenTheTurnEndsIsMissed() async throws {
         let fake = try fake(steerAnsweredAfterTheTurnEnds: true, requests: [])
         defer { try? FileManager.default.removeItem(at: fake.folder) }
@@ -571,6 +587,59 @@ struct AgentCodexRunnerTests {
         #expect(accepted.value == false)
         #expect(result.acceptedSteers.isEmpty)
         #expect(result.exitCode == 0)
+    }
+
+    /// Stop can't come between a steer's check and its claim to write: tried
+    /// from inside that step, it waits until the claim is made, so a Stop
+    /// that has returned has either kept the steer from being written or
+    /// come after its claim, the steer then written and interrupted.
+    @Test func stopCantComeBetweenASteersCheckAndItsClaim() async throws {
+        let fake = try fake(steerable: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let runner = AgentCLIProcessRunner()
+        let stopReturned = Locked<Bool?>(nil)
+        runner.steerClaimingForTesting = { [runner] in
+            let returned = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async { runner.cancel(); returned.signal() }
+            stopReturned.mutate { $0 = returned.wait(timeout: .now() + 1) == .success }
+        }
+        let accepted = Locked<Bool?>(nil)
+        _ = await run(fake, runner: runner) { runner, line in
+            guard line.contains(#""turn/started""#) else { return }
+            let handle = runner.steeringHandle()
+            Task { let taken = await handle?.steer("Use the blue theme", clientMessageID: "q1") ?? false; accepted.mutate { $0 = taken } }
+        }
+        for _ in 0..<60 where accepted.value == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(stopReturned.value == false)
+        // Claimed before Stop: written, and the interrupt after it.
+        let sent = fake.sent
+        let steer = try #require(sent.range(of: #""method":"turn/steer""#))
+        let interrupt = try #require(sent.range(of: #""method":"turn/interrupt""#))
+        #expect(steer.lowerBound < interrupt.lowerBound)
+    }
+
+    /// A steer Codex refused while the turn ran (an input too long) leaves no
+    /// mark that blocks the same message: changed, it can steer again.
+    @Test func aRefusedSteerCanBeSentAgain() async throws {
+        let fake = try fake(steerable: false, refusesTheFirstSteer: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let outcomes = Locked<[Bool]>([])
+        let result = await run(fake) { runner, line in
+            guard line.contains(#""turn/started""#) else { return }
+            let handle = runner.steeringHandle()
+            Task {
+                let first = await handle?.steer("A very long instruction", clientMessageID: "q1") ?? false
+                outcomes.mutate { $0.append(first) }
+                let second = await handle?.steer("A shorter one", clientMessageID: "q1") ?? false
+                outcomes.mutate { $0.append(second) }
+                // Refused again, the fake would wait for ever: stopped instead.
+                if !second { runner.cancel() }
+            }
+        }
+        for _ in 0..<60 where outcomes.value.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(outcomes.value == [false, true])
+        #expect(result.acceptedSteers == ["q1"])
+        #expect(fake.sent.components(separatedBy: #""method":"turn/steer""#).count == 3)
     }
 
     /// The steer's own item settles it, and an answer after that, even a

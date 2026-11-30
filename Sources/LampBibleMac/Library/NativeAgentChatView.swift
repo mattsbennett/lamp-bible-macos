@@ -196,7 +196,16 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// Run as a steer's request has been encoded, before the writer decides
     /// whether it may still be written; a test presses Stop here.
     var steerEncodedForTesting: (@Sendable () -> Void)?
+    /// Run inside the steer's gate, its checks passed and its claim not yet
+    /// made; a test tries to press Stop here.
+    var steerClaimingForTesting: (@Sendable () -> Void)?
     #endif
+    /// Held by a steer while it decides and claims its write, and by Stop
+    /// while it records itself: a Stop either comes first, and the steer is
+    /// never written, or after the claim, and the steer is written and then
+    /// interrupted. Never held across the write itself, so Stop on the main
+    /// thread never waits on a pipe.
+    private let steerGate = NSLock()
 
     /// How long a run may say nothing before Lamp stops it. A provider in
     /// trouble — retrying an overloaded API, or held at a usage limit — can
@@ -287,6 +296,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     }
 
     func cancel() {
+        steerGate.lock()
         lock.lock()
         // Recorded as well as acted on. Resolving the executable takes a
         // moment, and for that moment there is no process to terminate — so
@@ -297,6 +307,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         let process = activeProcess
         let askToStop = acpCancel
         lock.unlock()
+        steerGate.unlock()
         if let askToStop {
             // Off the caller's thread: it writes to the agent's input, and a
             // Stop pressed on the main thread must never wait on a pipe.
@@ -1172,15 +1183,17 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 toldSteerable = ready
                 onSteeringReady?(ready)
             }
-            /// Ends one written steer, once: taken or missed.
-            func finishSteer(_ id: Int, taken: Bool) {
+            /// Ends one written steer, once: taken or missed. `refused`: Codex
+            /// turned it down while the turn ran, which leaves no mark in the
+            /// ledger, so the same message, changed, can steer again.
+            func finishSteer(_ id: Int, taken: Bool, refused: Bool = false) {
                 stateLock.lock()
                 guard let entry = steerReplies.removeValue(forKey: id) else {
                     stateLock.unlock()
                     return
                 }
                 settledSteerIDs.insert(id)
-                if taken { steers.accept(entry.key) } else { steers.miss(entry.key) }
+                if taken { steers.accept(entry.key) } else if refused { steers.forget(entry.key) } else { steers.miss(entry.key) }
                 stateLock.unlock()
                 entry.done(taken)
             }
@@ -1232,9 +1245,18 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 replies.async {
                     var written = false
                     let wrote = sendEncoded(data) {
+                        // Decided and claimed in one step that Stop can't
+                        // come between (`steerGate`).
+                        guard let self else { return false }
+                        self.steerGate.lock()
+                        defer { self.steerGate.unlock() }
                         stateLock.lock()
                         defer { stateLock.unlock() }
-                        guard !stopped, self?.isCancelled == false, turn == named.1, steers.write(key) else { return false }
+                        guard !stopped, !self.isCancelled, turn == named.1 else { return false }
+                        #if DEBUG
+                        self.steerClaimingForTesting?()
+                        #endif
+                        guard steers.write(key) else { return false }
                         steerReplies[id] = (key, done)
                         written = true
                         return true
@@ -1335,7 +1357,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 // Taken already by its item: the answer is dropped.
                 if !isSteer, settledBefore { return true }
                 guard isSteer else { return false }
-                finishSteer(id, taken: message["error"] == nil && (message["result"] as? [String: Any])?["turnId"] != nil)
+                let taken = message["error"] == nil && (message["result"] as? [String: Any])?["turnId"] != nil
+                finishSteer(id, taken: taken, refused: message["error"] != nil)
                 return true
             }
             /// A steer Codex took, told by its own `userMessage` item, whose
@@ -5394,6 +5417,8 @@ final class NativeAgentChatModel: ObservableObject {
             removedAt: removedAt
         )
         let onDisk = AgentChatTranscriptStore.load(providerID: provider.rawValue, in: workspace)
+        // The session this run would keep, before the merge can choose another.
+        let runSession = transcript.sessionID
         if onDisk != knownTranscript {
             // Changed elsewhere while this reply ran. Merged as sync merges two
             // Macs' copies, so neither side's turns are lost.
@@ -5401,7 +5426,12 @@ final class NativeAgentChatModel: ObservableObject {
         }
         // Judged on what is being saved, however it came to differ: merged
         // in now, or at the turn's first save.
-        if let endingRun, !AgentChatSessionContinuity.survives(endingRun.launch, now: transcript, addedThisRun: endingRun.added) {
+        // Only this run's own session is judged, or none where the merge kept
+        // none: a session the merge took from the copy on disk (another Mac
+        // carried the conversation on) is that Mac's, and is kept.
+        let keptFromDisk = transcript.sessionID != nil && transcript.sessionID != runSession
+        if let endingRun, !keptFromDisk,
+           !AgentChatSessionContinuity.survives(endingRun.launch, now: transcript, addedThisRun: endingRun.added) {
             transcript.sessionID = nil
             transcript.sessionInstallID = nil
             // And the live one, whether or not the write succeeds: the next
