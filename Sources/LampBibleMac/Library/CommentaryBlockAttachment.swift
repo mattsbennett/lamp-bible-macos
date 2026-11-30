@@ -132,6 +132,9 @@ final class CommentaryBlockAttachment: NSTextAttachment, @unchecked Sendable {
         // a provider registered for one is never found. It names its own.
         super.init(data: nil, ofType: nil)
         allowsTextAttachmentView = true
+        // A clear image: with none, TextKit draws a document icon under the
+        // view, which showed through its clear ground over every table.
+        image = NSImage(size: NSSize(width: 1, height: 1))
     }
 
     required init?(coder: NSCoder) { fatalError("not coded") }

@@ -86,6 +86,10 @@ struct CommentaryBlockAttachmentTests {
         #expect(attachment.document.containingKind == "commentary")
         #expect(attachment.document.moduleID == "ESVSB")
         #expect(attachment.document.mediaFolders?.kind == .commentary)
+        // A clear image of its own: with none, TextKit drew a document icon
+        // under the view, which showed through its clear ground (seen in the
+        // probe of ESVSB's Genesis 2).
+        #expect(attachment.image?.size == NSSize(width: 1, height: 1))
     }
 
     /// A picture a paragraph's `media` annotation names is drawn under it,
