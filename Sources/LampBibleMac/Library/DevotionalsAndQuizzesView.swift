@@ -2212,7 +2212,8 @@ struct QuizQuestionCard: View {
         annotations: [LampVerseAnnotation],
         weight: Font.Weight
     ) -> some View {
-        Text(attributedText(content, annotations: annotations))
+        // Annotations count code points (QuizAnnotatedText).
+        Text(QuizAnnotatedText.attributed(content, annotations: annotations))
             // The scripture it quotes opens the passage, so it reads as a link
             // rather than taking the app's accent.
             .tint(.lampLink)
@@ -2225,34 +2226,6 @@ struct QuizQuestionCard: View {
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func attributedText(
-        _ content: String,
-        annotations: [LampVerseAnnotation]
-    ) -> AttributedString {
-        var attributed = AttributedString(content)
-        let characterIndices = Array(content.indices) + [content.endIndex]
-        for annotation in annotations {
-            guard let startReference = annotation.startReference,
-                  annotation.startOffset >= 0,
-                  annotation.endOffset > annotation.startOffset,
-                  annotation.endOffset < characterIndices.count,
-                  let link = ScriptureAnnotationLink(
-                    startReference: startReference,
-                    endReference: annotation.endReference
-                  )?.url,
-                  let start = AttributedString.Index(
-                    characterIndices[annotation.startOffset],
-                    within: attributed
-                  ),
-                  let end = AttributedString.Index(
-                    characterIndices[annotation.endOffset],
-                    within: attributed
-                  ) else { continue }
-            attributed[start..<end].link = link
-        }
-        return attributed
     }
 
     /// Where the pointer last was, as a fraction of the card.

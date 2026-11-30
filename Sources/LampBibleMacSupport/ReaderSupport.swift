@@ -306,6 +306,41 @@ public struct ScriptureAnnotationLink: Equatable, Sendable {
     }
 }
 
+/// A quiz question's or answer's words with each scripture annotation linked
+/// to its passage.
+///
+/// A quiz annotation's `start` and `end` count code points into its text, as
+/// `quiz_schema.json` says and the writer counts them (Python string
+/// positions), not Characters. Each goes through one `LampVerseOffsets` for
+/// the text, and a range that starts or ends inside a Character covers the
+/// whole Character, as the reader's tags do, so a link never splits a letter
+/// from its marks or half an emoji. One that reaches past the text, or names
+/// no passage, links nothing — as the phone reads them (`QuizText`).
+public enum QuizAnnotatedText {
+    public static func attributed(
+        _ content: String, annotations: [LampVerseAnnotation]
+    ) -> AttributedString {
+        var attributed = AttributedString(content)
+        guard !annotations.isEmpty else { return attributed }
+        let offsets = LampVerseOffsets(content)
+        for annotation in annotations {
+            guard let startReference = annotation.startReference,
+                  annotation.startOffset >= 0,
+                  annotation.endOffset > annotation.startOffset,
+                  annotation.endOffset <= offsets.scalarCount,
+                  let link = ScriptureAnnotationLink(
+                    startReference: startReference,
+                    endReference: annotation.endReference
+                  )?.url,
+                  let units = offsets.utf16Range(fromScalar: annotation.startOffset, to: annotation.endOffset),
+                  let range = Range<AttributedString.Index>(units, in: attributed)
+            else { continue }
+            attributed[range].link = link
+        }
+        return attributed
+    }
+}
+
 /// Coalesces the native AppKit link callback with the reader's click fallback.
 /// Both may observe the same click, but opening the inspector twice can replace
 /// an in-flight lookup request and make link activation appear intermittent.
