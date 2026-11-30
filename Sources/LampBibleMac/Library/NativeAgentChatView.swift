@@ -5411,8 +5411,16 @@ final class NativeAgentChatModel: ObservableObject {
             // The steer's save writes the merged receipt and adopts nothing:
             // what the chat shows, its conversation and its turns, the running
             // question included, stays as it is until the turn's end, whose
-            // merge takes in what this one found.
-            if duringRun { return true }
+            // merge takes in what this one found. The file it wrote is this
+            // chat's own, though: its date is known, so a reload doesn't take
+            // it for an edit from elsewhere and put it in place of what is
+            // shown (the reply, where the end's save then fails). The contents
+            // stay unknown, so the end's merge still takes in this save and
+            // anything written after it.
+            if duringRun {
+                knownModificationDate = transcriptModificationDate()
+                return true
+            }
             // Shown only once it is saved. Adopted before the write, a
             // failed save left this pane describing a conversation that is
             // not on disk — and the receipt check reads what this pane

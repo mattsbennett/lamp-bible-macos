@@ -610,7 +610,7 @@ struct AgentChatSteerTurnTests {
     /// the transcript, the only receipt, never holds it, so at the turn's end
     /// it waits again, first, held for the person's Send.
     @Test func aTakenSteerThatCantBeSavedWaitsAgainHeld() async throws {
-        let fake = try fake()
+        let fake = try fake(holdsAfterTheSteer: true)
         defer { try? FileManager.default.removeItem(at: fake.root) }
         let providerID = AIProviderCLI.codex.rawValue
         let lamp = AgentChatTranscriptStore.directory(in: fake.workspace)
@@ -625,6 +625,7 @@ struct AgentChatSteerTurnTests {
         #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
         // Mid-run: unsaved, so still reserved.
         #expect(model.isReserved(chosen))
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
         _ = await sending.value
         #expect(!saved(fake).messages.contains { $0.id == chosen })
         #expect(model.queued.map(\.id) == [chosen])
@@ -817,5 +818,60 @@ struct AgentChatSteerTurnTests {
         #expect(model.queued.isEmpty)
         #expect(!model.isReserved(chosen))
         #expect(AgentChatQueueStore.load(providerID: providerID, in: fake.workspace).messages.isEmpty)
+    }
+
+    /// The steer's save is made, and the end's save fails (a read-only
+    /// `.lamp`): the file holds this chat's own mid-turn write, which a
+    /// reload doesn't take for an edit from elsewhere, so the reply shown
+    /// stays shown.
+    @Test func aReloadAfterAFailedEndSaveKeepsTheReply() async throws {
+        let fake = try fake(holdsAfterTheSteer: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let lamp = AgentChatTranscriptStore.directory(in: fake.workspace)
+        let model = chat(fake)
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        let (reserved, token) = try #require(model.beginSteer(chosen))
+        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
+        #expect(saved(fake).messages.contains { $0.id == chosen })
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lamp.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
+        #expect(await sending.value)
+        #expect(model.errorMessage != nil)
+        #expect(model.messages.contains { $0.text?.contains("Done.") == true })
+        model.reloadIfChangedOnDisk()
+        #expect(model.messages.contains { $0.text?.contains("Done.") == true })
+        #expect(model.messages.contains { $0.id == chosen })
+    }
+
+    /// Another Mac writes to the chat after the steer's save: the end's merge
+    /// still takes that in, the date of the chat's own write being known and
+    /// its contents not.
+    @Test func anEditAfterTheSteersSaveIsTakenInAtTheEnd() async throws {
+        let fake = try fake(holdsAfterTheSteer: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let model = chat(fake)
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        let (reserved, token) = try #require(model.beginSteer(chosen))
+        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
+        var onDisk = saved(fake)
+        let theirs = UUID(), at = Date()
+        onDisk.messages.append(.init(id: theirs, role: .user, text: "Add a map", date: at))
+        onDisk.events = (onDisk.events ?? []) + [.init(id: theirs, turn: theirs, date: at, kind: AgentChatTranscript.Event.said, role: .user, text: "Add a map")]
+        try AgentChatTranscriptStore.save(onDisk, providerID: providerID, in: fake.workspace)
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
+        #expect(await sending.value)
+        let end = saved(fake)
+        #expect(end.messages.contains { $0.id == theirs })
+        #expect(end.messages.contains { $0.id == chosen })
+        #expect(end.messages.contains { $0.text.contains("Done.") })
+        #expect(model.messages.contains { $0.id == theirs })
     }
 }
