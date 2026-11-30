@@ -4030,12 +4030,6 @@ private struct SeptuagintWordGroup: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The Greek verse, with the word marked where the tagging puts it.
-    ///
-    /// Offsets are counted in characters, as every annotation in Lamp is, so
-    /// the text is sliced as characters. A span that does not fit the text
-    /// read here draws the verse unmarked rather than cutting it in the
-    /// wrong place.
     /// The Greek of a verse, marked where the tagging says the word stands.
     /// Its own text, never an interlinear's: the Greek a row shows is the
     /// Septuagint itself.
@@ -4076,17 +4070,20 @@ private struct SeptuagintWordGroup: View {
             let piece = slice(range)
             return showsMarkers ? interlinear(piece, followedBy: next) : Text(piece)
         }
-        let wanted = spans
-            .filter { $0.start >= 0 && $0.end > $0.start && $0.end <= scalars.count }
-            .sorted { $0.start < $1.start }
+        // Each widened to the whole Characters it touches, so a span from
+        // outside data that ends between a letter and its accent marks the
+        // letter with its accent rather than cutting them apart.
+        let wanted = LampVerseOffsets(text).wholeCharacterSpans(
+            spans.filter { $0.start >= 0 && $0.end > $0.start }.map { $0.start..<$0.end }
+        )
         guard !wanted.isEmpty else { return plain(0..<scalars.count, followedBy: nil) }
         var line = Text("")
         var cursor = 0
-        for span in wanted where span.start >= cursor {
-            let word = slice(span.start..<span.end)
-            line = line + plain(cursor..<span.start, followedBy: word)
+        for span in wanted {
+            let word = slice(span)
+            line = line + plain(cursor..<span.lowerBound, followedBy: word)
                 + Text.lampFindMatch(word)
-            cursor = span.end
+            cursor = span.upperBound
         }
         return line + plain(cursor..<scalars.count, followedBy: nil)
     }

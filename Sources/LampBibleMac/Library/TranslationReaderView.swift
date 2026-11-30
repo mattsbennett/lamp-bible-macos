@@ -1933,28 +1933,27 @@ struct TranslationReaderView: View, Equatable {
         column: ReaderVerseColumn
     ) -> NSAttributedString {
         let text = styledText(for: verse, column: column)
-        let characterIndices = Array(verse.text.indices) + [verse.text.endIndex]
+        // A run's bounds are the reader's own, in Characters (the poetry split
+        // is found among them); the notes marked in it count code points.
+        let offsets = LampVerseOffsets(verse.text)
 
         guard let range else {
             return markingFootnotes(
-                in: text, of: verse,
-                from: 0, to: verse.text.count,
+                in: text, of: verse, offsets: offsets,
+                from: 0, to: offsets.characterCount,
                 companionID: column.companionID
             )
         }
 
         guard range.startOffset >= 0,
               range.endOffset > range.startOffset,
-              range.endOffset < characterIndices.count,
-              range.startOffset < characterIndices.count else {
+              let nativeRange = offsets.utf16Range(
+                  fromCharacter: range.startOffset, to: range.endOffset
+              ) else {
             return NSAttributedString(string: "", attributes: bodyTextAttributes())
         }
-        let nativeRange = NSRange(
-            characterIndices[range.startOffset]..<characterIndices[range.endOffset],
-            in: verse.text
-        )
         return markingFootnotes(
-            in: text.attributedSubstring(from: nativeRange), of: verse,
+            in: text.attributedSubstring(from: nativeRange), of: verse, offsets: offsets,
             from: range.startOffset, to: range.endOffset,
             companionID: column.companionID
         )
@@ -1964,12 +1963,16 @@ struct TranslationReaderView: View, Equatable {
     ///
     /// Done to the drawn text rather than inside `styledText`, and after any
     /// range has been taken from it: every offset the verse carries — its
-    /// highlights, its red letter, the poetry split — counts the characters the
+    /// highlights, its red letter, the poetry split — counts into the text the
     /// translation wrote, and a marker put among them earlier would move the
     /// ones after it. Inserted from the back for the same reason.
+    ///
+    /// `startOffset` and `endOffset` are the run's, in Characters; a note's
+    /// offset is a code point, and one inside a Character is put after it.
     private func markingFootnotes(
         in body: NSAttributedString,
         of verse: LampVerse,
+        offsets: LampVerseOffsets,
         from startOffset: Int,
         to endOffset: Int,
         companionID: String? = nil
@@ -1978,9 +1981,9 @@ struct TranslationReaderView: View, Equatable {
         guard !marks.isEmpty else { return body }
 
         let insertions = LampReaderFootnoteMarks.insertions(
-            in: verse.text,
-            from: startOffset,
-            to: endOffset,
+            in: offsets,
+            fromCharacter: startOffset,
+            toCharacter: endOffset,
             markedAt: marks.map(\.offset)
         )
         guard !insertions.isEmpty else { return body }
@@ -2291,37 +2294,29 @@ struct TranslationReaderView: View, Equatable {
 
         // `index(startIndex, offsetBy:)` walks the string from the front every
         // time it is asked, and a densely tagged verse asks once per annotation
-        // per pass. One walk up front turns each of those into a subscript.
+        // per pass. Counted once up front, each of those is a lookup.
         //
-        // Two walks, because two kinds of offset arrive here and they are not
-        // the same unit. A **tag** addresses its verse by code point, as every
-        // annotation in Lamp does. A **highlight** is the reader's own, made by
-        // this app and counted in `Character`s. Measuring either by the other's
-        // unit moves it: a pointed Hebrew word is seven code points and four
-        // Characters, so tagged ranges were being thrown away as out of bounds
-        // and the words under them lost their lookup.
-        let characterIndices = Array(verse.text.indices) + [verse.text.endIndex]
-        let scalarIndices = Array(verse.text.unicodeScalars.indices) + [verse.text.endIndex]
+        // Two kinds of offset arrive here and they are not the same unit. A
+        // **tag** addresses its verse by code point, as every annotation in
+        // Lamp does. A **highlight** is the reader's own, made by this app and
+        // counted in `Character`s. Measuring either by the other's unit moves
+        // it: a pointed Hebrew word is seven code points and four Characters,
+        // so tagged ranges were being thrown away as out of bounds and the
+        // words under them lost their lookup.
+        let offsets = LampVerseOffsets(verse.text)
 
-        func range(_ indices: [String.Index], _ startOffset: Int, _ endOffset: Int) -> NSRange? {
-            guard startOffset >= 0,
-                  endOffset > startOffset,
-                  endOffset < indices.count,
-                  startOffset < indices.count else {
-                return nil
-            }
-            return NSRange(indices[startOffset]..<indices[endOffset], in: verse.text)
-        }
-
-        /// A tag's range: code points, which is what its offsets count.
+        /// A tag's range: code points, which is what its offsets count,
+        /// widened to the whole Characters it touches.
         func taggedRange(from startOffset: Int, to endOffset: Int) -> NSRange? {
-            range(scalarIndices, startOffset, endOffset)
+            guard startOffset >= 0, endOffset > startOffset else { return nil }
+            return offsets.utf16Range(fromScalar: startOffset, to: endOffset)
         }
 
         /// A highlight's range: `Character`s, which is what the reader's own
         /// marks were made in.
         func attributedRange(from startOffset: Int, to endOffset: Int) -> NSRange? {
-            range(characterIndices, startOffset, endOffset)
+            guard startOffset >= 0, endOffset > startOffset else { return nil }
+            return offsets.utf16Range(fromCharacter: startOffset, to: endOffset)
         }
 
         for annotation in verse.annotations {
@@ -2366,16 +2361,22 @@ struct TranslationReaderView: View, Equatable {
         let groupedLexicalAnnotations = Dictionary(grouping: lexicalAnnotations) { annotation in
             VerseAnnotationRange(start: annotation.startOffset, end: annotation.endOffset)
         }
+        // The words of Jesus as they are drawn: whole Characters.
+        let redLetters = verse.annotations
+            .filter { $0.kind == "red-letter" && $0.endOffset > $0.startOffset }
+            .compactMap { offsets.wholeCharacters(fromScalar: $0.startOffset, to: $0.endOffset) }
         for (annotationRange, annotations) in groupedLexicalAnnotations {
             let keys = StrongsKey.readerLookupKeys(annotations.compactMap(\.strongs))
             guard annotationRange.start >= 0,
                   annotationRange.end > annotationRange.start,
-                  annotationRange.end < scalarIndices.count,
-                  !keys.isEmpty else { continue }
-            let word = String(
-                verse.text[scalarIndices[annotationRange.start]..<scalarIndices[annotationRange.end]]
-            )
-            guard let lookup = LexiconLookupLink(keys: keys, reference: verse.id, word: word),
+                  !keys.isEmpty,
+                  let scalars = offsets.wholeCharacters(
+                      fromScalar: annotationRange.start, to: annotationRange.end
+                  ),
+                  let word = offsets.substring(
+                      fromScalar: scalars.lowerBound, to: scalars.upperBound
+                  ),
+                  let lookup = LexiconLookupLink(keys: keys, reference: verse.id, word: word),
                   let route = lookup.url?.absoluteString,
                   let range = taggedRange(
                       from: annotationRange.start,
@@ -2385,11 +2386,7 @@ struct TranslationReaderView: View, Equatable {
             // links. A normal `.link` leaks the routing URL in hover UI and
             // changes AppKit's right-click selection behavior.
             result.addAttribute(.languageIdentifier, value: route, range: range)
-            let overlapsRedLetter = verse.annotations.contains { annotation in
-                annotation.kind == "red-letter"
-                    && annotation.startOffset < annotationRange.end
-                    && annotation.endOffset > annotationRange.start
-            }
+            let overlapsRedLetter = redLetters.contains { $0.overlaps(scalars) }
             if !overlapsRedLetter {
                 result.addAttribute(.foregroundColor, value: NSColor.labelColor, range: range)
             }
@@ -2400,8 +2397,8 @@ struct TranslationReaderView: View, Equatable {
         let highlights = column.companionID.map { companionText.columns[$0]?.highlights[verse.id] ?? [] }
             ?? model.highlights(for: verse.id, in: workspace.selectedTranslationID)
         for highlight in highlights {
-            let startOffset = min(max(highlight.startOffset, 0), verse.text.count)
-            let endOffset = min(max(highlight.endOffset, startOffset), verse.text.count)
+            let startOffset = min(max(highlight.startOffset, 0), offsets.characterCount)
+            let endOffset = min(max(highlight.endOffset, startOffset), offsets.characterCount)
             guard let range = attributedRange(from: startOffset, to: endOffset) else { continue }
             let color = readerColor(hex: highlight.color ?? "FFCC00") ?? .systemYellow
             switch highlight.style {

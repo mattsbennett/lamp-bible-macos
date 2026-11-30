@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import LampCore
+import LampModuleKit
 
 /// Resolves attributed-string links at a point in supported AppKit selectable
 /// text implementations. Callers can use either `NSTextField` or `NSTextView`.
@@ -1959,5 +1960,160 @@ public enum LampDictionaryStyling {
         for (run, existing) in runs {
             value[run].inlinePresentationIntent = existing.union(intent)
         }
+    }
+}
+
+/// A translation verse's stored offsets, read so that no Character is split.
+///
+/// A tag's offsets and a note's marker count code points (see
+/// `LampVerseOffsets`). Core's collector writes them only between
+/// Characters, but a module from elsewhere — a Python converter, a file made
+/// by hand — can put one between a letter and its vowel point, or inside a
+/// joined emoji. Drawn as it stands, that cuts the Character in two: a mark
+/// sits between ב and its dagesh, or a red letter colours half of one. So,
+/// as core and the phone read them:
+///
+/// - a **marker** (a note's letter) inside a Character goes after it, at the
+///   end of the Character, never inside it;
+/// - a **range** (a tag, the words of Jesus, a Strong's word) covers every
+///   Character it touches: its start goes back to the start of the
+///   Character it begins in, its end on to the end of the one it ends in.
+public extension LampVerseOffsets {
+    /// Where a marker stored at code point `offset` goes, in code points:
+    /// the offset itself where it falls between two Characters or at either
+    /// end, and otherwise the end of the Character it falls inside. Nil
+    /// outside the text.
+    func markerScalar(at offset: Int) -> Int? {
+        guard let character = characterOffset(ofScalar: offset) else { return nil }
+        return isCharacterBoundary(scalar: offset)
+            ? offset
+            : scalarOffset(ofCharacter: character + 1)
+    }
+
+    /// A tag's code points widened to whole Characters. Nil where either end
+    /// is outside the text or they are out of order.
+    func wholeCharacters(fromScalar start: Int, to end: Int) -> Range<Int>? {
+        guard start <= end,
+              let first = characterOffset(ofScalar: start),
+              let lower = scalarOffset(ofCharacter: first),
+              let upper = markerScalar(at: end)
+        else { return nil }
+        return lower..<upper
+    }
+
+    /// The UTF-16 range a text view draws a tag over, widened to whole
+    /// Characters, or nil where the tag does not fit the text.
+    func utf16Range(fromScalar start: Int, to end: Int) -> NSRange? {
+        guard let scalars = wholeCharacters(fromScalar: start, to: end),
+              let lower = utf16Offset(ofScalar: scalars.lowerBound),
+              let upper = utf16Offset(ofScalar: scalars.upperBound)
+        else { return nil }
+        return NSRange(location: lower, length: upper - lower)
+    }
+
+    /// The UTF-16 range of the Characters between two Character offsets:
+    /// how a text view reaches the reader's own ranges — a highlight, a run
+    /// of a poetry verse — which are counted in Characters.
+    func utf16Range(fromCharacter start: Int, to end: Int) -> NSRange? {
+        guard start <= end,
+              let lower = scalarOffset(ofCharacter: start).flatMap(utf16Offset(ofScalar:)),
+              let upper = scalarOffset(ofCharacter: end).flatMap(utf16Offset(ofScalar:))
+        else { return nil }
+        return NSRange(location: lower, length: upper - lower)
+    }
+
+    /// Tagged spans as a line marks them: each widened to whole Characters,
+    /// in order, and any that falls outside the text, is empty, or overlaps
+    /// one before it left out. Code points in and out, so the line is cut
+    /// from `text.unicodeScalars` at Character boundaries only.
+    func wholeCharacterSpans(_ spans: [Range<Int>]) -> [Range<Int>] {
+        let widened = spans
+            .filter { !$0.isEmpty }
+            .compactMap { wholeCharacters(fromScalar: $0.lowerBound, to: $0.upperBound) }
+            .sorted { $0.lowerBound < $1.lowerBound }
+        var kept: [Range<Int>] = []
+        for span in widened where span.lowerBound >= (kept.last?.upperBound ?? 0) {
+            kept.append(span)
+        }
+        return kept
+    }
+}
+
+/// Where a translator's notes are marked in a verse.
+///
+/// A translation anchors each note to a code-point offset in the verse's
+/// text, and the reader draws that verse in runs — a poetry line, its
+/// indented continuation, the rest — each a slice of the same string, bounded
+/// by the reader's own Character offsets. Working out where a marker goes in a
+/// given run is counting of the kind that is wrong by one for a year: a note
+/// counts code points, a run counts Characters, a text view counts UTF-16
+/// units, and the three part company at the first pointed Hebrew word, the
+/// first decomposed accent, the first emoji. All of it goes through
+/// `LampVerseOffsets`.
+public enum LampReaderFootnoteMarks {
+    /// One marker to put in: where it goes in the run being drawn, and which
+    /// of the verse's notes it is.
+    public struct Insertion: Equatable, Sendable {
+        /// A UTF-16 offset into the run, which is what a text view counts in.
+        public let location: Int
+        /// The note's place among the verse's own, which decides its letter.
+        public let index: Int
+
+        public init(location: Int, index: Int) {
+            self.location = location
+            self.index = index
+        }
+    }
+
+    /// The markers belonging to the run of `text` between two Character
+    /// offsets, for notes marked at the code-point `offsets`, furthest first.
+    public static func insertions(
+        in text: String,
+        fromCharacter startOffset: Int,
+        toCharacter endOffset: Int,
+        markedAt offsets: [Int]
+    ) -> [Insertion] {
+        insertions(
+            in: LampVerseOffsets(text),
+            fromCharacter: startOffset, toCharacter: endOffset,
+            markedAt: offsets
+        )
+    }
+
+    /// The same, for a verse whose offsets are already counted.
+    ///
+    /// Furthest first because each one moves everything after it: inserted from
+    /// the back, every location still means what it meant when it was worked
+    /// out. A note marked outside this run belongs to another of the verse's
+    /// lines, which marks it itself, so it is left out rather than clamped to
+    /// an edge where it would sit against the wrong word. A note marked inside
+    /// a Character goes after the Character (`markerScalar(at:)`), and belongs
+    /// to the run it then falls in.
+    public static func insertions(
+        in verse: LampVerseOffsets,
+        fromCharacter startOffset: Int,
+        toCharacter endOffset: Int,
+        markedAt offsets: [Int]
+    ) -> [Insertion] {
+        guard endOffset >= startOffset,
+              let runStart = verse.scalarOffset(ofCharacter: startOffset),
+              let runEnd = verse.scalarOffset(ofCharacter: endOffset),
+              let runStartUTF16 = verse.utf16Offset(ofScalar: runStart)
+        else { return [] }
+
+        // A note can follow the verse's last character, at the offset one past
+        // it, as the BSB marks many: that belongs to the run the verse ends in,
+        // when the run holds any of it.
+        let endsVerse = runEnd == verse.scalarCount && runEnd > runStart
+        return offsets.enumerated()
+            .compactMap { index, offset -> Insertion? in
+                guard let at = verse.markerScalar(at: offset),
+                      at >= runStart,
+                      at < runEnd || (endsVerse && at == runEnd),
+                      let location = verse.utf16Offset(ofScalar: at)
+                else { return nil }
+                return Insertion(location: location - runStartUTF16, index: index)
+            }
+            .sorted { $0.location > $1.location }
     }
 }

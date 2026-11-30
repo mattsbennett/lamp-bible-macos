@@ -107,15 +107,16 @@ struct FootnoteLabelTests {
     }
 }
 
-/// A translation marks its notes at character offsets in a verse, and the
-/// reader draws that verse in runs. Putting each marker in the right run, at
-/// the right place in it, is counting that is easy to get wrong by one.
+/// A translation marks its notes at code-point offsets in a verse, and the
+/// reader draws that verse in runs bounded by Character offsets. Putting
+/// each marker in the right run, at the right place in it, is counting that
+/// is easy to get wrong by one.
 struct ReaderFootnoteMarkTests {
     private let verse = "In the beginning God created the heavens and the earth."
 
     @Test func marksTheWholeVerseFurthestFirst() {
         let found = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: verse.count, markedAt: [3, 21]
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, 21]
         )
         #expect(found.map(\.index) == [1, 0], "the later marker is inserted first")
         #expect(found.map(\.location) == [21, 3])
@@ -125,7 +126,7 @@ struct ReaderFootnoteMarkTests {
     /// the second marker would land a character late.
     @Test func everyLocationStillHoldsAfterTheOneBeforeIt() {
         let found = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: verse.count, markedAt: [3, 21]
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, 21]
         )
         let result = NSMutableAttributedString(string: verse)
         for insertion in found {
@@ -140,10 +141,10 @@ struct ReaderFootnoteMarkTests {
     /// belongs to exactly one of them.
     @Test func keepsEachMarkerToTheRunItFallsIn() {
         let first = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: 18, markedAt: [3, 21]
+            in: verse, fromCharacter: 0, toCharacter: 18, markedAt: [3, 21]
         )
         let second = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 18, to: verse.count, markedAt: [3, 21]
+            in: verse, fromCharacter: 18, toCharacter: verse.count, markedAt: [3, 21]
         )
         #expect(first.map(\.index) == [0])
         #expect(second.map(\.index) == [1])
@@ -155,7 +156,7 @@ struct ReaderFootnoteMarkTests {
     @Test func countsCharactersWhereTheTextViewCountsUnits() {
         let accented = "Sí, Yahweh 𝕲 said"        // 𝕲 is two UTF-16 units
         let afterTheSymbol = LampReaderFootnoteMarks.insertions(
-            in: accented, from: 0, to: accented.count, markedAt: [13]
+            in: accented, fromCharacter: 0, toCharacter: accented.count, markedAt: [13]
         )
         #expect(afterTheSymbol.first?.location == 14, "the symbol counts twice in a text view")
 
@@ -168,7 +169,7 @@ struct ReaderFootnoteMarkTests {
 
     @Test func marksTheVeryStartAndTheVeryEnd() {
         let found = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: verse.count, markedAt: [0, verse.count - 1]
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [0, verse.count - 1]
         )
         #expect(found.map(\.location) == [verse.count - 1, 0])
     }
@@ -177,16 +178,16 @@ struct ReaderFootnoteMarkTests {
     /// Those were dropped as falling outside the run, so the note never showed.
     @Test func marksANoteAfterTheVersesLastCharacter() {
         let whole = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: verse.count, markedAt: [verse.count]
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [verse.count]
         )
         #expect(whole.map(\.location) == [verse.count])
 
         // In poetry, only the run the verse ends in takes it.
         let opening = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: 18, markedAt: [verse.count]
+            in: verse, fromCharacter: 0, toCharacter: 18, markedAt: [verse.count]
         )
         let closing = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 18, to: verse.count, markedAt: [verse.count]
+            in: verse, fromCharacter: 18, toCharacter: verse.count, markedAt: [verse.count]
         )
         #expect(opening.isEmpty)
         #expect(closing.map(\.location) == [verse.count - 18])
@@ -196,10 +197,10 @@ struct ReaderFootnoteMarkTests {
     /// as one placed before the character there: only the verse's end is new.
     @Test func keepsANoteAtARunBoundaryInTheRunAfterIt() {
         let opening = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: 18, markedAt: [18]
+            in: verse, fromCharacter: 0, toCharacter: 18, markedAt: [18]
         )
         let closing = LampReaderFootnoteMarks.insertions(
-            in: verse, from: 18, to: verse.count, markedAt: [18]
+            in: verse, fromCharacter: 18, toCharacter: verse.count, markedAt: [18]
         )
         #expect(opening.isEmpty)
         #expect(closing.map(\.location) == [0])
@@ -207,13 +208,13 @@ struct ReaderFootnoteMarkTests {
 
     @Test func leavesOutWhatTheRunDoesNotHold() {
         #expect(LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: 5, markedAt: [40]
+            in: verse, fromCharacter: 0, toCharacter: 5, markedAt: [40]
         ).isEmpty)
         #expect(LampReaderFootnoteMarks.insertions(
-            in: verse, from: 0, to: verse.count, markedAt: [-1, 9_999]
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [-1, 9_999]
         ).isEmpty)
         #expect(LampReaderFootnoteMarks.insertions(
-            in: "", from: 0, to: 0, markedAt: [0]
+            in: "", fromCharacter: 0, toCharacter: 0, markedAt: [0]
         ).isEmpty)
     }
 }
