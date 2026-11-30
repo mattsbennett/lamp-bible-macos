@@ -863,11 +863,6 @@ def refusal_reason(refusal: tuple) -> str:
             f"its frame's rule can reach into frame '{name}'. Keep a frame holding a picture or chart, with its "
             f"rule, clear of the others by the rule's weight and {2 * RULE_GAP} design units, or take its rule away"
         )
-    if kind == "moving":
-        return (
-            "a picture in a frame is drawn still, and this one plays a video or clip. Put it behind the slide "
-            "to play it, or take its video away"
-        )
     if kind == "not-beside":
         return (
             "a frame holds only the picture or chart the slide's layout draws beside its words, and this is "
@@ -987,11 +982,9 @@ def composed_plan(slide: dict, blocks: list):
             frame = next(all_frames[i] for i, name in frames if name == named)
             rest = [(i, name) for i, name in frames if name != named]
             overlapping = next((name for i, name in rest if frames_overlap(frame, all_frames[i])), None)
-            # A chart's stray video plays nothing, so only a picture is
-            # moving (record 0094).
-            if block.get("kind") == "image" and (block.get("video") is not None or block.get("clip") is not None):
-                refusals[index] = ("moving", None)
-            elif overlapping is not None:
+            # A picture that plays a video or clip is held as a still one
+            # is, and plays where it is drawn. Mirrors core (0069, amended).
+            if overlapping is not None:
                 refusals[index] = ("overlaps", overlapping)
             else:
                 holding = named
@@ -2961,13 +2954,20 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     )
         # One video plays on a slide: the picture behind it's, else the first
         # that has one, of those Lamp can play. Mirrors core.
-        # A composed slide draws, and so plays, only the picture behind it.
+        # A composed slide plays what it draws: the picture behind it and the
+        # one a frame holds (core's record 0069, amended).
         def drawn_media(index: int) -> bool:
-            return composed is None or index == composed["background"]
+            if composed is None:
+                return True
+            held = composed["held"]
+            return index == composed["background"] or (held is not None and index == held[2])
 
+        # Those that may loop, as core's `playableLoop` asks it: a picture
+        # with a clip plays the clip, never its loop.
         videos = [
             index for index, block in enumerate(blocks)
             if drawn_media(index) and isinstance(block, dict) and block.get("kind") == "image"
+            and block.get("clip") is None
             and isinstance(block.get("video"), str) and safe_asset_path(block["video"])
             and video_playable(block["video"])
         ]
@@ -3216,8 +3216,9 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
 
         # Images the deck names but nobody delivered. They render as
         # placeholders rather than failing, so this is a warning. A composed
-        # slide draws only the picture behind it; another picture's file
-        # still matters to a Lamp that draws the layout, where it draws it.
+        # slide draws the picture behind it and the one a frame holds; another
+        # picture's file still matters to a Lamp that draws the layout, where
+        # it draws it.
         # Mirrors core's asset-aware validate.
         if isinstance(blocks, list) and deck_directory is not None:
             plain_variant = slide.get("variant")

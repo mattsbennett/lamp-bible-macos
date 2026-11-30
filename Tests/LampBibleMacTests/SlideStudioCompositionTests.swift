@@ -115,8 +115,9 @@ extension SlideStudioCompositionTests {
     /// On an arranged slide whose frame holds the picture beside its words
     /// (core record 0080), a new picture is placed by what core says it
     /// draws: beside the words, where a still takes the held one's place
-    /// and keeps its frame, or behind; a movie never in the frame, which
-    /// draws a still, but in place of the picture behind.
+    /// and keeps its frame, or behind; and a movie, which a frame now plays
+    /// (core record 0069, amended), in the held still's place, in its frame,
+    /// as on a laid-out slide, before the picture behind's.
     @Test func aNewPictureOnAnArrangedSlideThatHoldsOneFollowsCore() throws {
         let held = LampPresentationBlock(kind: .image, assetPath: "Assets/held.jpg", altText: "Held", frame: "picture")
         let caption = LampPresentationBlock(kind: .caption, text: "Photo: someone")
@@ -137,15 +138,16 @@ extension SlideStudioCompositionTests {
         #expect(SlideStudioView.placement(for: picture, on: full) == nil)
         #expect(SlideStudioView.stillTaking(picture, on: full) == held.id)
         #expect(SlideStudioView.credit(of: held.id, on: full) == "Photo: someone")
-        // A clip would stop the held picture being held, so it takes the
-        // picture behind's place instead.
+        // A clip takes the held still's place and plays there, its frame
+        // and caption kept.
         var clip = picture
         clip.clip = .init(source: "Assets/c.mp4")
-        let placed = SlideStudioView.placing(
-            clip, on: full, locate: { URL(fileURLWithPath: "/deck/\($0.assetPath ?? "")") }, exists: { _ in true }
-        )
-        #expect(placed.replaced == behind.id)
+        let locate = { (block: LampPresentationBlock) in URL(fileURLWithPath: "/deck/\(block.assetPath ?? "")") }
+        let placed = SlideStudioView.placing(clip, on: full, locate: locate, exists: { _ in true })
+        #expect(placed.replaced == held.id)
         #expect(placed.slide.composedPlan?.heldPicture?.id == held.id)
+        #expect(placed.slide.composedPlan?.pictureCaption?.id == caption.id)
+        #expect(placed.slide.playback(locate: locate, exists: { _ in true }).clip?.blockID == held.id)
     }
 
     /// The caption a replaced picture leaves behind is found, so Studio can

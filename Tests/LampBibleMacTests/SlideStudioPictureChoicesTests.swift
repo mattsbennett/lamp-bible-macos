@@ -152,9 +152,10 @@ struct SlideStudioPictureChoicesTests {
     }
 
     /// An import that finishes onto a block that became a held still while
-    /// it was prepared is dropped, with core's reason, rather than leaving
-    /// the slide drawing neither (Codex, round 3).
-    @Test func anImportFinishingOntoABlockNowHeldIsDropped() throws {
+    /// it was prepared is attached in place, held and playing, since a
+    /// frame holds a moving picture as it holds a still one (core record
+    /// 0069, amended; until then it was dropped, Codex round 3 on 0080).
+    @Test func anImportFinishingOntoABlockNowHeldIsAttachedThere() throws {
         // Chosen while the picture was behind the slide...
         var chosen = Self.held()
         chosen.blocks[1].placement = .background
@@ -163,11 +164,13 @@ struct SlideStudioPictureChoicesTests {
         let now = Self.held()
         var finished = now.blocks[1]
         finished.video = "Assets/m.mp4"
-        guard case .dropped(let reason) = Choices.attaching(finished, to: now) else {
-            Issue.record("The import was attached to a held still")
+        guard case .inPlace(let attached) = Choices.attaching(finished, to: now) else {
+            Issue.record("The import was not attached to the held picture")
             return
         }
-        #expect(reason == Self.heldVideoReason, "\(reason)")
+        #expect(attached.composedPlan?.heldPicture?.id == "held")
+        let played = attached.playback(locate: { URL(fileURLWithPath: "/deck/\($0.assetPath ?? "")") }, exists: { _ in true })
+        #expect(played.loop?.blockID == "held")
         // Onto the picture behind, it is attached in place.
         var behind = finished
         behind.placement = .background
@@ -210,7 +213,9 @@ struct SlideStudioPictureChoicesTests {
             (.overlaps("over"), slide(frames: overlapped)),
             (.withinRuleReach("f"), slide(frames: reached)),
             (.ruleReaches("f"), slide(frames: reaching, extra: [.init(id: "cap", kind: .caption, text: "Photo")])),
-            (.moving, slide(moving)),
+            // Refused for its frame, not for its video, which a frame holds
+            // (core record 0069, amended).
+            (.undrawnFrame("elsewhere"), slide({ var m = moving; m.frame = "elsewhere"; return m }())),
             // A chart is refused as a picture is (record 0094).
             (.unframed, slide(.init(id: "pic", kind: .chart))),
             (.notBeside, slide(extra: [.init(id: "first", kind: .image, assetPath: "Assets/f.jpg", altText: "F")])),
@@ -234,25 +239,33 @@ struct SlideStudioPictureChoicesTests {
 
     // MARK: - A held picture's own choices
 
-    /// A held still is offered no video or clip of its own, with core's
-    /// reason; behind the slide it can go, and come back.
-    @Test func aHeldStillIsOfferedNoMovieAndGoesBehindAndBack() throws {
-        var slide = Self.held()
+    /// A held still is offered a video and a clip of its own, where the
+    /// slide each makes still draws everything and holds the picture, which
+    /// then plays in its frame (core record 0069, amended); behind the
+    /// slide it can go, and come back.
+    @Test func aHeldStillIsOfferedAMovieAndGoesBehindAndBack() throws {
+        var slide = Self.held([.init(id: "cap", kind: .caption, text: "Photo: someone")])
         let offers = Choices.offers(for: "held", on: slide)
-        #expect(!offers.offers(.video) && !offers.offers(.clip))
-        // Said as what adding one would do, not as the slide it would make
-        // (Codex, round 4).
-        #expect(offers.reason(.video) == Self.heldVideoReason)
-        #expect(offers.reason(.video)?.contains("is not drawn") == false)
+        #expect(offers.offers(.video) && offers.offers(.clip), "\(offers)")
+        for choice in [Choices.Choice.video, .clip] {
+            let edited = Self.choosing(choice, on: "held", in: slide)
+            #expect(edited.composedPlan?.heldPicture?.id == "held", "\(choice)")
+            #expect(edited.composedPlan?.pictureCaption?.id == "cap", "\(choice)")
+            let played = edited.playback(locate: { URL(fileURLWithPath: "/deck/\($0.assetPath ?? "")") }, exists: { _ in true })
+            #expect((choice == .clip ? played.clip?.blockID : played.loop?.blockID) == "held", "\(choice)")
+        }
+        // Where the movie wouldn't play, as beside a picture behind that
+        // plays one, it is still offered: the slide loses nothing it draws,
+        // and the validator says the held one is shown still.
+        let behind = Self.held([.init(id: "bg", kind: .image, assetPath: "Assets/b.jpg", altText: "B",
+                                      placement: .background, video: "Assets/b.mp4")])
+        #expect(Choices.offers(for: "held", on: behind).offers(.video))
         #expect(offers.offers(.beside) && offers.offers(.behind))
         slide.blocks[1].placement = .background
         #expect(Choices.offers(for: "held", on: slide).offers(.beside))
         slide.blocks[1].placement = nil
         #expect(slide.composedPlan?.frames.contains { $0.picture?.id == "held" } == true)
     }
-
-    static let heldVideoReason =
-        "Adding a video here would hide this picture: a frame draws its picture still. Move it behind the slide to play one."
 
     /// A place withheld while both pictures are shown is explained under
     /// the Placement, with what to move or remove first, though the slide

@@ -252,9 +252,6 @@ enum SlideStudioPictureChoices {
                 + "\(named.isEmpty ? "" : " (“\(named)”)"); move or remove that one first."
         }
         switch loss.refusal {
-        case .moving?:
-            return "\(doing) would hide this picture: a frame draws its picture still. Move it behind the slide "
-                + "to play one."
         case let refusal?:
             return "\(doing) would hide this picture: \(refusal.reason)."
         case nil:
@@ -415,7 +412,9 @@ enum SlideStudioPictureChoices {
     /// Whether `block`, a picture given its new video or clip, can be put in
     /// its own place on `slide` as the import finishes: judged then, on the
     /// slide as it is by then, which may have changed while the video was
-    /// prepared (a block that became a held still, say).
+    /// prepared. Since a frame holds a moving picture as it holds a still
+    /// one (core record 0069, amended), no slide is known to lose a picture
+    /// this way; it is asked still, so a rule core adds reaches the import.
     static func attaching(_ block: LampPresentationBlock, to slide: LampPresentationSlide) -> Attachment {
         guard let index = slide.blocks.firstIndex(where: { $0.id == block.id }) else { return .added }
         var edited = slide

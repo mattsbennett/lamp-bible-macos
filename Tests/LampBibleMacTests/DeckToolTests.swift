@@ -704,9 +704,10 @@ struct DeckToolTests {
     }
 
     /// A picture a frame holds (record 0080) is drawn, so its missing file
-    /// is a placeholder of this slide's, as a layout's is; one no frame can
-    /// hold is said not to be drawn, with core's reason; and drawn plain,
-    /// the layout draws the same picture.
+    /// is a placeholder of this slide's, as a layout's is, whether it plays
+    /// a video or not (core record 0069, amended); one no frame can hold is
+    /// said not to be drawn, with core's reason; and drawn plain, the
+    /// layout draws the same picture.
     @Test func renderDeckReportsAHeldPictureAsDrawn() async throws {
         let frames = LampPresentationComposition(frames: [
             .init(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.6),
@@ -714,12 +715,15 @@ struct DeckToolTests {
         ])
         var moving = LampPresentationBlock(kind: .image, assetPath: "Assets/moving.jpg", altText: "M", frame: "picture")
         moving.video = "Assets/moving.mp4"
+        var unheld = moving
+        unheld.frame = "nowhere"
         let deck = LampPresentationDeck(title: "D", slides: [
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .title, text: "Grace", frame: "words"),
                 .init(kind: .image, assetPath: "Assets/held.jpg", altText: "H", frame: "picture"),
                 .init(kind: .caption, text: "Photo: someone"),
             ], composition: frames),
+            .init(layout: .titleAndBody, blocks: [.init(kind: .title, text: "Grace", frame: "words"), unheld], composition: frames),
             .init(layout: .titleAndBody, blocks: [.init(kind: .title, text: "Grace", frame: "words"), moving], composition: frames),
         ])
         let json = try JSONEncoder().encode(deck)
@@ -748,9 +752,14 @@ struct DeckToolTests {
         #expect(!composed[0].contains { $0.contains("placeholder was drawn") }, "\(composed[0])")
         #expect(!composed[0].contains { $0.contains("is not drawn") }, "\(composed[0])")
         #expect(composed[1].contains {
-            $0.contains("This image is not drawn: \(LampPresentationComposedPlan.Refusal.moving.reason)")
+            $0.contains("This image is not drawn: \(LampPresentationComposedPlan.Refusal.undrawnFrame("nowhere").reason)")
         }, "\(composed[1])")
         #expect(!composed[1].contains { $0.contains("placeholder") }, "\(composed[1])")
+        // Playing a video, it is held as a still one is.
+        #expect(composed[2].contains {
+            $0.hasPrefix("No file at 'Assets/moving.jpg', so the picture a frame holds can't be shown")
+        }, "\(composed[2])")
+        #expect(!composed[2].contains { $0.contains("is not drawn") }, "\(composed[2])")
         let plain = try await notes(plain: true)
         #expect(plain[0].contains("No file at 'Assets/held.jpg', so a placeholder was drawn in its place."), "\(plain[0])")
         #expect(!plain[0].contains { $0.contains("not drawn") || $0.contains("does not draw") }, "\(plain[0])")

@@ -255,7 +255,7 @@ public enum LampMCPPromptCatalog {
       with an optional `align`, `anchor` and `size`, and on each block the \
       `frame` it is drawn in; draw the rest of its design into the picture \
       behind it. A composed slide carries words, one picture behind them, \
-      and at most the still picture its layout draws beside the words, held \
+      and at most the picture its layout draws beside the words, held \
       in a frame it names as words do. Choose its layout as if there were no composition, since that is \
       what an older Lamp draws, and check it with `render_deck`'s \
       `plain: true`. Do not invent unsupported fields. An animation is a video, made with the \

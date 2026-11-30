@@ -927,12 +927,59 @@ struct DeckValidatorAgreementTests {
         }
     }
 
+    /// A held picture plays as a layout's picture beside the words does
+    /// (core record 0069, amended): both validators hold it, say nothing of
+    /// its video alone, and beside a picture behind that plays one say the
+    /// held one is shown still, at the same block. A picture behind with a
+    /// clip and a video plays the clip, never the loop, so the held loop
+    /// plays and is said to be shown still by neither, arranged or laid out
+    /// (Codex, round 1 on step 3).
+    @Test func bothValidatorsPlayAHeldPicturesMovieAlike() throws {
+        let frames = LampPresentationComposition(frames: [
+            .init(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.35),
+            .init(name: "picture", x: 0.55, y: 0.1, width: 0.35, height: 0.35),
+        ])
+        func slide(behind: Bool, clip: Bool = false, arranged: Bool = true) -> LampPresentationSlide {
+            var blocks: [LampPresentationBlock] = [
+                .init(kind: .title, text: "Heading", frame: "words"),
+                .init(kind: .image, assetPath: "Assets/p.jpg", altText: "P", video: "Assets/p.mp4", frame: "picture"),
+            ]
+            if arranged {
+                blocks.append(.init(kind: .image, assetPath: "Assets/c.jpg", altText: "C", clip: .init(source: "Assets/c.mp4")))
+            }
+            if behind {
+                blocks.append(.init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background,
+                                    video: "Assets/b.mp4", clip: clip ? .init(source: "Assets/b-clip.mp4") : nil))
+            }
+            return LampPresentationSlide(layout: .titleAndBody, blocks: blocks, composition: arranged ? frames : nil)
+        }
+        let deck = LampPresentationDeck(title: "Held movies", slides: [
+            slide(behind: false), slide(behind: true), slide(behind: true, clip: true),
+            slide(behind: true, clip: true, arranged: false),
+        ])
+        #expect(deck.slides.prefix(3).allSatisfy { $0.composedPlan?.heldPicture?.assetPath == "Assets/p.jpg" })
+        let looped = deck.slides.dropFirst(2).map {
+            $0.playback(locate: { URL(fileURLWithPath: "/deck/\($0.assetPath ?? "")") }, exists: { _ in true }).loop?.url.lastPathComponent
+        }
+        #expect(looped == ["p.mp4", "p.mp4"])
+        let python = try pythonWarnings(forJSON: try JSONEncoder().encode(deck))
+            .filter { $0.contains("a slide plays one") }.compactMap { $0.split(separator: ":").first.map(String.init) }
+        let swift = LampPresentationDeckValidator.validate(deck)
+            .filter { $0.message.hasPrefix("A slide plays one") }.map(\.path)
+        // The second picture, which no frame holds, plays nothing, so is
+        // never said to be shown still.
+        #expect(python == ["slides[1].blocks[1].video"], "\(python)")
+        #expect(swift == ["slides[1].blocks[1].video"], "\(swift)")
+    }
+
     /// A held picture, and a slide for each reason a frame can't hold one:
     /// words in its frame, a frame overlapping it or within a rule's reach,
-    /// a video or clip, a chart, a second picture, a frame not drawn, no
+    /// a chart, a second picture, a frame not drawn, no
     /// frame, a layout with no place beside the words; a picture behind the
     /// slide naming a frame; a frame holding only a picture, and one left
-    /// empty when its picture isn't held.
+    /// empty when its picture isn't held. A held picture playing a video
+    /// or clip, alone and beside a picture behind that plays one, which is
+    /// played first (core record 0069, amended).
     static var heldPictureDeck: LampPresentationDeck {
         let words = LampPresentationFrame(name: "words", x: 0.05, y: 0.1, width: 0.35, height: 0.35)
         let picture = LampPresentationFrame(name: "picture", x: 0.55, y: 0.1, width: 0.35, height: 0.35)
@@ -1019,7 +1066,34 @@ struct DeckValidatorAgreementTests {
             slide(.blank),
             slide(.image),
             slide(picture: behind),
-        ])
+        ] + heldMovieSlides { slide(picture: $0, extra: $1) })
+    }
+
+    /// A held picture playing a video or clip beside a picture behind the
+    /// slide that plays one, which is played first (core record 0069,
+    /// amended), each slide made by `slide` from the held picture and what
+    /// else it carries.
+    private static func heldMovieSlides(
+        _ slide: (LampPresentationBlock, [LampPresentationBlock]) -> LampPresentationSlide
+    ) -> [LampPresentationSlide] {
+        var video = LampPresentationBlock(kind: .image, assetPath: "Assets/p.jpg", altText: "P", frame: "picture")
+        video.video = "Assets/p.mp4"
+        var clip = video
+        clip.video = nil
+        clip.clip = .init(source: "Assets/p.mp4")
+        func behind(video: String? = nil, clip: String? = nil) -> LampPresentationBlock {
+            .init(kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background, video: video,
+                  clip: clip.map { .init(source: $0) })
+        }
+        return [
+            slide(video, [behind(video: "Assets/b.mp4")]),
+            slide(clip, [behind(clip: "https://youtu.be/dQw4w9WgXcQ")]),
+            // Behind with a clip, held with a loop: one of each plays.
+            slide(video, [behind(clip: "Assets/b.mp4")]),
+            // Behind with a clip and a loop, held with a loop: the clip
+            // behind and the loop held play (Codex, round 1 on step 3).
+            slide(video, [behind(video: "Assets/b.mp4", clip: "Assets/b-clip.mp4")]),
+        ]
     }
 
     /// A chart held as a picture is (record 0094), over a picture and on

@@ -371,8 +371,8 @@ each block the `frame` it is drawn in.
   frame. A block that names no frame takes the frame of the block
   before it, so name its frame before moving it.
 - **What a composed slide draws:** words in its frames, one picture behind
-  them, and the still picture or chart its layout draws beside the words
-  where a frame holds it. Nothing else: a second picture or chart is not
+  them, and the picture or chart its layout draws beside the words where a
+  frame holds it. Nothing else: a second picture or chart is not
   drawn, so don't put one on a composed slide; Lamp warns of it, and says
   why. A figure (a timeline, a structure or a map) is drawn as its lines of
   text, so give those a slide of their own.
@@ -391,11 +391,11 @@ each block the `frame` it is drawn in.
     reach, nor reaches another with its own (the rule's weight and 32
     design units, taken on a standard slide's 1,200 across, so it holds at
     either ratio); a rule counts only where its frame draws words, so the
-    picture frame's rule with no caption there, or an empty frame's, doesn't;
-  - a picture plays no `video` or `clip` (a frame's picture is drawn still:
-    put a moving picture behind the slide).
-  Size the frame for the caption as well: a caption that fills it leaves the
-  picture no room.
+    picture frame's rule with no caption there, or an empty frame's, doesn't.
+  A held picture may play its `video` or `clip`, in its frame, as a picture
+  beside a layout's words does: one video and one clip a slide, as on any
+  slide, the picture behind the slide's chosen first. Size the frame for the
+  caption as well: a caption that fills it leaves the picture no room.
 - **A chart in a frame** stands, over a picture behind the slide, on a solid
   plate filling its frame, in the theme's background unless the frame's
   `backing` names another `color`. That colour stands where the frame's
@@ -885,8 +885,8 @@ same `tint`, drifting if it drifts.
 - **Size:** a deck's files travel with it to every device it syncs to, so keep
   a background loop short. Slide Studio refuses one over 100 MB.
 - **One a slide:** a slide plays one video: the picture behind the slide's
-  words, or else its first picture. Any other is shown as its still, and Lamp
-  warns.
+  words, or else its first picture (on a composed slide, the one a frame
+  holds). Any other is shown as its still, and Lamp warns.
 - Choose quiet footage whose colours stay near the still's: water, clouds,
   candlelight. Lamp doesn't read a video's frames as it plays, so the words
   over one are set to read over the greys its measured `videoRange` holds,
@@ -962,7 +962,8 @@ picture, a clip is content the talk pauses for.
   PDFs, and by older versions of Lamp. For a streamed clip, download the site's
   thumbnail as the still (Slide Studio does this for you).
 - **One a slide:** the picture behind the slide's words, or else its first
-  picture. A picture with a clip plays the clip, not its `video`.
+  picture (on a composed slide, the one a frame holds). A picture with a clip
+  plays the clip, not its `video`.
 - Choose a clip that earns the time it takes, trim it to what the talk needs,
   and say in the notes what to listen for.
 
