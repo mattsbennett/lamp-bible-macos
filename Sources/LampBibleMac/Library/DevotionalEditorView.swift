@@ -92,6 +92,10 @@ private final class DevotionalMediaReferenceCache {
 private struct WorkspaceEditTrigger: Equatable {
     let ids: [String]
     let texts: [String]
+    /// A conflict answered or settled is a reason to save again: the
+    /// writer's words were held back while it stood, and nothing else about
+    /// the document need change when it goes.
+    let conflicts: [Bool]
 }
 
 private struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
@@ -180,10 +184,17 @@ enum WorkspaceConflictSettling: Equatable {
     /// The words match, with the page's text in: the conflict goes.
     case clear
 
+    /// `disk` is what the file holds now, which a look that reaches this
+    /// has found to be what the document last loaded or saved.
     static func of(
-        text: String, externalText: String?, pageMayHoldTyping: Bool
+        text: String, externalText: String?, disk: String, pageMayHoldTyping: Bool
     ) -> WorkspaceConflictSettling {
-        guard let externalText, text == externalText else { return .keep }
+        guard let externalText else { return .keep }
+        // The file no longer holds the other version: a save found it, then
+        // the file went back to what the document saved. Nothing stands
+        // against the writer's words, which save as any edit does.
+        if externalText != disk { return .clear }
+        guard text == externalText else { return .keep }
         return pageMayHoldTyping ? .readPageFirst : .clear
     }
 }
@@ -871,6 +882,10 @@ struct DevotionalEditorView: View {
     @State private var changedWhileClosed: Set<String?> = []
     /// A document the writer asked to move to the Trash, awaiting their word.
     @State private var trashRequest: String?
+    /// Documents on their way to the Trash: out of the editor, their files
+    /// not yet gone. The look at the workspace passes over them, or it would
+    /// list one afresh as a file just written.
+    @State private var trashing: Set<String> = []
     /// Which tab the pointer is over. A wrapper, because a tab's id is itself
     /// optional — the writing's own prose has none — and `String??` says
     /// nothing a reader can follow.
@@ -1311,7 +1326,8 @@ struct DevotionalEditorView: View {
     private var workspaceDocumentEditTrigger: WorkspaceEditTrigger {
         WorkspaceEditTrigger(
             ids: workspaceDocuments.map(\.id),
-            texts: workspaceDocuments.map(\.text)
+            texts: workspaceDocuments.map(\.text),
+            conflicts: workspaceDocuments.map(\.hasExternalConflict)
         )
     }
 
@@ -1954,7 +1970,7 @@ struct DevotionalEditorView: View {
 
             // Siblings rather than nested: a Button inside another Button's
             // label is a fight over the click.
-            if canClose {
+            if canClose, conflictWording == nil {
                 HStack {
                     LibraryTabCloseButton(title: title) { closeTab(id) }
                         .opacity(isHovered ? 1 : 0)
@@ -1998,7 +2014,10 @@ struct DevotionalEditorView: View {
                 Button(conflictWording.keepMine) { answerConflict(id, .keepMine) }
                 Divider()
             }
-            if canClose {
+            // Not beside a conflict's answers: a tab in conflict does not
+            // close until it is answered, and a removal's answer is itself
+            // Close Tab.
+            if canClose, conflictWording == nil {
                 Button("Close Tab") { closeTab(id) }
             }
             if canTrash(id), let id {
@@ -2019,6 +2038,13 @@ struct DevotionalEditorView: View {
                 closeAnsweredTab(id)
             }
         }
+    }
+
+    /// Whether the workspace's listing of companions holds `id`, so a look
+    /// would put its document back if it were dropped.
+    private func isListedCompanion(_ id: String) -> Bool {
+        let listed = (try? DevotionalAgentWorkspaceFiles.companions(in: workspaceURL)) ?? []
+        return listed.contains { workspaceRelativePath(of: $0.url) == id }
     }
 
     /// Whether `id` is a document the writer can move to the Trash: one of
@@ -2044,41 +2070,81 @@ struct DevotionalEditorView: View {
         }
     }
 
-    /// In one stretch, with no await: the look at the workspace never finds
-    /// the document here with its file gone, which it would record as the
-    /// assistant's removal under a turn still running.
+    /// Saved first, as a close saves: the file then holds the writer's
+    /// words, and the Trash keeps them. A document that will not save — the
+    /// file changed under it, or the write failed — stays, and says why.
+    ///
+    /// The document then leaves the editor, in one stretch, so the look at
+    /// the workspace never finds it here with its file gone, which it would
+    /// record as the assistant's removal under a turn still running. The
+    /// file goes on the workspace's owner, after any import sync is running
+    /// there (`WorkspaceTextFileStore.moveToTrash`). If it cannot, the
+    /// document comes back, and the window says why; nothing of the writer's
+    /// is lost meanwhile, the file holding all of it.
     private func trashAnsweredDocument(_ id: String) {
-        guard canTrash(id), let index = workspaceDocuments.firstIndex(where: { $0.id == id }) else { return }
+        guard canTrash(id), let before = workspaceDocuments.first(where: { $0.id == id }) else { return }
+        if before.isDirty, !before.hasExternalConflict { saveWorkspaceDocument(id) }
+        guard let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
+              !workspaceDocuments[index].isDirty,
+              !workspaceDocuments[index].hasExternalConflict,
+              workspaceDocuments[index].errorMessage == nil
+        else {
+            workspaceDocumentError = "“\(tabTitle(id))” wasn’t moved to the Trash: save it, or answer its conflict, first."
+            return
+        }
         let document = workspaceDocuments[index]
         // Asked before the document goes: the answer looks among them.
         let recordsHistory = supportsRevisionHistory(document.url)
-        let onDisk = try? String(contentsOf: document.url, encoding: .utf8)
-        let landing = WritingWorkspaceTabs.landing(afterClosing: id, shown: shownTabs)
-        do {
-            try WorkspaceTextFileStore.moveToTrash(document.url, in: workspaceURL)
-        } catch {
-            workspaceDocuments[index].errorMessage = error.localizedDescription
+        guard let onDisk = try? String(contentsOf: document.url, encoding: .utf8) else {
+            workspaceDocumentError = "“\(tabTitle(id))” wasn’t moved to the Trash: it can’t be read as text."
             return
         }
+        let steps = WorkspaceDocumentDeletion.revisions(persisted: document.persistedText, onDisk: onDisk)
+        let landing = WritingWorkspaceTabs.landing(afterClosing: id, shown: shownTabs)
+        let wasClosed = closedTabs.contains(id)
+        let turn = agentChatTurn
+        workspaceDocumentError = nil
+        trashing.insert(id)
         workspaceDocuments.remove(at: index)
         closedTabs.remove(id)
         changedWhileClosed.remove(id)
         if selectedWorkspaceDocumentID == id { navigate(to: landing ?? nil) }
-        // What an assistant said it wrote here has nothing left to mark.
-        _ = AgentDeclaredWrites.take([document.url.standardizedFileURL.path], in: workspaceURL)
-        guard recordsHistory else { return }
-        let steps = WorkspaceDocumentDeletion.revisions(
-            persisted: document.persistedText, onDisk: onDisk, text: document.text
-        )
-        // Nowhere left to report a failure: the tab has gone. Losing the
-        // record costs history, not work — the Trash holds the file.
-        Task { [pending = steps.map {
-            PendingWorkspaceRevision(
-                kind: $0.kind, before: $0.before, after: $0.after,
-                turnID: $0.isTheTurns ? agentChatTurn : nil
+        // Quitting waits for the move and its record, as for any write.
+        LampPendingWrites.shared.begin()
+        Task { [workspace = workspaceURL] in
+            defer {
+                trashing.remove(id)
+                LampPendingWrites.shared.end()
+            }
+            do {
+                try await WorkspaceTextFileStore.moveToTrash(document.url, in: workspace, expecting: onDisk)
+            } catch {
+                // Back as it was, unless a look has found the file again
+                // meanwhile and listed it afresh.
+                if !workspaceDocuments.contains(where: { $0.id == id }) {
+                    workspaceDocuments.append(document)
+                    workspaceDocuments.sort {
+                        $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+                    }
+                    if wasClosed { closedTabs.insert(id) }
+                }
+                workspaceDocumentError = "“\(tabTitle(id))” wasn’t moved to the Trash: \(error.localizedDescription)"
+                return
+            }
+            // What an assistant said it wrote here has nothing left to mark.
+            _ = AgentDeclaredWrites.take([document.url.standardizedFileURL.path], in: workspace)
+            guard recordsHistory else { return }
+            // Nowhere left to report a failure: the tab has gone. Losing the
+            // record costs history, not work — the Trash holds the file.
+            try? await recordWorkspaceRevisions(
+                steps.map {
+                    PendingWorkspaceRevision(
+                        kind: $0.kind, before: $0.before, after: $0.after,
+                        turnID: $0.isTheTurns ? turn : nil
+                    )
+                },
+                documentPath: id
             )
-        }] in
-            try? await recordWorkspaceRevisions(pending, documentPath: id)
         }
     }
 
@@ -2088,12 +2154,31 @@ struct DevotionalEditorView: View {
     /// its tab's menu, once the page's text is in: the writer's last words
     /// are in the document before either version is chosen, so taking the
     /// file's files them in the history, and keeping theirs writes them.
+    ///
+    /// Only the conflict the writer was shown. One that changed while the
+    /// page was read — the file changed again, or went — is left for them
+    /// to answer: "Use the File’s Version" must not turn into closing a tab.
     private func answerConflict(_ id: String, _ answer: ConflictAnswer) {
+        guard let shown = workspaceDocuments.first(where: { $0.id == id }),
+              shown.hasExternalConflict else { return }
+        let removed = shown.wasRemovedExternally
+        let fileText = shown.externalText
         // Taking a removal closes the tab, which is a navigation of its own.
         if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
         afterPageText {
             onceThePageHasAnswered(id, until: Date().addingTimeInterval(2)) {
-                guard workspaceDocuments.first(where: { $0.id == id })?.hasExternalConflict == true else {
+                guard let now = workspaceDocuments.first(where: { $0.id == id }),
+                      now.hasExternalConflict,
+                      now.wasRemovedExternally == removed,
+                      now.externalText == fileText
+                else { return }
+                // And the file still as the conflict shows it: one changed
+                // since the last look, or back after going, is a new
+                // conflict, which the next look shows. Keeping the writer's
+                // words over it would write over a version never seen.
+                let live = try? String(contentsOf: now.url, encoding: .utf8)
+                guard removed ? live == nil : live == fileText else {
+                    refreshWorkspaceDocuments()
                     return
                 }
                 switch answer {
@@ -2144,7 +2229,10 @@ struct DevotionalEditorView: View {
                   !workspaceDocuments[index].hasExternalConflict,
                   workspaceDocuments[index].errorMessage == nil
             else { return }
-            if workspaceDocuments[index].isHandOpened {
+            // Dropped only if the listing would not bring it back: a file
+            // opened by hand that turns out to be a companion — opened before
+            // the first look found it — is hidden like the rest.
+            if workspaceDocuments[index].isHandOpened, !isListedCompanion(id) {
                 workspaceDocuments.remove(at: index)
             } else {
                 closedTabs.insert(id)
@@ -4654,7 +4742,15 @@ struct DevotionalEditorView: View {
                     in: workspaceURL
                 )
                 guard let path = workspaceRelativePath(of: snapshot.url) else { continue }
+                // On its way to the Trash: typing into it now would go with it.
+                guard !trashing.contains(path) else {
+                    workspaceDocumentError = "\(snapshot.url.lastPathComponent) is being moved to the Trash."
+                    continue
+                }
                 if let existing = workspaceDocuments.first(where: { $0.id == path }) {
+                    // Every one chosen opens its tab, not only the last,
+                    // which is the one brought to the front.
+                    closedTabs.remove(existing.id)
                     opened = existing.id
                     continue
                 }
@@ -5183,6 +5279,7 @@ struct DevotionalEditorView: View {
 
             for snapshot in allSnapshots {
                 let path = workspaceRelativePath(of: snapshot.url) ?? snapshot.id
+                guard !trashing.contains(path) else { continue }
                 if let index = documents.firstIndex(where: { $0.id == path }) {
                     let document = documents[index]
                     switch WorkspaceDiskChange.of(
@@ -5196,6 +5293,7 @@ struct DevotionalEditorView: View {
                         switch WorkspaceConflictSettling.of(
                             text: document.text,
                             externalText: document.externalText,
+                            disk: snapshot.contents,
                             pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(path)
                         ) {
                         case .keep:

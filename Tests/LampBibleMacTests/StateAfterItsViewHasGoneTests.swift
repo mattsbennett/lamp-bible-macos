@@ -9,7 +9,7 @@ import Testing
 /// the editor's state and saved from there
 /// (`lamp-bible-core/Documentation/PageTextHandOffPlan.md`, item 5a).
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct StateAfterItsViewHasGoneTests {
     /// The closures a probe view hands out as it appears.
     final class Probe {
@@ -62,16 +62,19 @@ struct StateAfterItsViewHasGoneTests {
         return window
     }
 
-    /// Polls until `condition` holds, for a run sharing the machine with
-    /// others, where a window takes a while to draw.
-    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            if condition() { return }
+    /// Waits until `condition` holds, however long the machine takes to get
+    /// there: what is tested is what a closure can do once the view has gone,
+    /// not how soon SwiftUI takes it down. A deadline here was a ceiling a
+    /// loaded machine reached (22 s at a load of 100–290 on minitail,
+    /// 2026-11-30), failing a test whose answer had not changed. The suite's
+    /// time limit is the only bound, against a view that never goes at all.
+    /// Each pass asks the window to lay out, so SwiftUI's update runs as soon
+    /// as the main thread is free rather than on its next frame.
+    private func waitUntil(_ window: NSWindow?, _ condition: () -> Bool) async throws {
+        while !condition() {
+            window?.contentView?.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(25))
         }
-        Issue.record("Timed out waiting until \(what)")
-        throw CancellationError()
     }
 
     private func expectStateStillWorks(_ probe: Probe) {
@@ -89,9 +92,9 @@ struct StateAfterItsViewHasGoneTests {
         let host = Host()
         let window = window(showing: HostView(host: host, probe: probe))
         defer { window.close() }
-        try await waitUntil("the probe appeared") { probe.text?() == "start" }
+        try await waitUntil(window) { probe.text?() == "start" }
         host.generation = 1
-        try await waitUntil("the probe has gone") { probe.disappeared }
+        try await waitUntil(window) { probe.disappeared }
         expectStateStillWorks(probe)
     }
 
@@ -99,11 +102,11 @@ struct StateAfterItsViewHasGoneTests {
     @Test func aGoneViewsStateStillTakesAndGivesWhatIsWrittenAfterItsWindowCloses() async throws {
         let probe = Probe()
         var window: NSWindow? = window(showing: ProbeView(probe: probe))
-        try await waitUntil("the probe appeared") { probe.text?() == "start" }
+        try await waitUntil(window) { probe.text?() == "start" }
         window?.close()
         window?.contentView = nil
         window = nil
-        try await waitUntil("the probe has gone") { probe.disappeared }
+        try await waitUntil(nil) { probe.disappeared }
         expectStateStillWorks(probe)
     }
 }

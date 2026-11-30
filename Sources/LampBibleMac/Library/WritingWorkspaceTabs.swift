@@ -117,12 +117,12 @@ struct WritingClosedTabs {
 }
 
 /// What a writer's own deletion of a document puts in its history, in order.
+/// The document is saved first, so the file holds the writer's words and
+/// goes as it is.
 ///
 /// The writer's, never a turn's, so an undo of the turn running meanwhile is
 /// not refused over it — except what the file had come to hold without the
-/// editor seeing it, which is whoever wrote it, as a save records it. Their
-/// unsaved words go in before the removal, or they would be in no file and
-/// no history.
+/// editor seeing it, which is whoever wrote it, as a save records it.
 enum WorkspaceDocumentDeletion {
     struct Step: Equatable {
         let kind: DevotionalAgentRevisionKind
@@ -133,17 +133,13 @@ enum WorkspaceDocumentDeletion {
         let isTheTurns: Bool
     }
 
-    static func revisions(persisted: String, onDisk: String?, text: String) -> [Step] {
-        let disk = onDisk ?? persisted
+    static func revisions(persisted: String, onDisk: String) -> [Step] {
         var steps: [Step] = []
-        if disk != persisted {
-            steps.append(Step(kind: .agentEdit, before: persisted, after: disk, isTheTurns: true))
+        if onDisk != persisted {
+            steps.append(Step(kind: .agentEdit, before: persisted, after: onDisk, isTheTurns: true))
         }
-        if text != disk {
-            steps.append(Step(kind: .userEdit, before: disk, after: text, isTheTurns: false))
-        }
-        if !text.isEmpty {
-            steps.append(Step(kind: .userEdit, before: text, after: "", isTheTurns: false))
+        if !onDisk.isEmpty {
+            steps.append(Step(kind: .userEdit, before: onDisk, after: "", isTheTurns: false))
         }
         return steps
     }

@@ -11,7 +11,7 @@ struct WorkspaceConflictTests {
     /// Two versions stand: the conflict is kept.
     @Test func aConflictWithTwoVersionsStands() {
         #expect(WorkspaceConflictSettling.of(
-            text: mine, externalText: disk, pageMayHoldTyping: false
+            text: mine, externalText: disk, disk: disk, pageMayHoldTyping: false
         ) == .keep)
     }
 
@@ -20,7 +20,7 @@ struct WorkspaceConflictTests {
     /// unasked, so it is not cleared on the words alone.
     @Test func matchingWordsAreNotSettledWhileThePageMayHoldTyping() {
         #expect(WorkspaceConflictSettling.of(
-            text: disk, externalText: disk, pageMayHoldTyping: true
+            text: disk, externalText: disk, disk: disk, pageMayHoldTyping: true
         ) == .readPageFirst)
     }
 
@@ -29,21 +29,33 @@ struct WorkspaceConflictTests {
     /// cleared it and the tab stayed marked.
     @Test func matchingWordsSettleOnceThePageIsRead() {
         #expect(WorkspaceConflictSettling.of(
-            text: disk, externalText: disk, pageMayHoldTyping: false
+            text: disk, externalText: disk, disk: disk, pageMayHoldTyping: false
         ) == .clear)
     }
 
     /// Read, the page brought typing: two versions again.
     @Test func typingThePageBroughtKeepsTheConflict() {
         #expect(WorkspaceConflictSettling.of(
-            text: disk + " A sentence typed just now.", externalText: disk, pageMayHoldTyping: false
+            text: disk + " A sentence typed just now.", externalText: disk, disk: disk, pageMayHoldTyping: false
         ) == .keep)
+    }
+
+    /// A save found the file changed and held its text as a conflict; the
+    /// file then went back to what the document saved. Nothing stands
+    /// against the writer's words, which are still unsaved: the conflict
+    /// goes, and they save as any edit does. Kept, it could not be answered,
+    /// since neither answer acts on a version no longer in the file.
+    @Test func aConflictWhoseFileWentBackToTheSavedTextGoes() {
+        let saved = "The first paragraph."
+        #expect(WorkspaceConflictSettling.of(
+            text: mine, externalText: disk, disk: saved, pageMayHoldTyping: true
+        ) == .clear)
     }
 
     /// No conflict, nothing to settle, whatever the words.
     @Test func noConflictIsLeftAlone() {
         #expect(WorkspaceConflictSettling.of(
-            text: disk, externalText: nil, pageMayHoldTyping: false
+            text: disk, externalText: nil, disk: disk, pageMayHoldTyping: false
         ) == .keep)
     }
 

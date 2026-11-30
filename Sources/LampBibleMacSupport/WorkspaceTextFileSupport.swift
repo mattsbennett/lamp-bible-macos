@@ -246,10 +246,26 @@ public enum WorkspaceTextFileStore {
     /// Sync finds the document gone at its next pass and removes it on every
     /// device, as it does any removal; the Trash keeps a copy on this Mac. A
     /// volume with no Trash is an error, and nothing is deleted.
+    ///
+    /// Only what the caller saw: the document is saved before it is
+    /// trashed, so the file holds the writer's words and nothing here writes
+    /// it. Writing them in on the way out raced sync's downloads, which run
+    /// outside this owner, and left nowhere for them if the move then failed.
+    ///
+    /// On the workspace's owner, as sync's import is: an import that saw the
+    /// document present could otherwise copy it back after it went, and the
+    /// deletion would never be noticed.
+    ///
+    /// `expecting` is the text the caller saw in the file and planned the
+    /// document's history on. If the file holds anything else by now, or no
+    /// longer reads as text, it is left where it is (`TrashRefusal`), for the
+    /// caller to look again.
+    @WritingWorkspaceFiles
     public static func moveToTrash(
         _ fileURL: URL,
         in workspaceURL: URL,
-        trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+        expecting expected: String? = nil,
+        trash: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     ) throws {
         let name = fileURL.lastPathComponent
         let workspace = workspaceURL.standardizedFileURL.resolvingSymlinksInPath()
@@ -265,7 +281,26 @@ public enum WorkspaceTextFileStore {
                 NSLocalizedDescriptionKey: "\(name) is not a file of its own, so it can’t be moved to the Trash here.",
             ])
         }
+        // Read as the editor reads it, so a byte-order mark it drops is not
+        // a change.
+        if let expected {
+            guard let held = try? String(contentsOf: fileURL, encoding: .utf8), held == expected else {
+                throw TrashRefusal.fileChanged(name)
+            }
+        }
         try trash(fileURL)
+    }
+
+    public enum TrashRefusal: LocalizedError, Equatable {
+        /// The file changed after the caller read it.
+        case fileChanged(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .fileChanged(let name):
+                "\(name) changed on disk just now, so it was left where it is. Look at it again before moving it to the Trash."
+            }
+        }
     }
 }
 
