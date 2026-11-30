@@ -546,6 +546,39 @@ struct VerseCodePointOffsetTests {
         #expect(scalars(numbered(text, found)) == scalars("Cafe\u{301} noi1r"))
     }
 
+    /// Record 0098's first edge: core fills a tag's missing `text` from the
+    /// verse by its offsets as code points, so that text always fits code
+    /// points. In an old import's verse with combining marks, one tag
+    /// storing words that fit Characters and one storing none, only the
+    /// stored words count, and the verse is read by Characters.
+    @Test func onlyStoredWordsDecideAnOldImport() throws {
+        let verse = hebrewVerse(countingCharacters: true)
+        let offsets = LampVerseOffsets(verse.text)
+        let stored = verse.annotations[0]
+        let bare = verse.annotations[1]
+        // As core's verseAnnotations gives a tag with no stored words: cut
+        // by code points at offsets that count Characters.
+        let filled = try #require(offsets.substring(fromScalar: bare.startOffset, to: bare.endOffset))
+        #expect(filled != bare.text, "the cut misses the word, as in an old import")
+        let cut = LampVerseAnnotation(
+            kind: bare.kind, startOffset: bare.startOffset, endOffset: bare.endOffset,
+            text: filled, strongs: bare.strongs, textIsStored: false
+        )
+        #expect(stored.textIsStored && !cut.textIsStored)
+        let annotations = [stored, cut]
+        #expect(LampVerseOffsetUnits.countsCharacters(annotations, in: offsets))
+
+        let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: annotations, in: offsets)
+        #expect(marks == [verse.before.unicodeScalars.count])
+        let moved = LampVerseOffsetUnits.inCodePoints(annotations, in: offsets)
+        let words = try moved.map { try #require(offsets.substring(fromScalar: $0.startOffset, to: $0.endOffset)) }
+        #expect(words == ["בָּרָא", "אֱלֹהִים"])
+        #expect(moved.map(\.textIsStored) == [true, false], "moved, each keeps whether its words are stored")
+
+        // Only cut words: nothing stored to judge by, so read as written.
+        #expect(!LampVerseOffsetUnits.countsCharacters([cut], in: offsets))
+    }
+
     // MARK: Codex round 3
 
     /// A numeral of two digits is kerned after its last digit only: 10 11

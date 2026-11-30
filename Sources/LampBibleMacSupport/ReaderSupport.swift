@@ -2214,19 +2214,25 @@ public enum LampReaderFootnoteMarks {
 ///
 /// A Bible imported before core's collector counted code points keeps its
 /// offsets in Characters until it is imported again (core record 0090), and
-/// its tags' own `text` says so: cut by Characters it reads as each tag's
-/// words, cut by code points it doesn't. Such a verse is read by Characters;
-/// every other verse as written, in code points — as the phone reads it.
+/// its tags' own stored `text` says so: cut by Characters it reads as each
+/// tag's words, cut by code points it doesn't. Such a verse is read by
+/// Characters; every other verse as written, in code points — as the phone
+/// reads it.
+///
+/// Only words the tag stores are evidence (`textIsStored`). Where a tag
+/// stores none, core cuts its `text` from the verse by its offsets as code
+/// points, so it always matches code points whatever the offsets meant, and
+/// counted, it outvoted the stored words of the verse's other tags.
 public enum LampVerseOffsetUnits {
     /// Whether `annotations` were written in Characters: the verse has a
-    /// Character of several code points, at least one tag carries its words,
+    /// Character of several code points, at least one tag stores its words,
     /// every such tag's words are what its offsets cut by Characters, and
     /// not every one's are what they cut by code points.
     public static func countsCharacters(
         _ annotations: [LampVerseAnnotation], in offsets: LampVerseOffsets
     ) -> Bool {
         guard offsets.characterCount != offsets.scalarCount else { return false }
-        let texted = annotations.filter { !($0.text ?? "").isEmpty }
+        let texted = annotations.filter { $0.textIsStored && !($0.text ?? "").isEmpty }
         guard !texted.isEmpty else { return false }
         // Cut through the UTF-16 offsets `offsets` holds, from one copy of
         // the verse: `substring(fromScalar:to:)` walks from the start for
@@ -2252,7 +2258,7 @@ public enum LampVerseOffsetUnits {
     /// A verse's note marks in code points, one for each mark, in order. A
     /// mark carries no words of its own to say which unit it was counted
     /// in; the verse's tags, written by the same import, do. A verse with no
-    /// tag that carries its words is read as written.
+    /// tag that stores its words is read as written.
     ///
     /// In a verse counted in Characters, a stored mark outside the text is
     /// not clamped onto it, where it would stand beside the wrong words, but
@@ -2293,7 +2299,8 @@ public enum LampVerseOffsetUnits {
                 morphology: annotation.morphology,
                 lemma: annotation.lemma,
                 startReference: annotation.startReference,
-                endReference: annotation.endReference
+                endReference: annotation.endReference,
+                textIsStored: annotation.textIsStored
             )
         }
     }
