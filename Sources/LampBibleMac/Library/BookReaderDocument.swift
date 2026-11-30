@@ -48,7 +48,7 @@ struct BookSectionReaderDocument: Sendable {
             // Numbered by the order this section cites them, every section
             // would start at 1.
             footnoteNumbers: LampBookFootnoteNumbering.numbers(for: footnotes),
-            media: BookReaderJSON.decodeMedia(mediaJSON),
+            mediaByID: Self.index(BookReaderJSON.decodeMedia(mediaJSON)),
             containingKind: "book",
             mediaFolders: nil
         )
@@ -63,7 +63,7 @@ struct BookSectionReaderDocument: Sendable {
         decoded: BookReaderDecodedBlocks,
         footnotes: [BookReaderFootnote],
         footnoteNumbers: [String: Int],
-        media: [BookReaderMedia],
+        mediaByID: [String: BookReaderMedia],
         containingKind: String,
         mediaFolders: LampBookMediaFiles.Folders?
     ) {
@@ -74,11 +74,6 @@ struct BookSectionReaderDocument: Sendable {
         self.footnoteNumbers = footnoteNumbers
         self.containingKind = containingKind
         self.mediaFolders = mediaFolders
-
-        var mediaByID: [String: BookReaderMedia] = [:]
-        for item in media {
-            mediaByID[item.id] = item
-        }
         self.mediaByID = mediaByID
 
         // Core's index reads a figure as the reader draws it: by its parts,
@@ -104,6 +99,17 @@ struct BookSectionReaderDocument: Sendable {
         self.attributedTextByContent = attributedTextByContent
     }
 
+    /// A module's media by id, the first of an id given twice, as a
+    /// document holds them: built once, and shared by every document of a
+    /// commentary chapter.
+    static func index(_ media: [BookReaderMedia]) -> [String: BookReaderMedia] {
+        var mediaByID: [String: BookReaderMedia] = [:]
+        for item in media where mediaByID[item.id] == nil {
+            mediaByID[item.id] = item
+        }
+        return mediaByID
+    }
+
     /// Whether a text was styled with the section, rather than on the main
     /// thread when first drawn.
     func isPrestyled(_ content: BookReaderAnnotatedText) -> Bool {
@@ -124,7 +130,8 @@ struct BookSectionReaderDocument: Sendable {
     ) -> AttributedString {
         BookReaderTextStyling.styled(
             LampBookTextResolver.resolve(
-                content, footnoteNumbers: footnoteNumbers, containingKind: containingKind
+                containingKind == "commentary" ? content.readingCrossReferencesAsScripture : content,
+                footnoteNumbers: footnoteNumbers, containingKind: containingKind
             ),
             moduleID: moduleID,
             containingKind: containingKind
@@ -135,5 +142,27 @@ struct BookSectionReaderDocument: Sendable {
     /// disagree.
     func number(for footnoteID: String) -> Int? {
         footnoteNumbers[footnoteID]
+    }
+}
+
+extension LampBookAnnotatedText {
+    /// The text with a commentary's cross-references read as the passages
+    /// they cite: core's resolver links a `scripture` annotation, and a
+    /// commentary also marks passages as `crossref`, which the pane linked
+    /// through the unit's references (`LampCommentaryUnit.scriptureLinks`)
+    /// before it drew blocks. Read here until core's resolver reads them.
+    var readingCrossReferencesAsScripture: LampBookAnnotatedText {
+        guard annotations.contains(where: { $0.type == "crossref" || $0.type == "cross-reference" }) else { return self }
+        return LampBookAnnotatedText(
+            text: text,
+            annotations: annotations.map { annotation in
+                guard annotation.type == "crossref" || annotation.type == "cross-reference" else { return annotation }
+                return LampBookAnnotation(
+                    type: "scripture", start: annotation.start, end: annotation.end,
+                    text: annotation.text, data: annotation.data
+                )
+            },
+            footnoteReferences: footnoteReferences
+        )
     }
 }

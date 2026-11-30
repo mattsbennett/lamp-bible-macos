@@ -286,17 +286,101 @@ struct CommentaryBlockAttachmentTests {
         // so the main actor is free between them: the picture is read on
         // another thread and set on the main actor, which a run loop spun
         // inside the test never let happen.
-        for _ in 0..<300 where attachment.height(at: lineWidth) <= loading + 0.5 {
+        for _ in 0..<300 where attachment.height(at: lineWidth, in: pane.layoutManager) <= loading + 0.5 {
             pane.layOut()
             try await Task.sleep(for: .milliseconds(10))
         }
         pane.layOut()
-        let grown = attachment.height(at: lineWidth)
+        // The pane's own height; the one measured, which other panes start
+        // from, is left as it was.
+        let grown = attachment.height(at: lineWidth, in: pane.layoutManager)
+        #expect(attachment.height(at: lineWidth) == loading)
         #expect(grown > loading + 50, "loading \(loading), grown \(grown)")
         let line = try #require(pane.fragment(at: offset)?.textLineFragments.first)
         #expect(abs(line.typographicBounds.height - grown) < 0.01)
         let afterNow = try #require(pane.fragment(at: after)).layoutFragmentFrame.minY
         #expect(abs((afterNow - afterBefore) - (grown - loading)) < 0.5, "moved \(afterNow - afterBefore) for \(grown - loading)")
         #expect(!pane.switchedToTextKit1)
+    }
+
+    // MARK: Review round 2
+
+    private static func recording(_ id: String) throws -> LampBookMedia {
+        try JSONDecoder().decode(LampBookMedia.self, from: Data(#"""
+        {"id":"\#(id)","type":"audio","filename":"\#(id).m4a","mimeType":"audio/mp4"}
+        """#.utf8))
+    }
+
+    /// A picture set in under a nested list item is measured, and drawn, at
+    /// the width its line leaves it: the line's less the 44pt indent.
+    @Test func setInMediaIsMeasuredAtTheWidthLeft() throws {
+        let blocks = #"""
+        [{"type":"list","items":[{"content":{"text":"Eden"},"children":[
+          {"content":{"text":"Havilah","annotations":[{"type":"media","start":0,"end":7,"data":{"mediaId":"map-1"}}]}}]}]}]
+        """#
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_008, order: 1, blocks: blocks),
+        ])], style: style, media: moduleMedia([try Self.media("map-1")]))
+        let (offset, attachment) = try #require(attachments(in: document).first)
+        let indent = try #require(document.text.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle).firstLineHeadIndent
+        #expect(indent == 44)
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        pane.show(document)
+        pane.layOut()
+        let lineWidth = try #require(pane.textView.textContainer?.size.width)
+        let left = lineWidth - indent
+        let line = try #require(pane.fragment(at: offset)?.textLineFragments.first)
+        #expect(abs(line.typographicBounds.height - attachment.height(at: left)) < 0.01)
+        var view: NSView?
+        for _ in 0..<20 where view == nil {
+            view = pane.textView.attachmentViews().first
+            if view == nil { pane.layOut() }
+        }
+        let hosted = try #require(view)
+        let inText = hosted.convert(hosted.bounds, to: pane.textView)
+        #expect(abs(hosted.frame.width - left) < 0.5, "\(hosted.frame), \(left) left")
+        #expect(inText.maxX <= pane.textView.textContainerOrigin.x + lineWidth + 0.5, "inside the column: \(inText)")
+    }
+
+    /// One pane's view growing changes that pane's paragraph alone: a
+    /// chapter from the cache is shown by every pane open on it, with the
+    /// same attachments.
+    @Test func aViewGrowingInOnePaneLeavesAnother() throws {
+        let document = chapter()
+        let (offset, attachment) = try #require(attachments(in: document).first)
+        let first = try GatePane(width: 410)
+        let second = try GatePane(width: 410)
+        defer { first.close(); second.close() }
+        for pane in [first, second] {
+            pane.show(document)
+            pane.layOut()
+        }
+        let lineWidth = try #require(first.textView.textContainer?.size.width)
+        let measured = attachment.height(at: lineWidth)
+        attachment.setLiveHeight(measured + 200, at: lineWidth, in: first.layoutManager)
+        for pane in [first, second] {
+            pane.layoutManager.invalidateLayout(for: pane.layoutManager.documentRange)
+            pane.layOut()
+        }
+        let grown = try #require(first.fragment(at: offset)?.textLineFragments.first)
+        let kept = try #require(second.fragment(at: offset)?.textLineFragments.first)
+        #expect(abs(grown.typographicBounds.height - (measured + 200)) < 0.01)
+        #expect(abs(kept.typographicBounds.height - measured) < 0.01)
+        #expect(attachment.height(at: lineWidth) == measured)
+    }
+
+    /// A prose `media` annotation that names its kind draws only an item of
+    /// that kind; one that names none draws either.
+    @Test func aDeclaredMediaKindIsHonoured() throws {
+        func build(_ data: String) throws -> CommentaryDocument {
+            let blocks = #"[{"type":"paragraph","content":{"text":"Hear it.","annotations":[{"type":"media","start":0,"end":4,"data":\#(data)}]}}]"#
+            return CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+                unit("a", start: 1_002_008, order: 1, blocks: blocks),
+            ])], style: style, media: moduleMedia([try Self.recording("a-1")]))
+        }
+        #expect(attachments(in: try build(#"{"mediaId":"a-1","mediaType":"image"}"#)).isEmpty)
+        #expect(attachments(in: try build(#"{"mediaId":"a-1","mediaType":"audio"}"#)).count == 1)
+        #expect(attachments(in: try build(#"{"mediaId":"a-1"}"#)).count == 1)
     }
 }

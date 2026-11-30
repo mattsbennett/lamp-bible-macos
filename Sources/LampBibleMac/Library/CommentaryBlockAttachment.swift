@@ -60,10 +60,11 @@ struct CommentaryBlockActions {
 /// numbers them, its media and folders), and the type. Its height at a width
 /// is measured once, on the main thread, where TextKit asks for it, and is
 /// the view's as first drawn: a picture whose size the module gives holds
-/// that room while it loads (`BookImageView.reserved`). Where the view then
-/// grows or shrinks — a picture with no size given, once read, or a
-/// recording's transcript opened — its provider measures it again and lays
-/// its paragraph out anew (`CommentaryBlockViewProvider`).
+/// that room while it loads (`BookImageView.reserved`). Where a pane's view
+/// then grows or shrinks — a picture with no size given, once read, or a
+/// recording's transcript opened — that pane keeps its own height and lays
+/// the paragraph out anew (`CommentaryBlockViewProvider`); a chapter kept in
+/// the cache is shown by more than one pane.
 final class CommentaryBlockAttachment: NSTextAttachment, @unchecked Sendable {
     enum Content {
         /// A figure, table, picture or recording block.
@@ -82,14 +83,38 @@ final class CommentaryBlockAttachment: NSTextAttachment, @unchecked Sendable {
     /// What the block reads as where its view is not reached: core's
     /// projection of it, the words an older reader shows.
     let spokenText: String
-    /// Heights measured, by width: first of a fresh view, then of the view
-    /// drawn, where it changed. Read and written on the main thread, where
+    /// Heights measured of a fresh view, by width, which every pane showing
+    /// the chapter shares. Read and written on the main thread, where
     /// TextKit lays the pane out.
     private var heights: [CGFloat: CGFloat] = [:]
+    /// Each pane's own heights, by width, where its view has changed since
+    /// (a picture read, a transcript opened): one pane's open transcript is
+    /// not another's. Keyed by the pane's text layout manager, held weakly.
+    private let liveHeights = NSMapTable<NSTextLayoutManager, NSMutableDictionary>.weakToStrongObjects()
 
-    /// The drawn view's height at `width`, which it has changed to.
-    func setHeight(_ height: CGFloat, at width: CGFloat) {
-        heights[width] = height
+    /// The height of the view `layoutManager`'s pane draws at `width`, which
+    /// it has changed to.
+    func setLiveHeight(_ height: CGFloat, at width: CGFloat, in layoutManager: NSTextLayoutManager) {
+        let heights = liveHeights.object(forKey: layoutManager) ?? NSMutableDictionary()
+        heights[NSNumber(value: Double(width))] = NSNumber(value: Double(height))
+        liveHeights.setObject(heights, forKey: layoutManager)
+    }
+
+    /// The height at `width` in `layoutManager`'s pane: its own where its
+    /// view has changed, else the one measured.
+    func height(at width: CGFloat, in layoutManager: NSTextLayoutManager?) -> CGFloat {
+        if let layoutManager,
+           let live = liveHeights.object(forKey: layoutManager)?[NSNumber(value: Double(width))] as? NSNumber {
+            return CGFloat(live.doubleValue)
+        }
+        return height(at: width)
+    }
+
+    /// The width a block has on its line: the line's, less its paragraph's
+    /// indent, which TextKit leaves in the width it proposes.
+    static func width(of proposedLineFragment: CGRect, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
+        let indent = (attributes[.paragraphStyle] as? NSParagraphStyle)?.firstLineHeadIndent ?? 0
+        return max((proposedLineFragment.width - indent).rounded(.down), 1)
     }
 
     init(
@@ -131,9 +156,9 @@ final class CommentaryBlockAttachment: NSTextAttachment, @unchecked Sendable {
         proposedLineFragment: CGRect,
         position: CGPoint
     ) -> CGRect {
-        let width = max(proposedLineFragment.width.rounded(.down), 1)
+        let width = Self.width(of: proposedLineFragment, attributes: attributes)
         let descent = (-((attributes[.font] as? NSFont)?.descender ?? 0)).rounded(.up)
-        return CGRect(x: 0, y: -descent, width: width, height: height(at: width))
+        return CGRect(x: 0, y: -descent, width: width, height: height(at: width, in: textContainer?.textLayoutManager))
     }
 
     /// The view's height at `width`, measured once.
@@ -266,11 +291,11 @@ final class CommentaryBlockViewProvider: NSTextAttachmentViewProvider {
         guard let attachment = textAttachment as? CommentaryBlockAttachment,
               let width = view?.bounds.width, width > 0,
               let height = drawnHeight?.rounded(.up), height.isFinite, height > 0,
-              abs(height - attachment.height(at: width)) >= 0.5,
               let layoutManager = textLayoutManager,
+              abs(height - attachment.height(at: width, in: layoutManager)) >= 0.5,
               let end = layoutManager.location(location, offsetBy: 1),
               let range = NSTextRange(location: location, end: end) else { return }
-        attachment.setHeight(height, at: width)
+        attachment.setLiveHeight(height, at: width, in: layoutManager)
         layoutManager.invalidateLayout(for: range)
         layoutManager.textViewportLayoutController.layoutViewport()
     }
@@ -314,7 +339,7 @@ final class CommentaryRuleAttachment: NSTextAttachment, @unchecked Sendable {
         position: CGPoint
     ) -> CGRect {
         let descent = (-((attributes[.font] as? NSFont)?.descender ?? 0)).rounded(.up)
-        return CGRect(x: 0, y: -descent, width: max(proposedLineFragment.width.rounded(.down), 1), height: 2 * Self.gap + 1)
+        return CGRect(x: 0, y: -descent, width: CommentaryBlockAttachment.width(of: proposedLineFragment, attributes: attributes), height: 2 * Self.gap + 1)
     }
 
     /// The hairline, in the separator colour of the appearance it is drawn

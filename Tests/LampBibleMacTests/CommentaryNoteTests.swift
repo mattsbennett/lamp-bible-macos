@@ -103,4 +103,37 @@ struct CommentaryNoteTests {
         #expect(shown.map(\.0) == ["n2", "n1"])
         #expect(!pane.switchedToTextKit1)
     }
+
+    /// A note's cross-reference is linked as a citation, in the pane and in
+    /// the note's popover; the pane linked it before it drew blocks.
+    @Test func aCrossReferenceInANoteIsLinked() throws {
+        let notes = #"[{"id":"n1","content":{"text":"Compare Ps 104:2.","annotations":[{"type":"crossref","start":8,"end":16,"data":{"sv":19104002}}]}}]"#
+        let blocks = #"[{"type":"paragraph","content":{"text":"Light.","footnote_refs":[{"id":"n1","offset":6}]}}]"#
+        let document = build(unit(blocks: blocks, notes: notes))
+        let string = document.text.string as NSString
+        let psalm = string.range(of: "Ps 104:2")
+        try #require(psalm.location != NSNotFound)
+        let link = try #require(document.text.attribute(.link, at: psalm.location, effectiveRange: nil) as? URL)
+        #expect(LampScriptureLink(previewURL: link)?.startReference == 19_104_002)
+        // In the popover, styled by the unit's document.
+        let marker = NSMaxRange(string.range(of: "Light."))
+        let mark = try #require(document.text.attribute(.lampCommentaryNote, at: marker, effectiveRange: nil) as? CommentaryNoteMark)
+        let styled = mark.document.attributedText(for: mark.footnote.content.annotatedText)
+        let range = try #require(styled.range(of: "Ps 104:2"))
+        let url = try #require(styled[range].runs.first?.link)
+        #expect(BookTextLink(url: url) == .passage(try #require(ScriptureAnnotationLink(startReference: 19_104_002, endReference: nil))))
+    }
+
+    /// Words a note annotation covers open the note as its marker does,
+    /// and are not raised as a marker is.
+    @Test func wordsANoteCoversOpenIt() throws {
+        let blocks = #"[{"type":"paragraph","content":{"text":"Over the deep.","annotations":[{"type":"footnote","start":5,"end":13,"id":"n1"}]}}]"#
+        let document = build(unit(blocks: blocks))
+        let string = document.text.string as NSString
+        let deep = string.range(of: "the deep")
+        try #require(deep.location != NSNotFound)
+        #expect(document.text.attribute(.link, at: deep.location, effectiveRange: nil) as? URL == CommentaryNoteMark.url)
+        #expect((document.text.attribute(.lampCommentaryNote, at: deep.location, effectiveRange: nil) as? CommentaryNoteMark)?.footnote.id == "n1")
+        #expect(document.text.attribute(.baselineOffset, at: deep.location, effectiveRange: nil) == nil)
+    }
 }

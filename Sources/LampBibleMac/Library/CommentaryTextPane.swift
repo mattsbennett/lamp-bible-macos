@@ -385,8 +385,11 @@ final class CommentaryIcon: NSObject {
 private struct CommentaryTextWriter {
     let style: CommentaryTextStyle
     /// Each commentary's media and folders, by module, for the blocks
-    /// drawn by views.
-    var media: [String: CommentaryModuleMedia] = [:]
+    /// drawn by views, and its media by id, built once for the chapter.
+    var media: [String: CommentaryModuleMedia] = [:] {
+        didSet { mediaIndex = media.mapValues { BookSectionReaderDocument.index($0.items) } }
+    }
+    private(set) var mediaIndex: [String: [String: LampBookMedia]] = [:]
     let output = NSMutableAttributedString()
     /// A rule to draw above the next block: the gap over it and under it.
     private var pendingRule: (above: CGFloat, below: CGFloat)?
@@ -663,7 +666,7 @@ private struct CommentaryTextWriter {
     ) -> (pieces: [BlockPiece], marks: CommentaryNoteMarks) {
         let drawn = blocks.filter(LampBookDrawnText.draws)
         let moduleMedia = media[unit.moduleID]
-        let mediaByID = Dictionary((moduleMedia?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let mediaByID = mediaIndex[unit.moduleID] ?? [:]
         func isView(_ block: LampBookContentBlock) -> Bool {
             switch block.type {
             case "figure": !LampBookDrawnText.drawsContentInstead(block)
@@ -675,8 +678,12 @@ private struct CommentaryTextWriter {
             var seen: Set<String> = []
             return content.annotations.compactMap { annotation in
                 guard annotation.type == "media", let id = annotation.data?.mediaID,
-                      seen.insert(id).inserted else { return nil }
-                return mediaByID[id]
+                      seen.insert(id).inserted, let item = mediaByID[id] else { return nil }
+                // A kind declared must be the item's: a picture named as a
+                // recording draws nothing, as the compiler warns. Undeclared,
+                // either draws.
+                if let declared = annotation.data?.mediaType, !declared.isEmpty, declared != item.type { return nil }
+                return item
             }
         }
         // The unit's document: its blocks drawn by views alone, so a unit's
@@ -689,7 +696,7 @@ private struct CommentaryTextWriter {
             decoded: BookReaderDecodedBlocks(blocks: viewBlocks, discardedBlockCount: 0),
             footnotes: notes,
             footnoteNumbers: footnoteNumbers,
-            media: moduleMedia?.items ?? [],
+            mediaByID: mediaByID,
             containingKind: "commentary",
             mediaFolders: moduleMedia?.folders ?? LampBookMediaFiles.Folders(
                 read: [], install: URL(fileURLWithPath: NSTemporaryDirectory()), kind: .commentary
@@ -840,7 +847,9 @@ private struct CommentaryTextWriter {
         _ content: LampBookAnnotatedText, font: NSFont, color: NSColor,
         paragraph: NSParagraphStyle, marks: CommentaryNoteMarks
     ) -> NSAttributedString {
-        let resolved = LampBookTextResolver.resolve(content, footnoteNumbers: marks.numbers, containingKind: "commentary")
+        let resolved = LampBookTextResolver.resolve(
+            content.readingCrossReferencesAsScripture, footnoteNumbers: marks.numbers, containingKind: "commentary"
+        )
         let result = NSMutableAttributedString()
         for run in resolved.runs {
             var text = String(resolved[run.range].characters)
@@ -866,15 +875,21 @@ private struct CommentaryTextWriter {
             var attributes: [NSAttributedString.Key: Any] = [
                 .font: runFont, .foregroundColor: color, .paragraphStyle: paragraph,
             ]
-            if let footnote = run.bookFootnote, footnote.isMarker {
-                text = footnote.number.map(String.init) ?? "•"
-                attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize * 0.68, 9), weight: .medium)
-                attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
-                attributes[.foregroundColor] = NSColor.lampLink
-                // A note the unit has opens where its marker is clicked.
+            if let footnote = run.bookFootnote {
+                // A note the unit has opens where it is clicked: its marker,
+                // or the words a note annotation covers. A note wins over a
+                // citation or a link on the same words, as in the book
+                // reader (`BookTextLink.url`).
                 if let mark = marks.mark(for: footnote.id) {
                     attributes[.lampCommentaryNote] = mark
                     attributes[.link] = CommentaryNoteMark.url
+                    attributes[.foregroundColor] = NSColor.lampLink
+                }
+                if footnote.isMarker {
+                    text = footnote.number.map(String.init) ?? "•"
+                    attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize * 0.68, 9), weight: .medium)
+                    attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
+                    attributes[.foregroundColor] = NSColor.lampLink
                 }
             } else if run.bookPage != nil {
                 attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize - 3, 9))

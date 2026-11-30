@@ -29,7 +29,7 @@ struct CommentaryBlockReuseTests {
             sectionID: "unit", moduleID: "ESVSB",
             decoded: BookReaderJSON.decodeBlocks(Self.blocksJSON),
             footnotes: notes, footnoteNumbers: ["n1": 1, "n2": 2],
-            media: [], containingKind: "commentary", mediaFolders: folders
+            mediaByID: [:], containingKind: "commentary", mediaFolders: folders
         )
         #expect(document.containingKind == "commentary")
         #expect(document.mediaFolders == folders)
@@ -65,7 +65,7 @@ struct CommentaryBlockReuseTests {
         func view(folders: LampBookMediaFiles.Folders?) -> BookMediaBlockView {
             let document = BookSectionReaderDocument(
                 sectionID: "unit", moduleID: "ESVSB", decoded: BookReaderJSON.decodeBlocks(Self.blocksJSON),
-                footnotes: [], footnoteNumbers: [:], media: [media],
+                footnotes: [], footnoteNumbers: [:], mediaByID: [media.id: media],
                 containingKind: folders == nil ? "book" : "commentary", mediaFolders: folders
             )
             return BookMediaBlockView(
