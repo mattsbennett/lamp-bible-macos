@@ -411,17 +411,21 @@ public enum AgentChatCLIVersion {
         return nil
     }
 
-    /// The OpenCode major version a turn last read from an executable, for
+    /// The OpenCode major version a turn last read, from any executable, for
     /// reader chats' settings, which are written before a turn asks; nil
     /// until one has. Only a version read: one that couldn't be is not kept.
+    /// Each version is kept by its executable's identity (its path, inode,
+    /// change time and size, as `AgentCLIProcessRunner.identity` makes it),
+    /// so another installation, or the same one updated, isn't taken for
+    /// the one read.
     public static var openCodeMajorSeen: Int? {
         seenLock.lock()
         defer { seenLock.unlock() }
         return lastSeen
     }
 
-    public static func noteOpenCodeMajor(_ major: Int?, executable: String) {
-        guard let major else { return }
+    public static func noteOpenCodeMajor(_ major: Int?, executable: String?) {
+        guard let major, let executable else { return }
         seenLock.lock()
         seen[executable] = major
         lastSeen = major
@@ -429,12 +433,13 @@ public enum AgentChatCLIVersion {
     }
 
     /// The version a reader chat's OpenCode settings are written for: the
-    /// one this turn read, else the last one read from that executable,
-    /// else 1. Not the current release, as for a flag: V1's settings on
+    /// one this turn read, else the last one read from that executable
+    /// (by its identity), else 1. Not the current release, as for a flag: V1's settings on
     /// OpenCode 2 run with no Lamp tools, as before V2's shape, while V2's on
     /// OpenCode 1 fail its validation and the chat with them.
-    public static func openCodeReaderSettingsMajor(probed: Int?, executable: String) -> Int {
+    public static func openCodeReaderSettingsMajor(probed: Int?, executable: String?) -> Int {
         if let probed { return probed }
+        guard let executable else { return 1 }
         seenLock.lock()
         defer { seenLock.unlock() }
         return seen[executable] ?? 1
@@ -462,8 +467,9 @@ public enum AgentChatCLIVersion {
     /// its tools after the client is ended unless the client's interrupt
     /// reached it (`AgentCLIStopOrder`). Nothing documented says whether it
     /// did: the client exits on SIGINT either way, as 2.0.32 ignores its
-    /// interrupt request's errors, and the service acknowledges nothing a
-    /// client is documented to receive.
+    /// interrupt request's errors. OpenCode's experimental server API can
+    /// say whether a session is still running (`GET /api/session/active`,
+    /// through `opencode api`); Lamp doesn't ask it.
     public static func openCodeStopMayLeaveWorkRunning(major: Int?, started: Bool) -> Bool {
         started && (major ?? 2) >= 2
     }

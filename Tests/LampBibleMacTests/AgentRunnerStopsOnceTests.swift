@@ -273,4 +273,32 @@ struct AgentRunnerStopsOnceTests {
         // The interrupt, and not yet the stop, which waits out its grace.
         #expect((try? String(contentsOf: log, encoding: .utf8)) == "INT\n")
     }
+
+    /// A version read from one OpenCode is not taken for another's when the
+    /// other's can't be read: each is kept by the program's identity, not
+    /// its name, so a second installation gets version 1's reader settings.
+    @Test func aVersionIsKeptForTheProgramItWasReadFrom() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opencode-identity-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var programs: [URL] = []
+        for folder in ["one", "two"] {
+            let directory = root.appendingPathComponent(folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let program = directory.appendingPathComponent("opencode")
+            try "#!/bin/sh\necho opencode v2.0.32\n".write(to: program, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+            programs.append(program)
+        }
+        let runner = AgentCLIProcessRunner()
+        let first = try #require(runner.identity(ofExecutableNamed: programs[0].path))
+        let second = try #require(runner.identity(ofExecutableNamed: programs[1].path))
+        #expect(first != second)
+        #expect(runner.identity(ofExecutableNamed: programs[0].path) == first)
+        AgentChatCLIVersion.noteOpenCodeMajor(2, executable: first)
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: first) == 2)
+        // The second's probe failed: version 1's settings, not the first's.
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: second) == 1)
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: nil) == 1)
+    }
 }

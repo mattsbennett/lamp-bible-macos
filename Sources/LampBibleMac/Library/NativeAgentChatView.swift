@@ -1400,10 +1400,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// `helpLists` keeps its answers: one updated while Lamp is open — by
     /// Settings' Update, say — is asked again.
     func versionOutput(ofExecutableNamed name: String) -> (url: URL, output: String)? {
-        guard let url = try? resolveExecutable(named: name) else { return nil }
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { return nil }
-        let identity = "\(url.path) \(info.st_ino) \(info.st_mtimespec.tv_sec) \(info.st_size)"
+        guard let url = try? resolveExecutable(named: name),
+              let identity = Self.identity(of: url) else { return nil }
         Self.versionLock.lock()
         let known = Self.versionOutputs[identity]
         Self.versionLock.unlock()
@@ -1424,6 +1422,19 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         Self.versionOutputs[identity] = text
         Self.versionLock.unlock()
         return (url, text)
+    }
+
+    /// Which program `name` is now: where it is and its file, so one
+    /// replaced or updated is not taken for the one before. Nil where it
+    /// can't be found.
+    func identity(ofExecutableNamed name: String) -> String? {
+        (try? resolveExecutable(named: name)).flatMap(Self.identity(of:))
+    }
+
+    private static func identity(of url: URL) -> String? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return "\(url.path) \(info.st_ino) \(info.st_mtimespec.tv_sec) \(info.st_size)"
     }
 
     /// Whether `codex exec --help` lists `flag`, asked once per executable
@@ -3973,6 +3984,12 @@ final class NativeAgentChatModel: ObservableObject {
         async let majorVersion = Task.detached {
             runner.majorVersion(ofExecutableNamed: executable)
         }.value
+        // Which OpenCode that is, for the version it last gave when this
+        // turn can't read one; see `openCodeReaderSettingsMajor`.
+        let asksIdentity = wire == .openCode && mode.isReadOnly
+        async let executableIdentity = Task.detached {
+            asksIdentity ? runner.identity(ofExecutableNamed: executable) : nil
+        }.value
         // A Codex older than `--ignore-rules` refuses it and every reader
         // chat with it; unknown is taken as the current Codex, which has it.
         let asksIgnoreRules = wire == .codex && mode.isReadOnly
@@ -4042,12 +4059,13 @@ final class NativeAgentChatModel: ObservableObject {
         // before this turn asked its version. Without them the turn would
         // start without the read-only agent, so it stops and says why.
         if wire == .openCode, case .reader(let configuration) = mode {
-            AgentChatCLIVersion.noteOpenCodeMajor(providerMajorVersion, executable: executable)
+            let identity = await executableIdentity
+            AgentChatCLIVersion.noteOpenCodeMajor(providerMajorVersion, executable: identity)
             do {
                 try ReaderChatWorkspaceStore.writeOpenCodeConfiguration(
                     workspace: workspace, configuration: configuration,
                     openCodeMajorVersion: AgentChatCLIVersion.openCodeReaderSettingsMajor(
-                        probed: providerMajorVersion, executable: executable
+                        probed: providerMajorVersion, executable: identity
                     )
                 )
             } catch {
