@@ -2932,6 +2932,44 @@ private struct CommentaryRead: Sendable {
     let content: Int
 }
 
+/// A commentary note opened from its marker.
+private struct CommentaryShownNote: Identifiable {
+    let id = UUID()
+    let footnote: BookReaderFootnote
+    let document: BookSectionReaderDocument
+}
+
+/// A unit's note in a popover: its number and its words, their links and
+/// markers live; a marker in it opens that note in its place.
+private struct CommentaryNotePopover: View {
+    let note: CommentaryShownNote
+    let fontSize: Double
+    let typeface: ProseTypeface
+    let open: (CommentaryShownNote) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(note.document.number(for: note.footnote.id).map { "Note \($0)" } ?? "Note")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ScrollView {
+                BookInlineText(
+                    attributedText: note.document.attributedText(for: note.footnote.content.annotatedText),
+                    footnotes: note.document.footnotes,
+                    selectFootnote: { open(CommentaryShownNote(footnote: $0, document: note.document)) }
+                )
+                .font(.system(size: max(fontSize - 1, 11), design: typeface.design))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            }
+            .frame(maxHeight: 320)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(width: 360, alignment: .leading)
+    }
+}
+
 /// A picture in a commentary block, shown large.
 private struct CommentaryPresentedImage: Identifiable {
     let id = UUID()
@@ -2965,6 +3003,8 @@ private struct CommentaryInspectorView: View {
     /// The commentary's media for the chapter, read with `pages`.
     @State private var media: [String: CommentaryModuleMedia] = [:]
     @State private var presentedImage: CommentaryPresentedImage?
+    @State private var shownNote: CommentaryShownNote?
+    @State private var noteAnchor = CGRect.zero
     /// The chapter `pages` are for, named when they were read: the reader's
     /// own moves on a moment before its units do.
     @State private var unitsTitle = ""
@@ -3197,8 +3237,24 @@ private struct CommentaryInspectorView: View {
                     },
                     presentImage: { image, caption in
                         presentedImage = CommentaryPresentedImage(image: image, caption: caption)
+                    },
+                    showNote: { footnote, document, rect in
+                        noteAnchor = rect
+                        shownNote = CommentaryShownNote(footnote: footnote, document: document)
                     }
                 )
+                // On a view of its own, so it and the reference preview
+                // each have a popover.
+                .background {
+                    Color.clear.popover(
+                        item: $shownNote,
+                        attachmentAnchor: noteAnchor == .zero ? .rect(.bounds) : .rect(.rect(noteAnchor))
+                    ) { note in
+                        CommentaryNotePopover(note: note, fontSize: fontSize, typeface: typeface) { next in
+                            shownNote = next
+                        }
+                    }
+                }
                 .sheet(item: $presentedImage) { item in
                     VStack(spacing: 14) {
                         HStack {

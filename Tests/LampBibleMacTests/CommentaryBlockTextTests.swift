@@ -69,7 +69,7 @@ struct CommentaryBlockTextTests {
         let says = try range(of: "says.", in: document)
         let marker = NSMaxRange(says)
         #expect(string.substring(with: NSRange(location: marker, length: 1)) == "1")
-        #expect(document.text.attribute(.lampCommentaryNote, at: marker, effectiveRange: nil) as? String == "n1")
+        #expect((document.text.attribute(.lampCommentaryNote, at: marker, effectiveRange: nil) as? CommentaryNoteMark)?.footnote.id == "n1")
         #expect((document.text.attribute(.baselineOffset, at: marker, effectiveRange: nil) as? CGFloat ?? 0) > 0)
         #expect(string.range(of: "[1]").location == NSNotFound)
     }

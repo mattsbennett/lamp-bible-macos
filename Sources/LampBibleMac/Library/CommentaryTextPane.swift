@@ -349,7 +349,8 @@ extension NSAttributedString.Key {
     static let lampCommentaryIcon = NSAttributedString.Key("lampCommentaryIcon")
     /// The empty paragraph that leaves room under the last passage.
     static let lampCommentaryTail = NSAttributedString.Key("lampCommentaryTail")
-    /// On a note's marker in a unit drawn by its blocks: the note's id.
+    /// On a note's marker in a unit drawn by its blocks: the note
+    /// (`CommentaryNoteMark`), which clicking it opens.
     static let lampCommentaryNote = NSAttributedString.Key("lampCommentaryNote")
 }
 
@@ -592,13 +593,21 @@ private struct CommentaryTextWriter {
         // unit by its columns. Its parts are read once: each read decodes
         // its blocks.
         let parts = unit.blocksJSON == nil ? [] : unit.storedParts
-        if parts.contains(where: { if case .blocks = $0 { true } else { false } }) {
+        let drawsBlocks = parts.contains(where: { if case .blocks = $0 { true } else { false } })
+        // A unit drawn by its blocks numbers its notes and draws each, as
+        // core numbers them (`LampCommentaryUnit.footnoteNumbers`); read
+        // once here, as each read decodes them.
+        let notes = drawsBlocks ? unit.notes : []
+        var marks: CommentaryNoteMarks?
+        if drawsBlocks {
             for part in parts {
                 switch part {
                 case .text(let column, _):
                     addColumn(column)
                 case .blocks(let blocks):
-                    for piece in blockPieces(blocks, of: unit, footnoteNumbers: unit.footnoteNumbers) {
+                    let (pieces, unitMarks) = blockPieces(blocks, of: unit, notes: notes, numbers: unit.footnoteNumbers)
+                    marks = unitMarks
+                    for piece in pieces {
                         switch piece {
                         case .text(let text, let space):
                             add(text, spacedBy: space)
@@ -613,7 +622,11 @@ private struct CommentaryTextWriter {
         } else {
             for column in LampCommentaryStoredBody.Column.allCases { addColumn(column) }
         }
-        if let footnotes = unit.footnotes {
+        if let marks, !notes.isEmpty {
+            for (index, note) in marks.drawnNotes.enumerated() {
+                add(noteParagraph(note, marks: marks), spacedBy: index == 0 ? 12 : 6)
+            }
+        } else if let footnotes = unit.footnotes {
             if unit.footnotesAreTheComment {
                 add(linked(footnotes, links: links, font: proseFont(size: fontSize), color: .lampProse))
             } else {
@@ -646,8 +659,9 @@ private struct CommentaryTextWriter {
     /// reader draws them. A block that draws nothing by core's rule
     /// (`LampBookDrawnText.draws`) adds nothing.
     func blockPieces(
-        _ blocks: [LampBookContentBlock], of unit: LampCommentaryUnit, footnoteNumbers: [String: Int]
-    ) -> [BlockPiece] {
+        _ blocks: [LampBookContentBlock], of unit: LampCommentaryUnit,
+        notes: [LampBookFootnote], numbers footnoteNumbers: [String: Int]
+    ) -> (pieces: [BlockPiece], marks: CommentaryNoteMarks) {
         let drawn = blocks.filter(LampBookDrawnText.draws)
         let moduleMedia = media[unit.moduleID]
         let mediaByID = Dictionary((moduleMedia?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -666,16 +680,15 @@ private struct CommentaryTextWriter {
                 return mediaByID[id]
             }
         }
-        // The unit's document, for its blocks drawn by views alone: made
-        // only for a unit that has one, so a unit of prose styles its texts
-        // once, as the pane's text.
+        // The unit's document: its blocks drawn by views alone, so a unit's
+        // prose styles its texts once, as the pane's text, and its notes,
+        // which a marker opens.
         let viewBlocks = drawn.filter(isView)
-        let hasPlacedMedia = drawn.contains { !isView($0) && $0.content.map { !placedMedia($0).isEmpty } == true }
-        let document: BookSectionReaderDocument? = viewBlocks.isEmpty && !hasPlacedMedia ? nil : BookSectionReaderDocument(
+        let document = BookSectionReaderDocument(
             sectionID: unit.id,
             moduleID: unit.moduleID,
             decoded: BookReaderDecodedBlocks(blocks: viewBlocks, discardedBlockCount: 0),
-            footnotes: unit.notes,
+            footnotes: notes,
             footnoteNumbers: footnoteNumbers,
             media: moduleMedia?.items ?? [],
             containingKind: "commentary",
@@ -683,9 +696,9 @@ private struct CommentaryTextWriter {
                 read: [], install: URL(fileURLWithPath: NSTemporaryDirectory()), kind: .commentary
             )
         )
+        let marks = CommentaryNoteMarks(notes: notes, numbers: footnoteNumbers, document: document)
         func attachment(_ content: CommentaryBlockAttachment.Content, spoken: String) -> CommentaryBlockAttachment? {
-            guard let document else { return nil }
-            return CommentaryBlockAttachment(
+            CommentaryBlockAttachment(
                 content: content, document: document,
                 libraryRootURL: moduleMedia?.libraryRootURL ?? URL(fileURLWithPath: NSTemporaryDirectory()),
                 fontSize: Double(fontSize), lineSpacing: Double(lineSpacing), typeface: style.typeface, spokenText: spoken
@@ -697,7 +710,7 @@ private struct CommentaryTextWriter {
                    indent: CGFloat = 0, spacing: CGFloat = 10) {
             let paragraph = paragraphStyle(font: font, headIndent: indent)
             pieces.append(.text(blockText(content, font: font, color: color, paragraph: paragraph,
-                                          footnoteNumbers: footnoteNumbers), spacing: spacing))
+                                          marks: marks), spacing: spacing))
             for item in placedMedia(content) {
                 if let attachment = attachment(.media(item), spoken: item.alt ?? item.filename) {
                     pieces.append(.attachment(attachment, spacing: 12))
@@ -721,7 +734,7 @@ private struct CommentaryTextWriter {
                 }
             case "list":
                 pieces.append(.text(listText(block.items, numbered: block.listType == "numbered", depth: 0,
-                                             footnoteNumbers: footnoteNumbers), spacing: 10))
+                                             marks: marks), spacing: 10))
             case "thematic-break":
                 pieces.append(.rule)
             case _ where isView(block):
@@ -734,7 +747,26 @@ private struct CommentaryTextWriter {
                 if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
             }
         }
-        return pieces
+        return (pieces, marks)
+    }
+
+    /// One of a unit's notes, after its blocks: its number, then its words,
+    /// resolved as its blocks' are, small and grey as the pane sets notes.
+    func noteParagraph(_ note: LampBookFootnote, marks: CommentaryNoteMarks) -> NSAttributedString {
+        let font = proseFont(size: max(fontSize - 1.5, 10))
+        let hang: CGFloat = 20
+        let paragraph = paragraphStyle(font: font, headIndent: hang).mutableCopy() as! NSMutableParagraphStyle
+        paragraph.firstLineHeadIndent = 0
+        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: hang)]
+        let number = marks.numbers[note.id].map(String.init) ?? "•"
+        let text = NSMutableAttributedString(string: "\(number)\t", attributes: [
+            .font: NSFont.systemFont(ofSize: font.pointSize, weight: .semibold),
+            .foregroundColor: NSColor.lampSecondaryText,
+            .paragraphStyle: paragraph,
+        ])
+        text.append(blockText(note.content.annotatedText, font: font, color: .lampSecondaryText,
+                              paragraph: paragraph, marks: marks))
+        return text
     }
 
     /// A block drawn by a view: its attachment character as a paragraph of
@@ -753,7 +785,7 @@ private struct CommentaryTextWriter {
 
     /// A list's items, each a paragraph with its marker hanging in the
     /// indent, an item's own items under it one step in.
-    func listText(_ items: [LampBookListItem], numbered: Bool, depth: Int, footnoteNumbers: [String: Int]) -> NSAttributedString {
+    func listText(_ items: [LampBookListItem], numbered: Bool, depth: Int, marks: CommentaryNoteMarks) -> NSAttributedString {
         let font = proseFont(size: fontSize)
         let step: CGFloat = 22
         let result = NSMutableAttributedString()
@@ -767,10 +799,10 @@ private struct CommentaryTextWriter {
                 .font: font, .foregroundColor: NSColor.lampSecondaryText, .paragraphStyle: paragraph,
             ]))
             result.append(blockText(item.content, font: font, color: .lampProse, paragraph: paragraph,
-                                    footnoteNumbers: footnoteNumbers))
+                                    marks: marks))
             if !item.children.isEmpty {
                 result.append(NSAttributedString(string: "\n", attributes: attributes(font: font)))
-                result.append(listText(item.children, numbered: false, depth: depth + 1, footnoteNumbers: footnoteNumbers))
+                result.append(listText(item.children, numbered: false, depth: depth + 1, marks: marks))
             }
         }
         return result
@@ -793,9 +825,9 @@ private struct CommentaryTextWriter {
     /// only fonts and colours the pane's style decides.
     func blockText(
         _ content: LampBookAnnotatedText, font: NSFont, color: NSColor,
-        paragraph: NSParagraphStyle, footnoteNumbers: [String: Int]
+        paragraph: NSParagraphStyle, marks: CommentaryNoteMarks
     ) -> NSAttributedString {
-        let resolved = LampBookTextResolver.resolve(content, footnoteNumbers: footnoteNumbers, containingKind: "commentary")
+        let resolved = LampBookTextResolver.resolve(content, footnoteNumbers: marks.numbers, containingKind: "commentary")
         let result = NSMutableAttributedString()
         for run in resolved.runs {
             var text = String(resolved[run.range].characters)
@@ -826,7 +858,11 @@ private struct CommentaryTextWriter {
                 attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize * 0.68, 9), weight: .medium)
                 attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
                 attributes[.foregroundColor] = NSColor.lampLink
-                attributes[.lampCommentaryNote] = footnote.id
+                // A note the unit has opens where its marker is clicked.
+                if let mark = marks.mark(for: footnote.id) {
+                    attributes[.lampCommentaryNote] = mark
+                    attributes[.link] = CommentaryNoteMark.url
+                }
             } else if run.bookPage != nil {
                 attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize - 3, 9))
                 attributes[.foregroundColor] = NSColor.lampSecondaryText
@@ -1485,6 +1521,14 @@ struct CommentaryTextPane: NSViewRepresentable {
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)),
                   url.scheme == "lampbible" else { return false }
+            if url == CommentaryNoteMark.url {
+                // A note's marker: the note it carries, shown where it is.
+                guard let storage = textView.textStorage, charIndex < storage.length,
+                      let mark = storage.attribute(.lampCommentaryNote, at: charIndex, effectiveRange: nil) as? CommentaryNoteMark
+                else { return true }
+                showNote?(mark.footnote, mark.document, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView))
+                return true
+            }
             openLink?(url, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView))
             return true
         }
@@ -1772,5 +1816,48 @@ final class CommentaryFragment: NSTextLayoutFragment {
             )
             NSGraphicsContext.restoreGraphicsState()
         }
+    }
+}
+
+/// A unit's notes, numbered as core numbers them
+/// (`LampCommentaryUnit.footnoteNumbers`), and the unit's document, in which
+/// a note opened from its marker is styled.
+final class CommentaryNoteMarks: @unchecked Sendable {
+    let numbers: [String: Int]
+    let document: BookSectionReaderDocument
+    private let marks: [String: CommentaryNoteMark]
+    /// The notes drawn after the unit's blocks: each id once, first as
+    /// stored.
+    let drawnNotes: [LampBookFootnote]
+
+    init(notes: [LampBookFootnote], numbers: [String: Int], document: BookSectionReaderDocument) {
+        self.numbers = numbers
+        self.document = document
+        var marks: [String: CommentaryNoteMark] = [:]
+        var drawn: [LampBookFootnote] = []
+        for note in notes where marks[note.id] == nil {
+            marks[note.id] = CommentaryNoteMark(footnote: note, number: numbers[note.id], document: document)
+            drawn.append(note)
+        }
+        self.marks = marks
+        drawnNotes = drawn
+    }
+
+    func mark(for id: String) -> CommentaryNoteMark? { marks[id] }
+}
+
+/// On a note's marker: the note, its number, and the unit's document.
+final class CommentaryNoteMark: NSObject, @unchecked Sendable {
+    /// What a marker links to; the note is the marker's own attribute.
+    static let url = URL(string: "lampbible://commentary-note")!
+
+    let footnote: LampBookFootnote
+    let number: Int?
+    let document: BookSectionReaderDocument
+
+    init(footnote: LampBookFootnote, number: Int?, document: BookSectionReaderDocument) {
+        self.footnote = footnote
+        self.number = number
+        self.document = document
     }
 }
