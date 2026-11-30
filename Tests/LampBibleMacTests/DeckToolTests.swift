@@ -871,6 +871,56 @@ struct DeckToolTests {
         #expect(deck.slides[0].removingArrangement().plan.image?.kind == .chart)
     }
 
+    /// Words that need most of the picture behind them covered are pointed
+    /// to `survey_backdrop`, which says where they would need none: on a
+    /// slide its layout draws, and on a composed one, where the frame
+    /// covered most stands for the slide.
+    @MainActor
+    @Test func heavyCoverPointsToTheSurvey() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        // Black and white stripes, wider than the softening under words,
+        // behind a theme of two greys: the light ink reads on the white
+        // only under about 0.8 of the dark grey, and the dark ink on the
+        // black only under about 0.75 of the light one, blended in sRGB as
+        // Lamp blends.
+        let image = NSImage(size: NSSize(width: 1_600, height: 900), flipped: false) { rect in
+            NSColor.black.setFill()
+            rect.fill()
+            NSColor.white.setFill()
+            for x in stride(from: 0, to: 1_600, by: 160) { NSRect(x: x, y: 0, width: 80, height: 900).fill() }
+            return true
+        }
+        let rep = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        try #require(rep.representation(using: .png, properties: [:])).write(to: workspace.appendingPathComponent("Assets/stripes.png"))
+        let picture = LampPresentationBlock(kind: .image, assetPath: "Assets/stripes.png", altText: "Stripes", placement: .background)
+        let greys = LampPresentationTheme(
+            id: "greys", backgroundColor: "#333333", foregroundColor: "#CCCCCC", accentColor: "#F59E0B"
+        )
+        let deck = LampPresentationDeck(title: "D", theme: greys, slides: [
+            .init(layout: .title, blocks: [picture, .init(kind: .title, text: "Living Hope")]),
+            .init(layout: .title, blocks: [picture, .init(kind: .title, text: "Living Hope", frame: "words")],
+                  composition: .init(frames: [.init(name: "words", x: 0.1, y: 0.3, width: 0.8, height: 0.4)])),
+        ])
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONEncoder().encode(deck), manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800,
+            workspace: workspace
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let slides = try #require(report["slides"] as? [[String: Any]])
+        #expect(slides.count == 2)
+        for slide in slides {
+            let cover = try #require((slide["background"] as? [String: Any])?["scrimOpacity"] as? Double, "\(slide)")
+            #expect(cover >= 0.7, "\(slide)")
+            let notes = try #require(slide["notes"] as? [String])
+            let heavy = try #require(notes.first { $0.contains("covered at") }, "\(notes)")
+            #expect(heavy.hasSuffix(LampDeckPreview.surveyPointer), "\(heavy)")
+            #expect(heavy.contains("survey_backdrop shows where on this picture words in each of the theme's two inks "
+                + "need no cover"), "\(heavy)")
+        }
+    }
+
     /// Each of a composed slide's frames is reported with its ink and
     /// cover, and an ink Lamp overruled is said to be, frame by frame
     /// (record 0071).

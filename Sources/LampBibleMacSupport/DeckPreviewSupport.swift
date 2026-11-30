@@ -13,6 +13,12 @@ import SwiftUI
 /// same look before anyone stands up to present it.
 @MainActor
 enum LampDeckPreview {
+    /// What the heavy-cover note points to: the tool that says, before a
+    /// frame is placed, where on the picture words need no cover at all
+    /// (record 0078), which the agents building the golden deck never called.
+    static let surveyPointer = "survey_backdrop shows where on this picture words in each of the theme's two "
+        + "inks need no cover at all: put them there, or darken or tone the picture itself."
+
     /// A frame's prose below this, in design units, is set as small as a
     /// layout's text is when `render_deck` calls it shrunk: under about 20 of
     /// the slide's 900 rows a line.
@@ -358,7 +364,8 @@ enum LampDeckPreview {
                         "The words need the picture behind them covered at "
                             + "\(Int((treatment.scrimOpacity * 100).rounded()))% to be read, which "
                             + "hides most of it. A quieter picture, or one with open space where "
-                            + "the words fall, would show more of it."
+                            + "the words fall, would show more of it. "
+                            + Self.surveyPointer
                     )
                 }
             }
