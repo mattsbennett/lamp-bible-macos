@@ -1802,7 +1802,7 @@ public extension LampExternalBibleApplication {
 
 /// Text selected in the reader, traced to the verses it came from.
 public struct ReaderSelectedPassage: Equatable, Sendable {
-    /// The words selected, without verse numbers or note letters.
+    /// The words selected, without verse numbers or note numerals.
     public let text: String
     public let firstReference: Int
     public let lastReference: Int
@@ -1831,7 +1831,7 @@ public enum ReaderTextMarks {
     /// The companion translation a character is from, as a string. Absent
     /// from the translation being read.
     public static let translation = NSAttributedString.Key("LampReaderTranslation")
-    /// A verse number or a translator's note letter: drawn among the words,
+    /// A verse number or a translator's note numeral: drawn among the words,
     /// and not one of them.
     public static let apparatus = NSAttributedString.Key("LampReaderApparatus")
 
@@ -1971,32 +1971,22 @@ public enum LampDictionaryStyling {
 /// by hand — can put one between a letter and its vowel point, or inside a
 /// joined emoji. Drawn as it stands, that cuts the Character in two: a mark
 /// sits between ב and its dagesh, or a red letter colours half of one. So,
-/// as core and the phone read them:
+/// as core (record 0090) and the phone read them:
 ///
-/// - a **marker** (a note's letter) inside a Character goes after it, at the
-///   end of the Character, never inside it;
+/// - a **marker** (a note's numeral) inside a Character goes after it, at
+///   the end of the Character, never inside it: core's
+///   `characterEnd(atOrAfterScalar:)`;
 /// - a **range** (a tag, the words of Jesus, a Strong's word) covers every
 ///   Character it touches: its start goes back to the start of the
 ///   Character it begins in, its end on to the end of the one it ends in.
 public extension LampVerseOffsets {
-    /// Where a marker stored at code point `offset` goes, in code points:
-    /// the offset itself where it falls between two Characters or at either
-    /// end, and otherwise the end of the Character it falls inside. Nil
-    /// outside the text.
-    func markerScalar(at offset: Int) -> Int? {
-        guard let character = characterOffset(ofScalar: offset) else { return nil }
-        return isCharacterBoundary(scalar: offset)
-            ? offset
-            : scalarOffset(ofCharacter: character + 1)
-    }
-
     /// A tag's code points widened to whole Characters. Nil where either end
     /// is outside the text or they are out of order.
     func wholeCharacters(fromScalar start: Int, to end: Int) -> Range<Int>? {
         guard start <= end,
               let first = characterOffset(ofScalar: start),
               let lower = scalarOffset(ofCharacter: first),
-              let upper = markerScalar(at: end)
+              let upper = characterEnd(atOrAfterScalar: end)
         else { return nil }
         return lower..<upper
     }
@@ -2056,7 +2046,7 @@ public enum LampReaderFootnoteMarks {
     public struct Insertion: Equatable, Sendable {
         /// A UTF-16 offset into the run, which is what a text view counts in.
         public let location: Int
-        /// The note's place among the verse's own, which decides its letter.
+        /// The note's place among the verse's own, which decides its numeral.
         public let index: Int
 
         public init(location: Int, index: Int) {
@@ -2087,8 +2077,8 @@ public enum LampReaderFootnoteMarks {
     /// out. A note marked outside this run belongs to another of the verse's
     /// lines, which marks it itself, so it is left out rather than clamped to
     /// an edge where it would sit against the wrong word. A note marked inside
-    /// a Character goes after the Character (`markerScalar(at:)`), and belongs
-    /// to the run it then falls in.
+    /// a Character goes after the Character (`characterEnd(atOrAfterScalar:)`),
+    /// and belongs to the run it then falls in.
     public static func insertions(
         in verse: LampVerseOffsets,
         fromCharacter startOffset: Int,
@@ -2107,7 +2097,7 @@ public enum LampReaderFootnoteMarks {
         let endsVerse = runEnd == verse.scalarCount && runEnd > runStart
         return offsets.enumerated()
             .compactMap { index, offset -> Insertion? in
-                guard let at = verse.markerScalar(at: offset),
+                guard let at = verse.characterEnd(atOrAfterScalar: offset),
                       at >= runStart,
                       at < runEnd || (endsVerse && at == runEnd),
                       let location = verse.utf16Offset(ofScalar: at)
@@ -2115,5 +2105,78 @@ public enum LampReaderFootnoteMarks {
                 return Insertion(location: location - runStartUTF16, index: index)
             }
             .sorted { $0.location > $1.location }
+    }
+}
+
+/// The unit a translation verse's stored offsets were written in.
+///
+/// A Bible imported before core's collector counted code points keeps its
+/// offsets in Characters until it is imported again (core record 0090), and
+/// its tags' own `text` says so: cut by Characters it reads as each tag's
+/// words, cut by code points it doesn't. Such a verse is read by Characters;
+/// every other verse as written, in code points — as the phone reads it.
+public enum LampVerseOffsetUnits {
+    /// Whether `annotations` were written in Characters: the verse has a
+    /// Character of several code points, at least one tag carries its words,
+    /// every such tag's words are what its offsets cut by Characters, and
+    /// not every one's are what they cut by code points.
+    public static func countsCharacters(
+        _ annotations: [LampVerseAnnotation], in offsets: LampVerseOffsets
+    ) -> Bool {
+        guard offsets.characterCount != offsets.scalarCount else { return false }
+        let texted = annotations.filter { !($0.text ?? "").isEmpty }
+        guard !texted.isEmpty,
+              !texted.allSatisfy({
+                  offsets.substring(fromScalar: $0.startOffset, to: $0.endOffset) == $0.text
+              })
+        else { return false }
+        return texted.allSatisfy { annotation in
+            guard let start = offsets.scalarOffset(ofCharacter: annotation.startOffset),
+                  let end = offsets.scalarOffset(ofCharacter: annotation.endOffset)
+            else { return false }
+            return offsets.substring(fromScalar: start, to: end) == annotation.text
+        }
+    }
+
+    /// A stored offset in code points: as written, or, from a verse that
+    /// counts Characters, the code points before that many Characters,
+    /// clamped to the text.
+    public static func scalarOffset(
+        _ offset: Int, countingCharacters: Bool, in offsets: LampVerseOffsets
+    ) -> Int {
+        guard countingCharacters else { return offset }
+        return offsets.scalarOffset(ofCharacter: min(max(offset, 0), offsets.characterCount)) ?? offset
+    }
+
+    /// A verse's note marks in code points. A mark carries no words of its
+    /// own to say which unit it was counted in; the verse's tags, written by
+    /// the same import, do. A verse with no tag that carries its words is
+    /// read as written.
+    public static func footnoteOffsets(
+        _ marks: [Int], taggedBy annotations: [LampVerseAnnotation], in offsets: LampVerseOffsets
+    ) -> [Int] {
+        guard countsCharacters(annotations, in: offsets) else { return marks }
+        return marks.map { scalarOffset($0, countingCharacters: true, in: offsets) }
+    }
+
+    /// The verse's tags with offsets in code points: moved where the verse
+    /// counts Characters, as they are otherwise.
+    public static func inCodePoints(
+        _ annotations: [LampVerseAnnotation], in offsets: LampVerseOffsets
+    ) -> [LampVerseAnnotation] {
+        guard countsCharacters(annotations, in: offsets) else { return annotations }
+        return annotations.map { annotation in
+            LampVerseAnnotation(
+                kind: annotation.kind,
+                startOffset: scalarOffset(annotation.startOffset, countingCharacters: true, in: offsets),
+                endOffset: scalarOffset(annotation.endOffset, countingCharacters: true, in: offsets),
+                text: annotation.text,
+                strongs: annotation.strongs,
+                morphology: annotation.morphology,
+                lemma: annotation.lemma,
+                startReference: annotation.startReference,
+                endReference: annotation.endReference
+            )
+        }
     }
 }

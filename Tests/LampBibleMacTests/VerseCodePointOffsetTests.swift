@@ -2,6 +2,7 @@ import Foundation
 import LampModuleKit
 import Testing
 @testable import LampBibleMacSupport
+import LampCore
 
 /// A translation verse's stored offsets count code points. Placed by
 /// `Character`, as the reader used to, a note in a verse with a combining
@@ -144,7 +145,7 @@ struct VerseCodePointOffsetTests {
             for into in 1..<inside.unicodeScalars.count {
                 let offsets = LampVerseOffsets(text)
                 #expect(!offsets.isCharacterBoundary(scalar: start + into))
-                #expect(offsets.markerScalar(at: start + into) == start + inside.unicodeScalars.count)
+                #expect(offsets.characterEnd(atOrAfterScalar: start + into) == start + inside.unicodeScalars.count)
 
                 let found = LampReaderFootnoteMarks.insertions(
                     in: text, fromCharacter: 0, toCharacter: text.count, markedAt: [start + into]
@@ -271,5 +272,111 @@ struct VerseCodePointOffsetTests {
         #expect(found == [arche, logos])
         let words = found.map { offsets.substring(fromScalar: $0.lowerBound, to: $0.upperBound)! }
         #expect(words.map(scalars) == ["ἀρχῇ", "λόγος"].map { scalars($0.decomposedStringWithCanonicalMapping) })
+    }
+
+    // MARK: A Bible imported while core counted Characters (record 0090)
+
+    /// בְּרֵאשִׁית בָּרָא אֱלֹהִים, tagged on its second and third words, with a
+    /// note after the second, offsets counted in Characters or code points.
+    private func hebrewVerse(countingCharacters: Bool) -> (
+        text: String, annotations: [LampVerseAnnotation], note: Int, before: String, after: String
+    ) {
+        let before = "בְּרֵאשִׁית בָּרָא"
+        let after = " אֱלֹהִים"
+        let text = before + after
+        let first = "בְּרֵאשִׁית "
+        let second = "בָּרָא"
+        let third = "אֱלֹהִים"
+        func count(_ piece: String) -> Int { countingCharacters ? piece.count : piece.unicodeScalars.count }
+        let secondStart = count(first)
+        let thirdStart = count(before) + 1
+        let annotations = [
+            LampVerseAnnotation(
+                kind: "strongs", startOffset: secondStart, endOffset: secondStart + count(second),
+                text: second, strongs: "H1254"
+            ),
+            LampVerseAnnotation(
+                kind: "strongs", startOffset: thirdStart, endOffset: thirdStart + count(third),
+                text: third, strongs: "H430"
+            ),
+        ]
+        return (text, annotations, count(before), before, after)
+    }
+
+    @Test func anOldImportsVerseIsReadByCharacters() throws {
+        let verse = hebrewVerse(countingCharacters: true)
+        let offsets = LampVerseOffsets(verse.text)
+        #expect(LampVerseOffsetUnits.countsCharacters(verse.annotations, in: offsets))
+
+        let moved = LampVerseOffsetUnits.inCodePoints(verse.annotations, in: offsets)
+        let words = try moved.map { try #require(offsets.substring(fromScalar: $0.startOffset, to: $0.endOffset)) }
+        #expect(words == ["בָּרָא", "אֱלֹהִים"])
+        #expect(moved.map(\.strongs) == ["H1254", "H430"])
+
+        let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: verse.annotations, in: offsets)
+        #expect(marks == [verse.before.unicodeScalars.count])
+        let found = LampReaderFootnoteMarks.insertions(
+            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
+        )
+        #expect(scalars(marked(verse.text, found)) == scalars(verse.before + "·" + verse.after))
+    }
+
+    @Test func aNewImportsVerseIsReadByCodePoints() throws {
+        let verse = hebrewVerse(countingCharacters: false)
+        let offsets = LampVerseOffsets(verse.text)
+        #expect(!LampVerseOffsetUnits.countsCharacters(verse.annotations, in: offsets))
+        #expect(LampVerseOffsetUnits.inCodePoints(verse.annotations, in: offsets) == verse.annotations)
+
+        let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: verse.annotations, in: offsets)
+        #expect(marks == [verse.note])
+        let found = LampReaderFootnoteMarks.insertions(
+            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
+        )
+        #expect(scalars(marked(verse.text, found)) == scalars(verse.before + "·" + verse.after))
+    }
+
+    /// Where the tags cannot tell, the verse is read as written.
+    @Test func aVerseItsTagsCannotPlaceIsReadAsWritten() {
+        let old = hebrewVerse(countingCharacters: true)
+        let offsets = LampVerseOffsets(old.text)
+        // No tag carries its words: a verse with notes and no tags.
+        let wordless = old.annotations.map {
+            LampVerseAnnotation(kind: $0.kind, startOffset: $0.startOffset, endOffset: $0.endOffset, strongs: $0.strongs)
+        }
+        #expect(!LampVerseOffsetUnits.countsCharacters(wordless, in: offsets))
+        #expect(!LampVerseOffsetUnits.countsCharacters([], in: offsets))
+        #expect(LampVerseOffsetUnits.footnoteOffsets([old.note], taggedBy: [], in: offsets) == [old.note])
+
+        // Every Character one code point: the two counts are one.
+        let plain = "In the beginning God created"
+        let tag = LampVerseAnnotation(kind: "strongs", startOffset: 3, endOffset: 6, text: "the", strongs: "H1")
+        #expect(!LampVerseOffsetUnits.countsCharacters([tag], in: LampVerseOffsets(plain)))
+
+        // A tag before the first combining mark reads both ways.
+        let cafe = "The cafe\u{301} was"
+        let early = LampVerseAnnotation(kind: "added", startOffset: 0, endOffset: 3, text: "The")
+        #expect(!LampVerseOffsetUnits.countsCharacters([early], in: LampVerseOffsets(cafe)))
+
+        // One tag reads by Characters, another by neither.
+        let mixed = [
+            old.annotations[0],
+            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 2, text: "אֱלֹהִים", strongs: "H430"),
+        ]
+        #expect(!LampVerseOffsetUnits.countsCharacters(mixed, in: offsets))
+    }
+
+    /// Decomposed Greek imported in Characters, as the phone's case.
+    @Test func anOldImportsDecomposedGreekIsReadByCharacters() throws {
+        let text = "Ἐν ἀρχῇ ἦν ὁ λόγος".decomposedStringWithCanonicalMapping
+        let word = "λόγος".decomposedStringWithCanonicalMapping
+        let characterStart = text.count - word.count
+        let tag = LampVerseAnnotation(
+            kind: "strongs", startOffset: characterStart, endOffset: text.count, text: word, strongs: "G3056"
+        )
+        let offsets = LampVerseOffsets(text)
+        #expect(LampVerseOffsetUnits.countsCharacters([tag], in: offsets))
+        let moved = try #require(LampVerseOffsetUnits.inCodePoints([tag], in: offsets).first)
+        #expect(offsets.substring(fromScalar: moved.startOffset, to: moved.endOffset).map(scalars) == scalars(word))
+        #expect(moved.endOffset == offsets.scalarCount)
     }
 }

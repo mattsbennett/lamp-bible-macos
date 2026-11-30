@@ -1959,7 +1959,7 @@ struct TranslationReaderView: View, Equatable {
         )
     }
 
-    /// Puts a letter in the text where each translator's note belongs.
+    /// Puts a numeral in the text where each translator's note belongs.
     ///
     /// Done to the drawn text rather than inside `styledText`, and after any
     /// range has been taken from it: every offset the verse carries — its
@@ -1984,7 +1984,11 @@ struct TranslationReaderView: View, Equatable {
             in: offsets,
             fromCharacter: startOffset,
             toCharacter: endOffset,
-            markedAt: marks.map(\.offset)
+            // In code points, moved there from a Bible imported while core
+            // still counted Characters, as the verse's tags show (0090).
+            markedAt: LampVerseOffsetUnits.footnoteOffsets(
+                marks.map(\.offset), taggedBy: verse.annotations, in: offsets
+            )
         )
         guard !insertions.isEmpty else { return body }
 
@@ -2243,11 +2247,10 @@ struct TranslationReaderView: View, Equatable {
             .sorted { $0.offset < $1.offset }
     }
 
-    /// a, b, c — the letters a translation marks its notes with, rather than
-    /// numbers, which would read as verse numbers in the middle of a verse.
+    /// 1, 2, 3 — a verse's notes numbered in the order their marks stand in
+    /// it (core record 0090).
     private func footnoteLabel(_ index: Int) -> String {
-        let letters = Array("abcdefghijklmnopqrstuvwxyz")
-        return String(letters[index % letters.count])
+        String(index + 1)
     }
 
     /// A translator's note's link, naming the companion it belongs to.
@@ -2304,6 +2307,9 @@ struct TranslationReaderView: View, Equatable {
         // so tagged ranges were being thrown away as out of bounds and the
         // words under them lost their lookup.
         let offsets = LampVerseOffsets(verse.text)
+        // In code points, moved there from a Bible imported while core still
+        // counted Characters, as its tags' own words show (0090).
+        let annotations = LampVerseOffsetUnits.inCodePoints(verse.annotations, in: offsets)
 
         /// A tag's range: code points, which is what its offsets count,
         /// widened to the whole Characters it touches.
@@ -2319,7 +2325,7 @@ struct TranslationReaderView: View, Equatable {
             return offsets.utf16Range(fromCharacter: startOffset, to: endOffset)
         }
 
-        for annotation in verse.annotations {
+        for annotation in annotations {
             guard let range = taggedRange(
                 from: annotation.startOffset,
                 to: annotation.endOffset
@@ -2355,18 +2361,18 @@ struct TranslationReaderView: View, Equatable {
             }
         }
 
-        let lexicalAnnotations = verse.annotations.filter { annotation in
+        let lexicalAnnotations = annotations.filter { annotation in
             annotation.strongs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
         let groupedLexicalAnnotations = Dictionary(grouping: lexicalAnnotations) { annotation in
             VerseAnnotationRange(start: annotation.startOffset, end: annotation.endOffset)
         }
         // The words of Jesus as they are drawn: whole Characters.
-        let redLetters = verse.annotations
+        let redLetters = annotations
             .filter { $0.kind == "red-letter" && $0.endOffset > $0.startOffset }
             .compactMap { offsets.wholeCharacters(fromScalar: $0.startOffset, to: $0.endOffset) }
-        for (annotationRange, annotations) in groupedLexicalAnnotations {
-            let keys = StrongsKey.readerLookupKeys(annotations.compactMap(\.strongs))
+        for (annotationRange, grouped) in groupedLexicalAnnotations {
+            let keys = StrongsKey.readerLookupKeys(grouped.compactMap(\.strongs))
             guard annotationRange.start >= 0,
                   annotationRange.end > annotationRange.start,
                   !keys.isEmpty,
