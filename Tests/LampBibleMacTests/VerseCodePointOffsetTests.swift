@@ -473,11 +473,11 @@ struct VerseCodePointOffsetTests {
         )
         let text = NSMutableAttributedString(string: verse)
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
-            var attributes: [NSAttributedString.Key: Any] = [
-                .link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!,
-            ]
-            if followed { attributes[.kern] = 4.0 }
-            return NSAttributedString(string: String(insertion.index + 1), attributes: attributes)
+            LampReaderFootnoteMarks.label(
+                String(insertion.index + 1),
+                attributes: [.link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!],
+                kern: followed ? 4 : nil
+            )
         }
         #expect(text.string == "In 1the beginning God created.2345", "no separator character")
 
@@ -487,7 +487,7 @@ struct VerseCodePointOffsetTests {
             #expect(text.attributedSubstring(from: NSRange(location: location, length: 1)).string == String(number))
             let link = text.attribute(.link, at: location, effectiveRange: nil) as? URL
             #expect(link?.lastPathComponent == String(number - 1), "each numeral its own link")
-            let kern = text.attribute(.kern, at: location, effectiveRange: nil) as? Double
+            let kern = (text.attribute(.kern, at: location, effectiveRange: nil) as? NSNumber)?.doubleValue
             #expect(kern == (number < 5 ? 4.0 : nil), "kerned where another follows: \(number)")
         }
         // The lone note at a word has nothing after it at its place.
@@ -544,6 +544,53 @@ struct VerseCodePointOffsetTests {
             in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
         )
         #expect(scalars(numbered(text, found)) == scalars("Cafe\u{301} noi1r"))
+    }
+
+    // MARK: Codex round 3
+
+    /// A numeral of two digits is kerned after its last digit only: 10 11
+    /// at one place, never 1 0 11.
+    @Test func aTwoDigitNumeralIsKernedAfterItsLastDigit() {
+        let verse = "In the beginning God created."
+        let end = verse.unicodeScalars.count
+        let insertions = LampReaderFootnoteMarks.insertions(
+            in: verse, fromCharacter: 0, toCharacter: verse.count,
+            markedAt: Array(repeating: 3, count: 9) + [end, end]
+        )
+        let text = NSMutableAttributedString(string: verse)
+        LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
+            LampReaderFootnoteMarks.label(
+                String(insertion.index + 1),
+                attributes: [.link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!],
+                kern: followed ? 4 : nil
+            )
+        }
+        #expect(text.string == "In 123456789the beginning God created.1011")
+        func kern(at location: Int) -> Double? {
+            (text.attribute(.kern, at: location, effectiveRange: nil) as? NSNumber)?.doubleValue
+        }
+        func link(at location: Int) -> String? {
+            (text.attribute(.link, at: location, effectiveRange: nil) as? URL)?.lastPathComponent
+        }
+        let ten = text.length - 4
+        #expect([kern(at: ten), kern(at: ten + 1), kern(at: ten + 2), kern(at: ten + 3)] == [nil, 4, nil, nil])
+        #expect([link(at: ten), link(at: ten + 1), link(at: ten + 2), link(at: ten + 3)] == ["9", "9", "10", "10"])
+        // 1 to 8 each kerned, 9 not: 10 follows it at another place.
+        #expect((3..<11).map(kern(at:)) == Array(repeating: 4, count: 8))
+        #expect(kern(at: 11) == nil)
+    }
+
+    /// A tag whose only key the reader suppresses (H853) takes no part in a
+    /// lookup, and cannot widen another key's word.
+    @Test func aSuppressedKeyDoesNotWidenAnotherKeysWord() {
+        let offsets = LampVerseOffsets("e\u{301}x")
+        let segments = offsets.strongsSegments([
+            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 1, strongs: "G1"),
+            LampVerseAnnotation(kind: "strongs", startOffset: 1, endOffset: 3, strongs: "H853"),
+        ])
+        #expect(segments.map(\.scalars) == [0..<2])
+        #expect(segments.map(\.word) == [0..<2])
+        #expect(segments.map { $0.annotations.compactMap(\.strongs) } == [["G1"]])
     }
 }
 

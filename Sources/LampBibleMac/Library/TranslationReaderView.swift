@@ -2002,9 +2002,11 @@ struct TranslationReaderView: View, Equatable {
             attributes[.link] = readerFootnoteURL(verse: verse.id, index: insertion.index, companionID: companionID)
             attributes[ReaderTextMarks.apparatus] = true
             // Another note's numeral after it at this place: set apart by a
-            // kern, as the phone does, so 1 2 read as two numbers, not 12.
-            if followed { attributes[.kern] = size * 0.35 }
-            return NSAttributedString(string: footnoteLabel(insertion.index), attributes: attributes)
+            // kern after its last digit, as the phone does, so 1 2 read as
+            // two numbers, not 12, and 10 stays 10.
+            return LampReaderFootnoteMarks.label(
+                footnoteLabel(insertion.index), attributes: attributes, kern: followed ? size * 0.35 : nil
+            )
         }
         return result
     }
@@ -2377,10 +2379,11 @@ struct TranslationReaderView: View, Equatable {
         // widen onto one word and for tags that share only a Character.
         for (scalars, covering, wordScalars) in offsets.strongsSegments(annotations) {
             let keys = StrongsKey.readerLookupKeys(covering.compactMap(\.strongs))
+            // The word cut from the text being styled, by the UTF-16 range
+            // `offsets` looks up: never a walk of the verse from its start.
             guard !keys.isEmpty,
-                  let word = offsets.substring(
-                      fromScalar: wordScalars.lowerBound, to: wordScalars.upperBound
-                  ),
+                  let wordRange = taggedRange(from: wordScalars.lowerBound, to: wordScalars.upperBound),
+                  case let word = result.mutableString.substring(with: wordRange),
                   let lookup = LexiconLookupLink(keys: keys, reference: verse.id, word: word),
                   let route = lookup.url?.absoluteString,
                   let range = taggedRange(

@@ -2040,28 +2040,49 @@ public extension LampVerseOffsets {
     /// for every way widened tags meet: two that widen onto one word are one
     /// lookup with both keys; two that share only a Character have both
     /// keys there, and each its own key on what it covers alone. A tag
-    /// outside the text, or empty, is left out.
+    /// outside the text, empty, or with no key the reader looks up (H853 and
+    /// the other markers `readerLookupKeys` suppresses) is left out, so it
+    /// cannot widen another key's word.
     ///
     /// `word` is the whole of the words of the tags covering the piece,
-    /// which is what a lookup names.
+    /// which is what a lookup names. Swept once over the tags' edges in
+    /// order, each piece touching only the tags that cover it.
     func strongsSegments(
         _ annotations: [LampVerseAnnotation]
     ) -> [(scalars: Range<Int>, annotations: [LampVerseAnnotation], word: Range<Int>)] {
         let tagged: [(range: Range<Int>, annotation: LampVerseAnnotation)] = annotations.compactMap { annotation in
-            guard annotation.strongs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+            guard let strongs = annotation.strongs,
+                  !StrongsKey.readerLookupKeys([strongs]).isEmpty,
                   annotation.startOffset >= 0, annotation.endOffset > annotation.startOffset,
                   let range = wholeCharacters(fromScalar: annotation.startOffset, to: annotation.endOffset)
             else { return nil }
             return (range, annotation)
         }
-        let edges = Set(tagged.flatMap { [$0.range.lowerBound, $0.range.upperBound] }).sorted()
-        return zip(edges, edges.dropFirst()).compactMap { lower, upper in
-            let piece = lower..<upper
-            let covering = tagged.filter { $0.range.contains(lower) }
-            guard !covering.isEmpty else { return nil }
-            let word = covering.map(\.range.lowerBound).min()!..<covering.map(\.range.upperBound).max()!
-            return (piece, covering.map(\.annotation), word)
+        guard !tagged.isEmpty else { return [] }
+        var starting: [Int: [Int]] = [:]
+        var ending: [Int: [Int]] = [:]
+        for (position, tag) in tagged.enumerated() {
+            starting[tag.range.lowerBound, default: []].append(position)
+            ending[tag.range.upperBound, default: []].append(position)
         }
+        let edges = Set(starting.keys).union(ending.keys).sorted()
+        var active = Set<Int>()
+        var segments: [(scalars: Range<Int>, annotations: [LampVerseAnnotation], word: Range<Int>)] = []
+        for (lower, upper) in zip(edges, edges.dropFirst()) {
+            for position in ending[lower] ?? [] { active.remove(position) }
+            for position in starting[lower] ?? [] { active.insert(position) }
+            guard !active.isEmpty else { continue }
+            // In the verse's order, as stored.
+            let covering = active.sorted()
+            var wordStart = Int.max
+            var wordEnd = Int.min
+            for position in covering {
+                wordStart = min(wordStart, tagged[position].range.lowerBound)
+                wordEnd = max(wordEnd, tagged[position].range.upperBound)
+            }
+            segments.append((lower..<upper, covering.map { tagged[$0].annotation }, wordStart..<wordEnd))
+        }
+        return segments
     }
 }
 
@@ -2100,6 +2121,20 @@ public enum LampReaderFootnoteMarks {
             .map { (index: $0.offset, at: verse.characterEnd(atOrAfterScalar: $0.element) ?? Int.max) }
             .sorted { ($0.at, $0.index) < ($1.at, $1.index) }
             .map(\.index)
+    }
+
+    /// A note's numeral as drawn: `attributes` throughout and, where another
+    /// numeral follows at its place, `kern` after its last character only,
+    /// so 10 11 reads as two numbers and never as 1 0 11.
+    public static func label(
+        _ numeral: String, attributes: [NSAttributedString.Key: Any], kern: CGFloat?
+    ) -> NSAttributedString {
+        let label = NSMutableAttributedString(string: numeral, attributes: attributes)
+        if let kern, label.length > 0 {
+            let last = (numeral as NSString).rangeOfComposedCharacterSequence(at: label.length - 1)
+            label.addAttribute(.kern, value: kern, range: last)
+        }
+        return label
     }
 
     /// Puts each insertion's label into `text`, furthest first. A label
@@ -2192,16 +2227,25 @@ public enum LampVerseOffsetUnits {
     ) -> Bool {
         guard offsets.characterCount != offsets.scalarCount else { return false }
         let texted = annotations.filter { !($0.text ?? "").isEmpty }
-        guard !texted.isEmpty,
-              !texted.allSatisfy({
-                  offsets.substring(fromScalar: $0.startOffset, to: $0.endOffset) == $0.text
-              })
+        guard !texted.isEmpty else { return false }
+        // Cut through the UTF-16 offsets `offsets` holds, from one copy of
+        // the verse: `substring(fromScalar:to:)` walks from the start for
+        // each end of each tag.
+        let words = NSString(string: offsets.text)
+        func cut(fromScalar start: Int, to end: Int) -> String? {
+            guard start <= end,
+                  let lower = offsets.utf16Offset(ofScalar: start),
+                  let upper = offsets.utf16Offset(ofScalar: end)
+            else { return nil }
+            return words.substring(with: NSRange(location: lower, length: upper - lower))
+        }
+        guard !texted.allSatisfy({ cut(fromScalar: $0.startOffset, to: $0.endOffset) == $0.text })
         else { return false }
         return texted.allSatisfy { annotation in
             guard let start = offsets.scalarOffset(ofCharacter: annotation.startOffset),
                   let end = offsets.scalarOffset(ofCharacter: annotation.endOffset)
             else { return false }
-            return offsets.substring(fromScalar: start, to: end) == annotation.text
+            return cut(fromScalar: start, to: end) == annotation.text
         }
     }
 
