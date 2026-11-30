@@ -238,6 +238,8 @@ struct AgentCodexRunnerTests {
     /// answer.
     private func fake(
         threadReply: String? = nil,
+        steerable: Bool = false,
+        steerAnsweredAfterTheTurnEnds: Bool = false,
         requests: [String] = [#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","command":"/bin/zsh -lc 'blender -b'","cwd":"/w","reason":"GPU"}}"#]
     ) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-fake-\(UUID().uuidString)", isDirectory: true)
@@ -262,6 +264,23 @@ struct AgentCodexRunnerTests {
                 #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"c1","delta":"Checking the folder first."}}'"#,
                 #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"c1","text":"Checking the folder first.","phase":"commentary"}}}'"#,
             ]
+            if steerAnsweredAfterTheTurnEnds {
+                // Codex takes the steer, the turn ends, and only then does
+                // the answer to the steer come.
+                lines += [
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/steer"'*) sid=$(printf '%s' "$l" | sed -E 's/.*"id":([0-9]+).*/\1/'); break;; esac; done"#,
+                    #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Done.","phase":"final_answer"}}}'"#,
+                    #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
+                    "sleep 0.3",
+                    #"echo "{\"id\":$sid,\"result\":{\"turnId\":\"u1\"}}""#,
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
+                ]
+            }
+            if steerable {
+                // Until a steer, answered with the turn's id, or a Stop's
+                // interrupt.
+                lines.append(#"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/steer"'*) sid=$(printf '%s' "$l" | sed -E 's/.*"id":([0-9]+).*/\1/'); echo "{\"id\":$sid,\"result\":{\"turnId\":\"u1\"}}"; break;; *'"turn/interrupt"'*) break;; esac; done"#)
+            }
             for request in requests {
                 lines += [
                     "echo \(quoted(request))",
@@ -289,11 +308,13 @@ struct AgentCodexRunnerTests {
     private func run(
         _ fake: Fake, runner: AgentCLIProcessRunner = AgentCLIProcessRunner(), threadID: String? = nil,
         access: AgentChatAccess = .standard,
-        answerSeconds: Double = 30, onApprovals: (@Sendable (AgentCLIProcessRunner, [AgentToolApprovalRequest]) -> Void)? = nil
+        answerSeconds: Double = 30, onLine: (@Sendable (AgentCLIProcessRunner, String) -> Void)? = nil,
+        onApprovals: (@Sendable (AgentCLIProcessRunner, [AgentToolApprovalRequest]) -> Void)? = nil
     ) async -> AgentCLIProcessResult {
         await runner.runCodexAppServer(
             executableName: fake.script.path, workingDirectory: fake.folder, writingServer: nil,
             threadID: threadID, model: nil, effort: nil, prompt: "Render it", access: access, answerSeconds: answerSeconds,
+            onLine: { onLine?(runner, $0) },
             onApprovals: { list in onApprovals?(runner, list) }
         )
     }
@@ -463,6 +484,106 @@ struct AgentCodexRunnerTests {
         #expect(fake.sent.contains(#""id":5"#) && fake.sent.contains(#""scope":"turn""#))
         #expect(fake.sent.contains(#""id":6"#) && fake.sent.contains("Lamp does not provide item/tool/call."))
         #expect(fake.sent.contains(#""id":7"#))
+    }
+
+    /// A steer goes into the running turn under its turn's id and the
+    /// waiting message's, and is known to have been taken.
+    @Test func aSteerReachesTheRunningTurn() async throws {
+        let fake = try fake(steerable: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let accepted = Locked<Bool?>(nil)
+        let result = await run(fake) { runner, line in
+            guard line.contains(#""turn/started""#) else { return }
+            let handle = runner.steeringHandle()
+            Task { let taken = await handle?.steer("Use the blue theme", clientMessageID: "q1") ?? false; accepted.mutate { $0 = taken } }
+        }
+        for _ in 0..<40 where accepted.value == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(accepted.value == true)
+        #expect(result.exitCode == 0)
+        #expect(result.acceptedSteers == ["q1"])
+        let steer = fake.sent.split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }.first { $0["method"] as? String == "turn/steer" }?["params"] as? [String: Any]
+        #expect(steer?["expectedTurnId"] as? String == "u1")
+        #expect(steer?["threadId"] as? String == "t1")
+        #expect(steer?["clientUserMessageId"] as? String == "q1")
+        // Its answer is the runner's, not the turn's output: a refused steer
+        // must never read as the turn failing.
+        #expect(!result.output.contains(#""turnId":"u1""#))
+        #expect(AgentChatRunSummary.summarize(output: result.output, provider: .codex).response == "Done.")
+    }
+
+    /// After Stop, a steer is refused and never written: pressed before the
+    /// steer, and pressed while its request was being encoded, after every
+    /// check but the writer's.
+    @Test func aSteerAfterStopIsNeverWritten() async throws {
+        for duringEncoding in [false, true] {
+            let fake = try fake(steerable: true, requests: [])
+            defer { try? FileManager.default.removeItem(at: fake.folder) }
+            let runner = AgentCLIProcessRunner()
+            if duringEncoding { runner.steerEncodedForTesting = { [runner] in runner.cancel() } }
+            let accepted = Locked<Bool?>(nil)
+            let result = await run(fake, runner: runner) { runner, line in
+                guard line.contains(#""turn/started""#) else { return }
+                let handle = runner.steeringHandle()
+                if !duringEncoding { runner.cancel() }
+                Task { let taken = await handle?.steer("Use the blue theme", clientMessageID: "q1") ?? false; accepted.mutate { $0 = taken } }
+            }
+            for _ in 0..<40 where accepted.value == nil { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(accepted.value == false, "\(duringEncoding)")
+            #expect(result.acceptedSteers.isEmpty, "\(duringEncoding)")
+            #expect(fake.sent.contains(#""method":"turn/interrupt""#), "\(duringEncoding)")
+            #expect(!fake.sent.contains("turn/steer"), "\(duringEncoding)")
+        }
+    }
+
+    /// With no turn running, there is nothing to steer.
+    @Test func aSteerWithNoTurnIsRefused() {
+        #expect(AgentCLIProcessRunner().steeringHandle() == nil)
+    }
+
+    /// A steer Codex took is taken, though the turn ended before its
+    /// answer came: it is not sent again as a turn of its own.
+    @Test func aSteerAnsweredAfterTheTurnEndsIsStillTaken() async throws {
+        let fake = try fake(steerAnsweredAfterTheTurnEnds: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let accepted = Locked<Bool?>(nil)
+        let result = await run(fake) { runner, line in
+            guard line.contains(#""turn/started""#) else { return }
+            let handle = runner.steeringHandle()
+            Task { let taken = await handle?.steer("Use the blue theme", clientMessageID: "q1") ?? false; accepted.mutate { $0 = taken } }
+        }
+        for _ in 0..<60 where accepted.value == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(accepted.value == true)
+        #expect(result.acceptedSteers == ["q1"])
+        #expect(result.exitCode == 0)
+    }
+
+    /// A steer made for one turn and sent after it ended is refused by that
+    /// turn, never written into the next one on the same runner.
+    @Test func aLateSteerNeverReachesTheNextTurn() async throws {
+        let runner = AgentCLIProcessRunner()
+        let first = try fake(requests: [])
+        defer { try? FileManager.default.removeItem(at: first.folder) }
+        let handle = Locked<AgentSteeringHandle?>(nil)
+        _ = await run(first, runner: runner) { runner, line in
+            if line.contains(#""turn/started""#) { handle.mutate { $0 = runner.steeringHandle() } }
+        }
+        let late = try #require(handle.value)
+        let second = try fake(steerable: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: second.folder) }
+        let taken = Locked<Bool?>(nil)
+        _ = await run(second, runner: runner) { runner, line in
+            guard line.contains(#""turn/started""#) else { return }
+            Task {
+                let went = await late.steer("Use the blue theme", clientMessageID: "q1")
+                taken.mutate { $0 = went }
+                runner.cancel()
+            }
+        }
+        for _ in 0..<40 where taken.value == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(taken.value == false)
+        #expect(!second.sent.contains("turn/steer"))
     }
 
     /// A standard turn on a thread whose resume still states full access,

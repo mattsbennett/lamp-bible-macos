@@ -117,6 +117,9 @@ struct AgentCLIProcessResult: Sendable {
     var stalled = false
     /// Whether the provider was started; false for `stoppedBeforeStarting`.
     var started = true
+    /// The waiting messages steered into the turn that the provider took,
+    /// by their ids; see `AgentSteeringHandle`.
+    var acceptedSteers: [String] = []
 
     /// Stopped in the moment before the provider was launched, so it never
     /// ran at all. Read as a stop rather than a failure: nothing went
@@ -124,6 +127,22 @@ struct AgentCLIProcessResult: Sendable {
     static let stoppedBeforeStarting = AgentCLIProcessResult(
         exitCode: 0, output: "", launchError: nil, started: false
     )
+}
+
+/// One Codex turn's way to take a steer (`AgentCLIProcessRunner.steeringHandle`):
+/// that turn's, and no other's, so a steer made for it and sent once it has
+/// ended is refused, never handed to a turn begun since.
+struct AgentSteeringHandle: @unchecked Sendable {
+    fileprivate let send: (String, String, @escaping @Sendable (Bool) -> Void) -> Void
+
+    /// Puts a waiting message into the turn (`turn/steer`), saying whether
+    /// Codex took it. False after Stop, once the turn has ended, and where
+    /// Codex refused it; the message then goes back to waiting.
+    func steer(_ text: String, clientMessageID: String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            send(text, clientMessageID) { continuation.resume(returning: $0) }
+        }
+    }
 }
 
 /// The last few kilobytes a Codex server wrote to stderr, read on its own
@@ -170,6 +189,14 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// Answers a waiting request: its key, the answer, and whether it is
     /// allowed for the chat too (`AgentChatCommandGrants`).
     private var runnerAnswer: ((String, AgentToolApprovalAnswer, Bool) -> Bool)?
+    /// Set while a Codex app-server turn runs: puts more input into it,
+    /// telling the callback whether Codex took it.
+    private var runnerSteer: ((String, String, @escaping @Sendable (Bool) -> Void) -> Void)?
+    #if DEBUG
+    /// Run as a steer's request has been encoded, before the writer decides
+    /// whether it may still be written; a test presses Stop here.
+    var steerEncodedForTesting: (@Sendable () -> Void)?
+    #endif
 
     /// How long a run may say nothing before Lamp stops it. A provider in
     /// trouble — retrying an overloaded API, or held at a usage limit — can
@@ -182,6 +209,12 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// stopped as any CLI is. With `stopGraceSeconds` after it, the worst
     /// case stays inside what quitting waits for.
     static let acpCancelGraceSeconds = 2.0
+    /// How long a Codex turn that has ended waits for the answers to steers
+    /// already written. Codex takes a steer into the turn before it answers
+    /// the request, so a turn can end between the two; the answer follows at
+    /// once, and one not come in this long is taken as missed, and the
+    /// message waits for the next turn.
+    static let steerSettleSeconds = 2.0
 
     func setWaitingOnPerson(_ waiting: Bool) {
         lock.lock()
@@ -984,6 +1017,14 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         return answering?(id, answer, forChat) ?? false
     }
 
+    /// The running Codex app-server turn's own way to take a steer, read
+    /// now, before anything waits. Nil with no such turn running.
+    func steeringHandle() -> AgentSteeringHandle? {
+        lock.lock()
+        defer { lock.unlock() }
+        return runnerSteer.map(AgentSteeringHandle.init)
+    }
+
     /// Keeps a grant for the running chat, returning what to take back if
     /// the answer is never written.
     fileprivate func keepGrant(for request: AgentToolApprovalRequest) -> (() -> Void)? {
@@ -1050,6 +1091,15 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 else { return false }
                 return (try? input.fileHandleForWriting.write(contentsOf: data + Data([0x0A]))) != nil
             }
+            /// A line already encoded, written only if `decide` says so as
+            /// the write is Lamp's to make: nothing slow stands between the
+            /// last check and the write.
+            func sendEncoded(_ data: Data, if decide: () -> Bool) -> Bool {
+                writeLock.lock()
+                defer { writeLock.unlock() }
+                guard decide() else { return false }
+                return (try? input.fileHandleForWriting.write(contentsOf: data + Data([0x0A]))) != nil
+            }
 
             var thread: String?
             var turn: String?
@@ -1104,15 +1154,88 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 for key in keys { _ = settle(key, .deny) }
             }
 
+            // Steers of this turn (`AgentChatSteerLedger`), under `stateLock`,
+            // each answered by Codex under an id of Lamp's own, apart from
+            // the requests' numbering.
+            var steers = AgentChatSteerLedger()
+            var steerReplies: [Int: (key: String, done: @Sendable (Bool) -> Void)] = [:]
+            var nextSteerID = 2_000_000
+            /// Ends one written steer, once: taken or missed.
+            func finishSteer(_ id: Int, taken: Bool) {
+                stateLock.lock()
+                guard let entry = steerReplies.removeValue(forKey: id) else {
+                    stateLock.unlock()
+                    return
+                }
+                if taken { steers.accept(entry.key) } else { steers.miss(entry.key) }
+                stateLock.unlock()
+                entry.done(taken)
+            }
+            /// Stop or the turn's end: nothing more is written. What was
+            /// written may still be answered while the turn lasts.
+            func closeSteering() {
+                stateLock.lock()
+                steers.close()
+                stateLock.unlock()
+            }
+            /// The run's end: a steer still unanswered is missed.
+            func missUnanswered() {
+                closeSteering()
+                stateLock.lock()
+                let unanswered = Array(steerReplies.keys)
+                stateLock.unlock()
+                for id in unanswered { finishSteer(id, taken: false) }
+            }
+
             lock.lock()
             activeProcess = process
             runnerAnswer = { settle($0, $1, $2) }
+            runnerSteer = { [weak self] text, key, done in
+                // Encoded first, outside every lock, for the turn Codex
+                // named; the one gate is the writer's, below.
+                stateLock.lock()
+                let named = thread.flatMap { thread in turn.map { (thread, $0) } }
+                let id = nextSteerID
+                nextSteerID += 1
+                stateLock.unlock()
+                guard let named, let data = try? JSONSerialization.data(
+                    withJSONObject: ["id": id, "method": "turn/steer", "params": AgentCodexRun.steer(
+                        threadID: named.0, turnID: named.1, text: text, clientMessageID: key
+                    )] as [String: Any],
+                    options: [.withoutEscapingSlashes]
+                ) else {
+                    done(false)
+                    return
+                }
+                #if DEBUG
+                self?.steerEncodedForTesting?()
+                #endif
+                // Through the writer the card's answers take, off the
+                // caller's thread. Under its lock: Stop not pressed, the turn
+                // still open and still the one encoded for, the steer marked
+                // written, then written. A Stop or the turn's end meanwhile
+                // wins, and nothing is written.
+                replies.async {
+                    var written = false
+                    let wrote = sendEncoded(data) {
+                        stateLock.lock()
+                        defer { stateLock.unlock() }
+                        guard !stopped, self?.isCancelled == false, turn == named.1, steers.write(key) else { return false }
+                        steerReplies[id] = (key, done)
+                        written = true
+                        return true
+                    }
+                    if !written { done(false) } else if !wrote { finishSteer(id, taken: false) }
+                }
+            }
             acpCancel = { [weak self] in
-                // Nothing waiting is allowed after Stop; then the turn is
-                // interrupted, which lets Codex save, and a server that does
-                // not end is stopped with what it started.
+                // Nothing waiting is allowed after Stop, nor any steer
+                // written; then the turn is interrupted, which lets Codex
+                // save, and a server that does not end is stopped with what
+                // it started.
                 stateLock.lock()
                 stopped = true
+                steers.close()
                 let toInterrupt = thread.flatMap { thread in turn.map { (thread, $0) } }
                 let first = !interruptSent
                 interruptSent = true
@@ -1143,7 +1266,10 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 if activeProcess === process { activeProcess = nil }
                 acpCancel = nil
                 runnerAnswer = nil
+                runnerSteer = nil
                 lock.unlock()
+                // And anything still waiting on an answer is missed.
+                missUnanswered()
             }
 
             guard !isCancelled else { return .stoppedBeforeStarting }
@@ -1183,6 +1309,18 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             // Why Lamp ended the run itself, before the turn.
             var refusal: String?
             var commentary = AgentCodexRun.Commentary()
+            var turnEnded = false
+            /// Settles a steer from Codex's answer to it; false for anything
+            /// else.
+            func settledSteer(_ message: [String: Any]?) -> Bool {
+                guard let message, message["method"] == nil, let id = message["id"] as? Int else { return false }
+                stateLock.lock()
+                let isSteer = steerReplies[id] != nil
+                stateLock.unlock()
+                guard isSteer else { return false }
+                finishSteer(id, taken: message["error"] == nil && (message["result"] as? [String: Any])?["turnId"] != nil)
+                return true
+            }
 
             let handle = output.fileHandleForReading
             var collected = Data()
@@ -1195,6 +1333,12 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 lock.unlock()
                 for line in reader.lines(from: chunk) {
                     let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+                    // The answer to a steer is the runner's, never the
+                    // turn's output: a refused one would read as the turn
+                    // failing.
+                    if settledSteer(message) { continue }
+                    // After the turn's end only those answers are read.
+                    if turnEnded { continue }
                     if let message, AgentCodexRun.isUnread(message) || commentary.isCommentary(message) { continue }
                     collected += Data(line.utf8) + Data([0x0A])
                     onLine?(line)
@@ -1275,7 +1419,13 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             answered = status == "completed"
                             failed = status == "failed"
                             explained = true
-                            break reading
+                            // No steer is written from here, but those
+                            // already written may still be answered: the rest
+                            // of this read, and a little after, is read for
+                            // them.
+                            turnEnded = true
+                            closeSteering()
+                            continue
                         case "error":
                             explained = true
                         default:
@@ -1321,13 +1471,40 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                         break
                     }
                 }
+                if turnEnded { break reading }
+            }
+            // The answers to steers written before the turn ended, for a
+            // bounded while: Codex takes a steer before it answers it.
+            if turnEnded {
+                let deadline = Date().addingTimeInterval(Self.steerSettleSeconds)
+                settling: while true {
+                    stateLock.lock()
+                    let waitingOn = !steerReplies.isEmpty
+                    stateLock.unlock()
+                    let left = deadline.timeIntervalSinceNow
+                    guard waitingOn, left > 0 else { break }
+                    var readable = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                    guard poll(&readable, 1, Int32(max(1, left * 1000))) > 0 else { break }
+                    let chunk = handle.availableData
+                    if chunk.isEmpty { break settling }
+                    lock.lock()
+                    lastOutput = Date()
+                    lock.unlock()
+                    for line in reader.lines(from: chunk) {
+                        _ = settledSteer(try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+                    }
+                }
             }
             if let onLine, let last = reader.flush() { onLine(last) }
-            // Nothing outlives the turn on the card.
+            // Nothing outlives the turn on the card, nor in steering.
             stateLock.lock(); stopped = true; stateLock.unlock()
             declineAll()
             // Every reply written before the input closes.
             replies.sync {}
+            missUnanswered()
+            stateLock.lock()
+            let acceptedSteers = steers.accepted
+            stateLock.unlock()
             try? input.fileHandleForWriting.close()
             if !process.waitUntilExit(within: Self.stopGraceSeconds) {
                 stop(process)
@@ -1350,7 +1527,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 exitCode: answered && !failed ? 0 : 1,
                 output: String(decoding: collected, as: UTF8.self),
                 launchError: refusal ?? (unexplained && !printed.isEmpty ? "Codex stopped before answering: \(printed)" : nil),
-                stalled: wasStalled
+                stalled: wasStalled,
+                acceptedSteers: acceptedSteers
             )
         } catch {
             return AgentCLIProcessResult(exitCode: -1, output: "", launchError: error.localizedDescription)
@@ -2691,8 +2869,9 @@ struct QueuedMessagesView: View {
     let edit: (UUID, String) -> Void
     let remove: (UUID) -> Void
     let moveUp: (UUID) -> Void
-    /// Whether each may be sent now, stopping the reply (Stop and Send).
-    var canSendNow: (AgentChatQueue.Message) -> Bool = { _ in false }
+    /// What each one's button does now, while a reply runs: Steer, or Stop
+    /// and Send; nil for none.
+    var way: (AgentChatQueue.Message) -> AgentChatSteering.Way? = { _ in nil }
     var sendNow: (UUID) -> Void = { _ in }
 
     var body: some View {
@@ -2706,7 +2885,7 @@ struct QueuedMessagesView: View {
                         message: message,
                         sending: isReserved(message.id),
                         canMoveUp: index > 0,
-                        canSendNow: canSendNow(message),
+                        way: way(message),
                         edit: { edit(message.id, $0) },
                         remove: { remove(message.id) },
                         moveUp: { moveUp(message.id) },
@@ -2725,8 +2904,8 @@ struct QueuedMessageRow: View {
     let message: AgentChatQueue.Message
     let sending: Bool
     let canMoveUp: Bool
-    /// Stop and Send, while a reply runs.
-    var canSendNow = false
+    /// Steer, or Stop and Send, while a reply runs.
+    var way: AgentChatSteering.Way?
     let edit: (String) -> Void
     let remove: () -> Void
     let moveUp: () -> Void
@@ -2774,11 +2953,11 @@ struct QueuedMessageRow: View {
                     .buttonStyle(.plain)
                     .font(.caption)
             } else {
-                if canSendNow {
-                    Button(AgentChatSteering.label, action: sendNow)
+                if let way {
+                    Button(way.label, action: sendNow)
                         .buttonStyle(.lampSecondary)
                         .controlSize(.small)
-                        .help(AgentChatSteering.help)
+                        .help(way.help)
                 }
                 if canMoveUp {
                     Button("Send Sooner", systemImage: "arrow.up", action: moveUp)
@@ -3143,7 +3322,25 @@ final class NativeAgentChatModel: ObservableObject {
     /// cannot take the one after it while this is still being prepared.
     /// Not persisted: an unfinished reservation is simply a message still
     /// waiting the next time the app opens, which is what it is.
-    private var reservedQueued: UUID?
+    /// Published, so every pane shows a message being sent as "Sending…"
+    /// the moment it is reserved, a steer's included.
+    @Published private var reservedQueued: UUID? {
+        didSet {
+            // Each reservation is its own, even of the same message again.
+            if reservedQueued != oldValue { reservationToken = reservedQueued == nil ? nil : UUID() }
+        }
+    }
+    /// Which reservation is current: a steer settles or releases only the
+    /// one it took, never a later reservation of the same message.
+    private var reservationToken: UUID?
+    /// A steer being made: the reservation it took, and the running turn's
+    /// own handle, read as it was reserved, before anything waited.
+    private var steering: (token: UUID, handle: AgentSteeringHandle)?
+    /// The conversation as the running turn was launched with it, and the
+    /// messages the turn has added since: whether its session survives is
+    /// judged from these at its end (`AgentChatSessionContinuity`).
+    private var runLaunch: AgentChatSessionContinuity.Launch?
+    private var addedThisRun: Set<UUID> = []
     /// The identity each turn's steps row is drawn under, kept so it is the
     /// same row across redraws.
     private var stepsRowIDs: [UUID: UUID] = [:]
@@ -3303,6 +3500,8 @@ final class NativeAgentChatModel: ObservableObject {
     /// Drives the turn from a test, which otherwise cannot: a real one is
     /// set by a run starting and cleared by it ending.
     func setCurrentTurnForTesting(_ turn: UUID?) { currentTurn = turn }
+    /// The session the next message would resume, or nil for a recap.
+    var sessionIDForTesting: String? { sessionID }
     #endif
 
     /// The turn a change found on disk now should be recorded under.
@@ -3603,6 +3802,7 @@ final class NativeAgentChatModel: ObservableObject {
             mode: mode, origin: origin, workspace: workspace
         )
         runningTurnAccess = access
+        runningTurnOrigin = origin
         runningTurnKey = access == .full ? chatGrantKey : nil
         // The conversation the turn is decided in, which the first save
         // must leave in place for it to launch with full access.
@@ -3626,6 +3826,10 @@ final class NativeAgentChatModel: ObservableObject {
             isSender: true,
             date: Date()
         )
+        // The conversation the provider's session is launched with: what
+        // the chat held before this question, as known.
+        runLaunch = AgentChatSessionContinuity.Launch(knownTranscript)
+        addedThisRun = [userMessage.id]
         messages.append(userMessage)
         currentTurn = userMessage.id
         record(
@@ -3674,7 +3878,10 @@ final class NativeAgentChatModel: ObservableObject {
             currentTurn = nil
             endedTurn = nil
             runningTurnAccess = .standard
+            runningTurnOrigin = .mac
             runningTurnKey = nil
+            runLaunch = nil
+            addedThisRun = []
             isRunning = false
             if written {
                 errorMessage = "\(provider.shortName) wasn’t started with full access: another Mac’s copy of this chat took this message’s place as it was saved. Send it again."
@@ -3827,6 +4034,8 @@ final class NativeAgentChatModel: ObservableObject {
     /// The access the running turn was sent with, decided once at `send`;
     /// standard between turns.
     @Published private(set) var runningTurnAccess = AgentChatAccess.standard
+    /// Who started the running turn: a device's is not steered from the Mac.
+    @Published private(set) var runningTurnOrigin = AgentChatTurnOrigin.mac
     /// The grant the running turn was sent with full access under.
     private var runningTurnKey: String?
 
@@ -4418,6 +4627,7 @@ final class NativeAgentChatModel: ObservableObject {
         let result = outcome.result
         isRunning = false
         runningTurnAccess = .standard
+        runningTurnOrigin = .mac
         runningTurnKey = nil
         streamTask?.cancel()
         streamTask = nil
@@ -4432,6 +4642,12 @@ final class NativeAgentChatModel: ObservableObject {
             messages.removeAll { $0.id == loadingMessageID }
         }
         loadingMessageID = nil
+        // A steer the provider took as the turn ended, before its taking
+        // reached the chat: said in the turn now, before its reply.
+        if let reserved = reservedQueued, result.acceptedSteers.contains(reserved.uuidString),
+           !events.contains(where: { $0.id == reserved }), let message = queued.first(where: { $0.id == reserved }) {
+            recordSteer(message, at: Date())
+        }
 
         let lampReason = stoppedByLamp
             ?? (result.stalled ? "No word from \(provider.shortName) for \(AgentCLIProcessRunner.stallMinutes) minutes, so Lamp stopped the reply." : nil)
@@ -4519,18 +4735,29 @@ final class NativeAgentChatModel: ObservableObject {
             errorMessage = notice
             appendAgentMarkdown(notice)
         }
-        persistTranscript()
+        // The one save at the turn's end, merged with what is on disk; the
+        // session goes with it unless the conversation is still the one it
+        // was launched with, plus what this turn added.
+        persistTranscript(endingRun: runLaunch.map { ($0, addedThisRun) })
+        runLaunch = nil
+        addedThisRun = []
         // A reservation outlives nothing. If the save that should have
         // completed the receipt failed earlier, the message is still held
         // — unsendable, unremovable, and uneditable — while the reply it
         // asked for has already arrived. The transcript is the receipt, so
         // it is asked now: in the conversation means sent, and absent
-        // means it goes back to waiting.
+        // means it goes back to waiting. A steer Codex took was sent,
+        // whatever the merge kept: it is never sent again.
         if let reserved = reservedQueued {
-            if knownTranscript?.messages.contains(where: { $0.id == reserved }) == true {
+            // A steer still being made, or not taken, is the next turn.
+            let wasSteer = steering != nil && steering?.token == reservationToken
+            steering = nil
+            if result.acceptedSteers.contains(reserved.uuidString)
+                || knownTranscript?.messages.contains(where: { $0.id == reserved }) == true {
                 completeQueued(reserved)
             } else {
                 releaseQueued(reserved)
+                if wasSteer { changeQueue { $0.sendFirst(reserved) } }
             }
         }
         // A reply arriving was the other thing a pending release waited
@@ -4573,6 +4800,7 @@ final class NativeAgentChatModel: ObservableObject {
     private func appendAgentMarkdown(_ markdown: String) {
         let id = UUID()
         let date = Date()
+        if runLaunch != nil { addedThisRun.insert(id) }
         messages.append(NativeAgentChatMessage(
             id: id,
             user: agentUser,
@@ -4820,11 +5048,14 @@ final class NativeAgentChatModel: ObservableObject {
     /// Whether a waiting message may be sent now by stopping the reply
     /// (`AgentChatSteering`); `paneCanSend`: whether the pane asking could
     /// send it.
-    func offersStopAndSend(for message: AgentChatQueue.Message, paneCanSend: Bool = true) -> Bool {
+    /// `reserved`: whether the message is the one being sent, asked again as
+    /// its steer is written, when its own reservation is not another's.
+    func offersStopAndSend(for message: AgentChatQueue.Message, paneCanSend: Bool = true, reserved: Bool = false) -> Bool {
         AgentChatSteering.isOffered(provider: provider.wireProvider, AgentChatSteering.Conditions(
             running: isRunning, stopping: cancelRequested, quitting: KeptAgentChats.isQuitting,
             aiFeaturesOn: isAIFeaturesOn(), heldByTerminal: AgentTerminalHolds.shared.isHeld(in: workspace),
-            sameConversation: stillBelongs(message), anotherBeingSent: reservedQueued != nil,
+            sameConversation: stillBelongs(message),
+            anotherBeingSent: reservedQueued != nil && !(reserved && reservedQueued == message.id),
             paneCanSend: paneCanSend
         ))
     }
@@ -4868,6 +5099,90 @@ final class NativeAgentChatModel: ObservableObject {
         queued = queue.messages
         releaseQueue()
         cancel()
+    }
+
+    // MARK: - Steering
+
+    /// The one button a waiting message offers while a reply runs, or nil
+    /// where neither may be done now (`AgentChatSteering`).
+    func steerWay(for message: AgentChatQueue.Message, paneCanSend: Bool = true, reserved: Bool = false) -> AgentChatSteering.Way? {
+        guard offersStopAndSend(for: message, paneCanSend: paneCanSend, reserved: reserved) else { return nil }
+        return AgentChatSteering.way(
+            provider: provider.wireProvider, mode: mode, origin: runningTurnOrigin,
+            fullAccessLapsed: runningTurnAccess == .full && !isFullAccessOn
+        )
+    }
+
+    /// Reserves a waiting message to steer into the running turn: it shows
+    /// as being sent, and nothing else takes it, while its prompt is made.
+    /// The running turn's handle is read now, before anything waits, so the
+    /// steer can only reach the turn it was made for. The token names this
+    /// reservation, for `steer` and `missSteer`.
+    func beginSteer(_ id: UUID, paneCanSend: Bool = true) -> (message: AgentChatQueue.Message, token: UUID)? {
+        guard let message = queued.first(where: { $0.id == id }),
+              steerWay(for: message, paneCanSend: paneCanSend) == .steer,
+              let handle = runner.steeringHandle()
+        else { return nil }
+        reservedQueued = id
+        guard let token = reservationToken else { return nil }
+        steering = (token, handle)
+        return (message, token)
+    }
+
+    /// A steer that didn't reach its turn: the message goes back to waiting,
+    /// first, since it is the next thing the person asked. Only for the
+    /// reservation the steer took.
+    func missSteer(_ token: UUID) {
+        guard reservationToken == token, steering?.token == token, let id = reservedQueued else { return }
+        steering = nil
+        reservedQueued = nil
+        changeQueue { $0.sendFirst(id) }
+    }
+
+    /// Puts a reserved message into the running turn. Taken, it is a user
+    /// message inside that turn, under its own id, dated as the provider took
+    /// it, and saved; not taken, it goes back to waiting and is sent as the
+    /// next turn. The steer's save is the one save a turn makes while it
+    /// runs; whether the session survives what it merged is the turn's end's
+    /// to judge (`AgentChatSessionContinuity`).
+    @discardableResult
+    func steer(_ message: AgentChatQueue.Message, token: UUID, contextualPrompt: String) async -> Bool {
+        // Settled already, by the turn's end, and perhaps reserved again
+        // since for a send of its own, which is that send's to settle.
+        guard reservationToken == token, let held = steering, held.token == token, reservedQueued == message.id else { return false }
+        // Asked again: making its prompt waited, and Stop, a quit, the AI
+        // switch, a Terminal or the grant's end may have come meanwhile.
+        guard isRunning, steerWay(for: message, reserved: true) == .steer else {
+            missSteer(token)
+            return false
+        }
+        let accepted = await held.handle.steer(contextualPrompt, clientMessageID: message.id.uuidString)
+        // Settled by the turn's end already, which reads what was taken.
+        guard reservationToken == token else { return accepted }
+        guard accepted else {
+            missSteer(token)
+            return false
+        }
+        steering = nil
+        recordSteer(message, at: Date())
+        if persistTranscript() { completeQueued(message.id) }
+        return true
+    }
+
+    /// A steer the provider took, said in its turn, before the reply that
+    /// is still arriving.
+    private func recordSteer(_ message: AgentChatQueue.Message, at date: Date) {
+        if runLaunch != nil { addedThisRun.insert(message.id) }
+        let row = NativeAgentChatMessage(
+            id: message.id, user: person, messageKind: .custom(PersonMessageContent(text: message.text)),
+            isSender: true, date: date
+        )
+        if let index = messages.firstIndex(where: { $0.id == loadingMessageID }) {
+            messages.insert(row, at: index)
+        } else {
+            messages.append(row)
+        }
+        recordSaid(id: message.id, role: .user, text: message.text, at: date)
     }
 
     /// The next message waiting, **reserved rather than removed**.
@@ -4987,8 +5302,12 @@ final class NativeAgentChatModel: ObservableObject {
         }
     }
 
+    /// `endingRun`: at a turn's end, the conversation it was launched with
+    /// and what it added, which decide whether its session is kept.
     @discardableResult
-    private func persistTranscript() -> Bool {
+    private func persistTranscript(
+        endingRun: (launch: AgentChatSessionContinuity.Launch, added: Set<UUID>)? = nil
+    ) -> Bool {
         // A session this Mac cannot resume is still somebody's session.
         // `sessionID` here is what *this* install may hand back to its
         // provider, which is nil for a session another Mac holds — so
@@ -5022,6 +5341,12 @@ final class NativeAgentChatModel: ObservableObject {
             // Changed elsewhere while this reply ran. Merged as sync merges two
             // Macs' copies, so neither side's turns are lost.
             transcript = AgentChatTranscriptMerge.merge(local: transcript, incoming: onDisk)
+        }
+        // Judged on what is being saved, however it came to differ: merged
+        // in now, at a steer's save during the turn, or at its first save.
+        if let endingRun, !AgentChatSessionContinuity.survives(endingRun.launch, now: transcript, addedThisRun: endingRun.added) {
+            transcript.sessionID = nil
+            transcript.sessionInstallID = nil
         }
         do {
             try AgentChatTranscriptStore.save(transcript, providerID: provider.rawValue, in: workspace)
@@ -5221,10 +5546,30 @@ struct NativeAgentChatView: View {
         startSending(next.text, queued: next.id)
     }
 
-    /// A waiting message's one button, Stop and Send, only where this pane
-    /// could send the message it stops the reply for.
+    /// A waiting message's one button, only where this pane could send it:
+    /// steered into the running turn, its prompt made as any message's is
+    /// (`preparePrompt`), or the reply stopped and the message sent first.
     private func sendWaitingNow(_ id: UUID) {
-        model.stopAndSend(id, paneCanSend: paneCanSendNow)
+        guard let message = model.queued.first(where: { $0.id == id }),
+              let way = model.steerWay(for: message, paneCanSend: paneCanSendNow)
+        else { return }
+        switch way {
+        case .stopAndSend:
+            model.stopAndSend(id, paneCanSend: paneCanSendNow)
+        case .steer:
+            guard let (reserved, token) = model.beginSteer(id, paneCanSend: paneCanSendNow) else { return }
+            Task { [preparePrompt] in
+                let prompt: String
+                do {
+                    prompt = try await preparePrompt(reserved.text)
+                } catch {
+                    model.missSteer(token)
+                    submissionError = error.localizedDescription
+                    return
+                }
+                await model.steer(reserved, token: token, contextualPrompt: prompt)
+            }
+        }
     }
 
     /// Whether this pane could send a message now.
@@ -5441,7 +5786,7 @@ struct NativeAgentChatView: View {
                 edit: { model.updateQueued($0, text: $1) },
                 remove: { model.removeQueued($0) },
                 moveUp: { model.sendQueuedSooner($0) },
-                canSendNow: { model.offersStopAndSend(for: $0, paneCanSend: paneCanSendNow) },
+                way: { model.steerWay(for: $0, paneCanSend: paneCanSendNow) },
                 sendNow: { sendWaitingNow($0) }
             )
             ZStack {

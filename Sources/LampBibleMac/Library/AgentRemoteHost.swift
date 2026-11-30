@@ -826,10 +826,29 @@ final class AgentRemoteHost: ObservableObject {
 
     private static func state(of model: NativeAgentChatModel, askedBy: [UUID: UUID]) -> LampAgentRemoteChatState {
         state(
-            messages: model.messages, arriving: model.arrivingReply, activity: model.activity,
+            messages: followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn),
+            arriving: model.arrivingReply, activity: model.activity,
             isRunning: model.isRunning, failure: model.errorMessage, askedBy: askedBy,
             approvals: model.pendingApprovals, provider: model.provider.rawValue
         )
+    }
+
+    /// What a device following the chat is told of its messages: while a
+    /// turn runs, the conversation up to and including that turn's own
+    /// question, and nothing after it. A device reads the running turn as
+    /// the last question (`LampAgentRemoteChatState.runningTurn`), and an
+    /// answer it gives an approval names that turn; any user message told
+    /// after it meanwhile — a steer put into the turn, or a newer turn from
+    /// another Mac merged in as the steer saved — would make the answer one
+    /// for a turn that had ended, refused though the request still waited.
+    /// What waits is told when the turn ends; the chat's own save is not
+    /// held for it.
+    static func followerMessages(
+        _ messages: [NativeAgentChatMessage], isRunning: Bool, runningTurn: UUID?
+    ) -> [NativeAgentChatMessage] {
+        guard isRunning, let runningTurn, let question = messages.firstIndex(where: { $0.id == runningTurn })
+        else { return messages }
+        return Array(messages[...question])
     }
 
     private static func state(
@@ -876,7 +895,8 @@ final class AgentRemoteHost: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let peer, let open, peer.open === open, self.isConnected(peer) else { return }
                 let next = Self.state(
-                    messages: messages, arriving: rest.0, activity: activity, isRunning: isRunning, failure: rest.1,
+                    messages: Self.followerMessages(messages, isRunning: isRunning, runningTurn: model.currentTurn),
+                    arriving: rest.0, activity: activity, isRunning: isRunning, failure: rest.1,
                     askedBy: self.askedBy, approvals: rest.2, provider: model.provider.rawValue
                 )
                 if LampAgentRemoteChatUpdates.needsSnapshot(from: open.told, to: next),

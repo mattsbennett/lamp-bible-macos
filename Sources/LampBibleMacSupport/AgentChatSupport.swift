@@ -2537,6 +2537,18 @@ public enum AgentCodexRun {
         ["threadId": threadID, "input": [["type": "text", "text": text]]]
     }
 
+    /// `turn/steer`: more input for the running turn, which it takes as it
+    /// goes, under the turn it was meant for (`expectedTurnId`; refused if
+    /// another is running, or none). Codex answers with the turn's id and
+    /// starts no new turn. `clientUserMessageId`: the waiting message's own
+    /// id.
+    public static func steer(threadID: String, turnID: String, text: String, clientMessageID: String) -> [String: Any] {
+        [
+            "threadId": threadID, "expectedTurnId": turnID, "clientUserMessageId": clientMessageID,
+            "input": [["type": "text", "text": text]],
+        ]
+    }
+
     public static func interrupt(threadID: String, turnID: String) -> [String: Any] {
         ["threadId": threadID, "turnId": turnID]
     }
