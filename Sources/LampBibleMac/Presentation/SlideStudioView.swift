@@ -178,6 +178,50 @@ struct SlidePresentationRequest: Codable, Hashable {
     let deckID: String
 }
 
+/// The slide rail's tiles in view, by slide id, kept out of SwiftUI's
+/// state: read only when a key arrives.
+final class SlideRailVisibility {
+    var ids: Set<String> = []
+}
+
+/// What a key the slide rail takes does with the chosen slide.
+enum SlideRailKeys {
+    enum Response: Equatable {
+        /// Acts on it: an arrow moves from it, Delete removes it.
+        case act
+        /// Only brings it into view: it is scrolled out of sight, where the
+        /// rail's focus, shown on its tile, can't be seen.
+        case reveal(String)
+    }
+
+    /// With nothing chosen, an arrow chooses the first slide, so it acts.
+    static func response(selected: String?, inView: Set<String>) -> Response {
+        guard let selected, !inView.contains(selected) else { return .act }
+        return .reveal(selected)
+    }
+
+    /// The slide to bring into view as the rail takes the keyboard: the
+    /// chosen one, where it is scrolled out of sight, so tabbing into the
+    /// rail shows where the keys will act (Codex, round 5).
+    static func revealOnFocus(selected: String?, inView: Set<String>) -> String? {
+        if case .reveal(let id) = response(selected: selected, inView: inView) { return id }
+        return nil
+    }
+}
+
+/// How the slide rail marks the chosen slide: a soft tile in the text's own
+/// colour, and the link blue, edged, while the rail has the keyboard.
+enum SlideRailTile {
+    static func fill(isSelected: Bool, railHasKeyboard: Bool) -> Color {
+        guard isSelected else { return .clear }
+        return railHasKeyboard ? Color.lampLink.opacity(0.16) : Color.primary.opacity(0.1)
+    }
+
+    static func edge(isSelected: Bool, railHasKeyboard: Bool) -> Color? {
+        isSelected && railHasKeyboard ? Color.lampLink : nil
+    }
+}
+
 struct SlideStudioView: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var model: LibraryModel
@@ -218,6 +262,11 @@ struct SlideStudioView: View {
     /// Whether the slide list has the keyboard. Arrow keys step between slides
     /// only while it does, so they still move the caret in the editors.
     @FocusState private var slideListFocused: Bool
+    /// The rail's tiles in view (`SlideRailKeys`).
+    @State private var railVisibility = SlideRailVisibility()
+    /// Whether this window is the one in front, where the rail's keyboard
+    /// focus is shown.
+    @Environment(\.appearsActive) private var appearsActive
     @AppStorage("slideStudio.inspectorWidth") private var inspectorWidth = 340.0
     @State private var inspectorPane: InspectorPane = .slide
     /// Empty until the list arrives from `PresentationTypefaces`.
@@ -516,6 +565,11 @@ struct SlideStudioView: View {
         statusMessage = sent.count == 1 ? "Added a slide" : "Added \(sent.count) slides"
     }
 
+    /// Whether the slide rail has the keyboard in the window in front.
+    private var railHasKeyboard: Bool {
+        slideListFocused && appearsActive
+    }
+
     private var bindingToDeck: Binding<LampPresentationDeck>? {
         guard deck != nil else { return nil }
         return Binding(
@@ -727,10 +781,20 @@ struct SlideStudioView: View {
                             // The selected slide sits on a soft tile, as
                             // Keynote's rail marks it, rather than in a red
                             // ring that competed with Play for the accent.
+                            // With the rail holding the keyboard, the tile
+                            // is in the link blue, edged, so a keyboard user
+                            // sees where the arrow keys move from, with no
+                            // ring round the whole rail (Codex, round 1).
                             .background(
-                                isSelected ? Color.primary.opacity(0.1) : Color.clear,
+                                SlideRailTile.fill(isSelected: isSelected, railHasKeyboard: railHasKeyboard),
                                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                             )
+                            .overlay {
+                                if let edge = SlideRailTile.edge(isSelected: isSelected, railHasKeyboard: railHasKeyboard) {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(edge, lineWidth: 2)
+                                }
+                            }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -741,6 +805,12 @@ struct SlideStudioView: View {
                         .help("\(index + 1). \(slide.displayTitle)")
                         .accessibilityLabel("\(index + 1). \(slide.displayTitle)")
                         .id(slide.id)
+                        // Which tiles are in view, for the keys the rail
+                        // takes (`SlideRailKeys`). Held aside, not as state:
+                        // a tile scrolling past redraws nothing.
+                        .onScrollVisibilityChange(threshold: 0.5) { visible in
+                            if visible { railVisibility.ids.insert(slide.id) } else { railVisibility.ids.remove(slide.id) }
+                        }
                         .contextMenu {
                             Button("Duplicate") { duplicateSlide(slide.id) }
                             Button(slide.isHidden ? "Show Slide" : "Hide Slide") {
@@ -758,7 +828,20 @@ struct SlideStudioView: View {
             }
             .focusable()
             .focused($slideListFocused)
+            // Without the focus ring: the rail takes the keyboard whenever a
+            // slide is clicked, so the ring stood round the whole strip all
+            // the time. The chosen slide's tile marks where the arrow keys
+            // move from, as Keynote's rail does.
+            .focusEffectDisabled()
+            // A key acts on the chosen slide only where it can be seen:
+            // scrolled out of view, the first press brings it back, and does
+            // nothing else (Codex, round 3). Its tile is what shows the rail
+            // has the keyboard, so out of view nothing did.
             .onMoveCommand { direction in
+                if case .reveal(let id) = SlideRailKeys.response(selected: selectedSlideID, inView: railVisibility.ids) {
+                    withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(id, anchor: .center) }
+                    return
+                }
                 switch direction {
                 case .up, .left: selectSlide(by: -1)
                 case .down, .right: selectSlide(by: 1)
@@ -769,10 +852,21 @@ struct SlideStudioView: View {
             // chosen, as the context menu does and as Keynote's rail does:
             // undoable, so not asked about first. Never the deck's last.
             .onDeleteCommand {
-                if let selectedSlideID { deleteSlide(selectedSlideID) }
+                switch SlideRailKeys.response(selected: selectedSlideID, inView: railVisibility.ids) {
+                case .reveal(let id):
+                    withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(id, anchor: .center) }
+                case .act:
+                    if let selectedSlideID { deleteSlide(selectedSlideID) }
+                }
             }
             .onChange(of: selectedSlideID) { _, id in
                 guard let id else { return }
+                withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(id, anchor: .center) }
+            }
+            .onChange(of: slideListFocused) { _, focused in
+                guard focused, let id = SlideRailKeys.revealOnFocus(
+                    selected: selectedSlideID, inView: railVisibility.ids
+                ) else { return }
                 withAnimation(.easeOut(duration: 0.15)) { scroller.scrollTo(id, anchor: .center) }
             }
             }
