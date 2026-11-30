@@ -69,6 +69,45 @@ struct AgentChatTranscriptTests {
         #expect(!AgentChatTranscriptStore.isTranscriptFilename("native-chat-a/b.json"))
         #expect(!AgentChatTranscriptStore.isTranscriptFilename("draft-sync.json"))
         #expect(!AgentChatTranscriptStore.isTranscriptFilename("native-chat-claude.md"))
+        // A waiting-message queue is never a transcript, by its name.
+        #expect(!AgentChatTranscriptStore.isTranscriptFilename("native-chat-queue-codex.json"))
+        #expect(!AgentChatTranscriptStore.isTranscriptFilename(
+            AgentChatQueueStore.url(providerID: "claude", in: URL(fileURLWithPath: "/w")).lastPathComponent
+        ))
+    }
+
+    /// The chat history's list orders writings by their transcripts' dates
+    /// and names their providers; a queue in the same folder, newer than
+    /// every transcript, neither moves a writing up nor reads as a provider.
+    @Test func theHistoryListIgnoresAQueueFile() throws {
+        let library = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: library) }
+        func writing(_ id: String, transcriptAt: Double, queueAt: Double? = nil) throws {
+            let workspace = LampWritingWorkspace.root(libraryRootURL: library).appendingPathComponent(id, isDirectory: true)
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            try id.write(to: workspace.appendingPathComponent(LampWritingWorkspace.identifierFilename), atomically: true, encoding: .utf8)
+            try AgentChatTranscriptStore.save(
+                AgentChatTranscript(messages: [message(.user, "Outline \(id)", at: transcriptAt)]), providerID: "codex", in: workspace
+            )
+            try FileManager.default.setAttributes(
+                [.modificationDate: base.addingTimeInterval(transcriptAt)],
+                ofItemAtPath: AgentChatTranscriptStore.url(providerID: "codex", in: workspace).path
+            )
+            guard let queueAt else { return }
+            try AgentChatQueueStore.save(
+                AgentChatQueue(messages: [], taken: [AgentChatQueue.Message(text: "Use the blue theme")]), providerID: "codex", in: workspace
+            )
+            try FileManager.default.setAttributes(
+                [.modificationDate: base.addingTimeInterval(queueAt)],
+                ofItemAtPath: AgentChatQueueStore.url(providerID: "codex", in: workspace).path
+            )
+        }
+        try writing("w-a", transcriptAt: 10, queueAt: 100)
+        try writing("w-b", transcriptAt: 50)
+        #expect(LampAgentChatHistory.list(libraryRootURL: library, kind: "writing", limit: 1).map(\.chatID) == ["writing:w-b"])
+        let both = LampAgentChatHistory.list(libraryRootURL: library, kind: "writing")
+        #expect(both.map(\.chatID) == ["writing:w-b", "writing:w-a"])
+        #expect(both.allSatisfy { $0.providers == ["codex"] })
     }
 }
 

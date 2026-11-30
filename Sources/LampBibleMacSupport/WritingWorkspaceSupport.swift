@@ -348,6 +348,35 @@ public enum LampFileModification {
     }
 }
 
+/// How a workspace's chat files are named, and which of them are
+/// transcripts: here, where both the app and `lamp-mcp` (which reads
+/// transcripts without the chat stores) are built with it.
+public enum AgentChatFileNames {
+    public static let transcriptPrefix = "native-chat-"
+    public static let queuePrefix = "native-chat-queue-"
+
+    /// `native-chat-<provider>.json`, with a provider name of letters,
+    /// digits, hyphens and underscores only. Sync uses this to decide which
+    /// incoming names to accept, so it admits nothing that could address
+    /// another path.
+    ///
+    /// Never a waiting-message queue (`native-chat-queue-<provider>.json`),
+    /// told apart by its name, not by whether it decodes: one holding only
+    /// sent steers decodes as an empty transcript, and synced as one it would
+    /// replace another Mac's queue. Everything that lists transcripts asks
+    /// here.
+    public static func isTranscript(_ name: String) -> Bool {
+        guard name.hasPrefix(transcriptPrefix), name.hasSuffix(".json"), !name.hasPrefix(queuePrefix)
+        else { return false }
+        let provider = name.dropFirst(transcriptPrefix.count).dropLast(".json".count)
+        guard !provider.isEmpty else { return false }
+        return provider.unicodeScalars.allSatisfy { scalar in
+            CharacterSet.alphanumerics.contains(scalar) && scalar.isASCII
+                || scalar == "-" || scalar == "_"
+        }
+    }
+}
+
 /// Lamp's own record of its chats — reader chats and writings' assistant
 /// chats — for an agent asked about another conversation.
 ///
@@ -486,7 +515,7 @@ public enum LampAgentChatHistory {
     private static func newestTranscript(in workspace: URL) -> Date? {
         let folder = workspace.appendingPathComponent(transcriptFolder, isDirectory: true)
         return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
-            .filter { $0.hasPrefix(transcriptPrefix) && $0.hasSuffix(".json") }
+            .filter(AgentChatFileNames.isTranscript)
             .compactMap { LampFileModification.date(of: folder.appendingPathComponent($0)) }
             .max()
     }
@@ -612,12 +641,11 @@ public enum LampAgentChatHistory {
     private static func transcripts(in workspace: URL) -> [(provider: String, transcript: StoredTranscript)] {
         let folder = workspace.appendingPathComponent(transcriptFolder, isDirectory: true)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.filter { $0.hasPrefix(transcriptPrefix) && $0.hasSuffix(".json") }.sorted().compactMap { name in
+        // The store's own test of a transcript's name (a provider of letters,
+        // digits, hyphens and underscores, and never the queue's file).
+        return names.filter(AgentChatFileNames.isTranscript).sorted().compactMap { name in
             let provider = String(name.dropFirst(transcriptPrefix.count).dropLast(".json".count))
-            // A provider name of letters, digits, hyphens and underscores,
-            // as the store writes them.
-            guard !provider.isEmpty, provider.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
-                  let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
                   let transcript = try? JSONDecoder().decode(StoredTranscript.self, from: data),
                   !transcript.messages.isEmpty
             else { return nil }

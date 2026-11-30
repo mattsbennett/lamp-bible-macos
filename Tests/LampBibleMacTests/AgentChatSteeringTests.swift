@@ -823,4 +823,35 @@ struct AgentChatSteerTurnTests {
         #expect(AgentChatQueueStore.load(providerID: providerID, in: fake.workspace).taken == nil)
         #expect(model.queued.isEmpty)
     }
+
+    /// A steer left shown as sent by a save that failed, and then, with the
+    /// chat idle, another Mac's newer conversation synced in and taken up:
+    /// the sent row goes with the conversation it was said in, and the queue
+    /// on disk says so too.
+    @Test func anIdleReplacementTakesASentSteerWithItsConversation() throws {
+        let fake = try fake()
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let conversation = UUID()
+        let sent = AgentChatQueue.Message(text: "Use the blue theme", conversation: conversation)
+        try AgentChatTranscriptStore.save(AgentChatTranscript(
+            conversationID: conversation, startedAt: Date().addingTimeInterval(-60),
+            messages: [.init(role: .user, text: "Build the deck", date: Date().addingTimeInterval(-60))]
+        ), providerID: providerID, in: fake.workspace)
+        try AgentChatQueueStore.save(AgentChatQueue(messages: [], taken: [sent]), providerID: providerID, in: fake.workspace)
+        let model = chat(fake)
+        #expect(model.takenSteers.map(\.id) == [sent.id])
+
+        let replacement = UUID(), later = Date().addingTimeInterval(60)
+        try AgentChatTranscriptStore.save(AgentChatTranscript(
+            conversationID: replacement, startedAt: later, messages: [.init(role: .user, text: "A new chat", date: later)]
+        ), providerID: providerID, in: fake.workspace)
+        try FileManager.default.setAttributes(
+            [.modificationDate: later], ofItemAtPath: AgentChatTranscriptStore.url(providerID: providerID, in: fake.workspace).path
+        )
+        model.reloadIfChangedOnDisk()
+        #expect(model.conversationID == replacement)
+        #expect(model.takenSteers.isEmpty)
+        #expect(AgentChatQueueStore.load(providerID: providerID, in: fake.workspace).taken == nil)
+    }
 }

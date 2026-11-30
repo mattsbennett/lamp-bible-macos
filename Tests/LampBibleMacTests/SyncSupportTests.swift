@@ -606,4 +606,40 @@ struct WorkspaceConversationAndHistorySyncTests {
         #expect(history.first?.beforeMarkdown == "draft 0")
         #expect(history.first?.afterMarkdown == "draft 30")
     }
+
+    /// A waiting-message queue never travels as a conversation: not sent,
+    /// whether it holds only sent steers (which decode as an empty transcript)
+    /// or waiting messages, and not taken in from another Mac's export, where
+    /// it would replace this Mac's queue.
+    @Test func aQueueFileNeverSyncsAsAConversation() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let macA = root.appendingPathComponent("Mac A", isDirectory: true)
+        let macB = root.appendingPathComponent("Mac B", isDirectory: true)
+        let backup = root.appendingPathComponent("Backup", isDirectory: true)
+        let workspaceA = try workspace(in: macA)
+        try AgentChatTranscriptStore.save(
+            AgentChatTranscript(messages: [AgentChatTranscript.Message(role: .user, text: "Build the deck", date: base)]),
+            providerID: "codex", in: workspaceA
+        )
+        let sentOnly = AgentChatQueue(messages: [], taken: [AgentChatQueue.Message(text: "Use the blue theme")])
+        try AgentChatQueueStore.save(sentOnly, providerID: "codex", in: workspaceA)
+        try AgentChatQueueStore.save(AgentChatQueue(messages: [AgentChatQueue.Message(text: "Check the references")]), providerID: "claude", in: workspaceA)
+
+        try await LampWorkspaceSync.exportPortableWorkspaces(from: macA, to: backup, installID: "mac-a")
+        let archived = try LampSyncArchive.create(from: backup).entries.map(\.path)
+        #expect(archived.contains("Workspaces/Devotionals/talk-123/Conversations/native-chat-codex.json"))
+        #expect(!archived.contains { $0.contains("native-chat-queue-") }, "\(archived)")
+
+        // Another Mac's export carrying one anyway.
+        let conversations = backup.appendingPathComponent("Workspaces/Devotionals/talk-123/Conversations", isDirectory: true)
+        try JSONEncoder().encode(sentOnly)
+            .write(to: conversations.appendingPathComponent("native-chat-queue-codex.json"))
+        let workspaceB = try workspace(in: macB)
+        let waiting = AgentChatQueue(messages: [AgentChatQueue.Message(text: "Add a map")])
+        try AgentChatQueueStore.save(waiting, providerID: "codex", in: workspaceB)
+        try await LampWorkspaceSync.importPortableWorkspaces(from: backup, into: macB)
+        #expect(AgentChatQueueStore.load(providerID: "codex", in: workspaceB) == waiting)
+        #expect(AgentChatTranscriptStore.load(providerID: "codex", in: workspaceB).messages.map(\.text) == ["Build the deck"])
+    }
 }

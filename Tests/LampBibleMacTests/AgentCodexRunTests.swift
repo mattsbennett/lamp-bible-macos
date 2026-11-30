@@ -240,6 +240,7 @@ struct AgentCodexRunnerTests {
         threadReply: String? = nil,
         steerable: Bool = false,
         steerAnsweredAfterTheTurnEnds: Bool = false,
+        approvalThenALateSteer: Bool = false,
         requests: [String] = [#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","command":"/bin/zsh -lc 'blender -b'","cwd":"/w","reason":"GPU"}}"#]
     ) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-fake-\(UUID().uuidString)", isDirectory: true)
@@ -264,6 +265,20 @@ struct AgentCodexRunnerTests {
                 #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"c1","delta":"Checking the folder first."}}'"#,
                 #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"c1","text":"Checking the folder first.","phase":"commentary"}}}'"#,
             ]
+            if approvalThenALateSteer {
+                // A request on the card; a steer; the turn ends with the
+                // request unanswered; the steer's answer only once the test
+                // lets it go.
+                lines += [
+                    #"echo '{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","command":"/bin/zsh -lc 'blender -b'","cwd":"/w","reason":"GPU"}}'"#,
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/steer"'*) sid=$(printf '%s' "$l" | sed -E 's/.*"id":([0-9]+).*/\1/'); break;; esac; done"#,
+                    #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Done.","phase":"final_answer"}}}'"#,
+                    #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}'"#,
+                    "n=0; while [ ! -f \(quoted(folder.appendingPathComponent("let-steer-answer-go").path)) ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done",
+                    #"echo "{\"id\":$sid,\"result\":{\"turnId\":\"u1\"}}""#,
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
+                ]
+            }
             if steerAnsweredAfterTheTurnEnds {
                 // Codex takes the steer, the turn ends, and only then does
                 // the answer to the steer come.
@@ -618,6 +633,41 @@ struct AgentCodexRunnerTests {
         #expect(AgentChatResumeFailure.indicatesMissingSession(in: result.output))
         #expect(fake.sent.contains(#""method":"thread/resume""#) && fake.sent.contains(#""threadId":"gone""#))
         #expect(!fake.sent.contains("turn/start"))
+    }
+
+    /// The turn ends with a request still on the card and a steer's answer
+    /// still awaited. The request ends with the turn, at once, not after the
+    /// wait for that answer: the card goes, nothing is allowed, and Allow for
+    /// This Chat keeps no grant for a turn that has ended. The wait is held
+    /// open for the test, so it can't close the card itself.
+    @Test func theTurnsEndClosesTheCardThoughASteersAnswerIsAwaited() async throws {
+        let fake = try fake(approvalThenALateSteer: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let key = "codex|\(fake.folder.path)|\(UUID().uuidString)"
+        defer { AgentChatCommandGrants.shared.removeAll(for: key) }
+        let runner = AgentCLIProcessRunner()
+        runner.useChatGrants(key)
+        runner.steerSettleSeconds = 60
+        let shown = Locked<AgentToolApprovalRequest?>(nil)
+        let cleared = Locked<Bool>(false)
+        let running = Task {
+            await run(fake, runner: runner, onLine: { runner, line in
+                guard line.contains(#""turn/started""#) else { return }
+                let handle = runner.steeringHandle()
+                Task { _ = await handle?.steer("Use the blue theme", clientMessageID: "q1") }
+            }, onApprovals: { _, list in
+                if let first = list.first { shown.mutate { $0 = first } } else if shown.value != nil { cleared.mutate { $0 = true } }
+            })
+        }
+        for _ in 0..<500 where !cleared.value { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(cleared.value)
+        let request = try #require(shown.value)
+        #expect(!runner.answerApproval(request.id, with: .allow, forChat: true))
+        #expect(AgentChatCommandGrants.shared.list(for: key).isEmpty)
+        FileManager.default.createFile(atPath: fake.folder.appendingPathComponent("let-steer-answer-go").path, contents: nil)
+        let result = await running.value
+        #expect(result.acceptedSteers == ["q1"])
+        #expect(!fake.sent.contains(#""decision":"accept""#))
     }
 }
 

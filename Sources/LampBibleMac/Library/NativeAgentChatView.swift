@@ -215,6 +215,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// once, and one not come in this long is taken as missed, and the
     /// message waits for the next turn.
     static let steerSettleSeconds = 2.0
+    /// This runner's, which a test lengthens to hold the wait open.
+    var steerSettleSeconds = AgentCLIProcessRunner.steerSettleSeconds
 
     func setWaitingOnPerson(_ waiting: Bool) {
         lock.lock()
@@ -1442,6 +1444,12 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             // them.
                             turnEnded = true
                             closeSteering()
+                            // And its requests end with it, now, not after
+                            // the wait for steers' answers: nothing more is
+                            // allowed, the card goes, and Allow for This Chat
+                            // can't keep a grant for a turn that has ended.
+                            stateLock.lock(); stopped = true; stateLock.unlock()
+                            declineAll()
                             continue
                         case "error":
                             explained = true
@@ -1493,7 +1501,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             // The answers to steers written before the turn ended, for a
             // bounded while: Codex takes a steer before it answers it.
             if turnEnded {
-                let deadline = Date().addingTimeInterval(Self.steerSettleSeconds)
+                let deadline = Date().addingTimeInterval(steerSettleSeconds)
                 settling: while true {
                     stateLock.lock()
                     let waitingOn = !steerReplies.isEmpty
@@ -3739,6 +3747,23 @@ final class NativeAgentChatModel: ObservableObject {
         continuityNotice = transcript.sessionID != nil && sessionID == nil
             ? "This chat continues from an earlier session that can’t be resumed on this Mac. \(provider.shortName) will be given a recap of the conversation."
             : nil
+        reconcileTakenSteers(with: transcript)
+    }
+
+    /// The one place the taken steers are held against a transcript, and the
+    /// queue written if that changes them: one the transcript holds, or names
+    /// as undone, goes, and so does one whose conversation the transcript
+    /// has replaced. Called wherever a transcript is taken in (`show`: a load,
+    /// a reload of a synced copy, an undo, every save, the turn's end) and by
+    /// the steer's save with what it wrote.
+    private func reconcileTakenSteers(with transcript: AgentChatTranscript) {
+        guard !takenSteers.isEmpty else { return }
+        var queue = AgentChatQueue(taken: takenSteers)
+        queue.removeAlreadySaid(in: transcript)
+        queue.removeWrittenElsewhere(than: transcript.conversationID)
+        let kept = queue.taken ?? []
+        guard kept != takenSteers else { return }
+        changeQueue { $0.taken = kept.isEmpty ? nil : kept }
     }
 
     private func transcriptModificationDate() -> Date? {
@@ -4845,7 +4870,8 @@ final class NativeAgentChatModel: ObservableObject {
                 if wasSteer { changeQueue { $0.sendFirst(reserved) } }
             }
         }
-        settleTakenSteers()
+        // The steer just taken, held against what the turn's end took in.
+        if let knownTranscript { reconcileTakenSteers(with: knownTranscript) }
         // A reply arriving was the other thing a pending release waited
         // for, and this is where it stops arriving.
         defer { letGoIfFinishedWith() }
@@ -5290,18 +5316,8 @@ final class NativeAgentChatModel: ObservableObject {
         reservedQueued = nil
         changeQueue { [conversationID] in $0.take(message.id, in: conversationID) }
         recordSteer(message, at: Date())
-        if persistTranscript(duringRun: true) { settleTakenSteers() }
+        persistTranscript(duringRun: true)
         return true
-    }
-
-    /// Lets go of the taken steers the conversation now holds, and of those
-    /// whose conversation has been put away, with the turn they went into.
-    private func settleTakenSteers() {
-        guard !takenSteers.isEmpty, let knownTranscript else { return }
-        changeQueue {
-            $0.removeAlreadySaid(in: knownTranscript)
-            $0.removeWrittenElsewhere(than: knownTranscript.conversationID)
-        }
     }
 
     /// A steer the provider took, said in its turn, before the reply that
@@ -5502,7 +5518,7 @@ final class NativeAgentChatModel: ObservableObject {
             // merge takes in what this one found. The steer leaves the taken
             // list now that the file holds it.
             if duringRun {
-                changeQueue { $0.removeAlreadySaid(in: transcript) }
+                reconcileTakenSteers(with: transcript)
                 return true
             }
             // Shown only once it is saved. Adopted before the write, a

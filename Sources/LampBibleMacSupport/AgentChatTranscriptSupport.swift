@@ -404,7 +404,7 @@ public struct AgentChatTranscript: Codable, Equatable, Sendable {
 }
 
 public enum AgentChatTranscriptStore {
-    public static let filenamePrefix = "native-chat-"
+    public static let filenamePrefix = AgentChatFileNames.transcriptPrefix
     private static let metadataDirectoryName = ".lamp"
 
     public static func url(providerID: String, in workspace: URL) -> URL {
@@ -455,17 +455,10 @@ public enum AgentChatTranscriptStore {
         workspace.appendingPathComponent(metadataDirectoryName, isDirectory: true)
     }
 
-    /// `native-chat-<provider>.json`, with a provider name of letters, digits,
-    /// hyphens and underscores only. Sync uses this to decide which incoming
-    /// names to accept, so it admits nothing that could address another path.
+    /// Whether a file is a transcript, by its name: `AgentChatFileNames`,
+    /// the one rule everything that lists transcripts follows.
     public static func isTranscriptFilename(_ name: String) -> Bool {
-        guard name.hasPrefix(filenamePrefix), name.hasSuffix(".json") else { return false }
-        let provider = name.dropFirst(filenamePrefix.count).dropLast(".json".count)
-        guard !provider.isEmpty else { return false }
-        return provider.unicodeScalars.allSatisfy { scalar in
-            CharacterSet.alphanumerics.contains(scalar) && scalar.isASCII
-                || scalar == "-" || scalar == "_"
-        }
+        AgentChatFileNames.isTranscript(name)
     }
 
     // The coding matches what the chat pane wrote before transcripts synced, so
@@ -628,7 +621,7 @@ public struct AgentChatQueue: Codable, Equatable, Sendable {
 }
 
 public enum AgentChatQueueStore {
-    public static let filenamePrefix = "native-chat-queue-"
+    public static let filenamePrefix = AgentChatFileNames.queuePrefix
 
     public static func url(providerID: String, in workspace: URL) -> URL {
         AgentChatTranscriptStore.directory(in: workspace)
