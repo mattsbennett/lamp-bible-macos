@@ -310,17 +310,6 @@ extension LampCommentaryUnit {
         return title
     }
 
-    /// Core's `verseLabel`, but a title of only blanks counted as none, so the
-    /// unit is labelled by its verses: core's label took such a title for
-    /// one, and the note drew no label. Interim, until core's `verseLabel`
-    /// trims the title itself (found by Codex).
-    var interimVerseLabel: String? {
-        shownTitle ?? Self.verseLabel(
-            title: nil, unitType: unitType, startReference: startReference,
-            endReference: endReference, suffix: suffix
-        )
-    }
-
     /// Notes that are the whole of what the unit says, which some
     /// commentaries keep their main comment in. Set as the comment, not as
     /// small grey footnotes, or the pane's main text is its faintest.
@@ -551,7 +540,9 @@ private struct CommentaryTextWriter {
                 string: LampBidiNumbers.holdingLeftToRight(title),
                 attributes: attributes(font: font, color: hasText ? .labelColor : .lampSecondaryText)
             ))
-        } else if hasBody || underPath, let own = unit.interimVerseLabel {
+        } else if hasBody || underPath, let own = unit.verseLabel {
+            // Untitled or titled only with blanks, which core's label counts
+            // as no title too, so this is the unit's verses.
             if own != shown { add(verseLabel(own)) }
             label = own
         }
