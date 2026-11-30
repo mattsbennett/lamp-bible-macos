@@ -2243,8 +2243,12 @@ struct TranslationReaderView: View, Equatable {
     }
 
     private func footnoteMarks(for verse: Int, companionID: String? = nil) -> [LampVerseFootnoteReference] {
+        // By offset, and at one offset in the order stored: core's order
+        // (0090), which the numerals follow.
         (footnoteData(for: verse, companionID: companionID)?.footnoteReferences ?? [])
-            .sorted { $0.offset < $1.offset }
+            .enumerated()
+            .sorted { ($0.element.offset, $0.offset) < ($1.element.offset, $1.offset) }
+            .map(\.element)
     }
 
     /// 1, 2, 3 — a verse's notes numbered in the order their marks stand in
@@ -2361,32 +2365,24 @@ struct TranslationReaderView: View, Equatable {
             }
         }
 
-        let lexicalAnnotations = annotations.filter { annotation in
-            annotation.strongs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        }
-        let groupedLexicalAnnotations = Dictionary(grouping: lexicalAnnotations) { annotation in
-            VerseAnnotationRange(start: annotation.startOffset, end: annotation.endOffset)
-        }
         // The words of Jesus as they are drawn: whole Characters.
         let redLetters = annotations
             .filter { $0.kind == "red-letter" && $0.endOffset > $0.startOffset }
             .compactMap { offsets.wholeCharacters(fromScalar: $0.startOffset, to: $0.endOffset) }
-        for (annotationRange, grouped) in groupedLexicalAnnotations {
+        // Grouped by the Characters they cover once widened: two tags that
+        // widen onto one word are one link carrying both keys, not two
+        // fighting over the same attribute.
+        for (scalars, grouped) in offsets.strongsGroups(annotations) {
             let keys = StrongsKey.readerLookupKeys(grouped.compactMap(\.strongs))
-            guard annotationRange.start >= 0,
-                  annotationRange.end > annotationRange.start,
-                  !keys.isEmpty,
-                  let scalars = offsets.wholeCharacters(
-                      fromScalar: annotationRange.start, to: annotationRange.end
-                  ),
+            guard !keys.isEmpty,
                   let word = offsets.substring(
                       fromScalar: scalars.lowerBound, to: scalars.upperBound
                   ),
                   let lookup = LexiconLookupLink(keys: keys, reference: verse.id, word: word),
                   let route = lookup.url?.absoluteString,
                   let range = taggedRange(
-                      from: annotationRange.start,
-                      to: annotationRange.end
+                      from: scalars.lowerBound,
+                      to: scalars.upperBound
                   ) else { continue }
             // Lexicon mappings are Lamp-owned hit-test metadata, not native
             // links. A normal `.link` leaks the routing URL in hover UI and
@@ -2627,11 +2623,6 @@ struct TranslationReaderView: View, Equatable {
         return "\(book) \(location.chapterNumber) (\(name))"
     }
 
-}
-
-private struct VerseAnnotationRange: Hashable {
-    let start: Int
-    let end: Int
 }
 
 

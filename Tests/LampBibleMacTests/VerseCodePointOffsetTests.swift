@@ -379,4 +379,84 @@ struct VerseCodePointOffsetTests {
         #expect(offsets.substring(fromScalar: moved.startOffset, to: moved.endOffset).map(scalars) == scalars(word))
         #expect(moved.endOffset == offsets.scalarCount)
     }
+
+    // MARK: Codex round 1
+
+    /// The verse with each note's numeral put in where the reader puts it.
+    private func numbered(_ text: String, _ insertions: [LampReaderFootnoteMarks.Insertion]) -> String {
+        let result = NSMutableAttributedString(string: text)
+        for insertion in insertions {
+            result.insert(NSAttributedString(string: String(insertion.index + 1)), at: insertion.location)
+        }
+        return result.string
+    }
+
+    /// Notes at one place read in their order, 1 2 3 4, as the KJV's four
+    /// unmarked notes at the end of Genesis 1:20 are given one place.
+    @Test func notesAtOnePlaceKeepTheirOrder() {
+        let verse = "In the beginning God created."
+        let atAWord = LampReaderFootnoteMarks.insertions(
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, 3, 3, 3]
+        )
+        #expect(numbered(verse, atAWord) == "In 1234the beginning God created.")
+
+        let end = verse.unicodeScalars.count
+        let atTheEnd = LampReaderFootnoteMarks.insertions(
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [end, end, end, end]
+        )
+        #expect(numbered(verse, atTheEnd) == verse + "1234")
+
+        // One inside é and one after it: drawn at one place, in order.
+        let cafe = "The cafe\u{301} was"
+        let snapped = LampReaderFootnoteMarks.insertions(
+            in: cafe, fromCharacter: 0, toCharacter: cafe.count, markedAt: [8, 9]
+        )
+        #expect(scalars(numbered(cafe, snapped)) == scalars("The cafe\u{301}12 was"))
+    }
+
+    /// Two Strong's tags that widen onto one word are one lookup with both
+    /// keys.
+    @Test func strongsTagsWideningOntoOneWordAreOneGroup() {
+        let text = "e\u{301}x y"
+        let offsets = LampVerseOffsets(text)
+        let groups = offsets.strongsGroups([
+            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 1, strongs: "G1"),
+            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 2, strongs: "G2"),
+            LampVerseAnnotation(kind: "strongs", startOffset: 3, endOffset: 4, strongs: "G3"),
+            LampVerseAnnotation(kind: "added", startOffset: 3, endOffset: 4),
+            LampVerseAnnotation(kind: "strongs", startOffset: 4, endOffset: 9, strongs: "G4"),
+        ])
+        #expect(groups.map(\.scalars) == [0..<2, 3..<4])
+        #expect(groups.map { $0.annotations.compactMap(\.strongs) } == [["G1", "G2"], ["G3"]])
+    }
+
+    /// Two spans meeting inside a letter overlap once widened; the line
+    /// marks them as one, every Character either covers.
+    @Test func spansMeetingInsideALetterAreMarkedAsOne() {
+        let offsets = LampVerseOffsets("e\u{301}x z")
+        #expect(offsets.wholeCharacterSpans([0..<1, 1..<3]) == [0..<3])
+        // Touching only at a boundary, two marks side by side.
+        #expect(offsets.wholeCharacterSpans([0..<2, 2..<3]) == [0..<2, 2..<3])
+        #expect(offsets.wholeCharacterSpans([4..<5, 0..<1, 1..<3]) == [0..<3, 4..<5])
+    }
+
+    /// In a verse counted in Characters, a mark outside the text is left out
+    /// rather than clamped beside the wrong words; core's mark at the
+    /// code-point length, given a note no mark names, stays.
+    @Test func anOldImportsMarkOutsideTheTextIsLeftOut() {
+        let verse = hebrewVerse(countingCharacters: true)
+        let offsets = LampVerseOffsets(verse.text)
+        #expect(LampVerseOffsetUnits.countsCharacters(verse.annotations, in: offsets))
+        let stored = [-1, verse.note, offsets.characterCount + 1, offsets.scalarCount]
+        #expect(offsets.characterCount + 1 < offsets.scalarCount)
+        let marks = LampVerseOffsetUnits.footnoteOffsets(stored, taggedBy: verse.annotations, in: offsets)
+        #expect(marks == [-1, verse.before.unicodeScalars.count, -1, offsets.scalarCount])
+
+        let found = LampReaderFootnoteMarks.insertions(
+            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
+        )
+        #expect(found.map(\.index) == [3, 1], "the dropped marks keep the others' numbers")
+        #expect(scalars(numbered(verse.text, found)) == scalars(verse.before + "2" + verse.after + "4"))
+    }
 }
+
