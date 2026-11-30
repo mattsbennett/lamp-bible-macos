@@ -424,6 +424,13 @@ public enum AgentChatCLIVersion {
         return lastSeen
     }
 
+    /// Whether a version read from the program `readFrom` still holds for
+    /// the program `now` about to run: the same program, by identity.
+    public static func versionStillHolds(readFrom: String?, now: String?) -> Bool {
+        guard let readFrom, let now else { return false }
+        return readFrom == now
+    }
+
     public static func noteOpenCodeMajor(_ major: Int?, executable: String?) {
         guard let major, let executable else { return }
         seenLock.lock()

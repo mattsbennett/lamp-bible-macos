@@ -315,4 +315,37 @@ struct AgentRunnerStopsOnceTests {
         #expect(!result.started)
         #expect(AgentCLIProcessResult.stoppedBeforeStarting.started == false)
     }
+
+    /// A version is held to the program that gave it: one replaced since
+    /// its probe is a program whose version wasn't read.
+    @Test func aVersionHoldsOnlyForTheProgramThatGaveIt() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opencode-replaced-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let program = folder.appendingPathComponent("opencode")
+        func install(_ version: String) throws {
+            let draft = folder.appendingPathComponent("draft")
+            try "#!/bin/sh\necho opencode v\(version)\n".write(to: draft, atomically: false, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: draft.path)
+            _ = try FileManager.default.replaceItemAt(program, withItemAt: draft)
+        }
+        try install("2.0.32")
+        let runner = AgentCLIProcessRunner()
+        let reading = runner.versionReading(ofExecutableNamed: program.path)
+        #expect(reading.major == 2)
+        #expect(reading.identity == runner.identity(ofExecutableNamed: program.path))
+        #expect(AgentChatCLIVersion.versionStillHolds(
+            readFrom: reading.identity, now: runner.identity(ofExecutableNamed: program.path)
+        ))
+        // Replaced, by another release, before the turn launches.
+        try install("1.0.5-replaced")
+        let now = runner.identity(ofExecutableNamed: program.path)
+        #expect(now != nil && now != reading.identity)
+        #expect(!AgentChatCLIVersion.versionStillHolds(readFrom: reading.identity, now: now))
+        #expect(!AgentChatCLIVersion.versionStillHolds(readFrom: nil, now: now))
+        #expect(!AgentChatCLIVersion.versionStillHolds(readFrom: reading.identity, now: nil))
+        // So the turn reads no version, and gets the settings of none read.
+        #expect(AgentChatCLIVersion.openCodeReaderSettingsMajor(probed: nil, executable: now) == 1)
+    }
 }

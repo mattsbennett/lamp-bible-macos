@@ -1393,9 +1393,21 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// under a running app, and this is a process launch per chat message
     /// otherwise.
     func majorVersion(ofExecutableNamed name: String) -> Int? {
-        versionOutput(ofExecutableNamed: name).flatMap {
-            AgentChatCLIVersion.major(fromVersionOutput: $0.output)
+        versionReading(ofExecutableNamed: name).major
+    }
+
+    /// The major version, as `majorVersion`, with the identity of the
+    /// program that gave it (`identity(ofExecutableNamed:)`), so the version
+    /// can be held to that program: one replaced since is not taken to be
+    /// the version it gave.
+    func versionReading(ofExecutableNamed name: String) -> (major: Int?, identity: String?) {
+        guard let url = try? resolveExecutable(named: name), let identity = Self.identity(of: url) else {
+            return (nil, nil)
         }
+        let major = versionOutput(of: url, identity: identity).flatMap {
+            AgentChatCLIVersion.major(fromVersionOutput: $0)
+        }
+        return (major, identity)
     }
 
     /// What the installed CLI prints for `--version`, with where it is, or nil
@@ -1404,11 +1416,16 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// Settings' Update, say — is asked again.
     func versionOutput(ofExecutableNamed name: String) -> (url: URL, output: String)? {
         guard let url = try? resolveExecutable(named: name),
-              let identity = Self.identity(of: url) else { return nil }
+              let identity = Self.identity(of: url),
+              let output = versionOutput(of: url, identity: identity) else { return nil }
+        return (url, output)
+    }
+
+    private func versionOutput(of url: URL, identity: String) -> String? {
         Self.versionLock.lock()
         let known = Self.versionOutputs[identity]
         Self.versionLock.unlock()
-        if let known { return (url, known) }
+        if let known { return known }
         let process = AgentSpawnedProcess()
         let output = Pipe()
         process.executableURL = url
@@ -1424,7 +1441,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         Self.versionLock.lock()
         Self.versionOutputs[identity] = text
         Self.versionLock.unlock()
-        return (url, text)
+        return text
     }
 
     /// Which program `name` is now: where it is and its file, so one
@@ -4006,14 +4023,10 @@ final class NativeAgentChatModel: ObservableObject {
         let runner = self.runner
         // Asked side by side: each is a process the first time for a CLI,
         // and none needs another's answer.
-        async let majorVersion = Task.detached {
-            runner.majorVersion(ofExecutableNamed: executable)
-        }.value
-        // Which OpenCode that is, for the version it last gave when this
-        // turn can't read one; see `openCodeReaderSettingsMajor`.
-        let asksIdentity = wire == .openCode && mode.isReadOnly
-        async let executableIdentity = Task.detached {
-            asksIdentity ? runner.identity(ofExecutableNamed: executable) : nil
+        // With the program it was read from, for a reader's OpenCode
+        // settings; see `openCodeReaderSettingsMajor`.
+        async let versionReading = Task.detached {
+            runner.versionReading(ofExecutableNamed: executable)
         }.value
         // A Codex older than `--ignore-rules` refuses it and every reader
         // chat with it; unknown is taken as the current Codex, which has it.
@@ -4028,7 +4041,8 @@ final class NativeAgentChatModel: ObservableObject {
         async let snapshots = Task.detached {
             asksSnapshots ? runner.helpLists("--system-prompt-snapshot", executableNamed: executable) ?? true : true
         }.value
-        let providerMajorVersion = await majorVersion
+        let reading = await versionReading
+        var providerMajorVersion = reading.major
         runIsOpenCode = wire == .openCode
         runMajorVersion = providerMajorVersion
         let codexIgnoresRules = await ignoresRules
@@ -4085,7 +4099,13 @@ final class NativeAgentChatModel: ObservableObject {
         // before this turn asked its version. Without them the turn would
         // start without the read-only agent, so it stops and says why.
         if wire == .openCode, case .reader(let configuration) = mode {
-            let identity = await executableIdentity
+            // Read from the program about to run, or not read at all: one
+            // replaced since the probe gets the settings its own version, if
+            // ever read, asks for, else version 1's.
+            let identity = await Task.detached { runner.identity(ofExecutableNamed: executable) }.value
+            if !AgentChatCLIVersion.versionStillHolds(readFrom: reading.identity, now: identity) {
+                providerMajorVersion = nil
+            }
             AgentChatCLIVersion.noteOpenCodeMajor(providerMajorVersion, executable: identity)
             do {
                 try ReaderChatWorkspaceStore.writeOpenCodeConfiguration(
