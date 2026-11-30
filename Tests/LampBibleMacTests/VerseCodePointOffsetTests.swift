@@ -419,7 +419,7 @@ struct VerseCodePointOffsetTests {
     @Test func strongsTagsWideningOntoOneWordAreOneGroup() {
         let text = "e\u{301}x y"
         let offsets = LampVerseOffsets(text)
-        let groups = offsets.strongsGroups([
+        let groups = offsets.strongsSegments([
             LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 1, strongs: "G1"),
             LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 2, strongs: "G2"),
             LampVerseAnnotation(kind: "strongs", startOffset: 3, endOffset: 4, strongs: "G3"),
@@ -428,6 +428,7 @@ struct VerseCodePointOffsetTests {
         ])
         #expect(groups.map(\.scalars) == [0..<2, 3..<4])
         #expect(groups.map { $0.annotations.compactMap(\.strongs) } == [["G1", "G2"], ["G3"]])
+        #expect(groups.map(\.word) == [0..<2, 3..<4])
     }
 
     /// Two spans meeting inside a letter overlap once widened; the line
@@ -457,6 +458,92 @@ struct VerseCodePointOffsetTests {
         )
         #expect(found.map(\.index) == [3, 1], "the dropped marks keep the others' numbers")
         #expect(scalars(numbered(verse.text, found)) == scalars(verse.before + "2" + verse.after + "4"))
+    }
+
+    // MARK: Codex round 2
+
+    /// Notes at one place are set apart by a kern on each numeral another
+    /// follows, not a character: the text holds 1234 and nothing more, each
+    /// numeral its own link.
+    @Test func numeralsAtOnePlaceAreSetApartByAKern() throws {
+        let verse = "In the beginning God created."
+        let end = verse.unicodeScalars.count
+        let insertions = LampReaderFootnoteMarks.insertions(
+            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, end, end, end, end]
+        )
+        let text = NSMutableAttributedString(string: verse)
+        LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
+            var attributes: [NSAttributedString.Key: Any] = [
+                .link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!,
+            ]
+            if followed { attributes[.kern] = 4.0 }
+            return NSAttributedString(string: String(insertion.index + 1), attributes: attributes)
+        }
+        #expect(text.string == "In 1the beginning God created.2345", "no separator character")
+
+        let start = (verse as NSString).length + 1  // past "1" put in at 3
+        for (place, number) in (2...5).enumerated() {
+            let location = start + place
+            #expect(text.attributedSubstring(from: NSRange(location: location, length: 1)).string == String(number))
+            let link = text.attribute(.link, at: location, effectiveRange: nil) as? URL
+            #expect(link?.lastPathComponent == String(number - 1), "each numeral its own link")
+            let kern = text.attribute(.kern, at: location, effectiveRange: nil) as? Double
+            #expect(kern == (number < 5 ? 4.0 : nil), "kerned where another follows: \(number)")
+        }
+        // The lone note at a word has nothing after it at its place.
+        #expect(text.attribute(.kern, at: 3, effectiveRange: nil) == nil)
+    }
+
+    /// Two Strong's tags meeting inside a letter: the Character they share is
+    /// looked up by both keys, what the second covers alone by its own.
+    @Test func strongsTagsSharingACharacterLookUpBothThere() {
+        let offsets = LampVerseOffsets("e\u{301}x")
+        let segments = offsets.strongsSegments([
+            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 1, strongs: "G1"),
+            LampVerseAnnotation(kind: "strongs", startOffset: 1, endOffset: 3, strongs: "G2"),
+        ])
+        #expect(segments.map(\.scalars) == [0..<2, 2..<3])
+        #expect(segments.map { $0.annotations.compactMap(\.strongs) } == [["G1", "G2"], ["G2"]])
+        #expect(segments.map(\.word) == [0..<3, 0..<3])
+    }
+
+    /// Numbered by where each mark is drawn, then as stored: two notes
+    /// snapped onto one place keep their stored order.
+    @Test func notesAreNumberedByWhereTheyAreDrawnThenAsStored() {
+        let snapped = LampVerseOffsets("e\u{301}")
+        #expect(LampReaderFootnoteMarks.numberingOrder([2, 1], in: snapped) == [0, 1])
+        let plain = LampVerseOffsets("abcdef")
+        #expect(LampReaderFootnoteMarks.numberingOrder([5, 3, 3], in: plain) == [1, 2, 0])
+        #expect(LampReaderFootnoteMarks.numberingOrder([-1, 2], in: plain) == [1, 0], "one no text holds last")
+    }
+
+    /// In a verse read by Characters, a tag with a bound outside the text is
+    /// left out, not clamped onto the first letter.
+    @Test func anOldImportsTagOutsideTheTextIsLeftOut() {
+        let verse = hebrewVerse(countingCharacters: true)
+        let offsets = LampVerseOffsets(verse.text)
+        let stray = LampVerseAnnotation(kind: "added", startOffset: -1, endOffset: 1)
+        let past = LampVerseAnnotation(kind: "added", startOffset: 2, endOffset: offsets.characterCount + 1)
+        let moved = LampVerseOffsetUnits.inCodePoints(verse.annotations + [stray, past], in: offsets)
+        #expect(moved.count == verse.annotations.count)
+        #expect(!moved.contains { $0.kind == "added" })
+    }
+
+    /// The edge 0090 accepts: an old import's verse with no tag carrying its
+    /// words is read as written, in code points, so a note after a
+    /// decomposed accent stands one Character early per extra code point
+    /// before it — here before the r, not after it — until it is imported
+    /// again.
+    @Test func anUntaggedOldImportIsReadAsWritten() {
+        let text = "Cafe\u{301} noir"
+        let offsets = LampVerseOffsets(text)
+        let stored = text.count  // the old import's end of the verse, in Characters
+        let marks = LampVerseOffsetUnits.footnoteOffsets([stored], taggedBy: [], in: offsets)
+        #expect(marks == [stored])
+        let found = LampReaderFootnoteMarks.insertions(
+            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
+        )
+        #expect(scalars(numbered(text, found)) == scalars("Cafe\u{301} noi1r"))
     }
 }
 

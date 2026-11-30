@@ -1645,11 +1645,11 @@ struct TranslationReaderView: View, Equatable {
     private func revealedFootnoteNote(among verses: [LampVerse], companionID: String? = nil) -> some View {
         if let key = revealedFootnote,
            key.companionID == companionID,
-           verses.contains(where: { $0.id == key.verse }),
+           let verse = verses.first(where: { $0.id == key.verse }),
            let data = footnoteData(for: key.verse, companionID: companionID),
-           case let marks = footnoteMarks(for: key.verse, companionID: companionID),
+           case let marks = footnoteMarks(for: verse, companionID: companionID),
            marks.indices.contains(key.index),
-           let note = data.footnotes.first(where: { $0.id == marks[key.index].footnoteID }) {
+           let note = data.footnotes.first(where: { $0.id == marks[key.index].reference.footnoteID }) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(footnoteLabel(key.index))
                     .font(.footnote.weight(.semibold))
@@ -1977,25 +1977,22 @@ struct TranslationReaderView: View, Equatable {
         to endOffset: Int,
         companionID: String? = nil
     ) -> NSAttributedString {
-        let marks = footnoteMarks(for: verse.id, companionID: companionID)
+        let marks = footnoteMarks(for: verse, companionID: companionID, offsets: offsets)
         guard !marks.isEmpty else { return body }
 
         let insertions = LampReaderFootnoteMarks.insertions(
             in: offsets,
             fromCharacter: startOffset,
             toCharacter: endOffset,
-            // In code points, moved there from a Bible imported while core
-            // still counted Characters, as the verse's tags show (0090).
-            markedAt: LampVerseOffsetUnits.footnoteOffsets(
-                marks.map(\.offset), taggedBy: verse.annotations, in: offsets
-            )
+            markedAt: marks.map(\.offset)
         )
         guard !insertions.isEmpty else { return body }
 
         let result = NSMutableAttributedString(attributedString: body)
-        for insertion in insertions {
+        let size = max(fontSize * 0.64, 11)
+        LampReaderFootnoteMarks.insert(insertions, into: result) { insertion, followed in
             var attributes = markerTextAttributes(
-                size: max(fontSize * 0.64, 11),
+                size: size,
                 weight: .bold,
                 // It opens the note, so it reads as a link.
                 color: .lampLink,
@@ -2004,13 +2001,10 @@ struct TranslationReaderView: View, Equatable {
             )
             attributes[.link] = readerFootnoteURL(verse: verse.id, index: insertion.index, companionID: companionID)
             attributes[ReaderTextMarks.apparatus] = true
-            guard insertion.location <= result.length else { continue }
-            result.insert(
-                NSAttributedString(
-                    string: footnoteLabel(insertion.index), attributes: attributes
-                ),
-                at: insertion.location
-            )
+            // Another note's numeral after it at this place: set apart by a
+            // kern, as the phone does, so 1 2 read as two numbers, not 12.
+            if followed { attributes[.kern] = size * 0.35 }
+            return NSAttributedString(string: footnoteLabel(insertion.index), attributes: attributes)
         }
         return result
     }
@@ -2242,13 +2236,22 @@ struct TranslationReaderView: View, Equatable {
         return companionText.columns[companionID]?.footnotes[verse]
     }
 
-    private func footnoteMarks(for verse: Int, companionID: String? = nil) -> [LampVerseFootnoteReference] {
-        // By offset, and at one offset in the order stored: core's order
-        // (0090), which the numerals follow.
-        (footnoteData(for: verse, companionID: companionID)?.footnoteReferences ?? [])
-            .enumerated()
-            .sorted { ($0.element.offset, $0.offset) < ($1.element.offset, $1.offset) }
-            .map(\.element)
+    /// A verse's note marks in the order they are numbered, each with where
+    /// it is drawn in code points: moved there from a Bible imported while
+    /// core still counted Characters, as the verse's tags show, and ordered
+    /// by where it is drawn, then as stored (0090).
+    private func footnoteMarks(
+        for verse: LampVerse,
+        companionID: String? = nil,
+        offsets known: LampVerseOffsets? = nil
+    ) -> [(reference: LampVerseFootnoteReference, offset: Int)] {
+        let stored = footnoteData(for: verse.id, companionID: companionID)?.footnoteReferences ?? []
+        guard !stored.isEmpty else { return [] }
+        let offsets = known ?? LampVerseOffsets(verse.text)
+        let drawn = LampVerseOffsetUnits.footnoteOffsets(
+            stored.map(\.offset), taggedBy: verse.annotations, in: offsets
+        )
+        return LampReaderFootnoteMarks.numberingOrder(drawn, in: offsets).map { (stored[$0], drawn[$0]) }
     }
 
     /// 1, 2, 3 — a verse's notes numbered in the order their marks stand in
@@ -2369,14 +2372,14 @@ struct TranslationReaderView: View, Equatable {
         let redLetters = annotations
             .filter { $0.kind == "red-letter" && $0.endOffset > $0.startOffset }
             .compactMap { offsets.wholeCharacters(fromScalar: $0.startOffset, to: $0.endOffset) }
-        // Grouped by the Characters they cover once widened: two tags that
-        // widen onto one word are one link carrying both keys, not two
-        // fighting over the same attribute.
-        for (scalars, grouped) in offsets.strongsGroups(annotations) {
-            let keys = StrongsKey.readerLookupKeys(grouped.compactMap(\.strongs))
+        // Cut at every edge of every widened Strong's tag, each piece looked
+        // up by the keys of every tag covering it: one rule for tags that
+        // widen onto one word and for tags that share only a Character.
+        for (scalars, covering, wordScalars) in offsets.strongsSegments(annotations) {
+            let keys = StrongsKey.readerLookupKeys(covering.compactMap(\.strongs))
             guard !keys.isEmpty,
                   let word = offsets.substring(
-                      fromScalar: scalars.lowerBound, to: scalars.upperBound
+                      fromScalar: wordScalars.lowerBound, to: wordScalars.upperBound
                   ),
                   let lookup = LexiconLookupLink(keys: keys, reference: verse.id, word: word),
                   let route = lookup.url?.absoluteString,

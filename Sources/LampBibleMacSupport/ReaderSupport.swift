@@ -2034,24 +2034,34 @@ public extension LampVerseOffsets {
         return kept
     }
 
-    /// A verse's Strong's tags grouped by the whole Characters each covers,
-    /// in the verse's order: two tags that widen onto the same Characters
-    /// are one word, looked up by both keys. A tag outside the text, or
-    /// empty, is left out.
-    func strongsGroups(
+    /// A verse's Strong's lookups: the verse cut at every edge of every
+    /// Strong's tag, each widened to whole Characters, and each piece any
+    /// tag covers looked up by the keys of every tag covering it. One rule
+    /// for every way widened tags meet: two that widen onto one word are one
+    /// lookup with both keys; two that share only a Character have both
+    /// keys there, and each its own key on what it covers alone. A tag
+    /// outside the text, or empty, is left out.
+    ///
+    /// `word` is the whole of the words of the tags covering the piece,
+    /// which is what a lookup names.
+    func strongsSegments(
         _ annotations: [LampVerseAnnotation]
-    ) -> [(scalars: Range<Int>, annotations: [LampVerseAnnotation])] {
-        var groups: [Range<Int>: [LampVerseAnnotation]] = [:]
-        for annotation in annotations
-        where annotation.strongs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-            guard annotation.startOffset >= 0, annotation.endOffset > annotation.startOffset,
-                  let scalars = wholeCharacters(fromScalar: annotation.startOffset, to: annotation.endOffset)
-            else { continue }
-            groups[scalars, default: []].append(annotation)
+    ) -> [(scalars: Range<Int>, annotations: [LampVerseAnnotation], word: Range<Int>)] {
+        let tagged: [(range: Range<Int>, annotation: LampVerseAnnotation)] = annotations.compactMap { annotation in
+            guard annotation.strongs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+                  annotation.startOffset >= 0, annotation.endOffset > annotation.startOffset,
+                  let range = wholeCharacters(fromScalar: annotation.startOffset, to: annotation.endOffset)
+            else { return nil }
+            return (range, annotation)
         }
-        return groups
-            .sorted { ($0.key.lowerBound, $0.key.upperBound) < ($1.key.lowerBound, $1.key.upperBound) }
-            .map { (scalars: $0.key, annotations: $0.value) }
+        let edges = Set(tagged.flatMap { [$0.range.lowerBound, $0.range.upperBound] }).sorted()
+        return zip(edges, edges.dropFirst()).compactMap { lower, upper in
+            let piece = lower..<upper
+            let covering = tagged.filter { $0.range.contains(lower) }
+            guard !covering.isEmpty else { return nil }
+            let word = covering.map(\.range.lowerBound).min()!..<covering.map(\.range.upperBound).max()!
+            return (piece, covering.map(\.annotation), word)
+        }
     }
 }
 
@@ -2078,6 +2088,35 @@ public enum LampReaderFootnoteMarks {
         public init(location: Int, index: Int) {
             self.location = location
             self.index = index
+        }
+    }
+
+    /// The order a verse's notes are numbered in: by where each mark is
+    /// drawn, snapped to the end of a Character it falls inside, then as
+    /// stored (core record 0090). The stored indices of `offsets`, which
+    /// count code points; a mark no text holds goes last.
+    public static func numberingOrder(_ offsets: [Int], in verse: LampVerseOffsets) -> [Int] {
+        offsets.enumerated()
+            .map { (index: $0.offset, at: verse.characterEnd(atOrAfterScalar: $0.element) ?? Int.max) }
+            .sorted { ($0.at, $0.index) < ($1.at, $1.index) }
+            .map(\.index)
+    }
+
+    /// Puts each insertion's label into `text`, furthest first. A label
+    /// with another at its place after it is told so (`followed`), for the
+    /// reader to set the two apart with a kern rather than a character, so
+    /// 1 2 3 4 at one place never read as 1234 and nothing extra is copied
+    /// or read aloud. `insertions` as `insertions(in:…)` gives them.
+    public static func insert(
+        _ insertions: [Insertion],
+        into text: NSMutableAttributedString,
+        label: (_ insertion: Insertion, _ followed: Bool) -> NSAttributedString
+    ) {
+        var previous: Insertion?
+        for insertion in insertions where insertion.location <= text.length {
+            let followed = previous?.location == insertion.location
+            text.insert(label(insertion, followed), at: insertion.location)
+            previous = insertion
         }
     }
 
@@ -2166,16 +2205,6 @@ public enum LampVerseOffsetUnits {
         }
     }
 
-    /// A stored offset in code points: as written, or, from a verse that
-    /// counts Characters, the code points before that many Characters,
-    /// clamped to the text.
-    public static func scalarOffset(
-        _ offset: Int, countingCharacters: Bool, in offsets: LampVerseOffsets
-    ) -> Int {
-        guard countingCharacters else { return offset }
-        return offsets.scalarOffset(ofCharacter: min(max(offset, 0), offsets.characterCount)) ?? offset
-    }
-
     /// A verse's note marks in code points, one for each mark, in order. A
     /// mark carries no words of its own to say which unit it was counted
     /// in; the verse's tags, written by the same import, do. A verse with no
@@ -2184,8 +2213,8 @@ public enum LampVerseOffsetUnits {
     /// In a verse counted in Characters, a stored mark outside the text is
     /// not clamped onto it, where it would stand beside the wrong words, but
     /// left out as the old reader left it: it becomes -1, which no text
-    /// holds, so `LampReaderFootnoteMarks` passes it over and the others
-    /// keep their numbers. A mark at the code-point length is core's, given
+    /// holds, so `LampReaderFootnoteMarks` passes it over and numbers it
+    /// last. A mark at the code-point length is core's, given
     /// a note no mark names (0090), already in code points, and stays.
     public static func footnoteOffsets(
         _ marks: [Int], taggedBy annotations: [LampVerseAnnotation], in offsets: LampVerseOffsets
@@ -2198,16 +2227,23 @@ public enum LampVerseOffsetUnits {
     }
 
     /// The verse's tags with offsets in code points: moved where the verse
-    /// counts Characters, as they are otherwise.
+    /// counts Characters, any outside its text then left out, and as they
+    /// are otherwise.
     public static func inCodePoints(
         _ annotations: [LampVerseAnnotation], in offsets: LampVerseOffsets
     ) -> [LampVerseAnnotation] {
         guard countsCharacters(annotations, in: offsets) else { return annotations }
-        return annotations.map { annotation in
-            LampVerseAnnotation(
+        // Both bounds checked in Characters first: a tag outside the text is
+        // left out, as the old reader left it, never clamped onto it.
+        return annotations.compactMap { annotation in
+            guard annotation.startOffset <= annotation.endOffset,
+                  let start = offsets.scalarOffset(ofCharacter: annotation.startOffset),
+                  let end = offsets.scalarOffset(ofCharacter: annotation.endOffset)
+            else { return nil }
+            return LampVerseAnnotation(
                 kind: annotation.kind,
-                startOffset: scalarOffset(annotation.startOffset, countingCharacters: true, in: offsets),
-                endOffset: scalarOffset(annotation.endOffset, countingCharacters: true, in: offsets),
+                startOffset: start,
+                endOffset: end,
                 text: annotation.text,
                 strongs: annotation.strongs,
                 morphology: annotation.morphology,
