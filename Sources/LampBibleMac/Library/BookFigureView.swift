@@ -127,7 +127,7 @@ struct BookFigureView: View {
     private func inline(_ text: BookReaderAnnotatedText) -> BookProseView {
         BookProseView(
             content: text,
-            media: BookFigureParts.mediaIDs(in: text).compactMap { document.mediaByID[$0] },
+            media: document.placedMedia(BookFigureParts.mediaPlacements(in: text)),
             document: document,
             moduleID: moduleID,
             libraryRootURL: libraryRootURL,

@@ -99,15 +99,44 @@ struct BookSectionReaderDocument: Sendable {
         self.attributedTextByContent = attributedTextByContent
     }
 
-    /// A module's media by id, the first of an id given twice, as a
-    /// document holds them: built once, and shared by every document of a
-    /// commentary chapter.
+    /// A module's media by id, the last of an id given twice, as the book
+    /// reader has always read a book's (its compiler does not refuse a
+    /// duplicate): built once, and shared by every document of a commentary
+    /// chapter, which reads them the same way.
     static func index(_ media: [BookReaderMedia]) -> [String: BookReaderMedia] {
         var mediaByID: [String: BookReaderMedia] = [:]
-        for item in media where mediaByID[item.id] == nil {
+        for item in media {
             mediaByID[item.id] = item
         }
         return mediaByID
+    }
+
+    /// The one lookup of a picture or recording a text or block names: the
+    /// item of that id, and in a commentary only where its kind is the one
+    /// declared — a picture block naming a recording, or an annotation
+    /// declaring `image` over one, draws nothing, as the commentary compiler
+    /// warns. A book's reader draws the item whatever its kind, as it always
+    /// has.
+    func media(id: String, declaredKind: String?) -> BookReaderMedia? {
+        guard let item = mediaByID[id] else { return nil }
+        if containingKind == "commentary", let declaredKind, !declaredKind.isEmpty, declaredKind != item.type {
+            return nil
+        }
+        return item
+    }
+
+    /// The pictures and recordings `placements` name that draw, each once,
+    /// in the order named: an id counts as placed only once it is found and
+    /// of its declared kind, so one named first with the wrong kind does not
+    /// stop it named rightly later.
+    func placedMedia(_ placements: [BookMediaPlacement]) -> [BookReaderMedia] {
+        var seen: Set<String> = []
+        return placements.compactMap { placement in
+            guard !seen.contains(placement.id),
+                  let item = media(id: placement.id, declaredKind: placement.declaredKind) else { return nil }
+            seen.insert(placement.id)
+            return item
+        }
     }
 
     /// Whether a text was styled with the section, rather than on the main

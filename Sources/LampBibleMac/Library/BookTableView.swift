@@ -179,7 +179,7 @@ struct BookTableCellView: View {
     /// prose leaves it. A cell's picture draws no media of its caption's.
     var mediaBlocks: [BookMediaBlockView] {
         guard let mediaContext else { return [] }
-        return BookFigureParts.mediaIDs(in: cell.content).compactMap { document.mediaByID[$0] }.map {
+        return document.placedMedia(BookFigureParts.mediaPlacements(in: cell.content)).map {
             BookMediaBlockView(
                 media: $0,
                 caption: nil,

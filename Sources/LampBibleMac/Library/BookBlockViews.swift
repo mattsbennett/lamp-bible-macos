@@ -137,8 +137,7 @@ struct BookContentBlockView: View {
     /// A picture or recording block's media view, its file found in the
     /// book's media by `mediaId`; nil when the book has no such item.
     func mediaBlockView() -> BookMediaBlockView? {
-        guard let mediaID = block.mediaID, let media = document.mediaByID[mediaID],
-              !kindDiffers(media) else { return nil }
+        guard let mediaID = block.mediaID, let media = document.media(id: mediaID, declaredKind: block.type) else { return nil }
         return BookMediaBlockView(
             media: media,
             caption: block.caption?.annotatedText,
@@ -154,19 +153,12 @@ struct BookContentBlockView: View {
         )
     }
 
-    /// Whether a commentary's block names an item of another kind: a
-    /// picture block naming a recording, or the reverse, which its compiler
-    /// lets through with a warning and which draws as missing. A book's
-    /// reader draws the item whatever its kind, as it always has.
-    func kindDiffers(_ media: BookReaderMedia) -> Bool {
-        document.containingKind == "commentary" && media.type != block.type
-    }
-
     /// A picture or recording block whose `mediaId` the book has no item
     /// for, or, in a commentary, one of another kind: said so, its caption
     /// styled under it, links and markers live.
     func missingMedia() -> BookUnavailableMediaView {
-        let other = block.mediaID.flatMap { document.mediaByID[$0] }.map(kindDiffers) == true
+        // There, but not of the block's kind: a commentary's lookup refuses it.
+        let other = block.mediaID.map { document.mediaByID[$0] != nil && document.media(id: $0, declaredKind: block.type) == nil } == true
         // A caption with words always draws, so the label is never them.
         return BookUnavailableMediaView(
             label: block.type == "image" ? "Image" : "Audio",
@@ -211,12 +203,7 @@ struct BookListItemView: View {
     var showsAltAsCaption: Bool = true
 
     private var inlineMedia: [BookReaderMedia] {
-        var seen: Set<String> = []
-        return item.content.annotations.compactMap { annotation in
-            guard annotation.type == "media", let id = annotation.data?.mediaID,
-                  seen.insert(id).inserted else { return nil }
-            return document.mediaByID[id]
-        }
+        BookProseView.media(in: item.content, document: document)
     }
 
     var body: some View {
@@ -287,13 +274,8 @@ struct BookProseView: View {
     /// The pictures and recordings a text's `media` annotations name, each
     /// once, in the order written, and only those the book has: what prose
     /// draws under its words.
-    static func media(in content: BookReaderAnnotatedText, document: BookSectionReaderDocument) -> [BookReaderMedia] {
-        var seen: Set<String> = []
-        return content.annotations.compactMap { annotation in
-            guard annotation.type == "media", let id = annotation.data?.mediaID,
-                  seen.insert(id).inserted else { return nil }
-            return document.mediaByID[id]
-        }
+    nonisolated static func media(in content: BookReaderAnnotatedText, document: BookSectionReaderDocument) -> [BookReaderMedia] {
+        document.placedMedia(BookMediaPlacement.placements(in: content))
     }
 
     var body: some View {

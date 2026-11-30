@@ -48,6 +48,16 @@ public enum BookTextLink: Equatable, Sendable {
         moduleID: String,
         containingKind: String = "book"
     ) -> URL? {
+        if containingKind == "commentary" {
+            // A commentary's text, wherever it is drawn: one policy.
+            switch CommentaryLink(passage: passage, footnote: footnote, linkTarget: linkTarget, web: web) {
+            case .note(let id): return BookTextLink.footnote(id: id).url
+            case .passage(let start, let end):
+                return ScriptureAnnotationLink(startReference: start, endReference: end).flatMap { BookTextLink.passage($0).url }
+            case .web(let url): return url
+            case nil: return nil
+            }
+        }
         if let footnote {
             return BookTextLink.footnote(id: footnote.id).url
         }
@@ -144,5 +154,35 @@ public enum BookTextLink: Equatable, Sendable {
             parameters[name] = value
         }
         return parameters
+    }
+}
+
+/// What a stretch of a commentary's text does when clicked, the one policy
+/// for the pane's own text and for its blocks drawn by views alike, from the
+/// roles core's resolver gave it (`LampBookTextResolver`, a commentary's
+/// cross-references read as citations first):
+///
+/// - a note, its marker or the words it covers: the note, over anything else
+///   on the same words;
+/// - a cited passage: its preview, through the pane;
+/// - a link with a web address: the address;
+/// - a link to a place with no web address: nothing, plain words. Opening a
+///   book's section or a commentary's passage from the pane is not in this
+///   cut.
+public enum CommentaryLink: Equatable, Sendable {
+    case note(id: String)
+    case passage(start: Int, end: Int?)
+    case web(URL)
+
+    public init?(passage: LampBookPassage?, footnote: LampBookFootnoteMark?, linkTarget: LampLinkTarget?, web: URL?) {
+        if let footnote {
+            self = .note(id: footnote.id)
+        } else if let passage {
+            self = .passage(start: passage.start, end: passage.end)
+        } else if let web {
+            self = .web(web)
+        } else {
+            return nil
+        }
     }
 }

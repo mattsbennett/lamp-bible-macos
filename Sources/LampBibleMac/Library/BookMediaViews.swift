@@ -60,9 +60,7 @@ struct BookMediaBlockView: View {
     /// further media of their own captions, so nothing nests.
     var captionMediaBlocks: [BookMediaBlockView] {
         guard drawsCaptionMedia, let caption else { return [] }
-        return BookFigureParts.mediaIDs(in: caption)
-            .filter { $0 != media.id }
-            .compactMap { document.mediaByID[$0] }
+        return document.placedMedia(BookFigureParts.mediaPlacements(in: caption).filter { $0.id != media.id })
             .map {
                 BookMediaBlockView(
                     media: $0,

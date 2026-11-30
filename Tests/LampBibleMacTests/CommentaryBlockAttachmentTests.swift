@@ -498,4 +498,105 @@ struct CommentaryBlockAttachmentTests {
         #expect(view(kind: "commentary").missingMedia().detail == "Media item a-1 is not a picture.")
         #expect(view(kind: "book").mediaBlockView() != nil)
     }
+
+    // MARK: Review round 4
+
+    /// One lookup for every place a commentary names media: a table cell's
+    /// annotation declaring `image` over a recording draws nothing in a
+    /// commentary and draws in a book; a book's duplicate id is its last
+    /// entry, as the book reader always read it.
+    @Test func everyMediaLookupIsTheDocumentsOne() throws {
+        let cell = LampBookAnnotatedText(text: "Listen", annotations: [
+            LampBookAnnotation(type: "media", start: 0, end: 6, data: LampBookAnnotationData(mediaID: "a-1", mediaType: "image")),
+        ])
+        func document(_ kind: String) throws -> BookSectionReaderDocument {
+            BookSectionReaderDocument(
+                sectionID: "s", moduleID: "ESVSB", decoded: BookReaderDecodedBlocks(blocks: [], discardedBlockCount: 0),
+                footnotes: [], footnoteNumbers: [:], mediaByID: ["a-1": try Self.recording("a-1")],
+                containingKind: kind, mediaFolders: nil
+            )
+        }
+        let placements = BookFigureParts.mediaPlacements(in: cell)
+        #expect(try document("commentary").placedMedia(placements).isEmpty)
+        #expect(try document("book").placedMedia(placements).map(\.id) == ["a-1"])
+        #expect(try BookProseView.media(in: cell, document: document("commentary")).isEmpty)
+        let book = BookSectionReaderDocument(
+            sectionID: "s", moduleID: "kings", contentJSON: "[]", footnotesJSON: nil,
+            mediaJSON: #"[{"id":"m","type":"image","filename":"old.png","mimeType":"image/png"},{"id":"m","type":"image","filename":"new.png","mimeType":"image/png"}]"#
+        )
+        #expect(book.media(id: "m", declaredKind: nil)?.filename == "new.png")
+    }
+
+    /// A note over a citation's words takes them, and the citation is then
+    /// added after the unit, as one the unit's text did not link; a
+    /// citation linked in the text is not.
+    @Test func aCitationANoteTakesIsAppended() throws {
+        let blocks = #"""
+        [{"type":"paragraph","content":{"text":"See Gen 2:8 and Ps 104:2.","annotations":[
+          {"type":"scripture","start":4,"end":11,"data":{"sv":1002008}},
+          {"type":"footnote","start":4,"end":11,"id":"n1"},
+          {"type":"scripture","start":16,"end":24,"data":{"sv":19104002}}]}}]
+        """#
+        let unit = LampCommentaryUnit(
+            unitID: "a", moduleID: "ESVSB", moduleName: "ESVSB", bookNumber: 1, chapterNumber: 2,
+            startReference: 1_002_008, endReference: nil, unitType: "verse", level: 2,
+            commentary: "See Gen 2:8 and Ps 104:2.", orderIndex: 1,
+            commentaryJSON: #"{"text":"See Gen 2:8 and Ps 104:2.","annotations":[{"type":"scripture","start":4,"end":11,"data":{"sv":1002008}},{"type":"scripture","start":16,"end":24,"data":{"sv":19104002}}]}"#,
+            footnotesJSON: #"[{"id":"n1","content":"A note."}]"#, blocksJSON: blocks
+        )
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [unit])], style: style)
+        var linked: [Int] = []
+        document.text.enumerateAttribute(.link, in: NSRange(location: 0, length: document.text.length)) { value, _, _ in
+            if let url = value as? URL, let link = LampScriptureLink(previewURL: url) { linked.append(link.startReference) }
+        }
+        #expect(linked.filter { $0 == 1_002_008 }.count == 1, "Gen 2:8 is appended once: \(linked)")
+        #expect(linked.filter { $0 == 19_104_002 }.count == 1, "Ps 104:2 is linked in the text, not appended: \(linked)")
+        let gen = (document.text.string as NSString).range(of: "Gen 2:8")
+        #expect((document.text.attribute(.lampCommentaryNote, at: gen.location, effectiveRange: nil) as? CommentaryNoteMark)?.footnote.id == "n1")
+    }
+
+    /// Copying a selection across a figure copies its title, caption and
+    /// cells, as plain and as rich text, in place of its attachment.
+    @Test func copyingAcrossAFigureCopiesItsWords() throws {
+        let document = chapter()
+        let (offset, _) = try #require(attachments(in: document).first)
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        pane.show(document)
+        pane.layOut()
+        let string = document.text.string as NSString
+        let from = string.range(of: "The rivers of Eden.").location
+        pane.textView.setSelectedRange(NSRange(location: from, length: offset + 2 - from))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        #expect(pane.textView.writeSelection(to: board, types: [.string, .rtf]))
+        let plain = try #require(board.string(forType: .string))
+        for words in ["The rivers of Eden.", "The Four Rivers", "Pishon", "Havilah"] {
+            #expect(plain.contains(words), "\(words) in \(plain)")
+        }
+        #expect(!plain.contains("\u{FFFC}"))
+        let rtf = try #require(board.data(forType: .rtf))
+        let rich = try #require(NSAttributedString(rtf: rtf, documentAttributes: nil))
+        #expect(rich.string.contains("The Four Rivers") && rich.string.contains("Pishon"))
+    }
+
+    /// A note whose only content is a picture draws that picture, in the
+    /// pane under its number and in its popover.
+    @Test func aNoteOfOnlyAPictureDrawsIt() throws {
+        let unit = LampCommentaryUnit(
+            unitID: "a", moduleID: "ESVSB", moduleName: "ESVSB", bookNumber: 1, chapterNumber: 2,
+            startReference: 1_002_008, endReference: nil, unitType: "verse", level: 2,
+            orderIndex: 1,
+            footnotesJSON: #"[{"id":"n1","content":{"text":"","annotations":[{"type":"media","start":0,"end":0,"data":{"mediaId":"map-1"}}]}}]"#,
+            blocksJSON: #"[{"type":"paragraph","content":{"text":"Eden.","footnote_refs":[{"id":"n1","offset":5}]}}]"#
+        )
+        let document = CommentaryDocument.build(
+            title: "Genesis 2", pages: [LampCommentaryPage(units: [unit])], style: style, media: moduleMedia([try Self.media("map-1")])
+        )
+        let found = attachments(in: document)
+        #expect(found.compactMap { if case .media(let media) = $0.1.content { media.id } else { nil } } == ["map-1"])
+        let marker = NSMaxRange((document.text.string as NSString).range(of: "Eden."))
+        let mark = try #require(document.text.attribute(.lampCommentaryNote, at: marker, effectiveRange: nil) as? CommentaryNoteMark)
+        #expect(BookProseView.media(in: mark.footnote.content.annotatedText, document: mark.document).map(\.id) == ["map-1"])
+    }
 }

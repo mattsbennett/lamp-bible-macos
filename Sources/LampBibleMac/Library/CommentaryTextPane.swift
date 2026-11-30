@@ -563,6 +563,7 @@ private struct CommentaryTextWriter {
         var spacing = spacingBefore
         var start: Int?
         var label: String?
+        let unitStart = output.length
         func add(_ block: NSAttributedString, spacedBy space: CGFloat? = nil) {
             let location = append(block, spacingBefore: start == nil ? spacing : space ?? spacing)
             if start == nil { start = location }
@@ -628,6 +629,12 @@ private struct CommentaryTextWriter {
         if let marks, !notes.isEmpty {
             for (index, note) in marks.drawnNotes.enumerated() {
                 add(noteParagraph(note, marks: marks), spacedBy: index == 0 ? 12 : 6)
+                // A note's pictures and recordings, under it, by the one
+                // lookup: a note may hold nothing else.
+                for item in marks.document.placedMedia(BookMediaPlacement.placements(in: note.content.annotatedText)) {
+                    let attachment = blockAttachment(.media(item), document: marks.document, unit: unit, spoken: item.alt ?? item.filename)
+                    add(attachmentParagraph(attachment, indent: 20), spacedBy: 6)
+                }
             }
         } else if let footnotes = unit.footnotes {
             if unit.footnotesAreTheComment {
@@ -636,10 +643,58 @@ private struct CommentaryTextWriter {
                 add(linked(footnotes, links: links, font: proseFont(size: max(fontSize - 1.5, 10)), color: .lampSecondaryText))
             }
         }
-        if !unmatched.isEmpty {
-            add(appendedLinks(unmatched, font: proseFont(size: fontSize)))
+        // A unit drawn by its blocks appends each of its references the
+        // drawn unit does not link, judged by what it links, not by its
+        // words: a note over a citation's words takes them, and its label
+        // is still there to read.
+        let appended = drawsBlocks
+            ? Self.unlinked(links, in: output, from: unitStart, documents: marks.map { [$0.document] } ?? [])
+            : unmatched
+        if !appended.isEmpty {
+            add(appendedLinks(appended, font: proseFont(size: fontSize)))
         }
         return (start, label)
+    }
+
+    /// The passage a reference covers, its end its start where it has none,
+    /// to tell two references to one passage apart from two others.
+    private struct Passage: Hashable {
+        let start: Int
+        let end: Int
+        init(_ start: Int, _ end: Int?) {
+            self.start = start
+            self.end = end ?? start
+        }
+    }
+
+    /// The references of `links` that nothing the unit drew links: neither
+    /// its text in `output` from `start`, nor the texts its blocks drawn by
+    /// views style (each unit document's texts, as it styles them).
+    static func unlinked(
+        _ links: [LampScriptureLink], in output: NSAttributedString, from start: Int,
+        documents: [BookSectionReaderDocument]
+    ) -> [LampScriptureLink] {
+        guard !links.isEmpty else { return [] }
+        var linked: Set<Passage> = []
+        output.enumerateAttribute(.link, in: NSRange(location: start, length: output.length - start)) { value, _, _ in
+            if let url = value as? URL, let link = LampScriptureLink(previewURL: url) {
+                linked.insert(Passage(link.startReference, link.endReference))
+            }
+        }
+        for document in documents {
+            for content in document.index.annotatedTexts {
+                for run in document.attributedText(for: content).runs {
+                    if let url = run.link, case .passage(let passage) = BookTextLink(url: url) {
+                        linked.insert(Passage(passage.startReference, passage.endReference))
+                    }
+                }
+            }
+        }
+        var seen: Set<Passage> = []
+        return links.filter { link in
+            let passage = Passage(link.startReference, link.endReference)
+            return !linked.contains(passage) && seen.insert(passage).inserted
+        }
     }
 
     /// One thing a unit's blocks draw in the pane, with the space above it:
@@ -674,20 +729,6 @@ private struct CommentaryTextWriter {
             default: false
             }
         }
-        func placedMedia(_ content: LampBookAnnotatedText) -> [LampBookMedia] {
-            var seen: Set<String> = []
-            return content.annotations.compactMap { annotation in
-                guard annotation.type == "media", let id = annotation.data?.mediaID,
-                      !seen.contains(id), let item = mediaByID[id] else { return nil }
-                // A kind declared must be the item's: a picture named as a
-                // recording draws nothing, as the compiler warns. Undeclared,
-                // either draws. Counted as placed only once it is: a wrong
-                // kind first does not stop a right one later.
-                if let declared = annotation.data?.mediaType, !declared.isEmpty, declared != item.type { return nil }
-                seen.insert(id)
-                return item
-            }
-        }
         // The unit's document: its blocks drawn by views alone, so a unit's
         // prose styles its texts once, as the pane's text, and its notes,
         // which a marker opens.
@@ -705,12 +746,12 @@ private struct CommentaryTextWriter {
             )
         )
         let marks = CommentaryNoteMarks(notes: notes, numbers: footnoteNumbers, document: document)
+        /// What a text places, by the document's one lookup.
+        func placedMedia(_ content: LampBookAnnotatedText) -> [LampBookMedia] {
+            document.placedMedia(BookMediaPlacement.placements(in: content))
+        }
         func attachment(_ content: CommentaryBlockAttachment.Content, spoken: String) -> CommentaryBlockAttachment? {
-            CommentaryBlockAttachment(
-                content: content, document: document,
-                libraryRootURL: moduleMedia?.libraryRootURL ?? URL(fileURLWithPath: NSTemporaryDirectory()),
-                fontSize: Double(fontSize), lineSpacing: Double(lineSpacing), typeface: style.typeface, spokenText: spoken
-            )
+            blockAttachment(content, document: document, unit: unit, spoken: spoken)
         }
 
         var pieces: [BlockPiece] = []
@@ -775,6 +816,19 @@ private struct CommentaryTextWriter {
             }
         }
         return (pieces, marks)
+    }
+
+    /// A block, or a picture or recording, drawn by a view, in `unit`'s
+    /// document.
+    func blockAttachment(
+        _ content: CommentaryBlockAttachment.Content, document: BookSectionReaderDocument,
+        unit: LampCommentaryUnit, spoken: String
+    ) -> CommentaryBlockAttachment {
+        CommentaryBlockAttachment(
+            content: content, document: document,
+            libraryRootURL: media[unit.moduleID]?.libraryRootURL ?? URL(fileURLWithPath: NSTemporaryDirectory()),
+            fontSize: Double(fontSize), lineSpacing: Double(lineSpacing), typeface: style.typeface, spokenText: spoken
+        )
     }
 
     /// One of a unit's notes, after its blocks: its number, then its words,
@@ -877,33 +931,34 @@ private struct CommentaryTextWriter {
             var attributes: [NSAttributedString.Key: Any] = [
                 .font: runFont, .foregroundColor: color, .paragraphStyle: paragraph,
             ]
-            if let footnote = run.bookFootnote {
-                // A note the unit has opens where it is clicked: its marker,
-                // or the words a note annotation covers. A note wins over a
-                // citation or a link on the same words, as in the book
-                // reader (`BookTextLink.url`).
-                if let mark = marks.mark(for: footnote.id) {
+            // What a click does: the commentary's one policy, shared with
+            // its blocks drawn by views (`CommentaryLink`).
+            switch CommentaryLink(passage: run.bookScripture, footnote: run.bookFootnote, linkTarget: run.bookLinkTarget, web: run.link) {
+            case .note(let id):
+                if let mark = marks.mark(for: id) {
                     attributes[.lampCommentaryNote] = mark
                     attributes[.link] = CommentaryNoteMark.url
                     attributes[.foregroundColor] = NSColor.lampLink
                 }
-                if footnote.isMarker {
-                    text = footnote.number.map(String.init) ?? "•"
-                    attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize * 0.68, 9), weight: .medium)
-                    attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
-                    attributes[.foregroundColor] = NSColor.lampLink
-                }
-            } else if run.bookPage != nil {
-                attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize - 3, 9))
-                attributes[.foregroundColor] = NSColor.lampSecondaryText
-            } else if let passage = run.bookScripture {
-                if let url = LampScriptureLink(startReference: passage.start, endReference: passage.end).inlineURL {
+            case .passage(let start, let end):
+                if let url = LampScriptureLink(startReference: start, endReference: end).inlineURL {
                     attributes[.link] = url
                     attributes[.foregroundColor] = NSColor.lampLink
                 }
-            } else if let web = run.link {
-                attributes[.link] = web
+            case .web(let url):
+                attributes[.link] = url
                 attributes[.foregroundColor] = NSColor.lampLink
+            case nil:
+                break
+            }
+            if let footnote = run.bookFootnote, footnote.isMarker {
+                text = footnote.number.map(String.init) ?? "•"
+                attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize * 0.68, 9), weight: .medium)
+                attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
+                attributes[.foregroundColor] = NSColor.lampLink
+            } else if run.bookPage != nil {
+                attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize - 3, 9))
+                attributes[.foregroundColor] = NSColor.lampSecondaryText
             }
             if run.bookOriginalLanguage != nil {
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
@@ -1681,6 +1736,63 @@ final class CommentaryTextView: NSTextView {
     }
 
     // MARK: Blocks drawn by views
+
+    /// The selection as it is copied: each block drawn by a view as its
+    /// words, core's projection of it (`CommentaryBlockAttachment.spokenText`),
+    /// in place of its attachment character, and a divider as nothing. Nil
+    /// where the selection holds no attachment, which copies as it always did.
+    func copiedSelection() -> NSAttributedString? {
+        guard let storage = textStorage else { return nil }
+        let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 && NSMaxRange($0) <= storage.length }
+        guard !ranges.isEmpty else { return nil }
+        var holdsAttachment = false
+        for range in ranges {
+            storage.enumerateAttribute(.attachment, in: range) { value, _, stop in
+                if value is CommentaryBlockAttachment || value is CommentaryRuleAttachment {
+                    holdsAttachment = true
+                    stop.pointee = true
+                }
+            }
+        }
+        guard holdsAttachment else { return nil }
+        let copied = NSMutableAttributedString()
+        for (index, range) in ranges.enumerated() {
+            if index > 0 { copied.append(NSAttributedString(string: "\n")) }
+            let piece = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+            var replacements: [(NSRange, NSAttributedString)] = []
+            piece.enumerateAttribute(.attachment, in: NSRange(location: 0, length: piece.length)) { value, at, _ in
+                let attributes = piece.attributes(at: at.location, effectiveRange: nil).filter { $0.key != .attachment }
+                if let block = value as? CommentaryBlockAttachment {
+                    replacements.append((at, NSAttributedString(string: block.spokenText, attributes: attributes)))
+                } else if value is CommentaryRuleAttachment {
+                    replacements.append((at, NSAttributedString(string: "", attributes: attributes)))
+                }
+            }
+            for (at, replacement) in replacements.reversed() {
+                piece.replaceCharacters(in: at, with: replacement)
+            }
+            copied.append(piece)
+        }
+        return copied
+    }
+
+    /// Copying a selection that spans a table or figure copies its words:
+    /// its attachment character alone, the default, dropped its title,
+    /// caption and cells, which the pane's text held as words before.
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard let copied = copiedSelection() else { return super.writeSelection(to: pboard, types: types) }
+        let whole = NSRange(location: 0, length: copied.length)
+        var written: [NSPasteboard.PasteboardType] = []
+        if types.contains(.string) { written.append(.string) }
+        if types.contains(.rtf) { written.append(.rtf) }
+        guard !written.isEmpty else { return super.writeSelection(to: pboard, types: types) }
+        pboard.declareTypes(written, owner: nil)
+        if written.contains(.string) { pboard.setString(copied.string, forType: .string) }
+        if written.contains(.rtf), let rtf = copied.rtf(from: whole, documentAttributes: [:]) {
+            pboard.setData(rtf, forType: .rtf)
+        }
+        return true
+    }
 
     /// The text, and then the view of each block drawn by one that is laid
     /// out now: the text view lists no attachment views of its own, so an

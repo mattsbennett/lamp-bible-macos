@@ -126,17 +126,41 @@ public enum BookFigureParts {
     /// a span on its words, or a point within them — so the figure shows
     /// the pictures a reader drawing that content did, and no others.
     public static func mediaIDs(in text: LampBookAnnotatedText) -> [String] {
+        var seen: Set<String> = []
+        return mediaPlacements(in: text).compactMap { seen.insert($0.id).inserted ? $0.id : nil }
+    }
+
+    /// Every `media` annotation of a figure part that core keeps, as
+    /// `mediaIDs` reads them, in the order written, with the kind each
+    /// declares; not yet one per id, which the document's lookup decides
+    /// once it knows which draw (`BookSectionReaderDocument.placedMedia`).
+    public static func mediaPlacements(in text: LampBookAnnotatedText) -> [BookMediaPlacement] {
         let kept = LampBookDrawnText.projection(
             of: [LampBookContentBlock(type: "paragraph", content: text)],
             figures: .asParts,
             keeping: { $0.type == "media" },
             mediaPoints: true
         )
-        var seen: Set<String> = []
-        return kept.annotations.compactMap { annotation in
-            guard annotation.type == "media", let id = annotation.data?.mediaID, seen.insert(id).inserted
-            else { return nil }
-            return id
+        return BookMediaPlacement.placements(in: kept)
+    }
+}
+
+/// Where a text names a picture or recording: its id, and the kind its
+/// annotation declares, if any.
+public struct BookMediaPlacement: Equatable, Sendable {
+    public let id: String
+    public let declaredKind: String?
+
+    public init(id: String, declaredKind: String?) {
+        self.id = id
+        self.declaredKind = declaredKind
+    }
+
+    /// Each `media` annotation of `text`, in the order written.
+    public static func placements(in text: LampBookAnnotatedText) -> [BookMediaPlacement] {
+        text.annotations.compactMap { annotation in
+            guard annotation.type == "media", let id = annotation.data?.mediaID else { return nil }
+            return BookMediaPlacement(id: id, declaredKind: annotation.data?.mediaType)
         }
     }
 }

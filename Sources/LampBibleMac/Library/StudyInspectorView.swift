@@ -2945,7 +2945,9 @@ private struct CommentaryNotePopover: View {
     let note: CommentaryShownNote
     let fontSize: Double
     let typeface: ProseTypeface
+    let libraryRootURL: URL
     let open: (CommentaryShownNote) -> Void
+    let presentImage: (NSImage, String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2953,10 +2955,16 @@ private struct CommentaryNotePopover: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             ScrollView {
-                BookInlineText(
-                    attributedText: note.document.attributedText(for: note.footnote.content.annotatedText),
-                    footnotes: note.document.footnotes,
-                    selectFootnote: { open(CommentaryShownNote(footnote: $0, document: note.document)) }
+                // Its words, then the pictures and recordings it places, by
+                // the document's one lookup: a note may hold only a picture.
+                BookProseView(
+                    content: note.footnote.content.annotatedText,
+                    media: BookProseView.media(in: note.footnote.content.annotatedText, document: note.document),
+                    document: note.document,
+                    moduleID: note.document.moduleID,
+                    libraryRootURL: libraryRootURL,
+                    selectFootnote: { open(CommentaryShownNote(footnote: $0, document: note.document)) },
+                    presentImage: presentImage
                 )
                 .font(.system(size: max(fontSize - 1, 11), design: typeface.design))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -3250,9 +3258,15 @@ private struct CommentaryInspectorView: View {
                         item: $shownNote,
                         attachmentAnchor: noteAnchor == .zero ? .rect(.bounds) : .rect(.rect(noteAnchor))
                     ) { note in
-                        CommentaryNotePopover(note: note, fontSize: fontSize, typeface: typeface) { next in
-                            shownNote = next
-                        }
+                        CommentaryNotePopover(
+                            note: note, fontSize: fontSize, typeface: typeface,
+                            libraryRootURL: model.library.rootURL,
+                            open: { shownNote = $0 },
+                            presentImage: { image, caption in
+                                shownNote = nil
+                                presentedImage = CommentaryPresentedImage(image: image, caption: caption)
+                            }
+                        )
                     }
                 }
                 .sheet(item: $presentedImage) { item in
