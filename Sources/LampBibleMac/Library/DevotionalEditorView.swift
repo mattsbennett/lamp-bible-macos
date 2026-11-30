@@ -160,6 +160,98 @@ enum WorkspaceDiskChange: Equatable {
     }
 }
 
+/// Whether a document still holding a file's text as a conflict has two
+/// versions left to choose between, once a look finds the file unchanged.
+/// The writer's words can come to match the file's — typed back, or the
+/// same edit made on another device — and then there is nothing to answer,
+/// but the flag never went: the document is clean, so no save clears it.
+///
+/// Not cleared on the words alone while a page may hold typing it has not
+/// reported. A conflict is also flagged ahead of that typing
+/// (`giveTakenTextToThePage`), so that no save writes it over the file's
+/// text unasked; cleared before the typing arrives, nothing would stop one.
+/// A removal is not this: its file is gone, and there are no words to match.
+enum WorkspaceConflictSettling: Equatable {
+    /// Two versions stand, or there was no conflict to settle.
+    case keep
+    /// The words match, but the page is read first, and the document looked
+    /// at again.
+    case readPageFirst
+    /// The words match, with the page's text in: the conflict goes.
+    case clear
+
+    static func of(
+        text: String, externalText: String?, pageMayHoldTyping: Bool
+    ) -> WorkspaceConflictSettling {
+        guard let externalText, text == externalText else { return .keep }
+        return pageMayHoldTyping ? .readPageFirst : .clear
+    }
+}
+
+/// What the editor says about a document in conflict with its file, in one
+/// place: the bar over the document, the tab's mark and menu, and the status
+/// bar all say it alike. The file's other version is not always an
+/// assistant's, nor from outside Lamp — a sync pass can bring the writer's
+/// own edit from their phone — so it is named by where it is: on disk.
+struct WorkspaceConflictWording: Equatable {
+    let message: String
+    let status: String
+    let useFile: String
+    let keepMine: String
+    let help: String
+
+    static func of(removed: Bool) -> WorkspaceConflictWording {
+        removed
+            ? WorkspaceConflictWording(
+                message: "This file was removed from the workspace.",
+                status: "Conflict — this file was removed",
+                useFile: "Close Tab",
+                keepMine: "Keep It",
+                help: "This file was removed from the workspace. Close its tab, or keep it and write it back."
+            )
+            : WorkspaceConflictWording(
+                message: "This file changed on disk while you had unsaved edits.",
+                status: "Conflict — this file changed on disk",
+                useFile: "Use the File’s Version",
+                keepMine: "Keep Mine",
+                help: "This file changed on disk while you had unsaved edits. Use the file’s version, or keep yours and write it over the file."
+            )
+    }
+}
+
+/// A document's conflict with its file, said over the document with the two
+/// ways to answer it, on the find bar's measures so the two read as one kind
+/// of bar. The status bar's note alone, at the window's foot with its buttons
+/// at mini size, was easy to miss beside a tab marked in orange.
+private struct WorkspaceConflictBar: View {
+    let wording: WorkspaceConflictWording
+    let useFile: () -> Void
+    let keepMine: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(wording.message)
+                .font(.callout)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button(wording.useFile, action: useFile)
+                .buttonStyle(.lampSecondary)
+                .controlSize(.small)
+            Button(wording.keepMine, action: keepMine)
+                .buttonStyle(.lampSecondary)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// What a save writes as a devotional's body.
 /// A transition waiting to be written to a document's revision history.
 ///
@@ -767,6 +859,18 @@ struct DevotionalEditorView: View {
     @State private var isOpeningPresentation = false
     @State private var workspaceDocuments: [DevotionalWorkspaceEditorDocument] = []
     @State private var selectedWorkspaceDocumentID: String?
+    /// The companion tabs closed in this writing, remembered on this Mac
+    /// (`WritingClosedTabs`). Their documents are still looked at, saved and
+    /// recorded; only the rank leaves them out.
+    @State private var closedTabs: Set<String> = []
+    /// Main Prose's tab closed while another is in front. Not remembered: a
+    /// writing always opens on its prose.
+    @State private var proseTabIsClosed = false
+    /// Closed tabs whose files changed on disk since, in this editor's time,
+    /// marked in the open menu. Nil for Main Prose.
+    @State private var changedWhileClosed: Set<String?> = []
+    /// A document the writer asked to move to the Trash, awaiting their word.
+    @State private var trashRequest: String?
     /// Which tab the pointer is over. A wrapper, because a tab's id is itself
     /// optional — the writing's own prose has none — and `String??` says
     /// nothing a reader can follow.
@@ -1278,6 +1382,9 @@ struct DevotionalEditorView: View {
                                 reviewSession.holds(importedDraft)
                                 documentLineage += 1
                                 content = importedDraft
+                                // The writing itself changed: its tab is
+                                // shown again, unlike a companion's.
+                                proseTabIsClosed = false
                                 // Saved now rather than on the next
                                 // autosave. A crash in between left
                                 // the library holding the version the
@@ -1385,6 +1492,11 @@ struct DevotionalEditorView: View {
         }
         .task(id: identifier) {
             guard !isTurnedAway else { return }
+            // Before the first look, so a closed tab is never drawn and then
+            // taken away. A writing opens on its prose.
+            closedTabs = WritingClosedTabs().closed(inWriting: identifier)
+            proseTabIsClosed = false
+            changedWhileClosed = []
             await monitorWorkspaceDocuments()
         }
         // Autosave starts after any authored field has content. A newly opened,
@@ -1614,10 +1726,10 @@ struct DevotionalEditorView: View {
         HStack(spacing: 0) {
             GeometryReader { proxy in
                 let available = proxy.size.width - LibraryTabStrip.inset
+                let ids = shownTabs
                 let width = LibraryTabStrip.cellWidth(
-                    available: available, count: workspaceDocuments.count + 1
+                    available: available, count: ids.count
                 )
-                let ids: [String?] = [nil] + workspaceDocuments.map(\.id)
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
                         ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
@@ -1651,26 +1763,80 @@ struct DevotionalEditorView: View {
     }
 
     /// What belongs to the workspace rather than to the rank, kept where it
-    /// cannot scroll out of reach: a file picker, and a trip to the Finder.
+    /// cannot scroll out of reach: the writing's files, to open one whose
+    /// tab is closed, with the panel and the Finder below them.
     private var workspaceControls: some View {
-        HStack(spacing: 10) {
-            Button("Open Workspace File", systemImage: "folder.badge.plus") {
-                openWorkspaceFile()
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .disabled(!workspaceIsAvailable)
-            .help("Open any file from this writing's workspace")
-
-            Button("Reveal Workspace", systemImage: "folder") {
-                NSWorkspace.shared.activateFileViewerSelecting([workspaceURL])
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .disabled(!workspaceIsAvailable)
-            .help("Reveal the writing workspace in Finder")
+        Menu {
+            workspaceFilesMenuItems
+        } label: {
+            Label("Files", systemImage: "doc.on.doc")
+                .labelStyle(.iconOnly)
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .fixedSize()
+        .help("Open one of this writing's files")
         .padding(.horizontal, 10)
+    }
+
+    /// The writing's files as its tabs name them, closed ones included, then
+    /// the ways to add one. Shared by the tab bar's menu and the toolbar's,
+    /// so the two cannot drift apart. The Finder panel and Reveal come last:
+    /// they reach the whole workspace, which is seldom what is wanted.
+    @ViewBuilder
+    private var workspaceFilesMenuItems: some View {
+        let rows = WritingWorkspaceTabs.menuRows(
+            documents: workspaceDocuments.map(\.id),
+            titles: workspaceDocumentTitles,
+            shown: shownTabs,
+            changedWhileClosed: changedWhileClosed
+        )
+        Section("This Writing’s Files") {
+            ForEach(rows) { row in
+                // A checkmark on the tabs shown; choosing any row brings it
+                // to the front, opening its tab if it was closed.
+                Toggle(isOn: Binding(get: { row.isShown }, set: { _ in selectWorkspaceDocument(row.tab) })) {
+                    Text(row.changedWhileClosed ? "\(row.title) — changed" : row.title)
+                }
+            }
+        }
+        Divider()
+        Button("New Markdown File…", systemImage: "doc.badge.plus") {
+            showingNewWorkspaceDocument = true
+        }
+        if canTrash(selectedWorkspaceDocumentID), let id = selectedWorkspaceDocumentID {
+            Button("Move “\(tabTitle(id))” to Trash…", systemImage: "trash") { trashRequest = id }
+        }
+        Divider()
+        Button("Open Other File…", systemImage: "folder.badge.plus") {
+            openWorkspaceFile()
+        }
+        .disabled(!workspaceIsAvailable)
+        Button("Reveal Workspace in Finder", systemImage: "folder") {
+            NSWorkspace.shared.activateFileViewerSelecting([workspaceURL])
+        }
+        .disabled(!workspaceIsAvailable)
+    }
+
+    /// What ⌘W does here, while more than one tab is shown.
+    private var closeTabCommand: WritingCloseTab? {
+        guard shownTabs.count > 1 else { return nil }
+        return WritingCloseTab { closeTab(selectedWorkspaceDocumentID) }
+    }
+
+    /// The tabs the rank draws (`WritingWorkspaceTabs.shown`).
+    private var shownTabs: [String?] {
+        WritingWorkspaceTabs.shown(
+            documents: workspaceDocuments.map {
+                WritingWorkspaceTabs.Document(
+                    id: $0.id,
+                    needsShowing: $0.isDirty || $0.hasExternalConflict || $0.errorMessage != nil
+                )
+            },
+            closed: closedTabs,
+            proseIsClosed: proseTabIsClosed,
+            selected: selectedWorkspaceDocumentID
+        )
     }
 
     private var tabSeparator: some View {
@@ -1732,7 +1898,11 @@ struct DevotionalEditorView: View {
         let title = document.map(title(of:)) ?? "Main Prose"
         let isDirty = document?.isDirty ?? self.isDirty
         let hasConflict = document?.hasExternalConflict ?? false
-        let canClose = document?.isHandOpened ?? false
+        let conflictWording = document.flatMap { document in
+            document.hasExternalConflict
+                ? WorkspaceConflictWording.of(removed: document.wasRemovedExternally) : nil
+        }
+        let canClose = WritingWorkspaceTabs.canClose(id, shown: shownTabs)
         let isSelected = selectedWorkspaceDocumentID == id
         let isHovered = hoveredDocumentTab == HoveredDocumentTab(id: id)
         // Only between two tabs that are both at rest: beside the raised tab
@@ -1766,6 +1936,7 @@ struct DevotionalEditorView: View {
                             .font(.caption2)
                             .foregroundStyle(.orange)
                             .accessibilityLabel("File conflict")
+                            .help(conflictWording?.help ?? "")
                     } else if isDirty {
                         Circle()
                             .fill(.secondary)
@@ -1783,12 +1954,11 @@ struct DevotionalEditorView: View {
 
             // Siblings rather than nested: a Button inside another Button's
             // label is a fight over the click.
-            if canClose, let id {
+            if canClose {
                 HStack {
-                    LibraryTabCloseButton(title: title) { closeWorkspaceDocument(id) }
+                    LibraryTabCloseButton(title: title) { closeTab(id) }
                         .opacity(isHovered ? 1 : 0)
-                        .disabled(isDirty)
-                        .help(isDirty ? "Save this file before closing it" : "Close this file")
+                        .help("Close this tab")
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 6)
@@ -1822,55 +1992,169 @@ struct DevotionalEditorView: View {
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
-            if canClose, let id {
-                // Only files opened by hand can be closed. The rest follow the
-                // workspace listing, so closing one would mean nothing: the
-                // next refresh would bring it straight back.
-                Button("Close") { closeWorkspaceDocument(id) }
-                    .disabled(isDirty)
-                    .help(isDirty ? "Save this file before closing it" : "")
+            // Any tab's, not only the one in front: the mark is on the tab.
+            if let conflictWording, let id {
+                Button(conflictWording.useFile) { answerConflict(id, .useFile) }
+                Button(conflictWording.keepMine) { answerConflict(id, .keepMine) }
+                Divider()
+            }
+            if canClose {
+                Button("Close Tab") { closeTab(id) }
+            }
+            if canTrash(id), let id {
+                Divider()
+                Button("Move to Trash…") { trashRequest = id }
             }
         }
     }
 
-    /// Takes a hand-opened file back off the tab bar. Its contents are left
-    /// exactly as they are on disk.
-    /// Once the page's text is in: a file only looked at may close, and one
-    /// that turns out to have been typed in may not.
-    private func closeWorkspaceDocument(_ id: String) {
+    /// Closes a tab, Main Prose's included, once the page's text is in.
+    private func closeTab(_ id: String?) {
         // Closing the tab in front is a navigation of its own: a chat link
         // still waiting on the page's text does not then choose where the
         // editor lands.
         if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
-        afterPageText { closeOnceThePageHasAnswered(id, until: Date().addingTimeInterval(2)) }
+        afterPageText {
+            onceThePageHasAnswered(id, until: Date().addingTimeInterval(2)) {
+                closeAnsweredTab(id)
+            }
+        }
+    }
+
+    /// Whether `id` is a document the writer can move to the Trash: one of
+    /// the writing's own, by the name sync keeps it under
+    /// (`WorkspaceTextFileStore.moveToTrash`), and still on disk.
+    private func canTrash(_ id: String?) -> Bool {
+        guard let id, let document = workspaceDocuments.first(where: { $0.id == id }) else { return false }
+        return reviewDocumentName(of: document) != nil && !document.wasRemovedExternally
+    }
+
+    private func tabTitle(_ id: String) -> String {
+        workspaceDocumentTitles[id] ?? WorkspaceDocumentTitle.formatted(id)
+    }
+
+    /// Moves a document to the Trash once the page's text is in, so the
+    /// writer's last words are in its history before it goes.
+    private func moveToTrash(_ id: String) {
+        if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
+        afterPageText {
+            onceThePageHasAnswered(id, until: Date().addingTimeInterval(2)) {
+                trashAnsweredDocument(id)
+            }
+        }
+    }
+
+    /// In one stretch, with no await: the look at the workspace never finds
+    /// the document here with its file gone, which it would record as the
+    /// assistant's removal under a turn still running.
+    private func trashAnsweredDocument(_ id: String) {
+        guard canTrash(id), let index = workspaceDocuments.firstIndex(where: { $0.id == id }) else { return }
+        let document = workspaceDocuments[index]
+        // Asked before the document goes: the answer looks among them.
+        let recordsHistory = supportsRevisionHistory(document.url)
+        let onDisk = try? String(contentsOf: document.url, encoding: .utf8)
+        let landing = WritingWorkspaceTabs.landing(afterClosing: id, shown: shownTabs)
+        do {
+            try WorkspaceTextFileStore.moveToTrash(document.url, in: workspaceURL)
+        } catch {
+            workspaceDocuments[index].errorMessage = error.localizedDescription
+            return
+        }
+        workspaceDocuments.remove(at: index)
+        closedTabs.remove(id)
+        changedWhileClosed.remove(id)
+        if selectedWorkspaceDocumentID == id { navigate(to: landing ?? nil) }
+        // What an assistant said it wrote here has nothing left to mark.
+        _ = AgentDeclaredWrites.take([document.url.standardizedFileURL.path], in: workspaceURL)
+        guard recordsHistory else { return }
+        let steps = WorkspaceDocumentDeletion.revisions(
+            persisted: document.persistedText, onDisk: onDisk, text: document.text
+        )
+        // Nowhere left to report a failure: the tab has gone. Losing the
+        // record costs history, not work — the Trash holds the file.
+        Task { [pending = steps.map {
+            PendingWorkspaceRevision(
+                kind: $0.kind, before: $0.before, after: $0.after,
+                turnID: $0.isTheTurns ? agentChatTurn : nil
+            )
+        }] in
+            try? await recordWorkspaceRevisions(pending, documentPath: id)
+        }
+    }
+
+    private enum ConflictAnswer { case useFile, keepMine }
+
+    /// Answers a document's conflict with its file, from the bar over it or
+    /// its tab's menu, once the page's text is in: the writer's last words
+    /// are in the document before either version is chosen, so taking the
+    /// file's files them in the history, and keeping theirs writes them.
+    private func answerConflict(_ id: String, _ answer: ConflictAnswer) {
+        // Taking a removal closes the tab, which is a navigation of its own.
+        if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
+        afterPageText {
+            onceThePageHasAnswered(id, until: Date().addingTimeInterval(2)) {
+                guard workspaceDocuments.first(where: { $0.id == id })?.hasExternalConflict == true else {
+                    return
+                }
+                switch answer {
+                case .useFile: acceptExternalWorkspaceDocument(id)
+                case .keepMine: saveWorkspaceDocument(id, force: true)
+                }
+            }
+        }
     }
 
     /// Text going to the page, from the host or a file taken from disk,
     /// makes a read made meanwhile out of date, and its answer is dropped:
     /// typing it held reaches the document only once that text's answer is
-    /// in. So the close waits for it before asking whether anything was
-    /// typed.
-    /// A page that never answers leaves the tab open, to be closed again,
-    /// rather than closing it unread; and a click is not acted on long after
-    /// it, once the page does answer.
-    private func closeOnceThePageHasAnswered(_ id: String, until deadline: Date) {
+    /// in. So a step that acts on what was typed — a close, a conflict
+    /// answered — waits for it first.
+    /// A page that never answers leaves the step undone, to be asked for
+    /// again, rather than taken unread; and a click is not acted on long
+    /// after it, once the page does answer.
+    private func onceThePageHasAnswered(
+        _ id: String?, until deadline: Date, _ action: @escaping () -> Void
+    ) {
         guard Date() < deadline else { return }
         guard holdsPage(for: id), let coordinator = tipTapCoordinator, coordinator.awaitingReadBack else {
-            closeUntouchedWorkspaceDocument(id)
+            action()
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            afterPageText { closeOnceThePageHasAnswered(id, until: deadline) }
+            afterPageText { onceThePageHasAnswered(id, until: deadline, action) }
         }
     }
 
-    private func closeUntouchedWorkspaceDocument(_ id: String) {
-        guard let index = workspaceDocuments.firstIndex(where: {
-            $0.id == id && $0.isHandOpened && !$0.isDirty
-        }) else { return }
-        workspaceDocuments.remove(at: index)
-        if selectedWorkspaceDocumentID == id {
-            selectWorkspaceDocument(nil)
+    /// With the page's text in. A file's unsaved words are saved first, with
+    /// no question: a companion saves itself after a pause anyway, and there
+    /// is no "don't save" anywhere in the editor. If the save finds the file
+    /// changed meanwhile, or fails, the tab stays, and says why.
+    ///
+    /// A listed file's tab is hidden, its document still looked at; a file
+    /// opened by hand is let go, as it is no part of the listing. The prose
+    /// is the writing, saved at the editor's level whatever is in front.
+    private func closeAnsweredTab(_ id: String?) {
+        let shown = shownTabs
+        guard WritingWorkspaceTabs.canClose(id, shown: shown) else { return }
+        if let id {
+            guard let before = workspaceDocuments.first(where: { $0.id == id }) else { return }
+            if before.isDirty, !before.hasExternalConflict { saveWorkspaceDocument(id) }
+            guard let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
+                  !workspaceDocuments[index].isDirty,
+                  !workspaceDocuments[index].hasExternalConflict,
+                  workspaceDocuments[index].errorMessage == nil
+            else { return }
+            if workspaceDocuments[index].isHandOpened {
+                workspaceDocuments.remove(at: index)
+            } else {
+                closedTabs.insert(id)
+            }
+        } else {
+            proseTabIsClosed = true
+        }
+        if selectedWorkspaceDocumentID == id,
+           let landing = WritingWorkspaceTabs.landing(afterClosing: id, shown: shown) {
+            navigate(to: landing)
         }
     }
 
@@ -1936,6 +2220,14 @@ struct DevotionalEditorView: View {
 
     private var editorPane: some View {
         VStack(spacing: 0) {
+            if let document = activeWorkspaceDocument, document.hasExternalConflict {
+                WorkspaceConflictBar(
+                    wording: .of(removed: document.wasRemovedExternally),
+                    useFile: { answerConflict(document.id, .useFile) },
+                    keepMine: { answerConflict(document.id, .keepMine) }
+                )
+                Divider()
+            }
             if find.isVisible {
                 WritingFindBar(controller: find)
                 Divider()
@@ -1956,10 +2248,36 @@ struct DevotionalEditorView: View {
             }
         }
         .onChange(of: selectedWorkspaceDocumentID) { _, selected in
+            // Whatever brought it to the front — its tab, the files menu, a
+            // chat link — a closed tab is open again.
+            if let selected {
+                closedTabs.remove(selected)
+            } else {
+                proseTabIsClosed = false
+            }
+            changedWhileClosed.remove(selected)
             // A place asked for in a tab the writer has since left is not
             // shown when they come back to it.
             if let pending = pendingChatReveal, pending.documentID != selected { pendingChatReveal = nil }
             if let reveal = bodyReveal, reveal.documentID != selected { bodyReveal = nil }
+        }
+        .onChange(of: closedTabs) { _, closed in
+            WritingClosedTabs().setClosed(closed, inWriting: identifier)
+        }
+        // ⌘W: see `WritingCloseTabKey`.
+        .focusedSceneValue(\.writingCloseTab, closeTabCommand)
+        .confirmationDialog(
+            "Move “\(trashRequest.map(tabTitle) ?? "")” to the Trash?",
+            isPresented: Binding(
+                get: { trashRequest != nil },
+                set: { if !$0 { trashRequest = nil } }
+            ),
+            presenting: trashRequest
+        ) { id in
+            Button("Move to Trash", role: .destructive) { moveToTrash(id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It will be removed from this writing on all your devices at the next sync. The Trash keeps a copy on this Mac.")
         }
         .onChange(of: editorMode) { _, _ in
             // Nor in a view made again for another mode, nor in a page kept
@@ -2307,17 +2625,6 @@ struct DevotionalEditorView: View {
                 .controlSize(.mini)
             }
 
-            if let document = activeWorkspaceDocument, document.hasExternalConflict {
-                Button(document.wasRemovedExternally ? "Close Tab" : "Use Agent Version") {
-                    acceptExternalWorkspaceDocument(document.id)
-                }
-                .controlSize(.mini)
-                Button("Keep My Version") {
-                    saveWorkspaceDocument(document.id, force: true)
-                }
-                .controlSize(.mini)
-            }
-
             Spacer(minLength: 8)
 
             // Its own figure, beside the writing's: the writing's count and
@@ -2593,18 +2900,7 @@ struct DevotionalEditorView: View {
 
         ToolbarItem(placement: .navigation) {
             Menu("Workspace", systemImage: "folder") {
-                Button("New Markdown File…", systemImage: "doc.badge.plus") {
-                    showingNewWorkspaceDocument = true
-                }
-                Button("Open Workspace File…", systemImage: "folder.badge.plus") {
-                    openWorkspaceFile()
-                }
-                .disabled(!workspaceIsAvailable)
-                Divider()
-                Button("Reveal Workspace in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([workspaceURL])
-                }
-                .disabled(!workspaceIsAvailable)
+                workspaceFilesMenuItems
             }
             .fittingToolbarLabel()
             .help("Companion files in this writing's workspace")
@@ -3734,11 +4030,8 @@ struct DevotionalEditorView: View {
     private var activeSaveStateDescription: String {
         if let workspaceDocumentError { return "Issue — \(workspaceDocumentError)" }
         guard let document = activeWorkspaceDocument else { return saveStateDescription }
-        if document.wasRemovedExternally {
-            return "Conflict — this file was removed outside Lamp"
-        }
-        if document.externalText != nil {
-            return "Conflict — this file changed outside Lamp"
+        if document.hasExternalConflict {
+            return WorkspaceConflictWording.of(removed: document.wasRemovedExternally).status
         }
         if let errorMessage = document.errorMessage {
             return errorMessage.hasPrefix("Saved,")
@@ -4747,9 +5040,11 @@ struct DevotionalEditorView: View {
                     )
                 }
             }
+            let landing = WritingWorkspaceTabs.landing(afterClosing: documentID, shown: shownTabs)
             workspaceDocuments.remove(at: index)
+            closedTabs.remove(documentID)
             if selectedWorkspaceDocumentID == documentID {
-                navigate(to: nil)
+                navigate(to: landing ?? nil)
             }
             return
         }
@@ -4898,6 +5193,19 @@ struct DevotionalEditorView: View {
                     ) {
                     case .none:
                         documents[index].wasRemovedExternally = false
+                        switch WorkspaceConflictSettling.of(
+                            text: document.text,
+                            externalText: document.externalText,
+                            pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(path)
+                        ) {
+                        case .keep:
+                            break
+                        case .clear:
+                            documents[index].externalText = nil
+                        case .readPageFirst:
+                            lookAgainAfterPageText(underTurn: turn)
+                            return
+                        }
                     case .caughtUp:
                         pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
@@ -4921,6 +5229,7 @@ struct DevotionalEditorView: View {
                     case .adopt:
                         pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
+                        if closedTabs.contains(path) { changedWhileClosed.insert(path) }
                         if holdsPage(for: path) { taking = (path, snapshot.contents) }
                         documents[index].text = snapshot.contents
                         documents[index].persistedText = snapshot.contents
@@ -4993,6 +5302,23 @@ struct DevotionalEditorView: View {
                 documents[index].wasRemovedExternally = true
                 documents[index].externalText = nil
                 documents[index].errorMessage = nil
+            }
+            // A closed tab's file gone, with nothing unsaved in it, has no
+            // tab to say so and nothing to answer: the removal is recorded
+            // above, and the document goes, from the closed set too. Not
+            // from a workspace that is missing altogether, which would
+            // otherwise forget every closed tab when it came back.
+            if available {
+                let gone = Set(documents.filter { document in
+                    document.wasRemovedExternally && closedTabs.contains(document.id)
+                        && !document.isDirty && document.id != selectedWorkspaceDocumentID
+                        && !pageMayHoldTyping(document.id)
+                }.map(\.id))
+                if !gone.isEmpty {
+                    documents.removeAll { gone.contains($0.id) }
+                    closedTabs.subtract(gone)
+                    changedWhileClosed.subtract(gone.map(Optional.some))
+                }
             }
             documents.sort {
                 $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending

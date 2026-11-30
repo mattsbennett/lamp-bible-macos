@@ -111,6 +111,7 @@
 		A1000000000000000000001D /* MarkdownEditing.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001C /* MarkdownEditing.swift */; };
 		A10000000000000000000112 /* WritingFindSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000112 /* WritingFindSupport.swift */; };
 		A10000000000000000000113 /* WritingFindBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000113 /* WritingFindBar.swift */; };
+		A1000000000000000000F7A1 /* WritingWorkspaceTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F7A1 /* WritingWorkspaceTabs.swift */; };
 		A100000000000000000000320 /* AgentChatProviderChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000320 /* AgentChatProviderChoice.swift */; };
 		A100000000000000000000301 /* WritingPreviewFinder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000301 /* WritingPreviewFinder.swift */; };
 		A100000000000000000000300 /* WritingPreviewFindSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000300 /* WritingPreviewFindSupport.swift */; };
@@ -298,6 +299,7 @@
 		B1000000000000000000001C /* MarkdownEditing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/MarkdownEditing.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000112 /* WritingFindSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingFindSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000113 /* WritingFindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/WritingFindBar.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000F7A1 /* WritingWorkspaceTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/WritingWorkspaceTabs.swift; sourceTree = SOURCE_ROOT; };
 		B100000000000000000000320 /* AgentChatProviderChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/AgentChatProviderChoice.swift; sourceTree = SOURCE_ROOT; };
 		B100000000000000000000301 /* WritingPreviewFinder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/WritingPreviewFinder.swift; sourceTree = SOURCE_ROOT; };
 		B100000000000000000000300 /* WritingPreviewFindSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingPreviewFindSupport.swift; sourceTree = SOURCE_ROOT; };
@@ -591,6 +593,7 @@
 				B1000000000000000000001B /* MarkdownTextEditor.swift */,
 				B10000000000000000000112 /* WritingFindSupport.swift */,
 				B10000000000000000000113 /* WritingFindBar.swift */,
+				B1000000000000000000F7A1 /* WritingWorkspaceTabs.swift */,
 				B100000000000000000000320 /* AgentChatProviderChoice.swift */,
 				B100000000000000000000301 /* WritingPreviewFinder.swift */,
 				B100000000000000000000300 /* WritingPreviewFindSupport.swift */,
@@ -939,6 +942,7 @@
 				A1000000000000000000001C /* MarkdownTextEditor.swift in Sources */,
 				A10000000000000000000112 /* WritingFindSupport.swift in Sources */,
 				A10000000000000000000113 /* WritingFindBar.swift in Sources */,
+				A1000000000000000000F7A1 /* WritingWorkspaceTabs.swift in Sources */,
 				A100000000000000000000320 /* AgentChatProviderChoice.swift in Sources */,
 				A100000000000000000000301 /* WritingPreviewFinder.swift in Sources */,
 				A100000000000000000000300 /* WritingPreviewFindSupport.swift in Sources */,

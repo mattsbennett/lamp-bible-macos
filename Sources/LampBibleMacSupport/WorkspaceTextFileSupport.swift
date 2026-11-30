@@ -230,6 +230,43 @@ public enum WorkspaceTextFileStore {
         }
         try contents.write(to: fileURL, atomically: true, encoding: .utf8)
     }
+
+    // MARK: - Deleting a document
+
+    /// Moves one of the writer's documents to the Trash, on the writer's word.
+    ///
+    /// Only a document of the writing's own: at the top of the workspace, and
+    /// named as one (`LampWritingWorkspaceLayout.isDocumentName`), so never the
+    /// draft, nor a file Lamp writes for the assistant. A context file is not
+    /// one either — sync reads a missing one as nothing, and it is removed by
+    /// its own act (`WorkspaceContextFileStore.removeContextItem`). The file
+    /// itself, never a link: trashing a link would leave the file it leads to
+    /// where it is, and the document would come back at the next look.
+    ///
+    /// Sync finds the document gone at its next pass and removes it on every
+    /// device, as it does any removal; the Trash keeps a copy on this Mac. A
+    /// volume with no Trash is an error, and nothing is deleted.
+    public static func moveToTrash(
+        _ fileURL: URL,
+        in workspaceURL: URL,
+        trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) throws {
+        let name = fileURL.lastPathComponent
+        let workspace = workspaceURL.standardizedFileURL.resolvingSymlinksInPath()
+        let parent = fileURL.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        guard parent == workspace, LampWritingWorkspaceLayout.isDocumentName(name) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [
+                NSLocalizedDescriptionKey: "Only this writing’s own documents can be moved to the Trash here.",
+            ])
+        }
+        let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [
+                NSLocalizedDescriptionKey: "\(name) is not a file of its own, so it can’t be moved to the Trash here.",
+            ])
+        }
+        try trash(fileURL)
+    }
 }
 
 /// The name a writing's file is shown by. Core's, because the phone names

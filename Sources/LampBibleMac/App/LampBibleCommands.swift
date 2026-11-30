@@ -35,6 +35,18 @@ struct WritingSave {
     let save: () -> Void
 }
 
+/// ⌘W in the writing editor, while it shows more than one tab: the tab in
+/// front closes, Main Prose's included, as a tab does in Safari. With one
+/// tab left the editor publishes none, and ⌘W is the system's Close again,
+/// so the last tab closes the window and the editor never shows nothing.
+struct WritingCloseTabKey: FocusedValueKey {
+    typealias Value = WritingCloseTab
+}
+
+struct WritingCloseTab {
+    let close: () -> Void
+}
+
 private struct ImportStudyDataActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
@@ -113,6 +125,11 @@ extension FocusedValues {
         get { self[WritingSaveKey.self] }
         set { self[WritingSaveKey.self] = newValue }
     }
+
+    var writingCloseTab: WritingCloseTab? {
+        get { self[WritingCloseTabKey.self] }
+        set { self[WritingCloseTabKey.self] = newValue }
+    }
 }
 
 struct LampBibleCommands: Commands {
@@ -125,6 +142,7 @@ struct LampBibleCommands: Commands {
     @FocusedValue(\.newWritingAction) private var newWriting
     @FocusedValue(\.writingFind) private var writingFind
     @FocusedValue(\.writingSave) private var writingSave
+    @FocusedValue(\.writingCloseTab) private var writingCloseTab
     @FocusedObject private var scrollLink: ReaderScrollLink?
 
     let softwareUpdater: SoftwareUpdater
@@ -203,6 +221,15 @@ struct LampBibleCommands: Commands {
             Button("Save") { writingSave?.save() }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(writingSave == nil)
+
+            // Only while a writing editor shows more than one tab, and then
+            // ahead of the system's Close in this menu, so it takes ⌘W. Gone
+            // otherwise rather than disabled, which would leave ⌘W claimed
+            // by an item that does nothing.
+            if let writingCloseTab {
+                Button("Close Tab") { writingCloseTab.close() }
+                    .keyboardShortcut("w", modifiers: .command)
+            }
         }
 
         // Only a writing window has a find bar, so elsewhere these stay off.
