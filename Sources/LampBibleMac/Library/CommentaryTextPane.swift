@@ -905,7 +905,7 @@ private struct CommentaryTextWriter {
         paragraph: NSParagraphStyle, marks: CommentaryNoteMarks
     ) -> NSAttributedString {
         let resolved = LampBookTextResolver.resolve(
-            content.readingCrossReferencesAsScripture, footnoteNumbers: marks.numbers, containingKind: "commentary"
+            content, footnoteNumbers: marks.numbers, containingKind: "commentary"
         )
         let result = NSMutableAttributedString()
         for run in resolved.runs {

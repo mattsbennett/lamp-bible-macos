@@ -159,7 +159,7 @@ struct BookSectionReaderDocument: Sendable {
     ) -> AttributedString {
         BookReaderTextStyling.styled(
             LampBookTextResolver.resolve(
-                containingKind == "commentary" ? content.readingCrossReferencesAsScripture : content,
+                content,
                 footnoteNumbers: footnoteNumbers, containingKind: containingKind
             ),
             moduleID: moduleID,
@@ -171,27 +171,5 @@ struct BookSectionReaderDocument: Sendable {
     /// disagree.
     func number(for footnoteID: String) -> Int? {
         footnoteNumbers[footnoteID]
-    }
-}
-
-extension LampBookAnnotatedText {
-    /// The text with a commentary's cross-references read as the passages
-    /// they cite: core's resolver links a `scripture` annotation, and a
-    /// commentary also marks passages as `crossref`, which the pane linked
-    /// through the unit's references (`LampCommentaryUnit.scriptureLinks`)
-    /// before it drew blocks. Read here until core's resolver reads them.
-    var readingCrossReferencesAsScripture: LampBookAnnotatedText {
-        guard annotations.contains(where: { $0.type == "crossref" || $0.type == "cross-reference" }) else { return self }
-        return LampBookAnnotatedText(
-            text: text,
-            annotations: annotations.map { annotation in
-                guard annotation.type == "crossref" || annotation.type == "cross-reference" else { return annotation }
-                return LampBookAnnotation(
-                    type: "scripture", start: annotation.start, end: annotation.end,
-                    text: annotation.text, data: annotation.data
-                )
-            },
-            footnoteReferences: footnoteReferences
-        )
     }
 }

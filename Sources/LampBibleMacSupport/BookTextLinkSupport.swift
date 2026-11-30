@@ -159,12 +159,13 @@ public enum BookTextLink: Equatable, Sendable {
 
 /// What a stretch of a commentary's text does when clicked, the one policy
 /// for the pane's own text and for its blocks drawn by views alike, from the
-/// roles core's resolver gave it (`LampBookTextResolver`, a commentary's
-/// cross-references read as citations first):
+/// roles core's resolver gave it (`LampBookTextResolver`, which reads a
+/// commentary's cross-references as citations):
 ///
 /// - a note, its marker or the words it covers: the note, over anything else
 ///   on the same words;
-/// - a cited passage: its preview, through the pane;
+/// - a cited passage, `scripture` or `crossref`: its preview, through the
+///   pane;
 /// - a link with a web address: the address;
 /// - a link to a place with no web address: nothing, plain words. Opening a
 ///   book's section or a commentary's passage from the pane is not in this
