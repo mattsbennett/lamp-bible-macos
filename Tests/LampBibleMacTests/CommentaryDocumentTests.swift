@@ -255,6 +255,45 @@ struct CommentaryDocumentTests {
             == units.map { $0.verseLabel ?? $0.commentary ?? "" })
     }
 
+    /// A label is not drawn again directly under itself: a pericope's
+    /// exposition, several units each labelled with its range, reads its
+    /// range once. The repeated row is still a row, reached at its words
+    /// and read as its verse.
+    @Test func aLabelIsNotRepeatedDirectlyUnderItself() throws {
+        let a = unit("a", start: 41_001_001, end: 41_001_013, order: 1, commentary: "The reason for designating as prologue.", type: "pericope")
+        let b = unit("b", start: 41_001_001, end: 41_001_013, order: 2, commentary: "The motif of the wilderness.", type: "pericope")
+        let document = build("Mark 1", [a, b])
+        let label = try #require(a.verseLabel)
+        #expect(labels(in: document) == [label])
+        try #require(document.anchors.count == 2)
+        #expect(document.anchorLocations.map { paragraph(at: $0, in: document) } == [label, "The motif of the wilderness."])
+        // Still a place, and read as its verse.
+        #expect(document.targets.filter(\.isRow).count == 2)
+        #expect(document.targetLocations.contains(document.anchorLocations[1]))
+        let string = document.text.string as NSString
+        let second = try #require(document.anchorIndex(containing: string.range(of: "The motif").location))
+        #expect(second == 1)
+        #expect(document.anchors[second].reference == 41_001_001)
+        #expect(destination(of: 41_001_005, in: document) == document.anchorLocations[0])
+    }
+
+    /// The label comes back after anything between: another label, a path,
+    /// or a title.
+    @Test func aLabelComesBackAfterAnythingBetween() throws {
+        let a = unit("a", start: 41_001_001, end: 41_001_013, order: 1, commentary: "The reason for designating as prologue.", type: "pericope")
+        let label = try #require(a.verseLabel)
+        func again(_ id: String, _ order: Int) -> LampCommentaryUnit {
+            unit(id, start: 41_001_001, end: 41_001_013, order: order, commentary: "Again, note \(id).", type: "pericope")
+        }
+        let verse = unit("v", start: 41_001_002, order: 2, commentary: "As it is written.", type: "verse")
+        let otherLabel = try #require(verse.verseLabel)
+        #expect(labels(in: build("Mark 1", [a, verse, again("b", 3)])) == [label, otherLabel, label])
+        let heading = unit("h", start: 41_001_001, order: 2, title: "Text, Exposition, and Notes")
+        #expect(labels(in: build("Mark 1", [a, heading, again("b", 3)])) == [label, label])
+        let titled = unit("t", start: 41_001_001, order: 2, title: "The prologue", commentary: "Mark's opening words.", type: "pericope")
+        #expect(labels(in: build("Mark 1", [a, titled, again("b", 3)])) == [label, label])
+    }
+
     /// A unit that draws nothing, such as a container whose notes are filed
     /// in the next chapter, is no place to go: its verse goes to the row
     /// before, as a verse between rows does, and the pane follows it there.

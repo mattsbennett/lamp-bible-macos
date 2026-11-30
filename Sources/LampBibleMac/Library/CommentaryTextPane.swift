@@ -214,7 +214,18 @@ struct CommentaryDocument: @unchecked Sendable {
             spacingBefore: 0
         )
         let rows = drawn.flatMap { LampCommentaryOutline($0).rows(of: $0.units) }
+        // The label the reader last saw: a row's own label is drawn only
+        // where it says something new. A pericope's exposition runs to
+        // several units, each labelled with the pericope's range, and NIC's
+        // Mark 1 read "vv. 1–13" over each of them. A path or a title drawn
+        // between, or another module, is a new start.
+        var shownLabel: String?
+        var shownModule: String?
         for (index, row) in rows.enumerated() {
+            if row.unit.moduleID != shownModule {
+                shownLabel = nil
+                shownModule = row.unit.moduleID
+            }
             // The first row drawn 24pt under the title, as the first passage was.
             let spacing: CGFloat = locations.isEmpty ? 24 : 14
             let path = row.opening + row.titles
@@ -227,6 +238,7 @@ struct CommentaryDocument: @unchecked Sendable {
                 let pathStart = writer.append(writer.outlinePath(path + [title]), spacingBefore: spacing)
                 reach(row.trail, at: pathStart)
                 start = pathStart
+                shownLabel = nil
             } else {
                 // `rows(of:)` folds only title-only units, so a row with
                 // text has no trail, only the sections it opens with.
@@ -234,9 +246,13 @@ struct CommentaryDocument: @unchecked Sendable {
                     let pathStart = writer.append(writer.outlinePath(path), spacingBefore: spacing)
                     reach(row.trail, at: pathStart)
                     start = pathStart
-                    writer.appendUnit(row.unit, underPath: true, spacingBefore: 14)
+                    shownLabel = writer.appendUnit(row.unit, underPath: true, after: nil, spacingBefore: 14).label
                 } else {
-                    start = writer.appendUnit(row.unit, underPath: false, spacingBefore: spacing)
+                    // A row whose label repeats the one above is reached at
+                    // its words, its first paragraph drawn.
+                    let drawnUnit = writer.appendUnit(row.unit, underPath: false, after: shownLabel, spacingBefore: spacing)
+                    start = drawnUnit.start
+                    if drawnUnit.start != nil { shownLabel = drawnUnit.label }
                 }
                 // A rule between two pieces of comment, but not under an
                 // outline path, which leads into the comment after it.
@@ -490,13 +506,21 @@ private struct CommentaryTextWriter {
     /// above it. Core labels every untitled unit by its verses, an empty
     /// container too, which alone was a bare "vv. 12–25" that its verse went
     /// to (found by Codex).
-    mutating func appendUnit(_ unit: LampCommentaryUnit, underPath: Bool, spacingBefore: CGFloat) -> Int? {
+    ///
+    /// A label the same as `after`, the one the reader last saw, is not
+    /// drawn again. Returns where the unit begins, or nil when it draws
+    /// nothing, and the label now in force: its own, drawn or not, or nil
+    /// where it set its title.
+    mutating func appendUnit(
+        _ unit: LampCommentaryUnit, underPath: Bool, after shown: String?, spacingBefore: CGFloat
+    ) -> (start: Int?, label: String?) {
         let links = unit.scriptureLinks
         let unmatched = Self.unmatchedLinks(of: unit, links: links)
         let hasBody = [unit.introduction, unit.translation, unit.commentary, unit.footnotes]
             .contains { $0 != nil } || !unmatched.isEmpty
         var spacing = spacingBefore
         var start: Int?
+        var label: String?
         func add(_ block: NSAttributedString) {
             let location = append(block, spacingBefore: spacing)
             if start == nil { start = location }
@@ -511,8 +535,9 @@ private struct CommentaryTextWriter {
                 string: LampBidiNumbers.holdingLeftToRight(title),
                 attributes: attributes(font: font, color: hasText ? .labelColor : .lampSecondaryText)
             ))
-        } else if hasBody || underPath, let label = unit.verseLabel {
-            add(verseLabel(label))
+        } else if hasBody || underPath, let own = unit.verseLabel {
+            if own != shown { add(verseLabel(own)) }
+            label = own
         }
         if let introduction = unit.introduction {
             add(linked(introduction, links: links, font: proseFont(size: fontSize), color: .lampProse))
@@ -533,7 +558,7 @@ private struct CommentaryTextWriter {
         if !unmatched.isEmpty {
             add(appendedLinks(unmatched, font: proseFont(size: fontSize)))
         }
-        return start
+        return (start, label)
     }
 
     /// `text` with each reference linked where its words first appear and
