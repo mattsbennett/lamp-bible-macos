@@ -76,7 +76,11 @@ struct BookInlineText: View {
         actions.followed()
         switch link {
         case .passage(let scripture):
-            preview(scripture)
+            if let previewPassage = actions.previewPassage {
+                previewPassage(scripture)
+            } else {
+                preview(scripture)
+            }
             return .handled
         case .footnote(let id):
             guard let footnote = footnotes.first(where: { $0.id == id }) else { return .systemAction }

@@ -48,9 +48,20 @@ struct CommentaryModuleMedia: Equatable, Sendable {
 struct CommentaryBlockActions {
     var selectFootnote: (BookReaderFootnote, BookSectionReaderDocument) -> Void = { _, _ in }
     var presentImage: (NSImage, String) -> Void = { _, _ in }
-    /// The view's own height, each time it changes: a picture read, a
-    /// transcript opened.
-    var heightDidChange: (CGFloat) -> Void = { _ in }
+    /// A cited passage clicked in the block.
+    var previewPassage: @MainActor (ScriptureAnnotationLink) -> Void = { _ in }
+    /// The view's own size, each time it changes: a picture read, a
+    /// transcript opened, the pane made wider or narrower.
+    var sizeDidChange: (CGSize) -> Void = { _ in }
+
+    /// What the block's text does with a link: a cited passage previewed by
+    /// the pane, never by the text's own popover, which needs the app's
+    /// library in its environment and has none in a hosted block.
+    var linkActions: BookLinkActions {
+        var actions = BookLinkActions()
+        actions.previewPassage = previewPassage
+        return actions
+    }
 }
 
 /// One block of a unit, drawn by a view, as an attachment character.
@@ -229,9 +240,12 @@ struct CommentaryBlockView: View {
         // in the room its paragraph holds, the view is that height however
         // much room it has, and says so when it changes.
         .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-            actions.heightDidChange(height)
+        // Width as well as height: a pane made wider may leave a grown view
+        // as tall as it was, which its paragraph at the new width is not.
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+            actions.sizeDidChange(size)
         }
+        .environment(\.bookLinkActions, actions.linkActions)
     }
 }
 
@@ -260,8 +274,11 @@ final class CommentaryBlockViewProvider: NSTextAttachmentViewProvider {
                 presentImage: { [weak coordinator] image, caption in
                     coordinator?.presentImage?(image, caption)
                 },
-                heightDidChange: { [weak self] height in
-                    self?.viewHeightDidChange(height)
+                previewPassage: { [weak coordinator] scripture in
+                    coordinator?.previewPassage(scripture)
+                },
+                sizeDidChange: { [weak self] size in
+                    self?.viewSizeDidChange(size)
                 }
             )
             return NSHostingView(rootView: CommentaryBlockView(attachment: attachment, actions: actions))
@@ -271,11 +288,11 @@ final class CommentaryBlockViewProvider: NSTextAttachmentViewProvider {
     private var drawnHeight: CGFloat?
     private var isRelayoutQueued = false
 
-    /// The view's height changed: its paragraph laid out again once the
+    /// The view's size changed: its paragraph laid out again once the
     /// change has settled, in the next turn of the run loop, not inside the
     /// SwiftUI pass that reported it.
-    private func viewHeightDidChange(_ height: CGFloat) {
-        drawnHeight = height
+    private func viewSizeDidChange(_ size: CGSize) {
+        drawnHeight = size.height
         guard !isRelayoutQueued else { return }
         isRelayoutQueued = true
         DispatchQueue.main.async { [weak self] in

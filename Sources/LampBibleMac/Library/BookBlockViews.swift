@@ -137,7 +137,8 @@ struct BookContentBlockView: View {
     /// A picture or recording block's media view, its file found in the
     /// book's media by `mediaId`; nil when the book has no such item.
     func mediaBlockView() -> BookMediaBlockView? {
-        guard let mediaID = block.mediaID, let media = document.mediaByID[mediaID] else { return nil }
+        guard let mediaID = block.mediaID, let media = document.mediaByID[mediaID],
+              !kindDiffers(media) else { return nil }
         return BookMediaBlockView(
             media: media,
             caption: block.caption?.annotatedText,
@@ -153,14 +154,28 @@ struct BookContentBlockView: View {
         )
     }
 
+    /// Whether a commentary's block names an item of another kind: a
+    /// picture block naming a recording, or the reverse, which its compiler
+    /// lets through with a warning and which draws as missing. A book's
+    /// reader draws the item whatever its kind, as it always has.
+    func kindDiffers(_ media: BookReaderMedia) -> Bool {
+        document.containingKind == "commentary" && media.type != block.type
+    }
+
     /// A picture or recording block whose `mediaId` the book has no item
-    /// for: said so, its caption styled under it, links and markers live.
+    /// for, or, in a commentary, one of another kind: said so, its caption
+    /// styled under it, links and markers live.
     func missingMedia() -> BookUnavailableMediaView {
+        let other = block.mediaID.flatMap { document.mediaByID[$0] }.map(kindDiffers) == true
         // A caption with words always draws, so the label is never them.
-        BookUnavailableMediaView(
+        return BookUnavailableMediaView(
             label: block.type == "image" ? "Image" : "Audio",
             systemImage: block.type == "image" ? "photo" : "waveform",
-            detail: block.mediaID.map { "Media item \($0) is missing from this module." },
+            detail: block.mediaID.map {
+                other
+                    ? "Media item \($0) is not \(block.type == "image" ? "a picture" : "a recording")."
+                    : "Media item \($0) is missing from this module."
+            },
             styledCaption: BookFigureParts.drawn(block.caption?.annotatedText).map {
                 BookInlineText(
                     attributedText: document.attributedText(for: $0),

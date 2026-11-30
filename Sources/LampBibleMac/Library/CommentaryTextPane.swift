@@ -678,11 +678,13 @@ private struct CommentaryTextWriter {
             var seen: Set<String> = []
             return content.annotations.compactMap { annotation in
                 guard annotation.type == "media", let id = annotation.data?.mediaID,
-                      seen.insert(id).inserted, let item = mediaByID[id] else { return nil }
+                      !seen.contains(id), let item = mediaByID[id] else { return nil }
                 // A kind declared must be the item's: a picture named as a
                 // recording draws nothing, as the compiler warns. Undeclared,
-                // either draws.
+                // either draws. Counted as placed only once it is: a wrong
+                // kind first does not stop a right one later.
                 if let declared = annotation.data?.mediaType, !declared.isEmpty, declared != item.type { return nil }
+                seen.insert(id)
                 return item
             }
         }
@@ -1559,6 +1561,14 @@ struct CommentaryTextPane: NSViewRepresentable {
             }
             openLink?(url, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView))
             return true
+        }
+
+        /// A citation clicked in a block drawn by a view: previewed as one
+        /// in the pane's own text is, where the click was.
+        func previewPassage(_ scripture: ScriptureAnnotationLink) {
+            guard let url = LampScriptureLink(startReference: scripture.startReference, endReference: scripture.endReference).inlineURL
+            else { return }
+            openLink?(url, pointerRect() ?? .zero)
         }
 
         /// A note's marker clicked in a block drawn by a view: shown where

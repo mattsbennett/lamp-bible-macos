@@ -1,4 +1,7 @@
 import LampCore
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
 import SwiftUI
 
 /// Where a link in a book's text that names a place in the app is opened,
@@ -15,6 +18,11 @@ struct BookLinkActions {
     /// newer place link does: the older one then neither moves the reader
     /// nor opens its web address.
     var followed: @MainActor () -> Void = {}
+    /// Where a cited passage is previewed, when the text's host previews it
+    /// itself: nil for the text's own popover. A commentary block is hosted
+    /// outside the app's SwiftUI tree, where that popover's library is not,
+    /// so the pane previews it as it previews a citation in its own text.
+    var previewPassage: (@MainActor (ScriptureAnnotationLink) -> Void)? = nil
 }
 
 extension EnvironmentValues {

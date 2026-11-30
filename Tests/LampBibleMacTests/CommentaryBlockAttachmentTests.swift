@@ -387,4 +387,115 @@ struct CommentaryBlockAttachmentTests {
         #expect(attachments(in: try build(#"{"mediaId":"a-1","mediaType":"audio"}"#)).count == 1)
         #expect(attachments(in: try build(#"{"mediaId":"a-1"}"#)).count == 1)
     }
+
+    // MARK: Review round 3
+
+    /// A citation clicked in a hosted block is previewed by the pane, as one
+    /// in its own text is, and never by the text's own popover: that one
+    /// needs the app's library in its environment, which a hosted block
+    /// has not, and trapped.
+    @Test func aCitationInABlockIsPreviewedByThePane() throws {
+        let passage = try #require(ScriptureAnnotationLink(startReference: 1_002_011, endReference: nil))
+        let url = try #require(BookTextLink.passage(passage).url)
+        var previewed: [Int] = []
+        var popovers = 0
+        let actions = CommentaryBlockActions(previewPassage: { previewed.append($0.startReference) })
+        _ = BookInlineText.follow(
+            url, footnotes: [], actions: actions.linkActions,
+            preview: { _ in popovers += 1 }, selectFootnote: { _ in }, openWeb: { _ in }
+        )
+        #expect(previewed == [1_002_011])
+        #expect(popovers == 0, "the text's own popover was asked for")
+        // The provider's actions reach the pane's preview, the one its own
+        // citations use.
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        var opened: [URL] = []
+        pane.coordinator.openLink = { url, _ in opened.append(url) }
+        pane.coordinator.previewPassage(passage)
+        #expect(opened.compactMap { LampScriptureLink(previewURL: $0)?.startReference } == [1_002_011])
+    }
+
+    /// A pane made wider re-keys a grown view's height even when the view
+    /// is as tall as before: a tall picture held to its greatest height is
+    /// that height at both widths, where the paragraph at the new width
+    /// would otherwise hold the loading height.
+    @Test func aWiderPaneKeepsAGrownViewsHeight() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-commentary-wide-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Media/Commentaries/ESVSB", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 1_000, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("tall.png"))
+        let sizeless = try JSONDecoder().decode(LampBookMedia.self, from: Data(#"""
+        {"id":"tall","type":"image","filename":"tall.png","mimeType":"image/png"}
+        """#.utf8))
+        let blocks = #"[{"type":"image","mediaId":"tall"},{"type":"paragraph","content":{"text":"After."}}]"#
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_008, order: 1, blocks: blocks),
+        ])], style: style, media: moduleMedia([sizeless], root: root))
+        let (offset, attachment) = try #require(attachments(in: document).first)
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        pane.show(document)
+        func settle(at width: CGFloat) async throws -> CGFloat {
+            for _ in 0..<300 where attachment.height(at: width, in: pane.layoutManager) <= attachment.height(at: width) + 0.5 {
+                pane.layOut()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            for _ in 0..<10 {
+                pane.layOut()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return attachment.height(at: width, in: pane.layoutManager)
+        }
+        let narrow = try #require(pane.textView.textContainer?.size.width)
+        let atNarrow = try await settle(at: narrow)
+        pane.resize(width: 760)
+        let wide = try #require(pane.textView.textContainer?.size.width)
+        let atWide = try await settle(at: wide)
+        #expect(atNarrow > attachment.height(at: narrow) + 100, "grown at \(narrow): \(atNarrow)")
+        #expect(abs(atWide - atNarrow) < 0.5, "the same height at both widths: \(atNarrow), \(atWide)")
+        let line = try #require(pane.fragment(at: offset)?.textLineFragments.first)
+        #expect(abs(line.typographicBounds.height - atWide) < 0.01)
+    }
+
+    /// A media id named first with the wrong kind and then with the right
+    /// one is drawn: the wrong one does not count as placing it.
+    @Test func aWrongKindFirstDoesNotHideARightOneLater() throws {
+        let blocks = #"""
+        [{"type":"paragraph","content":{"text":"Hear it, see it.","annotations":[
+          {"type":"media","start":0,"end":4,"data":{"mediaId":"map-1","mediaType":"audio"}},
+          {"type":"media","start":9,"end":12,"data":{"mediaId":"map-1","mediaType":"image"}}]}}]
+        """#
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_008, order: 1, blocks: blocks),
+        ])], style: style, media: moduleMedia([try Self.media("map-1")]))
+        #expect(attachments(in: document).count == 1)
+    }
+
+    /// A commentary's picture block naming a recording, or the reverse,
+    /// draws as missing, in a figure too; a book's draws the item as before.
+    @Test func aBlockOfTheWrongKindDrawsAsMissing() throws {
+        let block = try JSONDecoder().decode(LampBookContentBlock.self, from: Data(#"{"type":"image","mediaId":"a-1"}"#.utf8))
+        let recording = try Self.recording("a-1")
+        func view(kind: String) -> BookContentBlockView {
+            let document = BookSectionReaderDocument(
+                sectionID: "s", moduleID: "ESVSB", decoded: BookReaderDecodedBlocks(blocks: [block], discardedBlockCount: 0),
+                footnotes: [], footnoteNumbers: [:], mediaByID: ["a-1": recording],
+                containingKind: kind, mediaFolders: nil
+            )
+            return BookContentBlockView(
+                block: block, document: document, moduleID: "ESVSB", libraryRootURL: URL(fileURLWithPath: "/tmp"),
+                fontSize: 15, lineSpacing: 4, typeface: .serif, selectFootnote: { _ in }, presentImage: { _, _ in }
+            )
+        }
+        #expect(view(kind: "commentary").mediaBlockView() == nil)
+        #expect(view(kind: "commentary").missingMedia().detail == "Media item a-1 is not a picture.")
+        #expect(view(kind: "book").mediaBlockView() != nil)
+    }
 }
