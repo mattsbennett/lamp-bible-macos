@@ -402,7 +402,9 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// folder core gives a commentary in a library (`libraryFolders`), which
     /// only commentaries write to.
     private func installCommentaryMedia(from url: URL, remotePath: String) async throws {
-        guard let destination = commentaryMediaPlacement.destination(forRemotePath: remotePath)
+        guard let destination = commentaryMediaPlacement.destination(forRemotePath: remotePath),
+              let moduleID = remotePath.split(separator: "/").dropFirst().first.map(String.init),
+              commentaryMediaPlacement.isStillNamedAsItself(moduleID)
         else { throw PassError.unsupported(remotePath) }
         try placeIfAbsent(url, at: destination, remotePath: remotePath)
     }

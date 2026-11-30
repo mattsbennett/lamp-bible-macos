@@ -2144,11 +2144,15 @@ extension LibrarySyncController {
         // a picture is sent from, as the volume compares names, and core's
         // pass has no point at which an upload already planned can be asked
         // again: its upload loop copies each planned file and sends it. So
-        // where anything could go up for the first time, which is any
-        // picture this Mac has no revision of, member or not, every such
-        // upload is held back for the next pass while a commentary is
-        // arriving, by the manifest or by the listing, or while the listing
-        // cannot be read. A listing error is an error, never an empty folder.
+        // where anything could go up, which is any picture the manifest does
+        // not name, whatever this Mac recorded of it, and any it names that
+        // this Mac has no revision of, every such upload is held back for
+        // the next pass while a commentary new to this Mac is arriving, or
+        // while the listing cannot be read. Arriving means in the server's
+        // listing of `Commentaries/`, which is what the pass installs from:
+        // a manifest naming a module whose file is gone installs nothing,
+        // and holds nothing back. A listing error is an error, never an
+        // empty folder.
         // The next pass's placement is built from what is then installed.
         // The cost: a first copy waits one pass after a commentary new to
         // this Mac arrives. One already installed and changed is no new
@@ -2157,31 +2161,24 @@ extension LibrarySyncController {
         func isInstalled(_ moduleID: String) -> Bool {
             installedCommentaries.contains { $0.utf8.elementsEqual(moduleID.utf8) }
         }
+        let memberPaths = Set(manifest.members.map(\.path))
         let firstCopies = commentaryPictures.candidates.filter {
-            agreed.record($0.path, in: source)?.effectiveRevision == nil
+            !memberPaths.contains($0.path) || agreed.record($0.path, in: source)?.effectiveRevision == nil
         }
         if !firstCopies.isEmpty {
             var holdBack: String?
-            let named = manifest.members.compactMap { member -> String? in
-                guard LampSyncFolderLayout.kind(of: member.path) == .module(.commentaries) else { return nil }
-                return LampSyncFolderLayout.remoteModuleID(of: member.path)
-            }
-            if let arriving = named.first(where: { !isInstalled($0) }) {
-                holdBack = "\(arriving) arrives by the manifest"
-            } else {
-                do {
-                    let folder = LampSyncContentKind.commentaries.folder
-                    for entry in try await store.list(directory: folder + "/") ?? [] where !entry.isDirectory {
-                        let path = "\(folder)/\(entry.name)"
-                        guard LampSyncFolderLayout.kind(of: path) == .module(.commentaries),
-                              let moduleID = LampSyncFolderLayout.remoteModuleID(of: path),
-                              !isInstalled(moduleID) else { continue }
-                        holdBack = "\(moduleID) arrives by the listing"
-                        break
-                    }
-                } catch {
-                    holdBack = "the server's list of commentaries could not be read"
+            do {
+                let folder = LampSyncContentKind.commentaries.folder
+                for entry in try await store.list(directory: folder + "/") ?? [] where !entry.isDirectory {
+                    let path = "\(folder)/\(entry.name)"
+                    guard LampSyncFolderLayout.kind(of: path) == .module(.commentaries),
+                          let moduleID = LampSyncFolderLayout.remoteModuleID(of: path),
+                          !isInstalled(moduleID) else { continue }
+                    holdBack = "\(moduleID) arrives by the listing"
+                    break
                 }
+            } catch {
+                holdBack = "the server's list of commentaries could not be read"
             }
             if let holdBack {
                 Self.log.notice("Holding back \(firstCopies.count, privacy: .public) commentary pictures until the next pass: \(holdBack, privacy: .private)")

@@ -488,6 +488,58 @@ struct LibrarySyncControllerPassTests {
         #expect(try Data(contentsOf: picture("one.png", of: first)) == Data("a map".utf8))
     }
 
+    /// A manifest naming a commentary whose file is gone from the server
+    /// installs nothing, so it holds back no first copy: `R`'s picture goes
+    /// up all the same.
+    @Test func aCommentaryTheManifestNamesButTheServerLacksHoldsNothingBack() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        #expect(await second.controller.sync(library: second.library))
+        let gone = try CommentaryFixture.lamp(
+            id: "gone", pictures: ["one.png"], in: second.root.appendingPathComponent("fixtures-gone", isDirectory: true)
+        )
+        try await second.library.install(from: gone)
+        #expect(await second.controller.sync(library: second.library))
+        #expect(first.server.data(at: "Commentaries/gone.lamp") != nil)
+        first.server.remove("Commentaries/gone.lamp")
+
+        try await publishThePicture(from: first)
+    }
+
+    /// A picture sent by a pass whose bundle write then failed is recorded
+    /// here and named nowhere, and its next upload is `.ifAbsent` like a
+    /// first copy's. It is held back as one while a commentary arrives:
+    /// with its body gone from the server, the pass that installs `r` does
+    /// not send it from the folder `R` and `r` then share.
+    @Test func aPictureSentButNotNamedIsHeldBackAsAFirstCopy() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        try FileManager.default.createDirectory(
+            at: picture("one.png", of: first).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("a map".utf8).write(to: picture("one.png", of: first))
+        struct Down: Error {}
+        let bundle = LampSyncFolderLayout.bundlePath
+        first.server.onRequest { request in
+            if request.method == .put, request.path == bundle { throw Down() }
+        }
+        _ = await first.controller.sync(library: first.library)
+        first.server.onRequest(nil)
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") != nil, "sent, and named nowhere")
+        first.server.remove("CommentaryMedia/R/one.png")
+        let other = try CommentaryFixture.lamp(
+            id: "r", pictures: ["one.png"], in: first.root.appendingPathComponent("fixtures-r", isDirectory: true)
+        )
+        first.server.put(try Data(contentsOf: other), at: "Commentaries/r.lamp")
+        let before = first.server.requests.count
+
+        _ = await first.controller.sync(library: first.library)
+
+        let sent = first.server.requests.dropFirst(before).filter { $0.method == .put && $0.path == "CommentaryMedia/R/one.png" }
+        #expect(sent.isEmpty, "sent from the folder r now shares")
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") == nil)
+    }
+
     /// A picture whose fetch fails is the pass's failure for that picture
     /// alone: the commentary is installed and recorded, and the next pass
     /// brings the picture without fetching the commentary again.

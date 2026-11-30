@@ -655,6 +655,27 @@ struct LampSyncLocalFilesTests {
         #expect(placement.folds <= 3 * paths.count + 4 * folders, "\(placement.folds) folds for \(paths.count) pictures")
     }
 
+    /// `Media/Commentaries` there and unreadable is not empty: whose a
+    /// folder in it is cannot be told, so the manifest's pictures are
+    /// refused, with why, before anything is fetched.
+    @Test func anUnreadableCommentariesFolderRefusesThePictures() throws {
+        let library = try makeDirectory()
+        let commentaries = library.appendingPathComponent("Media/Commentaries", isDirectory: true)
+        try FileManager.default.createDirectory(at: commentaries.appendingPathComponent("R"), withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: commentaries.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: commentaries.path)
+            try? FileManager.default.removeItem(at: library)
+        }
+
+        let found = gatheredCommentaryMedia(
+            commentaries: ["R"], commentariesHere: ["R"], remotePaths: ["CommentaryMedia/R/one.png"], inLibraryAt: library
+        )
+
+        #expect(found.refused.map(\.path) == ["CommentaryMedia/R/one.png"])
+        #expect(found.refused.first?.reason.contains("could not be read") == true)
+    }
+
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
         let library = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: library) }

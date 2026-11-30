@@ -661,8 +661,12 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     /// Every commentary ID this pass knows of, each spelling once.
     private var known: LampBookMediaFiles.CommentaryIDs
     /// The folders in `Media/Commentaries`, as one listing gave them, by the
-    /// folder each names.
-    private let heldByKey: [String: [String]]
+    /// folder each names, and that folder's date when it was listed.
+    private var heldByKey: [String: [String]]
+    private var listedDate: Date?
+    /// `Media/Commentaries` is there and could not be listed: whose a folder
+    /// in it is cannot be told, which is not the same as its being empty.
+    private let unreadable: Bool
     private let fileManager: FileManager
     private let lock = NSLock()
     private var cached: [String: LampBookMediaFiles.Folders] = [:]
@@ -692,7 +696,16 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
                 continue
             }
         }
-        let held = (try? fileManager.contentsOfDirectory(atPath: Self.directory(in: libraryRoot).path)) ?? []
+        let directory = Self.directory(in: libraryRoot).path
+        let held: [String]
+        do {
+            held = try fileManager.contentsOfDirectory(atPath: directory)
+            unreadable = false
+        } catch {
+            held = []
+            unreadable = fileManager.fileExists(atPath: directory)
+        }
+        listedDate = (try? fileManager.attributesOfItem(atPath: directory))?[.modificationDate] as? Date
         // Core's index takes the manifest's pictures from the paths itself.
         known = LampBookMediaFiles.CommentaryIDs(commentaries: commentariesHere + named + held, remotePaths: remotePaths)
         var heldByKey: [String: [String]] = [:]
@@ -776,6 +789,9 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     ///   so the one here is not published either.
     public func refusal(forRemotePath remotePath: String) -> String? {
         guard LampSyncFolderLayout.kind(of: remotePath) == .commentaryMedia else { return nil }
+        guard !unreadable else {
+            return "Media/Commentaries on this Mac could not be read, so whose a folder in it is cannot be told, and the picture was left on the server."
+        }
         let parts = remotePath.split(separator: "/").map(String.init)
         let moduleID = parts[1], name = parts[2]
         guard !folders(for: moduleID).read.isEmpty else { return Self.noFolder(moduleID) }
@@ -807,6 +823,31 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
         return isClearOnTheWay(to: url) ? url : nil
     }
 
+    /// Whether a commentary's folder is still there under its own spelling,
+    /// for an install, which core's `installURL` may answer from what it
+    /// checked earlier in the pass. Cheap where nothing moved: one look at
+    /// `Media/Commentaries`'s date. Where it has moved, since a folder was
+    /// made, removed or renamed in it, it is listed again and core's rule
+    /// (`names(_:itselfAmong:)`) asked afresh: a folder `R` swapped for a
+    /// leftover `r` mid-pass is then no longer `R`'s, and nothing is written
+    /// into it.
+    public func isStillNamedAsItself(_ moduleID: String) -> Bool {
+        let directory = Self.directory(in: libraryRoot).path
+        let date = (try? fileManager.attributesOfItem(atPath: directory))?[.modificationDate] as? Date
+        if lock.withLock({ date == listedDate }) { return true }
+        guard let held = try? fileManager.contentsOfDirectory(atPath: directory) else {
+            return !fileManager.fileExists(atPath: directory)
+        }
+        var fresh: [String: [String]] = [:]
+        for name in held { fresh[Self.volumeKey(name), default: []].append(name) }
+        lock.withLock {
+            heldByKey = fresh
+            listedDate = date
+            namedAsItself = [:]
+        }
+        return LampBookMediaFiles.names(moduleID, itselfAmong: fresh[Self.volumeKey(moduleID)] ?? [])
+    }
+
     /// Core's rule for a folder used only under its own spelling
     /// (`LampBookMediaFiles.names(_:itselfAmong:)`), asked of this
     /// placement's one listing of `Media/Commentaries`.
@@ -817,7 +858,8 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     /// picture.
     private func isNamedAsItselfHere(_ moduleID: String) -> Bool {
         if let named = lock.withLock({ namedAsItself[moduleID] }) { return named }
-        let alike = heldByKey[fold(moduleID)] ?? []
+        let key = fold(moduleID)
+        let alike = lock.withLock { heldByKey[key] ?? [] }
         countLock.withLock { _folds += alike.count + 1 }
         let named = LampBookMediaFiles.names(moduleID, itselfAmong: alike)
         lock.withLock { namedAsItself[moduleID] = named }
@@ -831,7 +873,7 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     public func unsyncable(commentaries: Set<String>) -> [LampSyncLocalFiles.Unreadable] {
         commentaries.sorted().compactMap { moduleID in
             guard folders(for: moduleID).read.isEmpty,
-                  let folder = (heldByKey[fold(moduleID)] ?? []).first(where: holdsAFile)
+                  let folder = lock.withLock({ [key = fold(moduleID)] in heldByKey[key] ?? [] }).first(where: holdsAFile)
             else { return nil }
             // Core's reason for an ID no picture can sync under, as core
             // words it for every app (`unsynced(commentaryID:)`).

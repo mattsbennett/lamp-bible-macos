@@ -419,6 +419,34 @@ struct LampSyncMacPassLibraryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
+    /// A folder swapped mid-pass for another spelling, `R` for a leftover
+    /// `r`, is not written into: the folder's spelling is asked again once
+    /// `Media/Commentaries` has moved.
+    @Test func aFolderSwappedMidPassForAnotherSpellingIsNotWrittenInto() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commentaries = root.appendingPathComponent("Media/Commentaries", isDirectory: true)
+        try FileManager.default.createDirectory(at: commentaries.appendingPathComponent("R"), withIntermediateDirectories: true)
+        let placement = LampSyncMacPassLibrary.Placement()
+        placement.set(CommentaryMediaPlacement(
+            libraryRoot: root, commentariesHere: ["R"], remotePaths: ["CommentaryMedia/R/one.png", "CommentaryMedia/R/two.png"]
+        ))
+        let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, placement: placement) { _ in Data() }
+        let picture = workspace.appendingPathComponent("downloaded-picture")
+        try Data("R's".utf8).write(to: picture)
+        try await pass.install("CommentaryMedia/R/one.png", from: picture)
+
+        try FileManager.default.removeItem(at: commentaries.appendingPathComponent("R"))
+        let leftover = commentaries.appendingPathComponent("r", isDirectory: true)
+        try FileManager.default.createDirectory(at: leftover, withIntermediateDirectories: true)
+        try Data("r's".utf8).write(to: leftover.appendingPathComponent("old.png"))
+
+        await #expect(throws: LampSyncMacPassLibrary.PassError.unsupported("CommentaryMedia/R/two.png")) {
+            try await pass.install("CommentaryMedia/R/two.png", from: picture)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: leftover.path) == ["old.png"])
+    }
+
     /// A removed commentary's folder is not another's of its spelling: a
     /// picture for `Study` is not put over `study`'s.
     @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {
