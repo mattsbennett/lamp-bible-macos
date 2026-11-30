@@ -25,7 +25,7 @@ struct CommentaryTextStyle: Hashable, Sendable {
 }
 
 /// A chapter's commentary as the pane draws it: the text, and where each
-/// passage's comment begins in it.
+/// row begins in it.
 struct CommentaryDocument: @unchecked Sendable {
     struct Key: Hashable, Sendable {
         let title: String
@@ -39,19 +39,29 @@ struct CommentaryDocument: @unchecked Sendable {
     /// heading levels, words, references and places in the outline, and the
     /// sections above each page, which name the section a chapter opens
     /// inside. The same units with other words, as a reinstalled commentary
-    /// has, or under another section, are another document.
+    /// has, or under another section, or printed in another order, are
+    /// another document.
+    ///
+    /// A unit's references are read from it where they are needed: core
+    /// works them out on a first read and keeps them. Gathered by id, as
+    /// they were, two ids SQLite tells apart and Swift does not (one
+    /// spelled composed, one decomposed) shared one unit's links (found by
+    /// Codex).
     static func contentFingerprint(of pages: [LampCommentaryPage]) -> Int {
         var hasher = Hasher()
         for page in pages {
             hasher.combine(page.units.count)
             for unit in page.units {
-                hasher.combine(unit.id)
+                // Ids byte for byte, as core's outline looks them up: a
+                // parent spelled composed or decomposed is another parent.
+                hasher.combine(LampExactID(unit.id))
                 hasher.combine(unit.moduleName)
                 hasher.combine(unit.orderIndex)
                 hasher.combine(unit.level)
-                hasher.combine(unit.parentID)
+                hasher.combine(unit.parentID.map(LampExactID.init))
                 hasher.combine(unit.hasChildren)
-                hasher.combine(unit.hasBlocks)
+                // The stored blocks, not `hasBlocks`, which decodes them.
+                hasher.combine(unit.blocksJSON)
                 hasher.combine(unit.title)
                 hasher.combine(unit.introduction)
                 hasher.combine(unit.translation)
@@ -59,6 +69,9 @@ struct CommentaryDocument: @unchecked Sendable {
                 hasher.combine(unit.footnotes)
                 hasher.combine(unit.startReference)
                 hasher.combine(unit.endReference)
+                // What its label is made of, with the title and verses.
+                hasher.combine(unit.unitType)
+                hasher.combine(unit.suffix)
                 for link in unit.scriptureLinks {
                     hasher.combine(link.text)
                     hasher.combine(link.startReference)
@@ -67,9 +80,9 @@ struct CommentaryDocument: @unchecked Sendable {
             }
             hasher.combine(page.ancestors.count)
             for ancestor in page.ancestors {
-                hasher.combine(ancestor.id)
+                hasher.combine(LampExactID(ancestor.id))
                 hasher.combine(ancestor.bookNumber)
-                hasher.combine(ancestor.parentID)
+                hasher.combine(ancestor.parentID.map(LampExactID.init))
                 hasher.combine(ancestor.title)
                 hasher.combine(ancestor.level)
                 hasher.combine(ancestor.orderIndex)
@@ -81,26 +94,28 @@ struct CommentaryDocument: @unchecked Sendable {
     let key: Key
     /// Immutable once built; only ever read.
     let text: NSAttributedString
-    /// One per passage, in the order they appear: what the top of the pane
-    /// is read as (`anchorIndex(containing:)`).
+    /// One per row, where it begins, over its own unit's verses: what the
+    /// top of the pane is read as (`anchorIndex(containing:)`). Rows are in
+    /// printed order, so a later row can start at an earlier verse and a
+    /// verse can begin more than one row: the locations rise, the references
+    /// need not.
     let anchors: [VerseAnchor]
-    /// Where each anchor's heading begins, in UTF-16 offsets into `text`.
+    /// Where each anchor's row begins, in UTF-16 offsets into `text`.
     let anchorLocations: [Int]
-    /// A place a verse is followed to: a passage's heading, or the outline
-    /// path a folded row is drawn as.
+    /// A place a verse is followed to: a row, where it begins, or the outline
+    /// path a section folded into a row's trail is drawn in.
     struct Target: Hashable, Sendable {
         let anchor: VerseAnchor
-        let isPassage: Bool
+        /// A row's own target, not a folded section's.
+        let isRow: Bool
     }
 
-    /// What a verse is followed to (`target(for:)`): every passage, over the
-    /// verses its own drawn rows cover, and every section folded into a
-    /// row's trail, over its own verses, its start to its end or its start
-    /// alone, at that row's path. One a section, not one a row over all its
-    /// sections: merged, headings at 2:2 and 2:5 folded into a path at 2:8
-    /// covered 2:3 and took it from a note over 2:1–4 (found by Codex). Kept apart from `anchors`, so the pane at a path is read
-    /// as the passage whose heading is above it, and `anchorLocations` stays
-    /// in order.
+    /// What a verse is followed to (`target(for:)`): every row, over its own
+    /// unit's verses, and every section folded into a row's trail, over its
+    /// own verses, its start to its end or its start alone, at that row's
+    /// path. One a section, not one a row over all its sections: merged,
+    /// headings at 2:2 and 2:5 folded into a path at 2:8 covered 2:3 and
+    /// took it from a note over 2:1–4 (found by Codex).
     let targets: [Target]
     /// Where each target is, in UTF-16 offsets into `text`.
     let targetLocations: [Int]
@@ -110,9 +125,8 @@ struct CommentaryDocument: @unchecked Sendable {
         targets.firstIndex(of: target).map { targetLocations[$0] }
     }
 
-    /// The passage the pane is read as once it shows `target`: the one whose
-    /// heading is at or above it, as `anchorIndex(containing:)` reads the
-    /// top edge. A section folded into a 2:5 path, followed from 2:3, is
+    /// The verse the pane is read as once it shows `target`: that of the row
+    /// it is in, as `anchorIndex(containing:)` reads the top edge. A section folded into a 2:5 path, followed from 2:3, is
     /// shown as 2:5, and recorded as 2:3 a later layout read 2:5 as a move
     /// of the pane's own and sent the reader there (found by Codex).
     func passage(showing target: Target) -> Int? {
@@ -121,25 +135,26 @@ struct CommentaryDocument: @unchecked Sendable {
 
     /// Where verse `reference` is followed to: of the targets covering it,
     /// the one starting latest; with none, the one starting latest before
-    /// it; with none, the first. A passage wins a tie with a path, its
-    /// heading being above it. The shared `VerseAnchorResolver` picks the
-    /// same way but breaks ties by list order, which cannot favour the
-    /// passage in all three cases at once.
+    /// it; with none, the first. A row wins a tie with a folded section's
+    /// path, and of two rows starting at one verse, which a chapter in
+    /// printed order often has, the first in reading order wins. The shared
+    /// `VerseAnchorResolver` picks the same way but breaks ties by list
+    /// order, which cannot favour the row in all three cases at once.
     ///
     /// A section folded into a later verse is a target of its own: over John
     /// 2:1–11, drawn at its 2:3 sub-heading beside a note at 2:1, it takes
     /// 2:2–11 while the note keeps 2:1; at 2:3–11 drawn at 2:5 with nothing
-    /// at 2:3, it takes 2:3 and 2:4. A passage's targets do not take the
-    /// range of a section folded away from it: inherited, 2:4 went to the 2:1
-    /// note (found by Codex, twice, and replaced the case-by-case targets
-    /// with this rule).
+    /// at 2:3, it takes 2:3 and 2:4. A row's target does not take the range
+    /// of a section folded away from it: inherited, 2:4 went to the 2:1 note
+    /// (found by Codex, twice, and replaced the case-by-case targets with
+    /// this rule).
     func target(for reference: Int) -> Target? {
         func outranks(_ candidate: Target, _ held: Target?) -> Bool {
             guard let held else { return true }
             if candidate.anchor.reference != held.anchor.reference {
                 return candidate.anchor.reference > held.anchor.reference
             }
-            return candidate.isPassage && !held.isPassage
+            return candidate.isRow && !held.isRow
         }
         var covering: Target?
         var preceding: Target?
@@ -148,23 +163,36 @@ struct CommentaryDocument: @unchecked Sendable {
             if target.anchor.covers(reference), outranks(target, covering) { covering = target }
             if target.anchor.reference <= reference, outranks(target, preceding) { preceding = target }
             if first.map({ target.anchor.reference < $0.anchor.reference
-                || (target.anchor.reference == $0.anchor.reference && target.isPassage && !$0.isPassage) }) ?? true {
+                || (target.anchor.reference == $0.anchor.reference && target.isRow && !$0.isRow) }) ?? true {
                 first = target
             }
         }
         return covering ?? preceding ?? first
     }
 
-    /// Groups by the passage commented on, in reading order, each drawn as
-    /// a heading and its rows, with rules between units. The rows are
-    /// core's (`LampCommentaryOutline.rows(of:)`) for each page whole: a
+    /// Each page's rows in the order the commentary prints them
+    /// (`order_index`, the page's order), as the phone draws them: the
+    /// owner's choice, so a section's notes stay together under its title.
+    /// One module's rows follow another's, by name then ID. The rows are
+    /// core's (`LampCommentaryOutline.rows(of:)`), read a page whole: a
     /// title-only row is an outline path, its trail's titles and its own,
-    /// and a row with text is the unit. A row also opens with the sections
-    /// above it that its page does not hold, each named once, at the first
-    /// row under it (`InterimCommentaryOpenings`).
+    /// and a row with text is the unit. A row opens with the sections above
+    /// it that its page does not hold, each named once, at the first row
+    /// drawn under it (`Row.opening`), drawn before its trail.
+    ///
+    /// No verse heads a run of rows: each unit is labelled where the phone
+    /// labels it (`LampCommentaryUnit.verseLabel`, core's), by its title or,
+    /// for a verse note, its verse. In printed order NIC returns to a pericope's first verse
+    /// between later ones, and run headings repeated it, eighty of them in
+    /// Mark 1 where verse order had forty.
     static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
-        let groups = CommentaryGroup.groups(of: pages)
+        // Sorted only to be drawn: the key is the pages as given, as the
+        // pane fingerprints them when it reads them, or the two keys
+        // differed for pages out of order (found by Codex).
+        let drawn = pages.compactMap { page in page.units.first.map { (page, $0) } }
+            .sorted { ($0.1.moduleName, $0.1.moduleID) < ($1.1.moduleName, $1.1.moduleID) }
+            .map(\.0)
         var writer = CommentaryTextWriter(style: style)
         var anchors: [VerseAnchor] = []
         var locations: [Int] = []
@@ -175,7 +203,7 @@ struct CommentaryDocument: @unchecked Sendable {
             for section in trail {
                 targets.append(Target(
                     anchor: VerseAnchor(reference: section.startReference, endReference: section.endReference),
-                    isPassage: false
+                    isRow: false
                 ))
                 targetLocations.append(location)
             }
@@ -185,38 +213,61 @@ struct CommentaryDocument: @unchecked Sendable {
             NSAttributedString(string: title, attributes: writer.attributes(font: .systemFont(ofSize: 15, weight: .bold), spaced: false)),
             spacingBefore: 0
         )
-        for (index, group) in groups.enumerated() {
-            // The group's own 6pt above its heading, after the stack's 18pt
-            // and, past the first, the 10pt under the group before.
-            let heading = writer.append(writer.heading(group.title), spacingBefore: index == 0 ? 24 : 34)
-            locations.append(heading)
-            anchors.append(group.anchor)
-            // Over its own rows' verses, not those of sections folded away.
-            let ownEnd = group.rows.compactMap(\.row.unit.endReference).max()
-            targets.append(Target(anchor: VerseAnchor(reference: group.id, endReference: ownEnd), isPassage: true))
-            targetLocations.append(heading)
-            // The heading's hairline: 6pt under it, 14pt over what follows.
-            writer.ruleBeforeNext(gapAbove: 6, gapBelow: 14)
-            let rows = group.rows
-            for (rowIndex, drawn) in rows.enumerated() {
-                let row = drawn.row
-                let path = drawn.opening + row.titles
-                if let title = row.unit.outlineTitle {
-                    reach(row.trail, at: writer.append(writer.outlinePath(path + [title]), spacingBefore: 14))
+        let rows = drawn.flatMap { LampCommentaryOutline($0).rows(of: $0.units) }
+        // The label the reader last saw: a row's own label is drawn only
+        // where it says something new. A pericope's exposition runs to
+        // several units, each labelled with the pericope's range, and NIC's
+        // Mark 1 read "vv. 1–13" over each of them. A path or a title drawn
+        // between, or another module, is a new start.
+        var shownLabel: String?
+        var shownModule: String?
+        for (index, row) in rows.enumerated() {
+            if row.unit.moduleID != shownModule {
+                shownLabel = nil
+                shownModule = row.unit.moduleID
+            }
+            // The first row drawn 24pt under the title, as the first passage was.
+            let spacing: CGFloat = locations.isEmpty ? 24 : 14
+            let path = row.opening + row.titles
+            // Where the row begins: none for a row that draws nothing, such
+            // as a container whose notes are in the next chapter, which is
+            // then no place to go. Its target at the text's end had the
+            // pane read past the text when followed (found by Codex).
+            let start: Int?
+            if let title = row.unit.outlineTitle {
+                let pathStart = writer.append(writer.outlinePath(path + [title]), spacingBefore: spacing)
+                reach(row.trail, at: pathStart)
+                start = pathStart
+                shownLabel = nil
+            } else {
+                // `rows(of:)` folds only title-only units, so a row with
+                // text has no trail, only the sections it opens with.
+                if !path.isEmpty {
+                    let pathStart = writer.append(writer.outlinePath(path), spacingBefore: spacing)
+                    reach(row.trail, at: pathStart)
+                    start = pathStart
+                    shownLabel = writer.appendUnit(row.unit, underPath: true, after: nil, spacingBefore: 14).label
                 } else {
-                    // `rows(of:)` folds only title-only units, so a row with
-                    // text has no trail, only the sections it opens with.
-                    if !path.isEmpty {
-                        reach(row.trail, at: writer.append(writer.outlinePath(path), spacingBefore: 14))
-                    }
-                    writer.appendUnit(row.unit, spacingBefore: 14)
-                    // A rule between two pieces of comment, but not under an
-                    // outline path, which leads into the comment after it.
-                    if rowIndex < rows.count - 1 {
-                        writer.ruleBeforeNext(gapAbove: 16, gapBelow: 16)
-                    }
+                    // A row whose label repeats the one above is reached at
+                    // its words, its first paragraph drawn.
+                    let drawnUnit = writer.appendUnit(row.unit, underPath: false, after: shownLabel, spacingBefore: spacing)
+                    start = drawnUnit.start
+                    if drawnUnit.start != nil { shownLabel = drawnUnit.label }
+                }
+                // A rule between two pieces of comment, but not under an
+                // outline path, which leads into the comment after it.
+                if index < rows.count - 1 {
+                    writer.ruleBeforeNext(gapAbove: 16, gapBelow: 16)
                 }
             }
+            // The row is reached where it begins, its sections' path above
+            // its label, so the section it is under is in view.
+            guard let rowStart = start else { continue }
+            let anchor = VerseAnchor(reference: row.unit.startReference, endReference: row.unit.endReference)
+            anchors.append(anchor)
+            locations.append(rowStart)
+            targets.append(Target(anchor: anchor, isRow: true))
+            targetLocations.append(rowStart)
         }
         return CommentaryDocument(
             key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages), style: style),
@@ -243,158 +294,31 @@ struct CommentaryDocument: @unchecked Sendable {
     }
 }
 
-/// The sections above a page's rows that the page does not hold, each named
-/// once: interim, until core 6.2b's `LampCommentaryOutline.Row.opening`
-/// gives them and this goes.
-///
-/// A row opens with the titles of its ancestors by `parent_id`, walked
-/// through the page's units and then `page.ancestors`, that are not units
-/// of the page and that no earlier row of the page opened with, asked in
-/// the order the rows are drawn, as core's `rows(of:)` is, outermost first; it draws them
-/// before its own trail. Compared by unit id:
-/// a commentary repeats titles, and two units of one title are two sections.
-/// No heading is asked for: `sections(above:)` also names the heading before
-/// each level, and in a commentary whose printed order is not its verse
-/// order that put a later verse's heading above an earlier note (found by
-/// Codex). One a module, since a page is one module's.
-struct InterimCommentaryOpenings {
-    /// Each unit's and ancestor's parent, by unit id.
-    private let parents: [String: String]
-    /// The ancestors the page does not hold, and their titles, if any.
-    private let carried: [String: String?]
-    private var opened = Set<String>()
-
-    init(_ page: LampCommentaryPage) {
-        var parents: [String: String] = [:]
-        var carried: [String: String?] = [:]
-        let onPage = Set(page.units.map(\.unitID))
-        for unit in page.units { parents[unit.unitID] = unit.parentID }
-        for ancestor in page.ancestors where !onPage.contains(ancestor.unitID) {
-            parents[ancestor.unitID] = ancestor.parentID
-            let title = ancestor.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-            carried[ancestor.unitID] = title?.isEmpty == false ? title : nil
-        }
-        self.parents = parents
-        self.carried = carried
-    }
-
-    /// The titles `unit`'s row opens with, outermost first, marked as given.
-    mutating func opening(of unit: LampCommentaryUnit) -> [String] {
-        var titles: [String] = []
-        var visited: Set<String> = [unit.unitID]
-        var parentID = unit.parentID
-        while let id = parentID, visited.insert(id).inserted {
-            if let title = carried[id], opened.insert(id).inserted, let title {
-                titles.append(title)
-            }
-            parentID = parents[id]
-        }
-        return titles.reversed()
-    }
-}
-
-/// The comment on one passage: every row whose unit starts at its verse.
-struct CommentaryGroup: Identifiable {
-    /// A row of a page as drawn: core's row, and the sections it opens with.
-    struct Row {
-        let row: LampCommentaryOutline.Row
-        let opening: [String]
-    }
-
-    let id: Int
-    let endReference: Int?
-    let title: String
-    let rows: [Row]
-
-    var anchor: VerseAnchor {
-        VerseAnchor(reference: id, endReference: endReference)
-    }
-
-    /// Grouped by the passage a row's unit comments on rather than by module, so
-    /// that a verse the reader is sitting on is one place in this panel even when
-    /// three commentaries have something to say about it.
-    ///
-    /// Each page's rows are read whole, in the order the pane draws them
-    /// (`interimDisplayOrder`), and only then grouped: core folds a title-only unit into a descendant's trail and
-    /// opens each section once across the list it is given, so read a group
-    /// at a time a section at verse 1 over a sub-heading at verse 3 was a
-    /// stray path of its own, and a section drawn as a row at its first verse
-    /// was named again over its first unit at a later one. A folded row is
-    /// grouped by its own unit's verse, its trail with it.
-    ///
-    /// A passage ends where the furthest unit starting at its verse ends,
-    /// whether that unit is drawn there or folded into a trail at a later
-    /// verse: a section over John 2:1–11 folded into its sub-heading at 2:3
-    /// still makes the 2:1 passage 2:1–11 (found by Codex). A verse whose
-    /// units all fold away has no group.
-    static func groups(of pages: [LampCommentaryPage]) -> [CommentaryGroup] {
-        let ends = passageEnds(of: pages)
-        var rows: [(row: Row, module: (name: String, id: String), position: Int)] = []
-        for page in pages {
-            guard let unit = page.units.first else { continue }
-            var openings = InterimCommentaryOpenings(page)
-            let units = interimDisplayOrder(page.units)
-            for (position, row) in LampCommentaryOutline(page).rows(of: units).enumerated() {
-                rows.append((Row(row: row, opening: openings.opening(of: row.unit)), (unit.moduleName, unit.moduleID), position))
-            }
-        }
-        return Dictionary(grouping: rows, by: \.row.row.unit.startReference)
-            .map { startReference, rows -> CommentaryGroup in
-                let endReference = ends[startReference]
-                return CommentaryGroup(
-                    id: startReference,
-                    endReference: endReference,
-                    title: LampBibleReferenceFormatter.describeRange(
-                        from: startReference,
-                        to: endReference ?? startReference
-                    ),
-                    // A module's rows together, in the order they are drawn; by
-                    // module ID after its name, so two modules of one name are
-                    // apart.
-                    rows: rows.sorted {
-                        ($0.module.name, $0.module.id, $0.position) < ($1.module.name, $1.module.id, $1.position)
-                    }.map(\.row)
-                )
-            }
-            .sorted { $0.id < $1.id }
-    }
-
-    /// Where the passage at each verse ends: the furthest end of the pages'
-    /// units starting there, folded away or not.
-    static func passageEnds(of pages: [LampCommentaryPage]) -> [Int: Int] {
-        var ends: [Int: Int] = [:]
-        for unit in pages.lazy.flatMap(\.units) {
-            guard let end = unit.endReference else { continue }
-            ends[unit.startReference] = max(ends[unit.startReference] ?? end, end)
-        }
-        return ends
-    }
-
-    /// A page's units in the order the pane draws them: by book, verse,
-    /// `order_index`, then id by its bytes. Core's `rows(of:)` folds and
-    /// opens sections in the order it is given, so it is given this one:
-    /// in printed order, a section was named over a 2:9 note printed before
-    /// a 2:1 note, and so drawn under it (found by Codex). Interim, until
-    /// core 6.2b's `LampCommentaryOutline.inDisplayOrder(_:)`.
-    static func interimDisplayOrder(_ units: [LampCommentaryUnit]) -> [LampCommentaryUnit] {
-        units.sorted { a, b in
-            if (a.bookNumber, a.startReference, a.orderIndex) != (b.bookNumber, b.startReference, b.orderIndex) {
-                return (a.bookNumber, a.startReference, a.orderIndex) < (b.bookNumber, b.startReference, b.orderIndex)
-            }
-            return Array(a.id.utf8).lexicographicallyPrecedes(Array(b.id.utf8))
-        }
-    }
-}
-
 extension LampCommentaryUnit {
     /// The unit's title, where it has nothing else to say by core's count of
     /// a body (`LampCommentaryOutline.hasText`): drawn as an outline path,
     /// not as a unit.
     var outlineTitle: String? {
-        guard !LampCommentaryOutline.hasText(self),
-              let title = title?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !title.isEmpty else { return nil }
+        guard !LampCommentaryOutline.hasText(self) else { return nil }
+        return shownTitle
+    }
+
+    /// The unit's title, trimmed, or nil where it has none or only blanks:
+    /// the one test of a title throughout the pane.
+    var shownTitle: String? {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
         return title
+    }
+
+    /// Core's `verseLabel`, but a title of only blanks counted as none, so the
+    /// unit is labelled by its verses: core's label took such a title for
+    /// one, and the note drew no label. Interim, until core's `verseLabel`
+    /// trims the title itself (found by Codex).
+    var interimVerseLabel: String? {
+        shownTitle ?? Self.verseLabel(
+            title: nil, unitType: unitType, startReference: startReference,
+            endReference: endReference, suffix: suffix
+        )
     }
 
     /// Notes that are the whole of what the unit says, which some
@@ -546,17 +470,15 @@ private struct CommentaryTextWriter {
         pendingRule = (gapAbove, gapBelow)
     }
 
-    /// The passage's running head: the reference in small capitals beside a
-    /// book, as `lampSectionHeading` sets a label.
-    func heading(_ title: String) -> NSAttributedString {
-        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        let icon = CommentaryIcon(symbolName: "text.book.closed", pointSize: 11, weight: .semibold, color: .lampSecondaryText)
-        return NSAttributedString(string: title.uppercased(), attributes: [
+    /// A verse note's label, "v. 3" or "vv. 3–5", where a titled unit sets
+    /// its title: small, semibold and grey, as the phone sets it, so it reads
+    /// as the note's place, not as its words.
+    func verseLabel(_ label: String) -> NSAttributedString {
+        let font = NSFont.systemFont(ofSize: max(fontSize - 2, 11), weight: .semibold)
+        return NSAttributedString(string: label, attributes: [
             .font: font,
-            .kern: 0.7,
             .foregroundColor: NSColor.lampSecondaryText,
-            .paragraphStyle: paragraphStyle(font: font, spaced: false, headIndent: icon.width + 5),
-            .lampCommentaryIcon: icon,
+            .paragraphStyle: paragraphStyle(font: font, spaced: false),
         ])
     }
 
@@ -591,13 +513,36 @@ private struct CommentaryTextWriter {
         return path
     }
 
-    mutating func appendUnit(_ unit: LampCommentaryUnit, spacingBefore: CGFloat) {
+    /// Appends the unit, its label first (core's `verseLabel`), and returns
+    /// where it begins, or nil when it draws nothing.
+    @discardableResult
+    ///
+    /// The label is drawn only over something else the row draws: the
+    /// unit's words, notes or references, or the path `underPath` says is
+    /// above it. Core labels every untitled unit by its verses, an empty
+    /// container too, which alone was a bare "vv. 12–25" that its verse went
+    /// to (found by Codex).
+    ///
+    /// A label the same as `after`, the one the reader last saw, is not
+    /// drawn again. Returns where the unit begins, or nil when it draws
+    /// nothing, and the label now in force: its own, drawn or not, or nil
+    /// where it set its title.
+    mutating func appendUnit(
+        _ unit: LampCommentaryUnit, underPath: Bool, after shown: String?, spacingBefore: CGFloat
+    ) -> (start: Int?, label: String?) {
+        let links = unit.scriptureLinks
+        let unmatched = Self.unmatchedLinks(of: unit, links: links)
+        let hasBody = [unit.introduction, unit.translation, unit.commentary, unit.footnotes]
+            .contains { $0 != nil } || !unmatched.isEmpty
         var spacing = spacingBefore
+        var start: Int?
+        var label: String?
         func add(_ block: NSAttributedString) {
-            append(block, spacingBefore: spacing)
+            let location = append(block, spacingBefore: spacing)
+            if start == nil { start = location }
             spacing = 10
         }
-        if let title = unit.title {
+        if let title = unit.shownTitle {
             let hasText = LampCommentaryOutline.hasText(unit)
             let font = hasText
                 ? proseFont(size: fontSize + (unit.level <= 1 ? 3 : 1), weight: unit.level <= 1 ? .bold : .semibold)
@@ -606,8 +551,10 @@ private struct CommentaryTextWriter {
                 string: LampBidiNumbers.holdingLeftToRight(title),
                 attributes: attributes(font: font, color: hasText ? .labelColor : .lampSecondaryText)
             ))
+        } else if hasBody || underPath, let own = unit.interimVerseLabel {
+            if own != shown { add(verseLabel(own)) }
+            label = own
         }
-        let links = unit.scriptureLinks
         if let introduction = unit.introduction {
             add(linked(introduction, links: links, font: proseFont(size: fontSize), color: .lampProse))
         }
@@ -624,10 +571,10 @@ private struct CommentaryTextWriter {
                 add(linked(footnotes, links: links, font: proseFont(size: max(fontSize - 1.5, 10)), color: .lampSecondaryText))
             }
         }
-        let unmatched = Self.unmatchedLinks(of: unit)
         if !unmatched.isEmpty {
             add(appendedLinks(unmatched, font: proseFont(size: fontSize)))
         }
+        return (start, label)
     }
 
     /// `text` with each reference linked where its words first appear and
@@ -668,10 +615,10 @@ private struct CommentaryTextWriter {
     /// exposes their derived labels. Almost every annotation therefore maps back
     /// to its phrase exactly; this keeps malformed legacy annotations available as
     /// inline trailing links without bringing back a separate references panel.
-    static func unmatchedLinks(of unit: LampCommentaryUnit) -> [LampScriptureLink] {
+    static func unmatchedLinks(of unit: LampCommentaryUnit, links: [LampScriptureLink]) -> [LampScriptureLink] {
         let texts = [unit.introduction, unit.translation, unit.commentary, unit.footnotes]
             .compactMap { $0 }
-        return unit.scriptureLinks.filter { link in
+        return links.filter { link in
             let label = link.inlineLabel
             return !texts.contains { $0.range(of: label, options: [.caseInsensitive]) != nil }
         }

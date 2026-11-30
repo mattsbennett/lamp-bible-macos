@@ -2922,6 +2922,13 @@ struct DictionaryResultView: View {
     }
 }
 
+/// A chapter's commentary as read: its pages, and their fingerprint, worked
+/// out with them away from the main actor and kept with them in the recents.
+private struct CommentaryRead: Sendable {
+    let pages: [LampCommentaryPage]
+    let content: Int
+}
+
 private struct CommentaryRequest: Hashable {
     let bookNumber: Int?
     let chapterNumber: Int?
@@ -3026,13 +3033,13 @@ private struct CommentaryInspectorView: View {
         // A tab chosen again shows its chapter's commentary in this update,
         // from the recent ones, rather than the last tab's until it is read.
         .onChange(of: request, initial: true) { _, request in
-            guard let recent = studyPane.recents.value(for: request, as: [LampCommentaryPage].self) else {
+            guard let recent = studyPane.recents.value(for: request, as: CommentaryRead.self) else {
                 shownRequest = nil
                 return
             }
-            pages = recent
+            pages = recent.pages
             unitsTitle = contextDescription
-            unitsContent = CommentaryDocument.contentFingerprint(of: recent)
+            unitsContent = recent.content
             errorMessage = nil
             isLoading = false
             shownRequest = request
@@ -3051,14 +3058,22 @@ private struct CommentaryInspectorView: View {
             errorMessage = nil
             let title = contextDescription
             do {
-                let read = try await model.library.commentaryPages(
+                let pages = try await model.library.commentaryPages(
                     bookNumber: book,
                     chapterNumber: chapter,
                     moduleIDs: [moduleID]
                 )
-                pages = read
+                // Fingerprinted away from the main actor, as it reads every
+                // unit's blocks and references, which core 6.2b works out
+                // on a first read; set with the pages it is of, so the
+                // document's key never pairs them with another chapter's.
+                let read = await Task.detached(priority: .userInitiated) {
+                    CommentaryRead(pages: pages, content: CommentaryDocument.contentFingerprint(of: pages))
+                }.value
+                guard !Task.isCancelled else { return }
+                self.pages = read.pages
                 unitsTitle = title
-                unitsContent = CommentaryDocument.contentFingerprint(of: read)
+                unitsContent = read.content
                 studyPane.recents.keep(read, for: request)
             } catch {
                 errorMessage = error.localizedDescription
