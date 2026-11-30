@@ -335,9 +335,10 @@ struct AgentChatSteerTurnTests {
 
     /// One turn that works until a steer (answered at once, or only after
     /// the turn has ended) or an interrupt; with `holdsAfterTheSteer`, until
-    /// `go` appears after the steer is answered too. `versionDelay`: how
-    /// long `--version` takes, the turn being prepared meanwhile.
-    func fake(answerAfterTheTurnEnds: Bool = false, holdsAfterTheSteer: Bool = false, versionDelay: Double = 0) throws -> Fake {
+    /// `go` appears after the steer is answered too. With
+    /// `holdsPreparation`, `--version` (asked while the turn is prepared)
+    /// answers only once `let-preparation-go` appears.
+    func fake(answerAfterTheTurnEnds: Bool = false, holdsAfterTheSteer: Bool = false, holdsPreparation: Bool = false) throws -> Fake {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("steer-\(UUID().uuidString)", isDirectory: true)
         let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -347,7 +348,7 @@ struct AgentChatSteerTurnTests {
         let answer = #"echo "{\"id\":$sid,\"result\":{\"turnId\":\"u1\"}}""#
         try ([
             "#!/bin/sh",
-            #"if [ "$1" = "--version" ]; then sleep \#(versionDelay); echo "codex-cli 0.170.0"; exit 0; fi"#,
+            #"if [ "$1" = "--version" ]; then \#(holdsPreparation ? #"n=0; while [ ! -f \#(quoted(root.appendingPathComponent("let-preparation-go").path)) ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done"# : ":"); echo "codex-cli 0.170.0"; exit 0; fi"#,
             #"[ "$1" = "app-server" ] || exit 0"#,
             "log=\(quoted(log.path)); go=\(quoted(root.appendingPathComponent("go").path)); sid=0",
             #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":1,"result":{}}'"#,
@@ -602,13 +603,13 @@ struct AgentChatSteerTurnTests {
     /// button reads Stop and Send; a Steer pressed as the runner can't take
     /// it is a missed steer, and the message goes first.
     @Test func noSteerBeforeTheRunnerCanTakeIt() async throws {
-        let fake = try fake(versionDelay: 1.5)
+        let fake = try fake(holdsPreparation: true)
         defer { try? FileManager.default.removeItem(at: fake.root) }
         let model = chat(fake)
         let earlier = try #require(model.enqueue("Then check the references"))
         let chosen = try #require(model.enqueue("Use the blue theme"))
         let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
-        try await Task.sleep(for: .milliseconds(400))
+        for _ in 0..<200 where !model.isRunning { try await Task.sleep(for: .milliseconds(10)) }
         try #require(model.isRunning)
         let message = try #require(model.queued.first { $0.id == chosen })
         #expect(model.steerWay(for: message) == .stopAndSend)
@@ -616,6 +617,7 @@ struct AgentChatSteerTurnTests {
         #expect(model.queued.map(\.id) == [chosen, earlier])
         #expect(!model.isReserved(chosen))
         model.cancel()
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("let-preparation-go").path, contents: nil)
         _ = await sending.value
     }
 

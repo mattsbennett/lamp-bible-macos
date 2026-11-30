@@ -106,20 +106,28 @@ struct AgentChatFullAccessTurnTests {
 
     private func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
 
-    /// A fake `codex`: `--version` after `versionDelay` seconds; its app
-    /// server logs that it was launched and what Lamp sent, copies the chat's
-    /// saved transcript as it stands at launch, opens the thread and turn,
-    /// says "Working", and, if `works`, keeps working until interrupted.
+    /// A fake `codex`: its app server logs that it was launched and what Lamp
+    /// sent, copies the chat's saved transcript as it stands at launch, opens
+    /// the thread and turn, says "Working", and, if `works`, keeps working
+    /// until interrupted. With `holdsPreparation`, `--version` (asked while
+    /// the turn is prepared) answers only once the test calls `let go(_:)`
+    /// with `.preparation`; with `holdsTurn`, the turn ends only once it is
+    /// let go with `.turn`. Nothing waits on a clock, so a loaded machine
+    /// can't end either before the test has looked.
     private func fakeCodex(
-        in folder: URL, versionDelay: Double = 0, works: Bool = false, workSeconds: Double = 0
+        in folder: URL, holdsPreparation: Bool = false, works: Bool = false, holdsTurn: Bool = false
     ) throws -> (script: URL, launched: URL, savedAtLaunch: URL) {
         let launched = folder.appendingPathComponent("launched.log")
         let savedAtLaunch = folder.appendingPathComponent("saved-at-launch.json")
         let script = folder.appendingPathComponent("codex")
+        // Bounded, so a test that fails before letting go doesn't hang.
+        func waitFor(_ hold: Hold) -> String {
+            #"n=0; while [ ! -f \#(quoted(folder.appendingPathComponent(hold.rawValue).path)) ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done"#
+        }
         var lines = [
             "#!/bin/sh",
             "log=\(quoted(launched.path)); saved=\(quoted(savedAtLaunch.path))",
-            #"if [ "$1" = "--version" ]; then sleep \#(versionDelay); echo "codex-cli 0.170.0"; exit 0; fi"#,
+            #"if [ "$1" = "--version" ]; then \#(holdsPreparation ? waitFor(.preparation) : ":"); echo "codex-cli 0.170.0"; exit 0; fi"#,
             #"[ "$1" = "app-server" ] || exit 0"#,
             #"echo "launched $*" >> "$log""#,
             #"cp .lamp/native-chat-codex.json "$saved" 2>/dev/null"#,
@@ -131,7 +139,7 @@ struct AgentChatFullAccessTurnTests {
             #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
             #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Working"}}'"#,
         ]
-        if workSeconds > 0 { lines.append("sleep \(workSeconds)") }
+        if holdsTurn { lines.append(waitFor(.turn)) }
         if works {
             lines.append(#"while read -r l; do printf '%s\n' "$l" >> "$log"; case "$l" in *'"turn/interrupt"'*) break;; esac; done"#)
         }
@@ -143,6 +151,16 @@ struct AgentChatFullAccessTurnTests {
         try lines.joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         return (script, launched, savedAtLaunch)
+    }
+
+    enum Hold: String {
+        case preparation = "let-preparation-go"
+        case turn = "let-turn-go"
+    }
+
+    /// Lets a held fake go on.
+    private func letGo(_ hold: Hold, in folder: URL) {
+        FileManager.default.createFile(atPath: folder.appendingPathComponent(hold.rawValue).path, contents: nil)
     }
 
     private func chat(in workspace: URL, running script: URL) throws -> NativeAgentChatModel {
@@ -163,14 +181,16 @@ struct AgentChatFullAccessTurnTests {
     @Test func turnOffWhileATurnIsPreparedStopsItNeverLaunched() async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeCodex(in: root(of: workspace), versionDelay: 1.5)
+        let fake = try fakeCodex(in: root(of: workspace), holdsPreparation: true)
         let model = try chat(in: workspace, running: fake.script)
         let sending = send(model)
-        try await Task.sleep(for: .milliseconds(500))
+        for _ in 0..<200 where !model.isRunning { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.isRunning)
         #expect(model.turnOffStopsTheReply)
         model.turnOffFullAccess()
         #expect(model.fullAccessStrip(settingOn: model.isFullAccessOn) == .stopping)
+        // Only now may preparation finish: it can't have before Turn Off.
+        letGo(.preparation, in: root(of: workspace))
         #expect(await sending.value)
         #expect(read(fake.launched).isEmpty, "\(read(fake.launched))")
         #expect(model.fullAccessStrip(settingOn: model.isFullAccessOn) == nil)
@@ -247,7 +267,7 @@ struct AgentChatFullAccessTurnTests {
     func aTranscriptReplacedMidTurnChangesNothingUntilTheTurnEnds(replacementIsOlder: Bool) async throws {
         let workspace = try writingWorkspace()
         defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
-        let fake = try fakeCodex(in: root(of: workspace), workSeconds: 1.5)
+        let fake = try fakeCodex(in: root(of: workspace), holdsTurn: true)
         let provider = AIProviderCLI.codex.rawValue
         let model = try chat(in: workspace, running: fake.script)
         let sending = send(model)
@@ -260,12 +280,15 @@ struct AgentChatFullAccessTurnTests {
             conversationID: UUID(), startedAt: date, messages: [.init(role: .user, text: "A new chat", date: date)]
         )
         try AgentChatTranscriptStore.save(there, providerID: provider, in: workspace)
-        // Mid-turn: nothing changes.
-        try await Task.sleep(for: .milliseconds(300))
+        // Mid-turn: nothing changes, though the chat looks, as an open pane
+        // does when the file changes. The turn is held, so this is a look at
+        // the turn still running, however long that took.
+        model.reloadIfChangedOnDisk()
         #expect(model.isRunning)
         #expect(!model.isStopping)
         #expect(model.conversationID == sentIn)
         #expect(AgentChatFullAccess.shared.isOn(for: key))
+        letGo(.turn, in: root(of: workspace))
         #expect(await sending.value)
         #expect(!read(fake.launched).contains("turn/interrupt"))
         let saved = AgentChatTranscriptStore.load(providerID: provider, in: workspace)
