@@ -299,10 +299,26 @@ extension LampCommentaryUnit {
     /// a body (`LampCommentaryOutline.hasText`): drawn as an outline path,
     /// not as a unit.
     var outlineTitle: String? {
-        guard !LampCommentaryOutline.hasText(self),
-              let title = title?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !title.isEmpty else { return nil }
+        guard !LampCommentaryOutline.hasText(self) else { return nil }
+        return shownTitle
+    }
+
+    /// The unit's title, trimmed, or nil where it has none or only blanks:
+    /// the one test of a title throughout the pane.
+    var shownTitle: String? {
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
         return title
+    }
+
+    /// Core's `verseLabel`, but a title of only blanks counted as none, so the
+    /// unit is labelled by its verses: core's label took such a title for
+    /// one, and the note drew no label. Interim, until core's `verseLabel`
+    /// trims the title itself (found by Codex).
+    var interimVerseLabel: String? {
+        shownTitle ?? Self.verseLabel(
+            title: nil, unitType: unitType, startReference: startReference,
+            endReference: endReference, suffix: suffix
+        )
     }
 
     /// Notes that are the whole of what the unit says, which some
@@ -526,7 +542,7 @@ private struct CommentaryTextWriter {
             if start == nil { start = location }
             spacing = 10
         }
-        if let title = unit.title, !title.isEmpty {
+        if let title = unit.shownTitle {
             let hasText = LampCommentaryOutline.hasText(unit)
             let font = hasText
                 ? proseFont(size: fontSize + (unit.level <= 1 ? 3 : 1), weight: unit.level <= 1 ? .bold : .semibold)
@@ -535,7 +551,7 @@ private struct CommentaryTextWriter {
                 string: LampBidiNumbers.holdingLeftToRight(title),
                 attributes: attributes(font: font, color: hasText ? .labelColor : .lampSecondaryText)
             ))
-        } else if hasBody || underPath, let own = unit.verseLabel {
+        } else if hasBody || underPath, let own = unit.interimVerseLabel {
             if own != shown { add(verseLabel(own)) }
             label = own
         }

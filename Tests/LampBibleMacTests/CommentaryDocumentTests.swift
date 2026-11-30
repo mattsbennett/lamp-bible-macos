@@ -255,6 +255,19 @@ struct CommentaryDocumentTests {
             == units.map { $0.verseLabel ?? $0.commentary ?? "" })
     }
 
+    /// A title of only blanks is no title: the note is labelled by its
+    /// verses, and a unit with nothing else to draw is still no place to go.
+    @Test func aBlankTitleIsNoTitle() {
+        let blank = "  \n"
+        let note = unit("n", start: 43_002_003, order: 1, title: blank, commentary: "They have no wine.", type: "verse")
+        let empty = unit("e", start: 43_002_012, end: 43_002_025, order: 2, title: blank, type: "pericope")
+        let document = build("John 2", [note, empty])
+        #expect(labels(in: document) == ["v. 3"])
+        #expect(document.anchors.map(\.reference) == [43_002_003])
+        #expect(document.targetLocations.allSatisfy { $0 < document.text.length })
+        #expect(destination(of: 43_002_012, in: document) == document.anchorLocations.first)
+    }
+
     /// A label is not drawn again directly under itself: a pericope's
     /// exposition, several units each labelled with its range, reads its
     /// range once. The repeated row is still a row, reached at its words
