@@ -19,9 +19,18 @@ struct BookSectionReaderDocument: Sendable {
     /// the section's headings.
     let index: LampBookSectionIndex
     let mediaByID: [String: BookReaderMedia]
+    /// What the text is part of, a "book" or a "commentary": what a link
+    /// target in it that names no kind means (`LampLinkTarget`).
+    let containingKind: String
+    /// Where the module's pictures are kept, or nil for a book's library
+    /// folders (`LampBookMediaFiles.libraryFolders`), which the book reader
+    /// works out from its library where it draws.
+    let mediaFolders: LampBookMediaFiles.Folders?
     private let attributedTextByContent: [BookReaderAnnotatedText: AttributedString]
     private let footnoteNumbers: [String: Int]
 
+    /// A book section, from its stored JSON: its notes numbered by their
+    /// place in the book.
     init(
         sectionID: String,
         moduleID: String,
@@ -29,17 +38,45 @@ struct BookSectionReaderDocument: Sendable {
         footnotesJSON: String?,
         mediaJSON: String?
     ) {
+        let footnotes = BookReaderJSON.decodeFootnotes(footnotesJSON)
+        self.init(
+            sectionID: sectionID,
+            moduleID: moduleID,
+            decoded: BookReaderJSON.decodeBlocks(contentJSON),
+            footnotes: footnotes,
+            // By their place in the book, which is what a marker shows.
+            // Numbered by the order this section cites them, every section
+            // would start at 1.
+            footnoteNumbers: LampBookFootnoteNumbering.numbers(for: footnotes),
+            media: BookReaderJSON.decodeMedia(mediaJSON),
+            containingKind: "book",
+            mediaFolders: nil
+        )
+    }
+
+    /// Blocks already decoded, with their notes numbered as the module
+    /// numbers them, its media, and what they are part of: a book section,
+    /// or a commentary unit's body.
+    init(
+        sectionID: String,
+        moduleID: String,
+        decoded: BookReaderDecodedBlocks,
+        footnotes: [BookReaderFootnote],
+        footnoteNumbers: [String: Int],
+        media: [BookReaderMedia],
+        containingKind: String,
+        mediaFolders: LampBookMediaFiles.Folders?
+    ) {
         self.sectionID = sectionID
         self.moduleID = moduleID
-        decoded = BookReaderJSON.decodeBlocks(contentJSON)
-        let footnotes = BookReaderJSON.decodeFootnotes(footnotesJSON)
+        self.decoded = decoded
         self.footnotes = footnotes
-        // By their place in the book, which is what a marker shows. Numbered
-        // by the order this section cites them, every section would start at 1.
-        footnoteNumbers = LampBookFootnoteNumbering.numbers(for: footnotes)
+        self.footnoteNumbers = footnoteNumbers
+        self.containingKind = containingKind
+        self.mediaFolders = mediaFolders
 
         var mediaByID: [String: BookReaderMedia] = [:]
-        for item in BookReaderJSON.decodeMedia(mediaJSON) {
+        for item in media {
             mediaByID[item.id] = item
         }
         self.mediaByID = mediaByID
@@ -61,7 +98,7 @@ struct BookSectionReaderDocument: Sendable {
         var attributedTextByContent: [BookReaderAnnotatedText: AttributedString] = [:]
         for content in contents {
             attributedTextByContent[content] = Self.styled(
-                content, footnoteNumbers: footnoteNumbers, moduleID: moduleID
+                content, footnoteNumbers: footnoteNumbers, moduleID: moduleID, containingKind: containingKind
             )
         }
         self.attributedTextByContent = attributedTextByContent
@@ -75,25 +112,27 @@ struct BookSectionReaderDocument: Sendable {
 
     func attributedText(for content: BookReaderAnnotatedText) -> AttributedString {
         attributedTextByContent[content]
-            ?? Self.styled(content, footnoteNumbers: footnoteNumbers, moduleID: moduleID)
+            ?? Self.styled(content, footnoteNumbers: footnoteNumbers, moduleID: moduleID, containingKind: containingKind)
     }
 
     /// One way to style a text, for the texts styled up front and any other.
     private static func styled(
         _ content: BookReaderAnnotatedText,
         footnoteNumbers: [String: Int],
-        moduleID: String
+        moduleID: String,
+        containingKind: String
     ) -> AttributedString {
         BookReaderTextStyling.styled(
             LampBookTextResolver.resolve(
-                content, footnoteNumbers: footnoteNumbers, containingKind: "book"
+                content, footnoteNumbers: footnoteNumbers, containingKind: containingKind
             ),
-            moduleID: moduleID
+            moduleID: moduleID,
+            containingKind: containingKind
         )
     }
 
-    /// A footnote's number in the book, so the sheet and the marker that opened
-    /// it never disagree.
+    /// A footnote's number, so the sheet and the marker that opened it never
+    /// disagree.
     func number(for footnoteID: String) -> Int? {
         footnoteNumbers[footnoteID]
     }

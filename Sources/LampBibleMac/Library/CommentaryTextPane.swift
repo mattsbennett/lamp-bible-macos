@@ -67,6 +67,9 @@ struct CommentaryDocument: @unchecked Sendable {
                 hasher.combine(unit.translation)
                 hasher.combine(unit.commentary)
                 hasher.combine(unit.footnotes)
+                // Its notes as stored, which a unit drawn by its blocks
+                // numbers and draws one by one.
+                hasher.combine(unit.footnotesJSON)
                 hasher.combine(unit.startReference)
                 hasher.combine(unit.endReference)
                 // What its label is made of, with the title and verses.
@@ -1395,10 +1398,15 @@ final class CommentaryFragment: NSTextLayoutFragment {
     }
 
     /// The first line's baseline, and the top of its line as SwiftUI set it,
-    /// in the fragment's own space.
+    /// in the fragment's own space. A paragraph that opens with an
+    /// attachment, a block drawn by a view, has no line of text to measure
+    /// from the font: its top is the line's own, which is the block's.
     private var firstLine: (baseline: CGFloat, top: CGFloat)? {
         guard let line = textLineFragments.first else { return nil }
         let baseline = line.typographicBounds.minY + line.glyphOrigin.y
+        if firstCharacterAttributes[.attachment] != nil {
+            return (baseline, line.typographicBounds.minY)
+        }
         return (baseline, baseline - (font?.ascender.rounded() ?? 0))
     }
 

@@ -214,6 +214,34 @@ struct BookTextLinkTests {
         ))
     }
 
+    /// In a commentary's text a target naming no kind is a place in that
+    /// commentary, which is not followed: the link opens its address. One
+    /// naming a book goes to the book, as in a book.
+    @Test func aTargetInACommentaryIsReadAsTheCommentarys() throws {
+        let content = LampBookAnnotatedText(text: "See the note and the map.", annotations: [
+            LampBookAnnotation(type: "link", start: 8, end: 12, data: LampBookAnnotationData(
+                url: "https://example.com/note", target: LampLinkTarget(startReference: 1_001_001)
+            )),
+            LampBookAnnotation(type: "link", start: 21, end: 24, data: LampBookAnnotationData(
+                target: LampLinkTarget(kind: "book", module: "Atlas", section: "maps")
+            )),
+        ])
+        let text = BookReaderTextStyling.styled(
+            LampBookTextResolver.resolve(content, footnoteNumbers: [:], containingKind: "commentary"),
+            moduleID: "ESVSB", containingKind: "commentary"
+        )
+        let note = try #require(text.range(of: "note"))
+        #expect(text[note].runs.first?.link == URL(string: "https://example.com/note"))
+        #expect(try Self.link(on: "map", in: text) == .place(
+            .book(moduleID: "Atlas", sectionID: "maps", anchor: nil), web: nil
+        ))
+        // The same target in a book is the book's own section.
+        #expect(BookTextLink.url(
+            passage: nil, footnote: nil, linkTarget: LampLinkTarget(section: "maps"),
+            web: nil, moduleID: "Atlas", containingKind: "commentary"
+        ) == nil)
+    }
+
     @Test func aTargetNamingNoModuleInABookWithNoIDFallsBackToTheAddress() throws {
         let text = Self.styled(LampBookAnnotatedText(text: "See the map.", annotations: [
             LampBookAnnotation(type: "link", start: 8, end: 11, data: LampBookAnnotationData(

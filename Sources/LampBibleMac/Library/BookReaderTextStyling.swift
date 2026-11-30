@@ -21,9 +21,10 @@ import SwiftUI
 /// would change: small capitals are left as the book's role for
 /// `BookInlineText` to draw on the main thread, in the font it is given there.
 enum BookReaderTextStyling {
-    /// `moduleID` is the book the text is in, which a link target naming no
-    /// module points into.
-    static func styled(_ resolved: AttributedString, moduleID: String) -> AttributedString {
+    /// `moduleID` is the module the text is in, which a link target naming
+    /// no module points into, and `containingKind` what kind it is, "book"
+    /// or "commentary", which a target naming no kind means.
+    static func styled(_ resolved: AttributedString, moduleID: String, containingKind: String = "book") -> AttributedString {
         var value = resolved
         // The roles are read off first: the ranges then belong to the string
         // being changed, and attributes are all that changes, so they stay
@@ -36,7 +37,8 @@ enum BookReaderTextStyling {
                     footnote: $0.bookFootnote,
                     linkTarget: $0.bookLinkTarget,
                     web: $0.link,
-                    moduleID: moduleID
+                    moduleID: moduleID,
+                    containingKind: containingKind
                 ),
                 footnote: $0.bookFootnote,
                 originalLanguage: $0.bookOriginalLanguage,

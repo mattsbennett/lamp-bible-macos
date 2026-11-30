@@ -36,14 +36,17 @@ public enum BookTextLink: Equatable, Sendable {
     /// target, and the link opens its web address, as a reader that knows no
     /// targets would.
     ///
-    /// `moduleID` is the book the text is in, which a target naming no
-    /// module points into.
+    /// `moduleID` is the module the text is in, which a target naming no
+    /// module points into, and `containingKind` its kind, "book" or
+    /// "commentary", which a target naming no kind means: in a commentary,
+    /// that is a passage of it, which is not followed.
     public static func url(
         passage: LampBookPassage?,
         footnote: LampBookFootnoteMark?,
         linkTarget: LampLinkTarget?,
         web: URL?,
-        moduleID: String
+        moduleID: String,
+        containingKind: String = "book"
     ) -> URL? {
         if let footnote {
             return BookTextLink.footnote(id: footnote.id).url
@@ -52,15 +55,15 @@ public enum BookTextLink: Equatable, Sendable {
             return ScriptureAnnotationLink(startReference: passage.start, endReference: passage.end)
                 .flatMap { BookTextLink.passage($0).url }
         }
-        if let place = linkTarget.flatMap({ placeLink($0, moduleID: moduleID) }) {
+        if let place = linkTarget.flatMap({ placeLink($0, moduleID: moduleID, containingKind: containingKind) }) {
             return BookTextLink.place(place, web: web).url
         }
         return web
     }
 
-    /// The book a target in a book goes to, if it is one a URL can carry.
-    private static func placeLink(_ target: LampLinkTarget, moduleID: String) -> LampApplicationLink? {
-        guard let link = LampApplicationLink(target: target, containingKind: "book", containingModuleID: moduleID),
+    /// The book a target goes to, if it is one a URL can carry.
+    private static func placeLink(_ target: LampLinkTarget, moduleID: String, containingKind: String) -> LampApplicationLink? {
+        guard let link = LampApplicationLink(target: target, containingKind: containingKind, containingModuleID: moduleID),
               case .book = link,
               link.placeURL != nil
         else { return nil }

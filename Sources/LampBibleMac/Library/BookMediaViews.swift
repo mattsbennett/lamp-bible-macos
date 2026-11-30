@@ -26,10 +26,13 @@ struct BookMediaBlockView: View {
     /// cell's, so a caption naming media draws them one level deep only.
     var drawsCaptionMedia: Bool = true
 
-    private var url: URL? {
+    /// The file in the module's folders: the document's, or a book's in
+    /// this library.
+    var url: URL? {
         LampBookMediaFiles.url(
             for: media.filename,
-            in: LampBookMediaFiles.libraryFolders(libraryRootURL: libraryRootURL, moduleID: moduleID)
+            in: document.mediaFolders
+                ?? LampBookMediaFiles.libraryFolders(libraryRootURL: libraryRootURL, moduleID: moduleID)
         )
     }
 
@@ -92,7 +95,10 @@ struct BookMediaBlockView: View {
             alt: media.alt,
             caption: captionText,
             styledCaption: styledCaptionView,
-            presentImage: presentImage
+            presentImage: presentImage,
+            pixelSize: media.width.flatMap { width in
+                media.height.map { CGSize(width: width, height: $0) }
+            }
         )
     }
 
@@ -188,6 +194,9 @@ struct BookImageView: View {
     /// link.
     var styledCaption: BookInlineText? = nil
     let presentImage: (NSImage, String) -> Void
+    /// The picture's size as the module gives it, whose shape the room
+    /// held for it while it loads takes.
+    var pixelSize: CGSize? = nil
 
     @State private var image: NSImage?
     @State private var didFail = false
@@ -221,6 +230,38 @@ struct BookImageView: View {
         }
     }
 
+    /// While the picture loads, the room it will take, in its shape, and its
+    /// caption under that: so nothing after it moves when it arrives. A
+    /// commentary pane measures a block once, before its pictures load,
+    /// and the book reader's text jumped as each one came in.
+    func reserved(_ size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 7) {
+                Color.clear
+                    .aspectRatio(size, contentMode: .fit)
+                    .frame(maxWidth: 720, maxHeight: 560)
+                    .overlay { ProgressView().controlSize(.small) }
+                    .accessibilityLabel(caption.isEmpty ? "Loading image" : "Loading \(caption)")
+                if styledCaption == nil, !caption.isEmpty {
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let styledCaption {
+                styledCaption
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The module's size for the picture, where it gives a usable one.
+    private var knownSize: CGSize? {
+        guard let pixelSize, pixelSize.width > 0, pixelSize.height > 0 else { return nil }
+        return pixelSize
+    }
+
     /// The picture that could not be read, its caption still drawn under it
     /// with its links and markers.
     func unreadable() -> BookUnavailableMediaView {
@@ -238,6 +279,8 @@ struct BookImageView: View {
                 loaded(image)
             } else if didFail {
                 unreadable()
+            } else if let knownSize {
+                reserved(knownSize)
             } else {
                 ProgressView(caption.isEmpty ? "Loading image…" : "Loading \(caption)…")
                     .controlSize(.small)
