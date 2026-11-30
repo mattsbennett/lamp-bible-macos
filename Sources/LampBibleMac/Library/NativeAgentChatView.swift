@@ -5320,6 +5320,16 @@ final class NativeAgentChatModel: ObservableObject {
         return true
     }
 
+    /// The steers said in this chat's turns: user messages said inside a turn
+    /// its own question began (the question's event carries the turn's id; a
+    /// steer's carries its own). Never told to a paired device
+    /// (`AgentRemoteHost.followerMessages`).
+    var steerIDs: Set<UUID> {
+        Set(events.lazy.filter {
+            $0.kind == AgentChatTranscript.Event.said && $0.role == .user && $0.id != $0.turn
+        }.map(\.id))
+    }
+
     /// A steer the provider took, said in its turn, before the reply that
     /// is still arriving.
     private func recordSteer(_ message: AgentChatQueue.Message, at date: Date) {

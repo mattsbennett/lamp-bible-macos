@@ -270,8 +270,9 @@ struct AgentChatSteerWayTests {
     /// conversation only up to that turn's own question: neither a steer put
     /// into it nor a newer turn from another Mac merged in as the steer was
     /// saved, either of which would read as the running turn and refuse the
-    /// device's answer to an approval still waiting in the real one. Told at
-    /// the end.
+    /// device's answer to an approval still waiting in the real one. What
+    /// waited is told at the end, except the steer, which is never told: the
+    /// device sees the question, its reply, and the turn's end.
     @MainActor
     @Test func aFollowerSeesNothingAfterTheRunningTurnsQuestionUntilItEnds() throws {
         let you = NativeAgentChatUser(id: "lamp-user", userName: "You", avatar: nil)
@@ -298,7 +299,7 @@ struct AgentChatSteerWayTests {
                 arriving: "", activity: nil, isRunning: isRunning, failure: nil, approvals: approvals, provider: "codex"
             )
         }
-        let followed = AgentRemoteHost.followerMessages(messages, isRunning: true, runningTurn: running)
+        let followed = AgentRemoteHost.followerMessages(messages, isRunning: true, runningTurn: running, steers: [steer])
         #expect(followed.map(\.id) == [earlier, answer, running])
 
         // An approval the device was shown for the real turn is still taken.
@@ -313,7 +314,29 @@ struct AgentChatSteerWayTests {
         )
         #expect(outcome == .deny)
 
-        #expect(AgentRemoteHost.followerMessages(messages, isRunning: false, runningTurn: running).map(\.id) == messages.map(\.id))
+        // Ended: what waited is told, the steer never.
+        #expect(AgentRemoteHost.followerMessages(messages, isRunning: false, runningTurn: running, steers: [steer]).map(\.id)
+            == [earlier, answer, running, merged, mergedAnswer])
+
+        // A steered turn ending, as the device is told it: one reply, under
+        // the real question, and the turn's end; no turn made up for the
+        // steer, and no notice dropped for a question that isn't one.
+        let reply = UUID()
+        let steered = [
+            said(earlier, "Outline it", 10), said(answer, "Here is an outline.", 11, user: false),
+            said(running, "Build the deck", 20), said(steer, "Use the blue theme", 30),
+            said(reply, "Built, in the blue theme.", 40, user: false),
+        ]
+        let before = state(AgentRemoteHost.followerMessages(Array(steered.prefix(4)), isRunning: true, runningTurn: running, steers: [steer]), isRunning: true)
+        let after = state(AgentRemoteHost.followerMessages(steered, isRunning: false, runningTurn: nil, steers: [steer]), isRunning: false)
+        #expect(!LampAgentRemoteChatUpdates.needsSnapshot(from: before, to: after))
+        let told = LampAgentRemoteChatUpdates.events(chatID: "writing:w", from: before, to: after)
+        let replies = told.filter { $0.kind == LampAgentRemoteChatEvent.reply }
+        #expect(replies.map(\.message?.id) == [reply])
+        #expect(replies.map(\.turnID) == [running])
+        #expect(told.filter { $0.kind == LampAgentRemoteChatEvent.turnEnded }.count == 1)
+        #expect(!told.contains { $0.kind == LampAgentRemoteChatEvent.turnStarted }, "\(told.map(\.kind))")
+        #expect(!told.contains { $0.message?.id == steer })
     }
 }
 
@@ -422,6 +445,13 @@ struct AgentChatSteerTurnTests {
         let reply = try #require(transcript.messages.firstIndex { $0.text.contains("Done.") })
         #expect(steer < reply)
         #expect(transcript.events?.contains { $0.id == chosen && $0.turn == question.id && $0.kind == AgentChatTranscript.Event.said } == true)
+        // The steer is known as one, and the question isn't: a paired device
+        // is told the question, never the steer.
+        #expect(model.steerIDs == [chosen])
+        #expect(!AgentRemoteHost.followerMessages(model.messages, isRunning: false, runningTurn: nil, steers: model.steerIDs)
+            .contains { $0.id == chosen })
+        #expect(AgentRemoteHost.followerMessages(model.messages, isRunning: false, runningTurn: nil, steers: model.steerIDs)
+            .contains { $0.id == question.id })
         // Nothing came from elsewhere: the session is the conversation.
         #expect(model.sessionIDForTesting == "t1")
         #expect(transcript.sessionID == "t1")
@@ -706,7 +736,7 @@ struct AgentChatSteerTurnTests {
         #expect(saved(fake).removedTurns?.contains(question) == true)
         // Shown: unchanged, the running question included.
         #expect(model.messages.contains { $0.id == question })
-        let followed = AgentRemoteHost.followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn)
+        let followed = AgentRemoteHost.followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn, steers: model.steerIDs)
         #expect(followed.last?.id == question)
         let state = LampAgentRemoteHosting.state(
             messages: followed.compactMap { message in

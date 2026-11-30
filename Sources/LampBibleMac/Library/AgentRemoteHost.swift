@@ -826,29 +826,35 @@ final class AgentRemoteHost: ObservableObject {
 
     private static func state(of model: NativeAgentChatModel, askedBy: [UUID: UUID]) -> LampAgentRemoteChatState {
         state(
-            messages: followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn),
+            messages: followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn, steers: model.steerIDs),
             arriving: model.arrivingReply, activity: model.activity,
             isRunning: model.isRunning, failure: model.errorMessage, askedBy: askedBy,
             approvals: model.pendingApprovals, provider: model.provider.rawValue
         )
     }
 
-    /// What a device following the chat is told of its messages: while a
-    /// turn runs, the conversation up to and including that turn's own
-    /// question, and nothing after it. A device reads the running turn as
-    /// the last question (`LampAgentRemoteChatState.runningTurn`), and an
-    /// answer it gives an approval names that turn; any user message told
-    /// after it meanwhile — a steer put into the turn, or a newer turn from
-    /// another Mac merged in as the steer saved — would make the answer one
-    /// for a turn that had ended, refused though the request still waited.
-    /// What waits is told when the turn ends; the chat's own save is not
-    /// held for it.
+    /// What a device following the chat is told of its messages.
+    ///
+    /// Never a steer (`steers`: a user message said inside a turn its own
+    /// question began), running or not. A device reads every user message as
+    /// a question: told one, it would make up a turn for it, file the reply
+    /// under it, and drop the approval notice of the real one. Without it the
+    /// device sees the question, its reply and the turn's end.
+    ///
+    /// And while a turn runs, the conversation up to and including that
+    /// turn's own question, and nothing after it. A device reads the running
+    /// turn as the last question (`LampAgentRemoteChatState.runningTurn`), and
+    /// an answer it gives an approval names that turn; a newer turn from
+    /// another Mac merged in meanwhile would make the answer one for a turn
+    /// that had ended, refused though the request still waited. What waits
+    /// is told when the turn ends; the chat's own save is not held for it.
     static func followerMessages(
-        _ messages: [NativeAgentChatMessage], isRunning: Bool, runningTurn: UUID?
+        _ messages: [NativeAgentChatMessage], isRunning: Bool, runningTurn: UUID?, steers: Set<UUID>
     ) -> [NativeAgentChatMessage] {
-        guard isRunning, let runningTurn, let question = messages.firstIndex(where: { $0.id == runningTurn })
-        else { return messages }
-        return Array(messages[...question])
+        let told = steers.isEmpty ? messages : messages.filter { !steers.contains($0.id) }
+        guard isRunning, let runningTurn, let question = told.firstIndex(where: { $0.id == runningTurn })
+        else { return told }
+        return Array(told[...question])
     }
 
     private static func state(
@@ -895,7 +901,7 @@ final class AgentRemoteHost: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let peer, let open, peer.open === open, self.isConnected(peer) else { return }
                 let next = Self.state(
-                    messages: Self.followerMessages(messages, isRunning: isRunning, runningTurn: model.currentTurn),
+                    messages: Self.followerMessages(messages, isRunning: isRunning, runningTurn: model.currentTurn, steers: model.steerIDs),
                     arriving: rest.0, activity: activity, isRunning: isRunning, failure: rest.1,
                     askedBy: self.askedBy, approvals: rest.2, provider: model.provider.rawValue
                 )
