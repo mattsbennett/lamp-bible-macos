@@ -222,6 +222,89 @@ enum SlideRailTile {
     }
 }
 
+/// What the validator said of a deck, held with the deck it said it of, so
+/// it is never read against another (Codex, round 1).
+struct SlideStudioDeckCheck {
+    let deck: LampPresentationDeck
+    let issues: [LampPresentationDeckIssue]
+    /// The deck's slides and blocks, by id, in order, as checked.
+    private let shape: [[String]]
+
+    init(deck: LampPresentationDeck, issues: [LampPresentationDeckIssue]) {
+        self.deck = deck
+        self.issues = issues
+        shape = Self.shape(of: deck)
+    }
+
+    /// Each slide's id followed by its blocks' ids: what an issue's path,
+    /// which names a slide and a block by place, is read against.
+    private static func shape(of deck: LampPresentationDeck) -> [[String]] {
+        deck.slides.map { [$0.id] + $0.blocks.map(\.id) }
+    }
+
+    /// What this says of `deck`: its issues where it checked that deck with
+    /// the same slides and blocks in the same places, as it stood a moment
+    /// before words still being checked were typed; nil for any other deck,
+    /// or this one with a slide or block added, removed or moved, where a
+    /// path would name the wrong one (Codex, rounds 1 and 2).
+    func issues(for deck: LampPresentationDeck?) -> [LampPresentationDeckIssue]? {
+        guard let deck, deck.id == self.deck.id, Self.shape(of: deck) == shape else { return nil }
+        return issues
+    }
+}
+
+/// Validates one Studio window's deck off the main thread, one check at a
+/// time: a moment after the last edit to a deck already asked about, at once
+/// for one newly opened, and not at all for a check superseded before it
+/// began. Before, the pause waited on the last check to finish, so edits
+/// made while a large deck's first check ran each began another, detached,
+/// all running together (Codex, round 1).
+@MainActor
+final class SlideStudioDeckChecker {
+    /// The checks, in turn. A call cancelled while it waited is let go
+    /// without running; one already running runs to its end, the validator
+    /// having no point to stop at, and its answer is dropped.
+    private actor Worker {
+        let validate: @Sendable (LampPresentationDeck) -> [LampPresentationDeckIssue]
+
+        init(validate: @escaping @Sendable (LampPresentationDeck) -> [LampPresentationDeckIssue]) {
+            self.validate = validate
+        }
+
+        func issues(in deck: LampPresentationDeck) -> [LampPresentationDeckIssue]? {
+            guard !Task.isCancelled else { return nil }
+            return validate(deck)
+        }
+    }
+
+    private let worker: Worker
+    private let pause: Duration
+    /// The deck last asked about, checked or not.
+    private var asked: String?
+
+    init(
+        pause: Duration = .milliseconds(200),
+        validate: @escaping @Sendable (LampPresentationDeck) -> [LampPresentationDeckIssue] = {
+            SlideStudioView.issues(in: $0)
+        }
+    ) {
+        self.pause = pause
+        worker = Worker(validate: validate)
+    }
+
+    /// What the validator says of `deck`; nil where the caller was cancelled
+    /// first, as a window's check is by the next edit.
+    func check(_ deck: LampPresentationDeck) async -> [LampPresentationDeckIssue]? {
+        if asked == deck.id {
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return nil }
+        }
+        asked = deck.id
+        let found = await worker.issues(in: deck)
+        return Task.isCancelled ? nil : found
+    }
+}
+
 struct SlideStudioView: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var model: LibraryModel
@@ -258,6 +341,10 @@ struct SlideStudioView: View {
     @State private var canUndoEdit = false
     @State private var canRedoEdit = false
     @State private var savedDeck: LampPresentationDeck?
+    /// What the validator last said, and of which deck (`validateDeck`).
+    @State private var check: SlideStudioDeckCheck?
+    /// Runs those checks one at a time, a moment after the last edit.
+    @State private var checker = SlideStudioDeckChecker()
     @State private var selectedSlideID: String?
     /// Whether the slide list has the keyboard. Arrow keys step between slides
     /// only while it does, so they still move the caret in the editors.
@@ -405,8 +492,7 @@ struct SlideStudioView: View {
     ///
     /// Checked as the editor holds it, so a path names the block the author
     /// sees, less the errors of text blocks cleared to leave them off.
-    private var issues: [LampPresentationDeckIssue] {
-        guard let deck else { return [] }
+    nonisolated static func issues(in deck: LampPresentationDeck) -> [LampPresentationDeckIssue] {
         let cleared = Set(deck.slides.enumerated().flatMap { slideIndex, slide in
             slide.blocks.enumerated().compactMap { blockIndex, block in
                 block.kind != .image && block.kind != .chart
@@ -425,6 +511,42 @@ struct SlideStudioView: View {
             !issue.path.contains(".blocks[") && !known.contains(issue.id)
         }
         return asEdited + asSaved
+    }
+
+    /// Whether `deck` may be exported: it has no error, checked as it is now,
+    /// not as the validator last found it.
+    nonisolated static func canPublish(_ deck: LampPresentationDeck) -> Bool {
+        !issues(in: deck).contains { $0.severity == .error }
+    }
+
+    /// Checks the deck on screen off the main thread (`SlideStudioDeckChecker`):
+    /// at once for a deck just opened, and a moment after an edit, so a
+    /// burst of typing is checked once. Asked of the deck in `body`, every
+    /// keystroke validated the whole deck twelve times over, twice for each
+    /// of the four toolbar controls it gates and the bar beneath: on a
+    /// ninety-one slide deck four fifths of the main thread's time as it was
+    /// typed in. Play, Export Deck and Export PDF check again as they are
+    /// chosen, so a deck edited into an error a moment ago is never
+    /// presented or exported.
+    private func validateDeck() async {
+        guard let deck else {
+            check = nil
+            return
+        }
+        guard check?.deck != deck, let found = await checker.check(deck) else { return }
+        check = SlideStudioDeckCheck(deck: deck, issues: found)
+    }
+
+    /// What the validator says of the deck on screen: none while a deck
+    /// just opened is still being checked (`isChecking`).
+    private var issues: [LampPresentationDeckIssue] {
+        check?.issues(for: deck) ?? []
+    }
+
+    /// Whether the deck on screen has not been checked yet: what was found
+    /// is of another deck, whose paths name other blocks (Codex, round 1).
+    private var isChecking: Bool {
+        deck != nil && check?.issues(for: deck) == nil
     }
 
     private var hasErrors: Bool {
@@ -462,6 +584,7 @@ struct SlideStudioView: View {
         .toolbar { studioToolbar }
         .toolbarLabelsFit(from: ToolbarLabelFit.slideStudio)
         .task(id: request) { loadInitialDeck() }
+        .task(id: deck) { await validateDeck() }
         .task {
             typefaceFamilies = await Task.detached(priority: .utility) {
                 PresentationTypefaces.families
@@ -1408,6 +1531,10 @@ struct SlideStudioView: View {
                     Text("+\(issues.count - 1) more")
                         .foregroundStyle(.secondary)
                 }
+            } else if isChecking {
+                Image(systemName: "circle.dotted")
+                    .foregroundStyle(Color.secondary)
+                Text("Checking…")
             } else {
                 Image(systemName: hasUnsavedChanges ? "circle.dotted" : "checkmark.circle.fill")
                     .foregroundStyle(hasUnsavedChanges ? Color.secondary : Color.green)
@@ -2584,7 +2711,10 @@ struct SlideStudioView: View {
     }
 
     private func exportDeck() {
-        guard let deck else { return }
+        // Checked before asking where to save, as Play and Export PDF are:
+        // the menu's state follows the validator a moment behind the last
+        // edit (`validateDeck`; Codex, round 3).
+        guard let deck, Self.canPublish(deck) else { return }
         let panel = NSSavePanel()
         panel.title = "Export Presentation Deck"
         panel.nameFieldStringValue = "\(sanitizedFilename(deck.title)).lampdeck"
@@ -2611,7 +2741,9 @@ struct SlideStudioView: View {
     /// does not stop the window answering, which is why the button disables
     /// itself for the duration rather than relying on it being quick.
     private func exportPDF(includesSpeakerNotes includesNotes: Bool) {
-        guard let deck else { return }
+        // Checked as it is chosen: the menu's state follows the validator a
+        // moment behind the last edit (`validateDeck`).
+        guard let deck, Self.canPublish(deck) else { return }
         let panel = NSSavePanel()
         panel.title = includesNotes ? "Export Slides and Notes as PDF" : "Export Slides as PDF"
         // Two files a person keeps apart — one to hand out, one to read from —

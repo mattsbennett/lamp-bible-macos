@@ -398,6 +398,148 @@ struct SlideStudioPictureChoicesTests {
         #expect(Choices.chartWithheld(on: title) == "A \(LampPresentationSlideLayout.title.displayName) slide shows no chart, so this one is not shown.")
     }
 
+    // MARK: - Add Chart reads each probe once (Codex, on 0094)
+
+    /// Add Chart's search as it was first written, asked twice over, to
+    /// hold the single search to the same answers.
+    private static func probes(_ chart: LampPresentationBlock, on slide: LampPresentationSlide)
+        -> [(slide: LampPresentationSlide, chart: LampPresentationBlock)] {
+        ([nil] + (slide.composedPlan?.frames.map(\.id) ?? [])).map { frame in
+            var added = chart
+            added.frame = frame
+            var edited = slide
+            edited.blocks.append(added)
+            return (edited, added)
+        }
+    }
+
+    private static func referenceAdding(_ chart: LampPresentationBlock, to slide: LampPresentationSlide)
+        -> LampPresentationSlide? {
+        probes(chart, on: slide).first { probe in
+            probe.slide.draws(probe.chart) && Choices.lost(from: slide, to: probe.slide).isEmpty
+                && Choices.displaced(from: slide, to: probe.slide).isEmpty
+        }?.slide
+    }
+
+    private static func referenceWithheld(on slide: LampPresentationSlide) -> String? {
+        let chart = LampPresentationBlock(kind: .chart)
+        guard referenceAdding(chart, to: slide) == nil else { return nil }
+        let doing = "Adding a chart here"
+        for probe in probes(chart, on: slide) where probe.slide.draws(probe.chart) {
+            if let hidden = Choices.lost(from: slide, to: probe.slide).first?.block {
+                let named = (hidden.kind == .chart ? hidden.text : hidden.altText ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return "\(doing) would hide this slide's \(hidden.kind == .chart ? "chart" : "picture")"
+                    + "\(named.isEmpty ? "" : " (“\(named)”)"); move or remove that one first."
+            }
+            if let moved = Choices.displaced(from: slide, to: probe.slide).first {
+                return Choices.sentence(for: moved, doing: doing)
+            }
+        }
+        var probe = slide
+        probe.blocks.append(chart)
+        guard !probe.draws(chart) else { return "This slide can't show a chart." }
+        if let composed = probe.composedPlan { return composed.undrawnMessage(for: chart) }
+        return probe.drawsPictureBeside
+            ? "This slide already shows a picture or chart beside its words, so this chart is not shown."
+            : "A \(probe.layout.displayName) slide shows no chart, so this one is not shown."
+    }
+
+    /// Over generated slides, some with many frames: the one search makes
+    /// the slide the two did, and says the same where it is withheld.
+    @Test func addChartsOneSearchAnswersAsTheTwoDid() {
+        var state: UInt64 = 0x0ce5
+        func next(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+        let layouts: [LampPresentationSlideLayout] = [.titleAndBody, .title, .blank, .image, .twoColumn, .scripture]
+        let frameNames: [String?] = [nil, "picture", "f", "s1", "nowhere"]
+        var offered = 0
+        var withheld = 0
+        for _ in 0..<800 {
+            var blocks: [LampPresentationBlock] = [
+                .init(id: "t", kind: .title, text: "Heading", frame: "f"),
+                .init(id: "b", kind: .body, text: "Words", frame: next(5) == 0 ? "picture" : nil),
+            ]
+            for index in 0..<next(3) {
+                blocks.insert(.init(
+                    id: "p\(index)", kind: next(4) == 0 ? .chart : .image, assetPath: "Assets/\(index).jpg", altText: "P",
+                    placement: next(2) == 0 ? nil : .background, video: next(4) == 0 ? "Assets/\(index).mp4" : nil,
+                    frame: frameNames[next(frameNames.count)]
+                ), at: next(blocks.count + 1))
+            }
+            if next(2) == 0 { blocks.append(.init(id: "cap", kind: .caption, text: "Photo")) }
+            var frames: [LampPresentationFrame] = [
+                .init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5, rule: next(3) == 0 ? .init(weight: 16) : nil),
+                .init(name: "picture", x: next(2) == 0 ? 0.55 : 0.4, y: 0.1, width: 0.4, height: 0.5),
+            ]
+            for index in 0..<next(6) {
+                frames.append(.init(name: "s\(index)", x: 0.05 + 0.15 * Double(index), y: 0.7, width: 0.12, height: 0.2))
+            }
+            let slide = LampPresentationSlide(
+                layout: layouts[next(layouts.count)], blocks: blocks,
+                composition: next(4) == 0 ? nil : .init(frames: frames)
+            )
+            let chart = LampPresentationBlock(id: "new", kind: .chart)
+            let added = Choices.addingChart(chart, to: slide)
+            #expect(added == Self.referenceAdding(chart, to: slide), "\(slide)")
+            let reason = Choices.chartWithheld(on: slide)
+            #expect(reason == Self.referenceWithheld(on: slide), "\(slide)")
+            if added == nil { withheld += 1 } else { offered += 1 }
+        }
+        #expect(offered > 100 && withheld > 100, "\(offered) \(withheld)")
+    }
+
+    /// Where the layout's place beside the words is taken, no frame can
+    /// hold a chart, so Add Chart reads the slide and the chart added naming
+    /// no frame, and no frame's slide; where it must look frame by frame,
+    /// it reads each once, and its reason from what it read.
+    @Test func addChartReadsEachProbesPlanOnce() throws {
+        let spares: [LampPresentationFrame] = (0..<40).map { index in
+            .init(name: "s\(index)", x: 0.01 + 0.024 * Double(index), y: 0.7, width: 0.02, height: 0.2)
+        }
+        // A picture held beside the words.
+        var taken = Self.held()
+        taken.composition?.frames += spares
+        #expect(taken.composedPlan?.frames.count == 42)
+        let count = Choices.PlanCount()
+        let reason = Choices.$plansRead.withValue(count) { Choices.chartWithheld(on: taken) }
+        #expect(reason == Self.referenceWithheld(on: taken))
+        #expect(reason?.contains("This chart is not drawn") == true, "\(reason ?? "")")
+        #expect(count.count == 2, "plans read: \(count.count)")
+
+        // The place free, and no frame holding it: words in the first,
+        // and every other frame over it.
+        let overlapping: [LampPresentationFrame] = (0..<40).map { index in
+            .init(name: "o\(index)", x: 0.06 + 0.001 * Double(index), y: 0.12, width: 0.3, height: 0.3)
+        }
+        let crowded = LampPresentationSlide(
+            layout: .titleAndBody, blocks: [Self.words],
+            composition: .init(frames: [.init(name: "f", x: 0.05, y: 0.1, width: 0.4, height: 0.5)] + overlapping)
+        )
+        let drawn = try #require(crowded.composedPlan?.frames.count)
+        #expect(drawn == 41)
+        let searched = Choices.PlanCount()
+        let withheld = Choices.$plansRead.withValue(searched) { Choices.chartWithheld(on: crowded) }
+        #expect(withheld != nil && withheld == Self.referenceWithheld(on: crowded))
+        // The slide, the chart unframed, and the chart in each frame.
+        #expect(searched.count == 1 + 1 + drawn, "plans read: \(searched.count)")
+    }
+
+    /// The inspector asks a reason of every block it shows: words are
+    /// answered without reading the slide's plan, a picture from one
+    /// reading (Codex, round 1 on the Studio fixes).
+    @Test func aReasonForWordsReadsNoPlan() {
+        let slide = Self.held([.init(id: "behind", kind: .image, assetPath: "Assets/b.jpg", altText: "B", placement: .background)])
+        let words = Choices.PlanCount()
+        let none = Choices.$plansRead.withValue(words) { Choices.reason(for: "words", on: slide) }
+        #expect(none == nil && words.count == 0, "plans read: \(words.count)")
+        let picture = Choices.PlanCount()
+        _ = Choices.$plansRead.withValue(picture) { Choices.reason(for: "held", on: slide) }
+        #expect(picture.count == 1, "plans read: \(picture.count)")
+    }
+
     // MARK: - Words stay where they stand (Codex, round 1 on 0094)
 
     /// Add Chart doesn't take the frame unframed words fell into: their

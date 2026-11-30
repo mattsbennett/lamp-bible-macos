@@ -20,6 +20,11 @@ enum SlideStudioPictureChoices {
         var message: String?
     }
 
+    /// Counts the slides `Reading` reads the plans of, where a test asks,
+    /// so it can hold a search to reading each probe once.
+    final class PlanCount: @unchecked Sendable { var count = 0 }
+    @TaskLocal static var plansRead: PlanCount?
+
     /// What one slide draws, read from its plan once, so a row's probes
     /// each work out one plan, their edited slide's, and share the slide's
     /// own (Codex: a plan a block, on the main thread, was over a second for
@@ -44,6 +49,7 @@ enum SlideStudioPictureChoices {
         let homes: [String: LampPresentationComposedPlan.Home]
 
         init(_ slide: LampPresentationSlide) {
+            SlideStudioPictureChoices.plansRead?.count += 1
             self.slide = slide
             let composed = slide.composedPlan
             self.composed = composed
@@ -284,9 +290,19 @@ enum SlideStudioPictureChoices {
     /// sentence (`undrawnMessage(for:)`); on a laid-out slide, a picture's
     /// two of Studio's own, since core has no reason for a layout.
     static func reason(for blockID: String, on slide: LampPresentationSlide) -> String? {
+        // Asked of every block the inspector shows, words included: only a
+        // picture or chart has a plan worth reading for it (Codex, round 1).
         guard let block = slide.blocks.first(where: { $0.id == blockID }),
-              block.kind == .image || block.kind == .chart, !slide.draws(block) else { return nil }
-        if let composed = slide.composedPlan { return composed.undrawnMessage(for: block) }
+              block.kind == .image || block.kind == .chart else { return nil }
+        return reason(for: blockID, in: Reading(slide))
+    }
+
+    /// As `reason(for:on:)`, from the slide's plan already read.
+    static func reason(for blockID: String, in reading: Reading) -> String? {
+        let slide = reading.slide
+        guard let block = slide.blocks.first(where: { $0.id == blockID }),
+              block.kind == .image || block.kind == .chart, !reading.draws(block) else { return nil }
+        if let composed = reading.composed { return composed.undrawnMessage(for: block) }
         // A chart stands only beside the words, in the place a picture
         // takes (record 0094).
         if block.kind == .chart {
@@ -301,11 +317,13 @@ enum SlideStudioPictureChoices {
     }
 
     /// The slides Add Chart tries, in order: `chart`, a new chart, added
-    /// naming no frame, then naming each frame the slide draws.
+    /// naming no frame, then naming each frame the slide draws. Made one at
+    /// a time, as the search asks for them.
     private static func chartProbes(
         _ chart: LampPresentationBlock, on slide: LampPresentationSlide
-    ) -> [(slide: LampPresentationSlide, chart: LampPresentationBlock)] {
-        ([nil] + (slide.composedPlan?.frames.map(\.id) ?? [])).map { frame in
+    ) -> some Sequence<(slide: LampPresentationSlide, chart: LampPresentationBlock)> {
+        ([nil] + (slide.composedPlan?.frames.map(\.id) ?? [])).lazy.map {
+            frame -> (slide: LampPresentationSlide, chart: LampPresentationBlock) in
             var added = chart
             added.frame = frame
             var edited = slide
@@ -314,18 +332,58 @@ enum SlideStudioPictureChoices {
         }
     }
 
+    /// What Add Chart makes of `slide`, or why it is withheld: one search,
+    /// each probe's plan read once, for both answers (Codex, on 0094: asked
+    /// in turn, the two read every frame's plan twice, and an arranged slide
+    /// of 250 frames took most of a second in Debug).
+    private static func addChart(
+        _ chart: LampPresentationBlock, to slide: LampPresentationSlide
+    ) -> (slide: LampPresentationSlide?, withheld: String?) {
+        let before = Reading(slide)
+        let doing = "Adding a chart here"
+        // What the first way that draws the chart would hide or move.
+        var fault: String?
+        var unframed: Reading?
+        search: for probe in chartProbes(chart, on: slide) {
+            let after = Reading(probe.slide)
+            if unframed == nil {
+                unframed = after
+                // Where the layout's place beside the words is taken, or it
+                // has none, no frame holds the chart either: core refuses it
+                // for its layout, whichever frame it names (record 0094).
+                switch after.composed?.refusals[probe.chart.id] {
+                case .notBeside?, .noSideSlot?: break search
+                default: break
+                }
+            }
+            guard after.draws(probe.chart) else { continue }
+            if let hidden = lost(from: before, to: after).first?.block {
+                if fault == nil {
+                    let named = (hidden.kind == .chart ? hidden.text : hidden.altText ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    fault = "\(doing) would hide this slide's \(hidden.kind == .chart ? "chart" : "picture")"
+                        + "\(named.isEmpty ? "" : " (“\(named)”)"); move or remove that one first."
+                }
+                continue
+            }
+            if let moved = displaced(from: before, to: after).first {
+                if fault == nil { fault = sentence(for: moved, doing: doing) }
+                continue
+            }
+            return (probe.slide, nil)
+        }
+        if let fault { return (nil, fault) }
+        // None draws it: what is said of the chart added naming no frame.
+        return (nil, unframed.flatMap { reason(for: chart.id, in: $0) } ?? "This slide can't show a chart.")
+    }
+
     /// What Add Chart makes of `slide` (record 0094, applying 0084): the
     /// first of `chartProbes` whose slide draws the new chart, loses no
     /// picture or chart it drew, and keeps every words block where it
     /// stands (`displaced`); nil where none does, and Add Chart is withheld
     /// (`chartWithheld(on:)`).
     static func addingChart(_ chart: LampPresentationBlock, to slide: LampPresentationSlide) -> LampPresentationSlide? {
-        let before = Reading(slide)
-        return chartProbes(chart, on: slide).first { probe in
-            let after = Reading(probe.slide)
-            return after.draws(probe.chart) && lost(from: before, to: after).isEmpty
-                && displaced(from: before, to: after).isEmpty
-        }?.slide
+        addChart(chart, to: slide).slide
     }
 
     /// Why Add Chart is withheld on `slide`, where it is: what the first
@@ -334,24 +392,7 @@ enum SlideStudioPictureChoices {
     static func chartWithheld(on slide: LampPresentationSlide) -> String? {
         // Made as Add Chart makes its chart, so no block of the slide's can
         // share its id.
-        let chart = LampPresentationBlock(kind: .chart)
-        guard addingChart(chart, to: slide) == nil else { return nil }
-        let doing = "Adding a chart here"
-        let before = Reading(slide)
-        for probe in chartProbes(chart, on: slide) {
-            let after = Reading(probe.slide)
-            guard after.draws(probe.chart) else { continue }
-            if let hidden = lost(from: before, to: after).first?.block {
-                let named = (hidden.kind == .chart ? hidden.text : hidden.altText ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return "\(doing) would hide this slide's \(hidden.kind == .chart ? "chart" : "picture")"
-                    + "\(named.isEmpty ? "" : " (“\(named)”)"); move or remove that one first."
-            }
-            if let moved = displaced(from: before, to: after).first { return sentence(for: moved, doing: doing) }
-        }
-        var probe = slide
-        probe.blocks.append(chart)
-        return reason(for: chart.id, on: probe) ?? "This slide can't show a chart."
+        addChart(LampPresentationBlock(kind: .chart), to: slide).withheld
     }
 
     /// Whether a new picture goes behind `slide` rather than beside its
