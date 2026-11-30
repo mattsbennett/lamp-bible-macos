@@ -332,6 +332,8 @@ extension NSAttributedString.Key {
     static let lampCommentaryIcon = NSAttributedString.Key("lampCommentaryIcon")
     /// The empty paragraph that leaves room under the last passage.
     static let lampCommentaryTail = NSAttributedString.Key("lampCommentaryTail")
+    /// On a note's marker in a unit drawn by its blocks: the note's id.
+    static let lampCommentaryNote = NSAttributedString.Key("lampCommentaryNote")
 }
 
 /// A symbol set before a paragraph, as a SwiftUI `Label` sets its icon.
@@ -529,8 +531,8 @@ private struct CommentaryTextWriter {
         var spacing = spacingBefore
         var start: Int?
         var label: String?
-        func add(_ block: NSAttributedString) {
-            let location = append(block, spacingBefore: spacing)
+        func add(_ block: NSAttributedString, spacedBy space: CGFloat? = nil) {
+            let location = append(block, spacingBefore: start == nil ? spacing : space ?? spacing)
             if start == nil { start = location }
             spacing = 10
         }
@@ -549,14 +551,45 @@ private struct CommentaryTextWriter {
             if own != shown { add(verseLabel(own)) }
             label = own
         }
-        if let introduction = unit.introduction {
-            add(linked(introduction, links: links, font: proseFont(size: fontSize), color: .lampProse))
+        func addColumn(_ column: LampCommentaryStoredBody.Column) {
+            switch column {
+            case .introduction:
+                if let introduction = unit.introduction {
+                    add(linked(introduction, links: links, font: proseFont(size: fontSize), color: .lampProse))
+                }
+            case .translation:
+                if let translation = unit.translation {
+                    add(linked(translation, links: links, font: proseFont(size: fontSize, italic: true), color: .lampSecondaryText))
+                }
+            case .commentary:
+                if let commentary = unit.commentary {
+                    add(linked(commentary, links: links, font: proseFont(size: fontSize), color: .lampProse))
+                }
+            }
         }
-        if let translation = unit.translation {
-            add(linked(translation, links: links, font: proseFont(size: fontSize, italic: true), color: .lampSecondaryText))
-        }
-        if let commentary = unit.commentary {
-            add(linked(commentary, links: links, font: proseFont(size: fontSize), color: .lampProse))
+        // A unit whose blocks draw is drawn by them, where their copy for an
+        // older reader is stored, and its other columns as before; any other
+        // unit by its columns. Its parts are read once: each read decodes
+        // its blocks.
+        let parts = unit.blocksJSON == nil ? [] : unit.storedParts
+        if parts.contains(where: { if case .blocks = $0 { true } else { false } }) {
+            for part in parts {
+                switch part {
+                case .text(let column, _):
+                    addColumn(column)
+                case .blocks(let blocks):
+                    for piece in blockPieces(blocks, footnoteNumbers: unit.footnoteNumbers) {
+                        switch piece {
+                        case .text(let text, let space):
+                            add(text, spacedBy: space)
+                        case .rule:
+                            ruleBeforeNext(gapAbove: 10, gapBelow: 10)
+                        }
+                    }
+                }
+            }
+        } else {
+            for column in LampCommentaryStoredBody.Column.allCases { addColumn(column) }
         }
         if let footnotes = unit.footnotes {
             if unit.footnotesAreTheComment {
@@ -569,6 +602,164 @@ private struct CommentaryTextWriter {
             add(appendedLinks(unmatched, font: proseFont(size: fontSize)))
         }
         return (start, label)
+    }
+
+    /// One thing a unit's blocks draw in the pane: a paragraph or more of
+    /// text, with the space above it, or a rule above the next.
+    enum BlockPiece {
+        case text(NSAttributedString, spacing: CGFloat)
+        case rule
+    }
+
+    /// A unit's blocks as the pane draws them: prose as text — a paragraph,
+    /// heading, quotation, list, divider, a block of a kind no reader knows
+    /// (drawn as a paragraph, as both apps draw it), and the content of a
+    /// figure none of whose parts draws — each text resolved by core
+    /// (`LampBookTextResolver`, in a commentary) with the unit's numbers for
+    /// its notes. Every other block (a figure, table, picture or recording)
+    /// draws its core projection, the words an older reader shows of it,
+    /// until those draw as views. A block that draws nothing by core's rule
+    /// (`LampBookDrawnText.draws`) adds nothing.
+    func blockPieces(_ blocks: [LampBookContentBlock], footnoteNumbers: [String: Int]) -> [BlockPiece] {
+        var pieces: [BlockPiece] = []
+        func prose(_ content: LampBookAnnotatedText, font: NSFont, color: NSColor = .lampProse,
+                   indent: CGFloat = 0, spacing: CGFloat = 10) {
+            let paragraph = paragraphStyle(font: font, headIndent: indent)
+            pieces.append(.text(blockText(content, font: font, color: color, paragraph: paragraph,
+                                          footnoteNumbers: footnoteNumbers), spacing: spacing))
+        }
+        for block in blocks where LampBookDrawnText.draws(block) {
+            switch block.type {
+            case "paragraph":
+                if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
+            case "heading":
+                let level = block.level ?? 2
+                if let content = block.content {
+                    prose(content, font: proseFont(size: fontSize + (level <= 1 ? 3 : level == 2 ? 2 : 1),
+                                                    weight: level <= 2 ? .bold : .semibold),
+                          color: .labelColor, spacing: 14)
+                }
+            case "blockquote":
+                if let content = block.content {
+                    prose(content, font: proseFont(size: max(fontSize - 1, 10)), indent: 16)
+                }
+            case "list":
+                pieces.append(.text(listText(block.items, numbered: block.listType == "numbered", depth: 0,
+                                             footnoteNumbers: footnoteNumbers), spacing: 10))
+            case "thematic-break":
+                pieces.append(.rule)
+            case "figure" where LampBookDrawnText.drawsContentInstead(block):
+                if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
+            case "figure", "table", "image", "audio":
+                let projection = LampBookDrawnText.projection(of: [block], figures: .asParts)
+                if !projection.text.isEmpty { prose(projection, font: proseFont(size: fontSize)) }
+            default:
+                if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
+            }
+        }
+        return pieces
+    }
+
+    /// A list's items, each a paragraph with its marker hanging in the
+    /// indent, an item's own items under it one step in.
+    func listText(_ items: [LampBookListItem], numbered: Bool, depth: Int, footnoteNumbers: [String: Int]) -> NSAttributedString {
+        let font = proseFont(size: fontSize)
+        let step: CGFloat = 22
+        let result = NSMutableAttributedString()
+        for (index, item) in items.enumerated() {
+            if result.length > 0 { result.append(NSAttributedString(string: "\n", attributes: attributes(font: font))) }
+            let paragraph = paragraphStyle(font: font, headIndent: CGFloat(depth + 1) * step).mutableCopy() as! NSMutableParagraphStyle
+            paragraph.firstLineHeadIndent = CGFloat(depth) * step
+            paragraph.tabStops = [NSTextTab(textAlignment: .left, location: CGFloat(depth + 1) * step)]
+            let marker = numbered ? "\(index + 1).\t" : "•\t"
+            result.append(NSAttributedString(string: marker, attributes: [
+                .font: font, .foregroundColor: NSColor.lampSecondaryText, .paragraphStyle: paragraph,
+            ]))
+            result.append(blockText(item.content, font: font, color: .lampProse, paragraph: paragraph,
+                                    footnoteNumbers: footnoteNumbers))
+            if !item.children.isEmpty {
+                result.append(NSAttributedString(string: "\n", attributes: attributes(font: font)))
+                result.append(listText(item.children, numbered: false, depth: depth + 1, footnoteNumbers: footnoteNumbers))
+            }
+        }
+        return result
+    }
+
+    /// A block's text as the pane draws it, from what core resolves each
+    /// stretch to be (`LampBookTextResolver.resolve`, in a commentary):
+    ///
+    /// - emphasis as italic or bold, small capitals as small capitals;
+    /// - a cited passage linked as the pane links every reference, opening
+    ///   its preview; a link to the web at its address; a link whose only
+    ///   target is a place is plain words (opening one from the pane is
+    ///   not in this cut);
+    /// - an original-language word underlined in its colour, as the book
+    ///   reader draws one;
+    /// - a note's marker as its number, raised and small, by the owner's
+    ///   rule that markers are numerals; a page marker small and grey.
+    ///
+    /// Built off the main thread with the rest of the chapter, so it sets
+    /// only fonts and colours the pane's style decides.
+    func blockText(
+        _ content: LampBookAnnotatedText, font: NSFont, color: NSColor,
+        paragraph: NSParagraphStyle, footnoteNumbers: [String: Int]
+    ) -> NSAttributedString {
+        let resolved = LampBookTextResolver.resolve(content, footnoteNumbers: footnoteNumbers, containingKind: "commentary")
+        let result = NSMutableAttributedString()
+        for run in resolved.runs {
+            var text = String(resolved[run.range].characters)
+            var runFont = font
+            var traits: NSFontDescriptor.SymbolicTraits = []
+            if let intent = run.inlinePresentationIntent {
+                if intent.contains(.stronglyEmphasized) { traits.insert(.bold) }
+                if intent.contains(.emphasized) { traits.insert(.italic) }
+            }
+            if !traits.isEmpty {
+                let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(traits))
+                runFont = NSFont(descriptor: descriptor, size: font.pointSize) ?? font
+            }
+            if run.bookSmallCaps == true {
+                let descriptor = runFont.fontDescriptor.addingAttributes([.featureSettings: [
+                    [NSFontDescriptor.FeatureKey.typeIdentifier: kLowerCaseType,
+                     NSFontDescriptor.FeatureKey.selectorIdentifier: kLowerCaseSmallCapsSelector],
+                    [NSFontDescriptor.FeatureKey.typeIdentifier: kUpperCaseType,
+                     NSFontDescriptor.FeatureKey.selectorIdentifier: kUpperCaseSmallCapsSelector],
+                ]])
+                runFont = NSFont(descriptor: descriptor, size: runFont.pointSize) ?? runFont
+            }
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: runFont, .foregroundColor: color, .paragraphStyle: paragraph,
+            ]
+            if let footnote = run.bookFootnote, footnote.isMarker {
+                text = footnote.number.map(String.init) ?? "•"
+                attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize * 0.68, 9), weight: .medium)
+                attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
+                attributes[.foregroundColor] = NSColor.lampLink
+                attributes[.lampCommentaryNote] = footnote.id
+            } else if run.bookPage != nil {
+                attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize - 3, 9))
+                attributes[.foregroundColor] = NSColor.lampSecondaryText
+            } else if let passage = run.bookScripture {
+                if let url = LampScriptureLink(startReference: passage.start, endReference: passage.end).inlineURL {
+                    attributes[.link] = url
+                    attributes[.foregroundColor] = NSColor.lampLink
+                }
+            } else if let web = run.link {
+                attributes[.link] = web
+                attributes[.foregroundColor] = NSColor.lampLink
+            }
+            if run.bookOriginalLanguage != nil {
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attributes[.foregroundColor] = NSColor.lampOriginalLanguage
+            }
+            if run.bookUnderline == true {
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+            result.append(NSAttributedString(string: text, attributes: attributes))
+        }
+        // Last: Hebrew followed by "1 Kgs" would draw the 1 before the Hebrew.
+        LampBidiNumbers.holdLeftToRight(in: result)
+        return result
     }
 
     /// `text` with each reference linked where its words first appear and

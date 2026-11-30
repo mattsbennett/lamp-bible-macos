@@ -31,11 +31,12 @@ import Testing
 /// - (d) `esvsb-2.3+figures+24x40`: (c) with the book pane's 24-column,
 ///   40-row table as a bare table block in the middle.
 ///
-/// Until the pane draws blocks, a unit with them draws its stored copy for
-/// an older reader — core's projection, the column a 2.3 compiler writes —
-/// and so does this: (c) and (d) are measured as the pane draws them today,
-/// their figures as lines of text, and are not yet a "before" for drawing
-/// them. Each line says which (`draws=`).
+/// The pane draws a 2.3 unit's prose blocks as its text, and its figures,
+/// tables and pictures by their core projection, lines of text, until they
+/// draw as views. Each unit also carries that projection as its stored copy
+/// for an older reader, as a 2.3 compiler writes it, which is what the pane
+/// drew of every unit before it drew blocks (the "before" numbers, taken at
+/// 7aa03bd5). Each line says what it measures (`draws=`).
 ///
 /// Each chapter is built as the pane builds one (`CommentaryDocument.build`,
 /// which the app runs off the main thread), from fresh units each run, since
@@ -207,8 +208,8 @@ struct CommentaryPaneMeasurementTests {
 
     private struct Fixture {
         let name: String
-        /// What the pane draws of its blocks: their projection until it draws
-        /// blocks, so not yet a "before" for (c) and (d).
+        /// What the pane draws of the units: their 2.2 text, or their blocks,
+        /// figures by their projection.
         let draws: String
         let makeUnits: () throws -> [LampCommentaryUnit]
     }
@@ -294,9 +295,9 @@ struct CommentaryPaneMeasurementTests {
         let bigTable = (after: pericopes / 2 + 3, blocks: [table(id: 9, columns: 24, rows: 40)])
         return [
             Fixture(name: "a-nic-2.2", draws: "text", makeUnits: nic),
-            Fixture(name: "b-esvsb-2.3", draws: "text", makeUnits: esvsb(extra: [])),
-            Fixture(name: "c-esvsb-2.3+figures", draws: "projection", makeUnits: esvsb(extra: figureUnits)),
-            Fixture(name: "d-esvsb-2.3+figures+24x40", draws: "projection", makeUnits: esvsb(extra: figureUnits + [bigTable])),
+            Fixture(name: "b-esvsb-2.3", draws: "blocks", makeUnits: esvsb(extra: [])),
+            Fixture(name: "c-esvsb-2.3+figures", draws: "blocks+projection", makeUnits: esvsb(extra: figureUnits)),
+            Fixture(name: "d-esvsb-2.3+figures+24x40", draws: "blocks+projection", makeUnits: esvsb(extra: figureUnits + [bigTable])),
         ]
     }
 
