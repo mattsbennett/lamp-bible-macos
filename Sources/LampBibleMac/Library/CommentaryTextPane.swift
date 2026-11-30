@@ -563,7 +563,6 @@ private struct CommentaryTextWriter {
         var spacing = spacingBefore
         var start: Int?
         var label: String?
-        let unitStart = output.length
         func add(_ block: NSAttributedString, spacedBy space: CGFloat? = nil) {
             let location = append(block, spacingBefore: start == nil ? spacing : space ?? spacing)
             if start == nil { start = location }
@@ -648,7 +647,9 @@ private struct CommentaryTextWriter {
         // words: a note over a citation's words takes them, and its label
         // is still there to read.
         let appended = drawsBlocks
-            ? Self.unlinked(links, in: output, from: unitStart, documents: marks.map { [$0.document] } ?? [])
+            // From the unit's first character drawn: the break before it
+            // takes the paragraph before's attributes, a link among them.
+            ? Self.unlinked(links, in: output, from: start ?? output.length, documents: marks.map { [$0.document] } ?? [])
             : unmatched
         if !appended.isEmpty {
             add(appendedLinks(appended, font: proseFont(size: fontSize)))

@@ -108,6 +108,19 @@ struct BookContentBlockView: View {
         case "image", "audio":
             if let mediaBlock = mediaBlockView() {
                 mediaBlock
+            } else if !unavailableCaptionMedia.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    missingMedia()
+                    ForEach(unavailableCaptionMedia) { media in
+                        BookMediaBlockView(
+                            media: media, caption: nil, alignment: block.alignment,
+                            showWaveform: block.showWaveform, autoplay: false,
+                            moduleID: moduleID, libraryRootURL: libraryRootURL, document: document,
+                            selectFootnote: selectFootnote, presentImage: presentImage,
+                            showsAltAsCaption: showsAltAsCaption, drawsCaptionMedia: false
+                        )
+                    }
+                }
             } else {
                 missingMedia()
             }
@@ -151,6 +164,15 @@ struct BookContentBlockView: View {
             presentImage: presentImage,
             showsAltAsCaption: showsAltAsCaption
         )
+    }
+
+    /// In a commentary, the pictures and recordings a media block's caption
+    /// places when its own item does not draw, missing or of another kind:
+    /// drawn under the box, as `BookMediaBlockView` draws them under a file
+    /// missing from the Mac. A book's block draws only the box, as it did.
+    var unavailableCaptionMedia: [BookReaderMedia] {
+        guard document.containingKind == "commentary", let caption = block.caption?.annotatedText else { return [] }
+        return document.placedMedia(BookFigureParts.mediaPlacements(in: caption).filter { $0.id != block.mediaID })
     }
 
     /// A picture or recording block whose `mediaId` the book has no item

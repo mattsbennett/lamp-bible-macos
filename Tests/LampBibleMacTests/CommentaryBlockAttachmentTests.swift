@@ -599,4 +599,68 @@ struct CommentaryBlockAttachmentTests {
         let mark = try #require(document.text.attribute(.lampCommentaryNote, at: marker, effectiveRange: nil) as? CommentaryNoteMark)
         #expect(BookProseView.media(in: mark.footnote.content.annotatedText, document: mark.document).map(\.id) == ["map-1"])
     }
+
+    // MARK: Review round 5
+
+    /// What a unit links is read from its own first character: the break
+    /// before it carries the unit before's attributes, and a link ending
+    /// that unit is not this one's.
+    @Test func aLinkEndingTheUnitBeforeIsNotThisOnes() throws {
+        func unit(_ id: String, order: Int, blocks: String, json: String, notes: String? = nil) -> LampCommentaryUnit {
+            LampCommentaryUnit(
+                unitID: id, moduleID: "ESVSB", moduleName: "ESVSB", bookNumber: 1, chapterNumber: 2,
+                startReference: 1_002_004 + order, endReference: nil, unitType: "verse", level: 2,
+                commentary: "x", orderIndex: order, commentaryJSON: json, footnotesJSON: notes, blocksJSON: blocks
+            )
+        }
+        let a = unit("a", order: 1,
+                     blocks: #"[{"type":"paragraph","content":{"text":"As in Gen 2:8","annotations":[{"type":"scripture","start":6,"end":13,"data":{"sv":1002008}}]}}]"#,
+                     json: #"{"text":"As in Gen 2:8","annotations":[{"type":"scripture","start":6,"end":13,"data":{"sv":1002008}}]}"#)
+        let b = unit("b", order: 2,
+                     blocks: #"[{"type":"paragraph","content":{"text":"Gen 2:8 again.","annotations":[{"type":"scripture","start":0,"end":7,"data":{"sv":1002008}},{"type":"footnote","start":0,"end":7,"id":"n1"}]}}]"#,
+                     json: #"{"text":"Gen 2:8 again.","annotations":[{"type":"scripture","start":0,"end":7,"data":{"sv":1002008}}]}"#,
+                     notes: #"[{"id":"n1","content":"A note."}]"#)
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [a, b])], style: style)
+        var linked = 0
+        document.text.enumerateAttribute(.link, in: NSRange(location: 0, length: document.text.length)) { value, _, _ in
+            if let url = value as? URL, LampScriptureLink(previewURL: url)?.startReference == 1_002_008 { linked += 1 }
+        }
+        #expect(linked == 2, "A's link in its text, and B's appended: \(linked)")
+    }
+
+    /// A commentary media block whose own item does not draw still draws
+    /// the pictures its caption places; a book's draws only the box.
+    @Test func aCaptionsPicturesDrawWhenItsBlocksItemDoesNot() throws {
+        let block = try JSONDecoder().decode(LampBookContentBlock.self, from: Data(#"""
+        {"type":"image","mediaId":"a-1","caption":{"text":"See the map.","annotations":[{"type":"media","start":8,"end":11,"data":{"mediaId":"map-1"}}]}}
+        """#.utf8))
+        func view(_ kind: String) throws -> BookContentBlockView {
+            let document = BookSectionReaderDocument(
+                sectionID: "s", moduleID: "ESVSB", decoded: BookReaderDecodedBlocks(blocks: [block], discardedBlockCount: 0),
+                footnotes: [], footnoteNumbers: [:],
+                mediaByID: ["a-1": try Self.recording("a-1"), "map-1": try Self.media("map-1")],
+                containingKind: kind, mediaFolders: nil
+            )
+            return BookContentBlockView(
+                block: block, document: document, moduleID: "ESVSB", libraryRootURL: URL(fileURLWithPath: "/tmp"),
+                fontSize: 15, lineSpacing: 4, typeface: .serif, selectFootnote: { _ in }, presentImage: { _, _ in }
+            )
+        }
+        #expect(try view("commentary").mediaBlockView() == nil)
+        #expect(try view("commentary").unavailableCaptionMedia.map(\.id) == ["map-1"])
+        #expect(try view("book").unavailableCaptionMedia.isEmpty)
+    }
+
+    /// Prose places a picture as core's projection keeps it: a point at the
+    /// text's end draws, one past it does not.
+    @Test func aMediaPointPastTheTextsEndDoesNotDraw() throws {
+        func build(at offset: Int) throws -> CommentaryDocument {
+            let blocks = #"[{"type":"paragraph","content":{"text":"See.","annotations":[{"type":"media","start":\#(offset),"end":\#(offset),"data":{"mediaId":"map-1"}}]}}]"#
+            return CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+                unit("a", start: 1_002_008, order: 1, blocks: blocks),
+            ])], style: style, media: moduleMedia([try Self.media("map-1")]))
+        }
+        #expect(attachments(in: try build(at: 4)).count == 1)
+        #expect(attachments(in: try build(at: 9)).isEmpty)
+    }
 }

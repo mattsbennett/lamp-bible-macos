@@ -135,13 +135,7 @@ public enum BookFigureParts {
     /// declares; not yet one per id, which the document's lookup decides
     /// once it knows which draw (`BookSectionReaderDocument.placedMedia`).
     public static func mediaPlacements(in text: LampBookAnnotatedText) -> [BookMediaPlacement] {
-        let kept = LampBookDrawnText.projection(
-            of: [LampBookContentBlock(type: "paragraph", content: text)],
-            figures: .asParts,
-            keeping: { $0.type == "media" },
-            mediaPoints: true
-        )
-        return BookMediaPlacement.placements(in: kept)
+        BookMediaPlacement.placements(in: text)
     }
 }
 
@@ -156,9 +150,20 @@ public struct BookMediaPlacement: Equatable, Sendable {
         self.declaredKind = declaredKind
     }
 
-    /// Each `media` annotation of `text`, in the order written.
+    /// Each `media` annotation of `text` that core keeps when it projects
+    /// the text (`LampBookDrawnText.projection`, with `mediaPoints`), in the
+    /// order written: a span on its words, or a point within them or at
+    /// their end; not one that starts past the end. The one reading of where
+    /// a text places media, for prose, list items, notes, captions, cells
+    /// and figure parts alike.
     public static func placements(in text: LampBookAnnotatedText) -> [BookMediaPlacement] {
-        text.annotations.compactMap { annotation in
+        let kept = LampBookDrawnText.projection(
+            of: [LampBookContentBlock(type: "paragraph", content: text)],
+            figures: .asParts,
+            keeping: { $0.type == "media" },
+            mediaPoints: true
+        )
+        return kept.annotations.compactMap { annotation in
             guard annotation.type == "media", let id = annotation.data?.mediaID else { return nil }
             return BookMediaPlacement(id: id, declaredKind: annotation.data?.mediaType)
         }
