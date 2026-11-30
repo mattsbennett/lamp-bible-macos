@@ -47,6 +47,19 @@ struct CommentaryDocument: @unchecked Sendable {
     /// they were, two ids SQLite tells apart and Swift does not (one
     /// spelled composed, one decomposed) shared one unit's links (found by
     /// Codex).
+    /// `contentFingerprint(of:)` with each commentary's media, which its
+    /// blocks draw: none given, it is the pages' alone.
+    static func contentFingerprint(of pages: [LampCommentaryPage], media: [String: CommentaryModuleMedia]) -> Int {
+        guard !media.isEmpty else { return contentFingerprint(of: pages) }
+        var hasher = Hasher()
+        hasher.combine(contentFingerprint(of: pages))
+        for (moduleID, entry) in media.sorted(by: { Array($0.key.utf8).lexicographicallyPrecedes(Array($1.key.utf8)) }) {
+            hasher.combine(LampExactID(moduleID))
+            entry.hash(into: &hasher)
+        }
+        return hasher.finalize()
+    }
+
     static func contentFingerprint(of pages: [LampCommentaryPage]) -> Int {
         var hasher = Hasher()
         for page in pages {
@@ -188,7 +201,10 @@ struct CommentaryDocument: @unchecked Sendable {
     /// for a verse note, its verse. In printed order NIC returns to a pericope's first verse
     /// between later ones, and run headings repeated it, eighty of them in
     /// Mark 1 where verse order had forty.
-    static func build(title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle) -> CommentaryDocument {
+    static func build(
+        title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle,
+        media: [String: CommentaryModuleMedia] = [:]
+    ) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
         // Sorted only to be drawn: the key is the pages as given, as the
         // pane fingerprints them when it reads them, or the two keys
@@ -197,6 +213,7 @@ struct CommentaryDocument: @unchecked Sendable {
             .sorted { ($0.1.moduleName, $0.1.moduleID) < ($1.1.moduleName, $1.1.moduleID) }
             .map(\.0)
         var writer = CommentaryTextWriter(style: style)
+        writer.media = media
         var anchors: [VerseAnchor] = []
         var locations: [Int] = []
         var targets: [Target] = []
@@ -273,7 +290,7 @@ struct CommentaryDocument: @unchecked Sendable {
             targetLocations.append(rowStart)
         }
         return CommentaryDocument(
-            key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages), style: style),
+            key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages, media: media), style: style),
             text: writer.output,
             anchors: anchors,
             anchorLocations: locations,
@@ -366,6 +383,9 @@ final class CommentaryIcon: NSObject {
 /// the stack the pane used to be.
 private struct CommentaryTextWriter {
     let style: CommentaryTextStyle
+    /// Each commentary's media and folders, by module, for the blocks
+    /// drawn by views.
+    var media: [String: CommentaryModuleMedia] = [:]
     let output = NSMutableAttributedString()
     /// A rule to draw above the next block: the gap over it and under it.
     private var pendingRule: (above: CGFloat, below: CGFloat)?
@@ -578,10 +598,12 @@ private struct CommentaryTextWriter {
                 case .text(let column, _):
                     addColumn(column)
                 case .blocks(let blocks):
-                    for piece in blockPieces(blocks, footnoteNumbers: unit.footnoteNumbers) {
+                    for piece in blockPieces(blocks, of: unit, footnoteNumbers: unit.footnoteNumbers) {
                         switch piece {
                         case .text(let text, let space):
                             add(text, spacedBy: space)
+                        case .attachment(let attachment, let space):
+                            add(attachmentParagraph(attachment), spacedBy: space)
                         case .rule:
                             ruleBeforeNext(gapAbove: 10, gapBelow: 10)
                         }
@@ -605,30 +627,84 @@ private struct CommentaryTextWriter {
     }
 
     /// One thing a unit's blocks draw in the pane: a paragraph or more of
-    /// text, with the space above it, or a rule above the next.
+    /// text, a block drawn by a view, each with the space above it, or a
+    /// rule above the next.
     enum BlockPiece {
         case text(NSAttributedString, spacing: CGFloat)
+        case attachment(CommentaryBlockAttachment, spacing: CGFloat)
         case rule
     }
 
-    /// A unit's blocks as the pane draws them: prose as text — a paragraph,
+    /// A unit's blocks as the pane draws them. Prose is text: a paragraph,
     /// heading, quotation, list, divider, a block of a kind no reader knows
     /// (drawn as a paragraph, as both apps draw it), and the content of a
-    /// figure none of whose parts draws — each text resolved by core
+    /// figure none of whose parts draws, each text resolved by core
     /// (`LampBookTextResolver`, in a commentary) with the unit's numbers for
-    /// its notes. Every other block (a figure, table, picture or recording)
-    /// draws its core projection, the words an older reader shows of it,
-    /// until those draw as views. A block that draws nothing by core's rule
+    /// its notes. A figure, table, picture or recording is drawn by the book
+    /// reader's view of it, an attachment; so is each picture or recording
+    /// a prose text's `media` annotations place, under it, as the book
+    /// reader draws them. A block that draws nothing by core's rule
     /// (`LampBookDrawnText.draws`) adds nothing.
-    func blockPieces(_ blocks: [LampBookContentBlock], footnoteNumbers: [String: Int]) -> [BlockPiece] {
+    func blockPieces(
+        _ blocks: [LampBookContentBlock], of unit: LampCommentaryUnit, footnoteNumbers: [String: Int]
+    ) -> [BlockPiece] {
+        let drawn = blocks.filter(LampBookDrawnText.draws)
+        let moduleMedia = media[unit.moduleID]
+        let mediaByID = Dictionary((moduleMedia?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func isView(_ block: LampBookContentBlock) -> Bool {
+            switch block.type {
+            case "figure": !LampBookDrawnText.drawsContentInstead(block)
+            case "table", "image", "audio": true
+            default: false
+            }
+        }
+        func placedMedia(_ content: LampBookAnnotatedText) -> [LampBookMedia] {
+            var seen: Set<String> = []
+            return content.annotations.compactMap { annotation in
+                guard annotation.type == "media", let id = annotation.data?.mediaID,
+                      seen.insert(id).inserted else { return nil }
+                return mediaByID[id]
+            }
+        }
+        // The unit's document, for its blocks drawn by views alone: made
+        // only for a unit that has one, so a unit of prose styles its texts
+        // once, as the pane's text.
+        let viewBlocks = drawn.filter(isView)
+        let hasPlacedMedia = drawn.contains { !isView($0) && $0.content.map { !placedMedia($0).isEmpty } == true }
+        let document: BookSectionReaderDocument? = viewBlocks.isEmpty && !hasPlacedMedia ? nil : BookSectionReaderDocument(
+            sectionID: unit.id,
+            moduleID: unit.moduleID,
+            decoded: BookReaderDecodedBlocks(blocks: viewBlocks, discardedBlockCount: 0),
+            footnotes: unit.notes,
+            footnoteNumbers: footnoteNumbers,
+            media: moduleMedia?.items ?? [],
+            containingKind: "commentary",
+            mediaFolders: moduleMedia?.folders ?? LampBookMediaFiles.Folders(
+                read: [], install: URL(fileURLWithPath: NSTemporaryDirectory()), kind: .commentary
+            )
+        )
+        func attachment(_ content: CommentaryBlockAttachment.Content, spoken: String) -> CommentaryBlockAttachment? {
+            guard let document else { return nil }
+            return CommentaryBlockAttachment(
+                content: content, document: document,
+                libraryRootURL: moduleMedia?.libraryRootURL ?? URL(fileURLWithPath: NSTemporaryDirectory()),
+                fontSize: Double(fontSize), lineSpacing: Double(lineSpacing), typeface: style.typeface, spokenText: spoken
+            )
+        }
+
         var pieces: [BlockPiece] = []
         func prose(_ content: LampBookAnnotatedText, font: NSFont, color: NSColor = .lampProse,
                    indent: CGFloat = 0, spacing: CGFloat = 10) {
             let paragraph = paragraphStyle(font: font, headIndent: indent)
             pieces.append(.text(blockText(content, font: font, color: color, paragraph: paragraph,
                                           footnoteNumbers: footnoteNumbers), spacing: spacing))
+            for item in placedMedia(content) {
+                if let attachment = attachment(.media(item), spoken: item.alt ?? item.filename) {
+                    pieces.append(.attachment(attachment, spacing: 12))
+                }
+            }
         }
-        for block in blocks where LampBookDrawnText.draws(block) {
+        for block in drawn {
             switch block.type {
             case "paragraph":
                 if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
@@ -648,16 +724,31 @@ private struct CommentaryTextWriter {
                                              footnoteNumbers: footnoteNumbers), spacing: 10))
             case "thematic-break":
                 pieces.append(.rule)
-            case "figure" where LampBookDrawnText.drawsContentInstead(block):
-                if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
-            case "figure", "table", "image", "audio":
-                let projection = LampBookDrawnText.projection(of: [block], figures: .asParts)
-                if !projection.text.isEmpty { prose(projection, font: proseFont(size: fontSize)) }
+            case _ where isView(block):
+                let spoken = LampBookDrawnText.projection(of: [block], figures: .asParts).text
+                if let attachment = attachment(.block(block), spoken: spoken) {
+                    pieces.append(.attachment(attachment, spacing: 14))
+                }
             default:
+                // A paragraph's kin, and a figure drawn by its content.
                 if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
             }
         }
         return pieces
+    }
+
+    /// A block drawn by a view: its attachment character as a paragraph of
+    /// its own, with no line spacing or least line height of its own, so
+    /// its line is the block's height.
+    func attachmentParagraph(_ attachment: CommentaryBlockAttachment) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.baseWritingDirection = .leftToRight
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.addAttributes([
+            .font: proseFont(size: fontSize),
+            .paragraphStyle: paragraph,
+        ], range: NSRange(location: 0, length: text.length))
+        return text
     }
 
     /// A list's items, each a paragraph with its marker hanging in the
@@ -859,6 +950,11 @@ struct CommentaryTextPane: NSViewRepresentable {
     let pane: StudyPaneState?
     /// A reference clicked, and where its words are, in this view's space.
     let openLink: (URL, CGRect) -> Void
+    /// A picture in a block clicked, to be shown large, with its caption.
+    var presentImage: ((NSImage, String) -> Void)? = nil
+    /// A note's marker clicked in a block: the note, the unit's document it
+    /// belongs to, and where the click was, in this view's space.
+    var showNote: ((BookReaderFootnote, BookSectionReaderDocument, CGRect) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -873,6 +969,8 @@ struct CommentaryTextPane: NSViewRepresentable {
         coordinator.scrollLink = scrollLink
         coordinator.pane = pane
         coordinator.openLink = openLink
+        coordinator.presentImage = presentImage
+        coordinator.showNote = showNote
         // The selected verse first, so a chapter shown before the reader has
         // reported a position still opens at it.
         coordinator.follow(focusedReference)
@@ -895,6 +993,8 @@ struct CommentaryTextPane: NSViewRepresentable {
         }
         weak var pane: StudyPaneState?
         var openLink: ((URL, CGRect) -> Void)?
+        var presentImage: ((NSImage, String) -> Void)?
+        var showNote: ((BookReaderFootnote, BookSectionReaderDocument, CGRect) -> Void)?
 
         private weak var scrollView: CommentaryScrollView?
         private var textView: CommentaryTextView?
@@ -1389,6 +1489,12 @@ struct CommentaryTextPane: NSViewRepresentable {
             return true
         }
 
+        /// A note's marker clicked in a block drawn by a view: shown where
+        /// the click was.
+        func openNote(_ footnote: BookReaderFootnote, in document: BookSectionReaderDocument) {
+            showNote?(footnote, document, pointerRect() ?? .zero)
+        }
+
         /// Where the click was, as the old pane's preview pointed: a link
         /// that wraps may have its first line out of sight.
         private func pointerRect() -> CGRect? {
@@ -1490,6 +1596,33 @@ final class CommentaryTextView: NSTextView {
         guard let storage = textStorage,
               let index = ReaderTextLinkHitTester.characterIndex(at: point, inTextKit2View: self) else { return nil }
         return storage.attribute(.toolTip, at: index, effectiveRange: nil) as? String
+    }
+
+    // MARK: Blocks drawn by views
+
+    /// The text, and then the view of each block drawn by one that is laid
+    /// out now: the text view lists no attachment views of its own, so an
+    /// assistive app walking down from it never met a table or picture.
+    override func accessibilityChildren() -> [Any]? {
+        let children = super.accessibilityChildren() ?? []
+        let views = attachmentViews().filter { view in !children.contains { ($0 as AnyObject) === view } }
+        return children + views
+    }
+
+    /// The views of the attachments in the viewport, which are the ones
+    /// TextKit has laid out and put in the view.
+    func attachmentViews() -> [NSView] {
+        guard let layoutManager = textLayoutManager,
+              let viewport = layoutManager.textViewportLayoutController.viewportRange else { return [] }
+        var views: [NSView] = []
+        layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            guard fragment.rangeInElement.location.compare(viewport.endLocation) == .orderedAscending else { return false }
+            for provider in fragment.textAttachmentViewProviders {
+                if let view = provider.view, view.isDescendant(of: self) { views.append(view) }
+            }
+            return true
+        }
+        return views
     }
 
     override func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {

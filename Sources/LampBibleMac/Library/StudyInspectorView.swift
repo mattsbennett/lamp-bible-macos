@@ -2926,7 +2926,17 @@ struct DictionaryResultView: View {
 /// out with them away from the main actor and kept with them in the recents.
 private struct CommentaryRead: Sendable {
     let pages: [LampCommentaryPage]
+    /// Each commentary's pictures and recordings for the chapter, which its
+    /// blocks draw.
+    let media: [String: CommentaryModuleMedia]
     let content: Int
+}
+
+/// A picture in a commentary block, shown large.
+private struct CommentaryPresentedImage: Identifiable {
+    let id = UUID()
+    let image: NSImage
+    let caption: String
 }
 
 private struct CommentaryRequest: Hashable {
@@ -2952,6 +2962,9 @@ private struct CommentaryInspectorView: View {
     /// The chapter's page of each commentary asked for: its units, and the
     /// units above them it lacks, which name the section it opens inside.
     @State private var pages: [LampCommentaryPage] = []
+    /// The commentary's media for the chapter, read with `pages`.
+    @State private var media: [String: CommentaryModuleMedia] = [:]
+    @State private var presentedImage: CommentaryPresentedImage?
     /// The chapter `pages` are for, named when they were read: the reader's
     /// own moves on a moment before its units do.
     @State private var unitsTitle = ""
@@ -3038,6 +3051,7 @@ private struct CommentaryInspectorView: View {
                 return
             }
             pages = recent.pages
+            media = recent.media
             unitsTitle = contextDescription
             unitsContent = recent.content
             errorMessage = nil
@@ -3063,15 +3077,32 @@ private struct CommentaryInspectorView: View {
                     chapterNumber: chapter,
                     moduleIDs: [moduleID]
                 )
+                // The volume's media, for the pictures and recordings its
+                // blocks name, kept in `Media/Commentaries/<module>`. None
+                // read is none drawn: each block says its file is missing.
+                let items = (try? await model.library.commentaryMedia(moduleID: moduleID, bookNumber: book)) ?? []
+                let root = model.library.rootURL
+                let media = [moduleID: CommentaryModuleMedia(
+                    items: items,
+                    folders: LampBookMediaFiles.libraryFolders(
+                        libraryRootURL: root, moduleID: moduleID, kind: .commentary,
+                        otherModulesOfKind: model.commentaries.map(\.id)
+                    ),
+                    libraryRootURL: root
+                )]
                 // Fingerprinted away from the main actor, as it reads every
                 // unit's blocks and references, which core 6.2b works out
                 // on a first read; set with the pages it is of, so the
                 // document's key never pairs them with another chapter's.
                 let read = await Task.detached(priority: .userInitiated) {
-                    CommentaryRead(pages: pages, content: CommentaryDocument.contentFingerprint(of: pages))
+                    CommentaryRead(
+                        pages: pages, media: media,
+                        content: CommentaryDocument.contentFingerprint(of: pages, media: media)
+                    )
                 }.value
                 guard !Task.isCancelled else { return }
                 self.pages = read.pages
+                self.media = read.media
                 unitsTitle = title
                 unitsContent = read.content
                 studyPane.recents.keep(read, for: request)
@@ -3089,8 +3120,9 @@ private struct CommentaryInspectorView: View {
                 return
             }
             let pages = pages
+            let media = media
             let built = await Task.detached(priority: .userInitiated) {
-                CommentaryDocument.build(title: key.title, pages: pages, style: key.style)
+                CommentaryDocument.build(title: key.title, pages: pages, style: key.style, media: media)
             }.value
             // Kept even when the chapter moved on meanwhile, so coming back
             // to it finds it built; shown only if it is still the one up.
@@ -3162,8 +3194,29 @@ private struct CommentaryInspectorView: View {
                         guard let link = LampScriptureLink(previewURL: url) else { return }
                         previewAnchor = rect
                         previewLink = link
+                    },
+                    presentImage: { image, caption in
+                        presentedImage = CommentaryPresentedImage(image: image, caption: caption)
                     }
                 )
+                .sheet(item: $presentedImage) { item in
+                    VStack(spacing: 14) {
+                        HStack {
+                            Spacer()
+                            Button("Done") { presentedImage = nil }
+                                .keyboardShortcut(.defaultAction)
+                                .buttonStyle(.lampProminent)
+                        }
+                        Image(nsImage: item.image)
+                            .resizable()
+                            .scaledToFit()
+                        if !item.caption.isEmpty {
+                            Text(item.caption).font(.headline)
+                        }
+                    }
+                    .padding(24)
+                    .frame(minWidth: 780, minHeight: 600)
+                }
                 .popover(
                     item: $previewLink,
                     attachmentAnchor: previewAnchor == .zero ? .rect(.bounds) : .rect(.rect(previewAnchor))

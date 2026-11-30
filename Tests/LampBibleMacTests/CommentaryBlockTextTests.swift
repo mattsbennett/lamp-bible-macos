@@ -100,9 +100,10 @@ struct CommentaryBlockTextTests {
         #expect(quoted.headIndent > 0)
     }
 
-    /// Until they draw as views, a table, figure or picture draws core's
-    /// projection of it, the words an older reader shows.
-    @Test func otherBlocksDrawTheirProjection() throws {
+    /// A figure, table or picture is not the pane's text: it is drawn by a
+    /// view (`CommentaryBlockAttachmentTests`), one attachment character
+    /// after the prose before it.
+    @Test func otherBlocksAreNotText() throws {
         let blocks = #"""
         [{"type":"paragraph","content":{"text":"Before the chart."}},
          {"type":"figure","id":"c1","title":{"text":"Rivers of Eden"},"children":[
@@ -112,10 +113,12 @@ struct CommentaryBlockTextTests {
         """#
         let document = build([unit(blocks: blocks)])
         let string = document.text.string as NSString
-        for word in ["Before the chart.", "Rivers of Eden", "Pishon", "Havilah"] {
-            #expect(string.range(of: word).location != NSNotFound, "\(word)")
+        for word in ["Rivers of Eden", "Pishon", "Havilah"] {
+            #expect(string.range(of: word).location == NSNotFound, "\(word)")
         }
-        #expect(string.range(of: "Before the chart.").location < string.range(of: "Rivers of Eden").location)
+        let before = string.range(of: "Before the chart.")
+        let attachment = string.range(of: "\u{FFFC}")
+        #expect(before.location != NSNotFound && attachment.location > before.location)
     }
 
     /// The unit's other columns keep their place: a verse unit's

@@ -1,0 +1,171 @@
+import AppKit
+import LampBibleMacSupport
+import LampCore
+import LampModuleKit
+import SwiftUI
+import Testing
+@testable import LampBibleMac
+
+/// A 2.3 commentary unit's figures, tables, pictures and recordings drawn in
+/// the pane by the book reader's views, each an attachment (M2's second half,
+/// step 6).
+@MainActor
+struct CommentaryBlockAttachmentTests {
+    private let style = CommentaryTextStyle(fontSize: 15, lineSpacing: 4, typeface: .serif)
+
+    private func unit(_ id: String, start: Int, order: Int, blocks: String, notes: String? = nil) -> LampCommentaryUnit {
+        LampCommentaryUnit(
+            unitID: id, moduleID: "ESVSB", moduleName: "ESVSB", bookNumber: 1, chapterNumber: 2,
+            startReference: start, endReference: nil, unitType: "verse", level: 2,
+            commentary: "OLDER READER COPY", orderIndex: order, footnotesJSON: notes, blocksJSON: blocks
+        )
+    }
+
+    private static let long = String(repeating: "The LORD God formed man of the dust of the ground. ", count: 120)
+
+    private static let table = #"""
+    {"type":"table","columnCount":3,"rows":[
+      {"cells":[{"column":0,"content":{"text":"River"},"header":true},{"column":1,"content":{"text":"Land"},"header":true},{"column":2,"content":{"text":"Note"},"header":true}]},
+      {"cells":[{"column":0,"content":{"text":"Pishon"}},{"column":1,"content":{"text":"Havilah"}},{"column":2,"content":{"text":"gold","annotations":[{"type":"scripture","start":0,"end":4,"data":{"sv":1002011}}]},"label":"x"}]},
+      {"cells":[{"column":0,"content":{"text":"Gihon"}},{"column":1,"content":{"text":"Cush"}},{"column":2,"content":{"text":"—"}}]}]}
+    """#
+
+    private static func media(_ id: String) throws -> LampBookMedia {
+        try JSONDecoder().decode(LampBookMedia.self, from: Data(#"""
+        {"id":"\#(id)","type":"image","filename":"\#(id).png","mimeType":"image/png","width":800,"height":500,"alt":"A map"}
+        """#.utf8))
+    }
+
+    private func moduleMedia(_ items: [LampBookMedia], root: URL = URL(fileURLWithPath: "/nonexistent-library")) -> [String: CommentaryModuleMedia] {
+        ["ESVSB": CommentaryModuleMedia(
+            items: items,
+            folders: LampBookMediaFiles.libraryFolders(libraryRootURL: root, moduleID: "ESVSB", kind: .commentary, otherModulesOfKind: ["ESVSB"]),
+            libraryRootURL: root
+        )]
+    }
+
+    /// Romans-length text before, a unit holding a figure with a table, and
+    /// text after.
+    private func chapter(media: [String: CommentaryModuleMedia] = [:]) -> CommentaryDocument {
+        let figure = #"[{"type":"paragraph","content":{"text":"The rivers of Eden."}},{"type":"figure","id":"chart-1","title":{"text":"The Four Rivers"},"children":[\#(Self.table)]}]"#
+        let prose = #"[{"type":"paragraph","content":{"text":"\#(Self.long)"}}]"#
+        return CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_004, order: 1, blocks: prose),
+            unit("b", start: 1_002_010, order: 2, blocks: figure),
+            unit("c", start: 1_002_015, order: 3, blocks: prose),
+        ])], style: style, media: media)
+    }
+
+    private func attachments(in document: CommentaryDocument) -> [(Int, CommentaryBlockAttachment)] {
+        var found: [(Int, CommentaryBlockAttachment)] = []
+        document.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: document.text.length)) { value, range, _ in
+            if let attachment = value as? CommentaryBlockAttachment { found.append((range.location, attachment)) }
+        }
+        return found
+    }
+
+    /// The figure is one attachment character, a paragraph of its own; its
+    /// words are not the pane's text, but its spoken text is core's
+    /// projection; the prose around it is text.
+    @Test func aFigureIsOneAttachmentParagraph() throws {
+        let document = chapter()
+        let string = document.text.string as NSString
+        let found = attachments(in: document)
+        try #require(found.count == 1)
+        let (location, attachment) = found[0]
+        #expect(string.character(at: location) == 0xFFFC)
+        #expect(string.character(at: location - 1) == 0x0A && string.character(at: location + 1) == 0x0A)
+        guard case .block(let block) = attachment.content else { Issue.record("a block"); return }
+        #expect(block.type == "figure")
+        #expect(attachment.spokenText.contains("The Four Rivers") && attachment.spokenText.contains("Pishon"))
+        #expect(string.range(of: "Pishon").location == NSNotFound)
+        #expect(string.range(of: "The rivers of Eden.").location != NSNotFound)
+        #expect(string.range(of: "OLDER READER COPY").location == NSNotFound)
+        // Its document is the unit's, of a commentary, its notes numbered as
+        // the unit numbers them.
+        #expect(attachment.document.containingKind == "commentary")
+        #expect(attachment.document.moduleID == "ESVSB")
+        #expect(attachment.document.mediaFolders?.kind == .commentary)
+    }
+
+    /// A picture a paragraph's `media` annotation names is drawn under it,
+    /// as the book reader draws one, when the commentary has it; the media
+    /// are part of the chapter's fingerprint.
+    @Test func aPicturePlacedInProseIsDrawnUnderIt() throws {
+        let blocks = #"[{"type":"paragraph","content":{"text":"See the map.","annotations":[{"type":"media","start":8,"end":11,"data":{"mediaId":"map-1"}}]}}]"#
+        let pages = [LampCommentaryPage(units: [unit("a", start: 1_002_008, order: 1, blocks: blocks)])]
+        let withMap = CommentaryDocument.build(title: "Genesis 2", pages: pages, style: style, media: moduleMedia([try Self.media("map-1")]))
+        let found = attachments(in: withMap)
+        try #require(found.count == 1)
+        guard case .media(let media) = found[0].1.content else { Issue.record("the map"); return }
+        #expect(media.id == "map-1")
+        #expect((withMap.text.string as NSString).range(of: "See the map.").location < found[0].0)
+        // Not one the commentary lacks.
+        let without = CommentaryDocument.build(title: "Genesis 2", pages: pages, style: style, media: moduleMedia([]))
+        #expect(attachments(in: without).isEmpty)
+        #expect(withMap.key.content != without.key.content)
+        #expect(CommentaryDocument.contentFingerprint(of: pages, media: [:]) == CommentaryDocument.contentFingerprint(of: pages))
+    }
+
+    /// In the pane the figure's paragraph is as tall as the book reader's
+    /// view of it at the line's width, the view is put there, the pane
+    /// stays on TextKit 2, and an assistive app finds the view under the
+    /// text view.
+    @Test func theFigureIsDrawnByItsViewInThePane() throws {
+        let document = chapter()
+        let (offset, attachment) = try #require(attachments(in: document).first)
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        pane.show(document)
+        pane.follow(1_002_010)
+        pane.layOut()
+        let lineWidth = try #require(pane.textView.textContainer?.size.width)
+        let fragment = try #require(pane.fragment(at: offset))
+        let measured = NSHostingController(rootView: attachment.view(actions: CommentaryBlockActions()))
+            .sizeThatFits(in: CGSize(width: lineWidth, height: CGFloat.greatestFiniteMagnitude)).height.rounded(.up)
+        #expect(measured > 60, "the figure has a height: \(measured)")
+        // Its line is the view's height; its paragraph that and the space
+        // above it.
+        let line = try #require(fragment.textLineFragments.first)
+        #expect(fragment.textLineFragments.count == 1)
+        #expect(abs(line.typographicBounds.height - attachment.height(at: lineWidth)) < 0.01,
+                "line \(line.typographicBounds), view \(attachment.height(at: lineWidth))")
+        let spacing = (document.text.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
+        #expect(abs(fragment.layoutFragmentFrame.height - spacing - attachment.height(at: lineWidth)) < 0.01)
+        #expect(abs(attachment.height(at: lineWidth) - measured) < 0.5)
+        var view: NSView?
+        for _ in 0..<20 where view == nil {
+            view = pane.textView.attachmentViews().first
+            if view == nil { pane.layOut() }
+        }
+        let hosted = try #require(view, "the figure's view is in the pane")
+        #expect(hosted is NSHostingView<CommentaryBlockView>)
+        #expect(abs(hosted.frame.height - measured) < 0.5 && abs(hosted.frame.width - lineWidth) < 0.5, "\(hosted.frame)")
+        #expect(pane.textView.accessibilityChildren()?.contains { ($0 as AnyObject) === hosted } == true)
+        #expect(!pane.switchedToTextKit1)
+        // The text after it is where the pane puts it: 6pt under the top edge.
+        let target = try #require(document.target(for: 1_002_015))
+        let location = try #require(document.location(of: target))
+        pane.follow(1_002_015)
+        pane.layOut()
+        let lineTop = try #require(pane.firstLineTop(at: location))
+        #expect(abs(lineTop - pane.scrollView.contentView.bounds.minY - 6) < 0.5)
+    }
+
+    /// A block's height depends on the block, the type and the width alone:
+    /// measured again it is the same, and a picture missing from this Mac
+    /// takes the same room each time it is asked.
+    @Test func aBlocksHeightIsTheSameEachTimeAsked() throws {
+        let blocks = #"[{"type":"image","mediaId":"map-1"}]"#
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_008, order: 1, blocks: blocks),
+        ])], style: style, media: moduleMedia([try Self.media("map-1")]))
+        let (_, attachment) = try #require(attachments(in: document).first)
+        let first = attachment.height(at: 378)
+        let fresh = NSHostingController(rootView: attachment.view(actions: CommentaryBlockActions()))
+            .sizeThatFits(in: CGSize(width: 378, height: CGFloat.greatestFiniteMagnitude)).height.rounded(.up)
+        #expect(first > 0 && abs(first - fresh) < 0.5)
+        #expect(attachment.height(at: 378) == first)
+        #expect(attachment.height(at: 700) > 0)
+    }
+}

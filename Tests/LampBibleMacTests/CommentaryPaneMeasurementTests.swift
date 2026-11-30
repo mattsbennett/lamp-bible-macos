@@ -32,8 +32,9 @@ import Testing
 ///   40-row table as a bare table block in the middle.
 ///
 /// The pane draws a 2.3 unit's prose blocks as its text, and its figures,
-/// tables and pictures by their core projection, lines of text, until they
-/// draw as views. Each unit also carries that projection as its stored copy
+/// tables and pictures as the book reader's views of them, each an
+/// attachment (`CommentaryBlockAttachment`). Each unit also carries core's
+/// projection of its blocks as its stored copy
 /// for an older reader, as a 2.3 compiler writes it, which is what the pane
 /// drew of every unit before it drew blocks (the "before" numbers, taken at
 /// 7aa03bd5). Each line says what it measures (`draws=`).
@@ -209,7 +210,7 @@ struct CommentaryPaneMeasurementTests {
     private struct Fixture {
         let name: String
         /// What the pane draws of the units: their 2.2 text, or their blocks,
-        /// figures by their projection.
+        /// figures by views.
         let draws: String
         let makeUnits: () throws -> [LampCommentaryUnit]
     }
@@ -296,8 +297,8 @@ struct CommentaryPaneMeasurementTests {
         return [
             Fixture(name: "a-nic-2.2", draws: "text", makeUnits: nic),
             Fixture(name: "b-esvsb-2.3", draws: "blocks", makeUnits: esvsb(extra: [])),
-            Fixture(name: "c-esvsb-2.3+figures", draws: "blocks+projection", makeUnits: esvsb(extra: figureUnits)),
-            Fixture(name: "d-esvsb-2.3+figures+24x40", draws: "blocks+projection", makeUnits: esvsb(extra: figureUnits + [bigTable])),
+            Fixture(name: "c-esvsb-2.3+figures", draws: "blocks+views", makeUnits: esvsb(extra: figureUnits)),
+            Fixture(name: "d-esvsb-2.3+figures+24x40", draws: "blocks+views", makeUnits: esvsb(extra: figureUnits + [bigTable])),
         ]
     }
 

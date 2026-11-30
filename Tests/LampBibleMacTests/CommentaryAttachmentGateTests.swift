@@ -276,18 +276,15 @@ struct CommentaryAttachmentGateTests {
 
     /// VoiceOver reaches the block's SwiftUI content from the text view.
     ///
-    /// It does not, today. The hosted view's accessibility parent is the
-    /// text view, but the text view lists no children, its accessibility
-    /// text for the attachment character carries no attachment element
-    /// (only alignment and font), and its accessibility hit test over the
-    /// block answers the text view itself: an assistive app walking down
-    /// from the text view never meets the block. Kept as a known issue, so
-    /// this fails once the pane exposes its blocks (the text view's
-    /// `accessibilityChildren` giving the attachment views, or their text by
-    /// `accessibilityString(for:)`) and the wrapper must go.
+    /// The text view lists none of its attachment views of its own: its
+    /// accessibility text for the attachment character carries no element,
+    /// and its accessibility hit test over the block answers the text view.
+    /// So `CommentaryTextView.accessibilityChildren` adds the views of the
+    /// attachments laid out in the viewport, and the block's content is
+    /// reached by walking down from the text view.
     @Test func theBlockIsReachedByAccessibility() throws {
         let attachment = GateAttachment()
-        let (document, offset) = try withBlock(chapter(), attachment)
+        let (document, _) = try withBlock(chapter(), attachment)
         let pane = try GatePane(width: 410)
         defer { pane.close() }
         pane.show(document)
@@ -296,17 +293,13 @@ struct CommentaryAttachmentGateTests {
         let view = try #require(pane.view(of: attachment))
         // Upward the block is the text view's.
         #expect((view.accessibilityParent() as AnyObject?) === pane.textView)
-        withKnownIssue("the text view does not expose its attachment views to accessibility") {
-            let elements = GatePane.accessibilityElements(under: pane.textView, depth: 8)
-            let listed = elements.contains { element in
-                if let element = element as? NSView, element === view || element.isDescendant(of: view) { return true }
-                return GatePane.accessibilityText(of: element).contains(GateBlockView.marker)
-            }
-            let text = pane.textView.accessibilityAttributedString(for: NSRange(location: offset, length: 1))
-            let attached = text.map { $0.length > 0 && $0.attribute(.accessibilityAttachment, at: 0, effectiveRange: nil) != nil } ?? false
-            #expect(listed || attached,
-                    "\(elements.count) elements under the text view, and its text for the block holds no attachment")
+        // Downward the text view lists it.
+        let elements = GatePane.accessibilityElements(under: pane.textView, depth: 8)
+        let listed = elements.contains { element in
+            if let element = element as? NSView, element === view || element.isDescendant(of: view) { return true }
+            return GatePane.accessibilityText(of: element).contains(GateBlockView.marker)
         }
+        #expect(listed, "\(elements.count) elements under the text view, none the block's")
         #expect(!pane.switchedToTextKit1)
     }
 
