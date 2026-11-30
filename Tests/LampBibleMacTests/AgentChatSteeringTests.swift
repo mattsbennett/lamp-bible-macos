@@ -338,7 +338,10 @@ struct AgentChatSteerTurnTests {
     /// `go` appears after the steer is answered too. With
     /// `holdsPreparation`, `--version` (asked while the turn is prepared)
     /// answers only once `let-preparation-go` appears.
-    func fake(answerAfterTheTurnEnds: Bool = false, holdsAfterTheSteer: Bool = false, holdsPreparation: Bool = false) throws -> Fake {
+    func fake(
+        answerAfterTheTurnEnds: Bool = false, holdsAfterTheSteer: Bool = false, holdsPreparation: Bool = false,
+        holdsTheTurnStart: Bool = false
+    ) throws -> Fake {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("steer-\(UUID().uuidString)", isDirectory: true)
         let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -354,7 +357,11 @@ struct AgentChatSteerTurnTests {
             #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":1,"result":{}}'"#,
             #"read -r l; printf '%s\n' "$l" >> "$log""#,
             #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"workspaceWrite"},"approvalPolicy":"on-request"}}'"#,
-            #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
+            // With `holdsTheTurnStart`, Codex names the turn only once
+            // `let-turn-start-go` appears.
+            #"read -r l; printf '%s\n' "$l" >> "$log""#,
+            holdsTheTurnStart ? #"n=0; while [ ! -f \#(quoted(root.appendingPathComponent("let-turn-start-go").path)) ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done"# : ":",
+            #"echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
             #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
             #"echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m1","text":"","phase":"final_answer"}}}'"#,
             #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"Working"}}'"#,
@@ -650,5 +657,170 @@ struct AgentChatSteerTurnTests {
         // Under the question, before the steer.
         let stepsAt = try #require(ids.firstIndex(of: steps[0].id))
         #expect(ids.firstIndex(of: question)! < stepsAt && stepsAt < ids.firstIndex(of: steer)!)
+    }
+
+    /// Steer is offered only once Codex has named the running turn: the
+    /// runner is in place while the turn starts, but has nowhere to send a
+    /// steer until then, and the button reads Stop and Send.
+    @Test func steerWaitsForCodexToNameTheTurn() async throws {
+        let fake = try fake(holdsTheTurnStart: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let model = chat(fake)
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        // Asked for the turn, and not yet told its name.
+        for _ in 0..<400 where !fake.sent.contains(#""method":"turn/start""#) { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(fake.sent.contains(#""method":"turn/start""#))
+        let message = try #require(model.queued.first { $0.id == chosen })
+        #expect(model.steerWay(for: message) == .stopAndSend)
+        #expect(!model.steeringReady)
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("let-turn-start-go").path, contents: nil)
+        for _ in 0..<400 where !model.steeringReady { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.steerWay(for: message) == .steer)
+        model.cancel()
+        _ = await sending.value
+        #expect(!model.steeringReady)
+    }
+
+    /// Another Mac undoes the running turn, and the steer's save picks the
+    /// undo up. The save writes what it merged and adopts nothing: the
+    /// running question stays where it is, and a paired device following the
+    /// chat still names that turn, so its answer to an approval waiting in
+    /// it is taken. The turn's end takes the undo in.
+    @Test func anUndoOfTheRunningTurnPickedUpByTheSteersSaveLeavesItsQuestion() async throws {
+        let fake = try fake(holdsAfterTheSteer: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let model = chat(fake)
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        let question = try #require(model.currentTurn)
+        let onDisk = AgentChatTranscriptStore.load(providerID: providerID, in: fake.workspace)
+        try AgentChatTranscriptStore.save(onDisk.removing(turns: [question], at: Date()), providerID: providerID, in: fake.workspace)
+        let (reserved, token) = try #require(model.beginSteer(chosen))
+        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
+
+        // Written: the merge, the undo in it.
+        #expect(saved(fake).removedTurns?.contains(question) == true)
+        // Shown: unchanged, the running question included.
+        #expect(model.messages.contains { $0.id == question })
+        let followed = AgentRemoteHost.followerMessages(model.messages, isRunning: model.isRunning, runningTurn: model.currentTurn)
+        #expect(followed.last?.id == question)
+        let state = LampAgentRemoteHosting.state(
+            messages: followed.compactMap { message in
+                message.text.map { AgentChatTranscript.Message(id: message.id, role: message.isSender ? .user : .assistant, text: $0, date: message.date) }
+            },
+            arriving: "", activity: nil, isRunning: true, failure: nil,
+            approvals: [AgentToolApprovalRequest(id: "codex-0", toolName: AgentCodexRun.commandToolName, toolInputJSON: #"{"command":"blender -b","cwd":"/w"}"#)],
+            provider: "codex"
+        )
+        #expect(state.runningTurn == question)
+        let shown = try #require(state.approvals.first)
+        #expect(LampAgentRemoteApprovalAnswer.decide(
+            decision: LampAgentRemoteApprovalAnswer.deny, approvalID: shown.id,
+            digest: LampAgentRemoteApproval.digest(chatID: "writing:w1", turnID: question, approval: shown),
+            shownTurn: question, chatID: "writing:w1", currentTurn: state.runningTurn, waiting: state.approvals
+        ) == .deny)
+
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
+        #expect(await sending.value)
+        // The turn's end takes the undo in, the steer with its turn.
+        #expect(!model.messages.contains { $0.id == question || $0.id == chosen })
+        #expect(model.takenSteers.isEmpty)
+    }
+
+    /// Something from another Mac was merged in while the turn ran, so its
+    /// session doesn't survive, and the save at its end fails (a read-only
+    /// `.lamp`): the next message carries on from a recap all the same.
+    @Test func aSessionThatDoesntSurviveIsDroppedThoughTheLastSaveFails() async throws {
+        let fake = try fake(holdsAfterTheSteer: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let lamp = AgentChatTranscriptStore.directory(in: fake.workspace)
+        let model = chat(fake)
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        var onDisk = AgentChatTranscriptStore.load(providerID: providerID, in: fake.workspace)
+        let theirs = UUID(), at = Date()
+        onDisk.messages.append(.init(id: theirs, role: .user, text: "Add a map", date: at))
+        onDisk.events = (onDisk.events ?? []) + [.init(id: theirs, turn: theirs, date: at, kind: AgentChatTranscript.Event.said, role: .user, text: "Add a map")]
+        try AgentChatTranscriptStore.save(onDisk, providerID: providerID, in: fake.workspace)
+        let (reserved, token) = try #require(model.beginSteer(chosen))
+        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lamp.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
+        #expect(await sending.value)
+        #expect(model.errorMessage != nil)
+        #expect(model.sessionIDForTesting == nil)
+    }
+
+    /// New Chat clears both of the queue's lists, the taken steers too, even
+    /// with nothing waiting; and where the file can't be cleared (a read-only
+    /// `.lamp`), the queue is held empty, so a chat made again this session
+    /// doesn't read the old messages back and send them.
+    @Test func newChatClearsBothListsAndHoldsThemEmpty() throws {
+        let fake = try fake()
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let lamp = AgentChatTranscriptStore.directory(in: fake.workspace)
+        let conversation = UUID()
+        let sent = AgentChatQueue.Message(text: "Use the blue theme", conversation: conversation)
+        try AgentChatTranscriptStore.save(AgentChatTranscript(conversationID: conversation, startedAt: Date()), providerID: providerID, in: fake.workspace)
+        try AgentChatQueueStore.save(AgentChatQueue(messages: [], taken: [sent]), providerID: providerID, in: fake.workspace)
+        let model = chat(fake)
+        #expect(model.takenSteers.map(\.id) == [sent.id])
+        model.clearConversation()
+        #expect(model.takenSteers.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: AgentChatQueueStore.url(providerID: providerID, in: fake.workspace).path))
+
+        // Nothing can be written: held empty in memory.
+        let old = try #require(model.enqueue("Then check the references"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lamp.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
+        model.clearConversation()
+        #expect(model.queued.isEmpty)
+        let again = chat(fake)
+        #expect(!again.queued.contains { $0.id == old })
+        // And cleared on disk once it can be.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path)
+        let later = chat(fake)
+        #expect(later.queued.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: AgentChatQueueStore.url(providerID: providerID, in: fake.workspace).path))
+    }
+
+    /// A steer Codex took as its turn ended, settled by the turn's end, whose
+    /// merge then takes in another Mac's newer conversation: the steer is the
+    /// finishing conversation's, and goes with it, never shown as sent in
+    /// the replacement.
+    @Test func aLateSteerIsTheFinishingConversations() async throws {
+        let fake = try fake(answerAfterTheTurnEnds: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let model = chat(fake)
+        // Written before the chat had a conversation: it has none of its own.
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        let replacement = UUID(), later = Date().addingTimeInterval(3_600)
+        try AgentChatTranscriptStore.save(AgentChatTranscript(
+            conversationID: replacement, startedAt: later, messages: [.init(role: .user, text: "A new chat", date: later)]
+        ), providerID: providerID, in: fake.workspace)
+        // The turn's end settles the steer before the steer itself hears.
+        model.steerAnswerHeldForTesting = { [model] in
+            while model.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        let (reserved, token) = try #require(model.beginSteer(chosen))
+        _ = await model.steer(reserved, token: token, contextualPrompt: reserved.text)
+        _ = await sending.value
+        #expect(model.conversationID == replacement)
+        #expect(model.takenSteers.isEmpty)
+        #expect(AgentChatQueueStore.load(providerID: providerID, in: fake.workspace).taken == nil)
+        #expect(model.queued.isEmpty)
     }
 }

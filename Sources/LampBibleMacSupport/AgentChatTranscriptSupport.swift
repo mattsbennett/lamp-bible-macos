@@ -586,8 +586,10 @@ public struct AgentChatQueue: Codable, Equatable, Sendable {
     /// written would leave it waiting, and the next launch would send it
     /// again — a second copy of a question, or for a writing agent a second
     /// run of whatever it was asked to do.
+    /// A taken steer an undo has since named as removed, with the turn it
+    /// was said in, goes too: it was said, and is gone with its turn.
     public mutating func removeAlreadySaid(in transcript: AgentChatTranscript) {
-        let said = Set(transcript.messages.map(\.id))
+        let said = Set(transcript.messages.map(\.id)).union(transcript.removedTurns ?? [])
         guard !said.isEmpty else { return }
         messages.removeAll { said.contains($0.id) }
         taken?.removeAll { said.contains($0.id) }

@@ -959,14 +959,16 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         access: AgentChatAccess = .standard,
         answerSeconds: Double = AgentCodexRun.answerSeconds,
         onLine: (@Sendable (String) -> Void)? = nil,
-        onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)? = nil
+        onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)? = nil,
+        onSteeringReady: (@Sendable (Bool) -> Void)? = nil
     ) async -> AgentCLIProcessResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 continuation.resume(returning: runCodexAppServerSynchronously(
                     executableName: executableName, workingDirectory: workingDirectory,
                     writingServer: writingServer, threadID: threadID, model: model, effort: effort,
-                    prompt: prompt, access: access, answerSeconds: answerSeconds, onLine: onLine, onApprovals: onApprovals
+                    prompt: prompt, access: access, answerSeconds: answerSeconds, onLine: onLine, onApprovals: onApprovals,
+                    onSteeringReady: onSteeringReady
                 ))
             }
         }
@@ -1048,7 +1050,11 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         access: AgentChatAccess,
         answerSeconds: Double,
         onLine: (@Sendable (String) -> Void)?,
-        onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)?
+        onApprovals: (@Sendable ([AgentToolApprovalRequest]) -> Void)?,
+        /// Told, in order, when the turn can take a steer (Codex has named
+        /// its thread and turn, and neither Stop nor the turn's end has come)
+        /// and when it no longer can.
+        onSteeringReady: (@Sendable (Bool) -> Void)? = nil
     ) -> AgentCLIProcessResult {
         do {
             let executableURL = try resolveExecutable(named: executableName)
@@ -1160,6 +1166,15 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             var steers = AgentChatSteerLedger()
             var steerReplies: [Int: (key: String, done: @Sendable (Bool) -> Void)] = [:]
             var nextSteerID = 2_000_000
+            /// Whether the turn can take a steer, as last told; called with
+            /// `stateLock` held, so what is told keeps its order.
+            var toldSteerable = false
+            func tellSteerable() {
+                let ready = !stopped && !steers.isClosed && thread != nil && turn != nil
+                guard ready != toldSteerable else { return }
+                toldSteerable = ready
+                onSteeringReady?(ready)
+            }
             /// Ends one written steer, once: taken or missed.
             func finishSteer(_ id: Int, taken: Bool) {
                 stateLock.lock()
@@ -1176,6 +1191,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             func closeSteering() {
                 stateLock.lock()
                 steers.close()
+                tellSteerable()
                 stateLock.unlock()
             }
             /// The run's end: a steer still unanswered is missed.
@@ -1236,6 +1252,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 stateLock.lock()
                 stopped = true
                 steers.close()
+                tellSteerable()
                 let toInterrupt = thread.flatMap { thread in turn.map { (thread, $0) } }
                 let first = !interruptSent
                 interruptSent = true
@@ -1412,7 +1429,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             }
                         case "turn/started":
                             if let id = (params["turn"] as? [String: Any])?["id"] as? String {
-                                stateLock.lock(); turn = id; stateLock.unlock()
+                                stateLock.lock(); turn = id; tellSteerable(); stateLock.unlock()
                             }
                         case "turn/completed":
                             let status = (params["turn"] as? [String: Any])?["status"] as? String
@@ -1462,7 +1479,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                         request("turn/start", AgentCodexRun.turn(threadID: id, text: prompt))
                     case "turn/start":
                         if let id = (result["turn"] as? [String: Any])?["id"] as? String {
-                            stateLock.lock(); turn = id; stateLock.unlock()
+                            stateLock.lock(); turn = id; tellSteerable(); stateLock.unlock()
                         }
                         // Stop pressed before the turn had a name to
                         // interrupt it by.
@@ -3532,6 +3549,9 @@ final class NativeAgentChatModel: ObservableObject {
     func setCurrentTurnForTesting(_ turn: UUID?) { currentTurn = turn }
     /// The session the next message would resume, or nil for a recap.
     var sessionIDForTesting: String? { sessionID }
+    /// Awaited as a steer's answer comes back, before the chat acts on it:
+    /// a test holds it until the turn's end has settled the steer first.
+    var steerAnswerHeldForTesting: (() async -> Void)?
     #endif
 
     /// The turn a change found on disk now should be recorded under.
@@ -3628,6 +3648,14 @@ final class NativeAgentChatModel: ObservableObject {
         didLoad = true
         knownModificationDate = transcriptModificationDate()
         var waiting = AgentChatQueueStore.load(providerID: provider.rawValue, in: workspace)
+        if Self.queuesClearedUnsaved.contains(queueHoldKey) {
+            // Cleared by New Chat here, though the file couldn't be.
+            waiting = AgentChatQueue()
+            try? AgentChatQueueStore.save(waiting, providerID: provider.rawValue, in: workspace)
+            if !FileManager.default.fileExists(atPath: AgentChatQueueStore.url(providerID: provider.rawValue, in: workspace).path) {
+                Self.queuesClearedUnsaved.remove(queueHoldKey)
+            }
+        }
         // Held for the person's word before a quit: still held.
         if Self.holdWasKept(provider: provider, workspace: workspace) {
             heldForTheirWord = true
@@ -3834,6 +3862,7 @@ final class NativeAgentChatModel: ObservableObject {
         )
         runningTurnAccess = access
         runningTurnOrigin = origin
+        steeringReady = false
         runningTurnKey = access == .full ? chatGrantKey : nil
         // The conversation the turn is decided in, which the first save
         // must leave in place for it to launch with full access.
@@ -4067,6 +4096,10 @@ final class NativeAgentChatModel: ObservableObject {
     @Published private(set) var runningTurnAccess = AgentChatAccess.standard
     /// Who started the running turn: a device's is not steered from the Mac.
     @Published private(set) var runningTurnOrigin = AgentChatTurnOrigin.mac
+    /// Whether the running turn can take a steer now: Codex has named its
+    /// thread and turn, and neither Stop nor the turn's end has come. Told by
+    /// the runner (`onSteeringReady`).
+    @Published private(set) var steeringReady = false
     /// The grant the running turn was sent with full access under.
     private var runningTurnKey: String?
 
@@ -4143,7 +4176,12 @@ final class NativeAgentChatModel: ObservableObject {
         // answering a question nobody asked here; keeping them while the
         // transcript that recorded their having been sent is cleared is how
         // one of them gets sent a second time.
-        if !queued.isEmpty { changeQueue { $0 = AgentChatQueue() } }
+        // Both lists, waiting and taken, whatever is in them; and held empty if
+        // the file can't be cleared, so a chat made again this session doesn't
+        // read the old messages back and send them.
+        if !changeQueue({ $0 = AgentChatQueue() }) {
+            Self.queuesClearedUnsaved.insert(queueHoldKey)
+        }
         errorMessage = nil
         continuityNotice = nil
         persistTranscript()
@@ -4416,7 +4454,16 @@ final class NativeAgentChatModel: ObservableObject {
                 prompt: prompt,
                 access: access,
                 onLine: onLine,
-                onApprovals: showApprovals
+                onApprovals: showApprovals,
+                onSteeringReady: { [weak self] ready in
+                    // On the main queue in the order told.
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            self.steeringReady = ready && self.isRunning
+                        }
+                    }
+                }
             )
             runnerApprovals = false
         } else if provider == .antigravity {
@@ -4659,6 +4706,7 @@ final class NativeAgentChatModel: ObservableObject {
         isRunning = false
         runningTurnAccess = .standard
         runningTurnOrigin = .mac
+        steeringReady = false
         runningTurnKey = nil
         streamTask?.cancel()
         streamTask = nil
@@ -4769,6 +4817,9 @@ final class NativeAgentChatModel: ObservableObject {
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
         // was launched with, plus what this turn added.
+        // The conversation the turn ran in, before the merge can replace it:
+        // a steer it took late is that conversation's.
+        let finishing = conversationID
         persistTranscript(endingRun: runLaunch.map { ($0, addedThisRun) })
         runLaunch = nil
         addedThisRun = []
@@ -4786,7 +4837,7 @@ final class NativeAgentChatModel: ObservableObject {
             if result.acceptedSteers.contains(reserved.uuidString) {
                 // Kept as sent until the conversation holds it.
                 reservedQueued = nil
-                changeQueue { [conversationID] in $0.take(reserved, in: conversationID) }
+                changeQueue { $0.take(reserved, in: finishing) }
             } else if knownTranscript?.messages.contains(where: { $0.id == reserved }) == true {
                 completeQueued(reserved)
             } else {
@@ -5012,13 +5063,25 @@ final class NativeAgentChatModel: ObservableObject {
     /// Whether anything is waiting that nothing is sending yet.
     var hasWaitingMessage: Bool { reservedQueued == nil && !queued.isEmpty }
 
-    private func changeQueue(_ change: (inout AgentChatQueue) -> Void) {
+    /// Whether the file now says what memory does.
+    @discardableResult
+    private func changeQueue(_ change: (inout AgentChatQueue) -> Void) -> Bool {
         var queue = AgentChatQueue(messages: queued, taken: takenSteers.isEmpty ? nil : takenSteers)
         change(&queue)
         queued = queue.messages
         takenSteers = queue.taken ?? []
-        try? AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)
+        guard (try? AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)) != nil else { return false }
+        let empty = queue.messages.isEmpty && (queue.taken ?? []).isEmpty
+        let saved = !empty || !FileManager.default.fileExists(atPath: AgentChatQueueStore.url(providerID: provider.rawValue, in: workspace).path)
+        if saved { Self.queuesClearedUnsaved.remove(queueHoldKey) }
+        return saved
     }
+
+    /// Queues New Chat cleared in memory but couldn't clear on disk, this
+    /// session: read as empty, never as the old messages, and cleared on
+    /// disk again when they can be.
+    private static var queuesClearedUnsaved: Set<String> = []
+    private var queueHoldKey: String { "\(provider.rawValue)|\(workspace.standardizedFileURL.path)" }
 
     /// Keeps a typed message the chat refused, waiting, held for the
     /// person's word; whether it was saved. Saved, it is the one copy to send
@@ -5146,11 +5209,11 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// The one button a waiting message offers while a reply runs, or nil
     /// where neither may be done now (`AgentChatSteering`).
-    /// Steer only once the runner can take it: until Codex has named the
-    /// turn, a turn being started reads Stop and Send.
+    /// Steer only once the turn can take it (`steeringReady`): until Codex
+    /// has named the turn, and after Stop or its end, Stop and Send.
     func steerWay(for message: AgentChatQueue.Message, paneCanSend: Bool = true, reserved: Bool = false) -> AgentChatSteering.Way? {
         guard let way = wayIgnoringTheRunner(for: message, paneCanSend: paneCanSend, reserved: reserved) else { return nil }
-        return way == .steer && runner.steeringHandle() == nil ? .stopAndSend : way
+        return way == .steer && !steeringReady ? .stopAndSend : way
     }
 
     private func wayIgnoringTheRunner(
@@ -5174,7 +5237,7 @@ final class NativeAgentChatModel: ObservableObject {
         guard let message = queued.first(where: { $0.id == id }),
               wayIgnoringTheRunner(for: message, paneCanSend: paneCanSend) == .steer
         else { return nil }
-        guard let handle = runner.steeringHandle() else {
+        guard steeringReady, let handle = runner.steeringHandle() else {
             changeQueue { $0.sendFirst(id) }
             return nil
         }
@@ -5212,6 +5275,9 @@ final class NativeAgentChatModel: ObservableObject {
             return false
         }
         let accepted = await held.handle.steer(contextualPrompt, clientMessageID: message.id.uuidString)
+        #if DEBUG
+        if let hold = steerAnswerHeldForTesting { await hold() }
+        #endif
         // Settled by the turn's end already, which reads what was taken.
         guard reservationToken == token else { return accepted }
         guard accepted else {
@@ -5424,9 +5490,21 @@ final class NativeAgentChatModel: ObservableObject {
         if let endingRun, !AgentChatSessionContinuity.survives(endingRun.launch, now: transcript, addedThisRun: endingRun.added) {
             transcript.sessionID = nil
             transcript.sessionInstallID = nil
+            // And the live one, whether or not the write succeeds: the next
+            // message carries on from a recap either way.
+            sessionID = nil
         }
         do {
             try AgentChatTranscriptStore.save(transcript, providerID: provider.rawValue, in: workspace)
+            // The steer's save writes the merged receipt and adopts nothing:
+            // what the chat shows, its conversation and its turns, the running
+            // question included, stays as it is until the turn's end, whose
+            // merge takes in what this one found. The steer leaves the taken
+            // list now that the file holds it.
+            if duringRun {
+                changeQueue { $0.removeAlreadySaid(in: transcript) }
+                return true
+            }
             // Shown only once it is saved. Adopted before the write, a
             // failed save left this pane describing a conversation that is
             // not on disk — and the receipt check reads what this pane
