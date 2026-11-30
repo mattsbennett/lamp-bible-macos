@@ -411,6 +411,46 @@ struct LibrarySyncControllerPassTests {
         #expect(try Data(contentsOf: picture("one.png", of: second)) == Data("a map".utf8))
     }
 
+    /// A pass with nothing to move asks the server nothing about a
+    /// commentary's pictures: the plan decides one by whether it is held,
+    /// never by its revision, and asking a folder provider reads the file.
+    @Test func aQuietPassAsksNothingOfThePictures() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        try await publishThePicture(from: first)
+        #expect(await second.controller.sync(library: second.library))
+        #expect(FileManager.default.fileExists(atPath: picture("one.png", of: second).path))
+        let before = second.server.requests.count
+
+        #expect(await second.controller.sync(library: second.library))
+
+        let asked = second.server.requests.dropFirst(before).filter { $0.path.hasPrefix("CommentaryMedia") }
+        #expect(asked.isEmpty, "\(asked)")
+    }
+
+    /// Codex's case, for a first copy: `R` held with a picture not yet sent,
+    /// and the server listing `r.lamp`, which no manifest names. The pass
+    /// counts `r` before it plans to send anything, so `R`'s picture, in the
+    /// folder the two share on this volume, is not sent; the reason is said.
+    @Test func aFirstCopyIsNotSentFromAFolderTheListingMakesShared() async throws {
+        let (first, second) = try await twoMacsWithACommentary()
+        defer { first.tearDown(); second.tearDown() }
+        let other = try CommentaryFixture.lamp(
+            id: "r", pictures: ["one.png"], in: first.root.appendingPathComponent("fixtures-r", isDirectory: true)
+        )
+        first.server.put(try Data(contentsOf: other), at: "Commentaries/r.lamp")
+        try FileManager.default.createDirectory(
+            at: picture("one.png", of: first).deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("a map".utf8).write(to: picture("one.png", of: first))
+
+        _ = await first.controller.sync(library: first.library)
+
+        #expect(first.server.data(at: "CommentaryMedia/R/one.png") == nil, "sent from a shared folder")
+        #expect(try Data(contentsOf: picture("one.png", of: first)) == Data("a map".utf8))
+        #expect(first.controller.statusMessage?.contains("CommentaryMedia/R") == true, "\(first.controller.statusMessage ?? "")")
+    }
+
     /// A picture whose fetch fails is the pass's failure for that picture
     /// alone: the commentary is installed and recorded, and the next pass
     /// brings the picture without fetching the commentary again.

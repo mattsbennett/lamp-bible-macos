@@ -660,12 +660,15 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     public let libraryRoot: URL
     /// Every commentary ID this pass knows of, each spelling once.
     private var known: LampBookMediaFiles.CommentaryIDs
-    /// The folders in `Media/Commentaries`, by the folder each names.
+    /// The folders in `Media/Commentaries`, as one listing gave them, and by
+    /// the folder each names.
+    private let held: [String]
     private let heldByKey: [String: [String]]
     private let fileManager: FileManager
     private let lock = NSLock()
     private var cached: [String: LampBookMediaFiles.Folders] = [:]
     private var indexed: [String: [String: [String]]] = [:]
+    private var clearFolders: [String: Bool] = [:]
     private let countLock = NSLock()
     private var _folds = 0
 
@@ -692,6 +695,7 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
         let held = (try? fileManager.contentsOfDirectory(atPath: Self.directory(in: libraryRoot).path)) ?? []
         // Core's index takes the manifest's pictures from the paths itself.
         known = LampBookMediaFiles.CommentaryIDs(commentaries: commentariesHere + named + held, remotePaths: remotePaths)
+        self.held = held
         var heldByKey: [String: [String]] = [:]
         for name in held { heldByKey[Self.volumeKey(name), default: []].append(name) }
         self.heldByKey = heldByKey
@@ -703,11 +707,14 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
 
     /// A commentary this pass has installed, which counts from now on: an ID
     /// whose folder it would share has none from here (`folders(for:)`).
-    public func add(commentary moduleID: String) {
+    /// Whether it was new to the placement.
+    @discardableResult
+    public func add(commentary moduleID: String) -> Bool {
         lock.withLock {
-            guard !known.ids.contains(where: { $0.utf8.elementsEqual(moduleID.utf8) }) else { return }
+            guard !known.ids.contains(where: { $0.utf8.elementsEqual(moduleID.utf8) }) else { return false }
             known = LampBookMediaFiles.CommentaryIDs(commentaries: known.ids + [moduleID], remotePaths: [String]())
             cached = [:]
+            return true
         }
     }
 
@@ -729,7 +736,8 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     public func folders(for moduleID: String) -> LampBookMediaFiles.Folders {
         if let folders = lock.withLock({ cached[moduleID] }) { return folders }
         let others = ids.ids
-        let folders = Self.isPlainName(moduleID)
+        // A plain ID by core's rule (`unsynced(commentaryID:)` is nil).
+        let folders = LampBookMediaFiles.unsynced(commentaryID: moduleID) == nil
             ? LampBookMediaFiles.libraryFolders(
                 libraryRootURL: libraryRoot, moduleID: moduleID, kind: .commentary, otherModulesOfKind: others
             )
@@ -772,7 +780,7 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
         let parts = remotePath.split(separator: "/").map(String.init)
         let moduleID = parts[1], name = parts[2]
         guard !folders(for: moduleID).read.isEmpty else { return Self.noFolder(moduleID) }
-        guard let destination = destination(forRemotePath: remotePath) else {
+        guard let destination = plannedDestination(moduleID: moduleID, name: name) else {
             return "A link, or something other than a folder, is on the way to where this picture goes on this Mac, so it was left alone."
         }
         if let type = type(of: destination), type != .typeRegular {
@@ -785,6 +793,28 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
         return nil
     }
 
+    /// Where a picture of `moduleID` called `name` would go, for the
+    /// gather's question, judged from what this placement read once: core's
+    /// rules for an install (`installURL(forCommentaryRemotePath:ids:folders:)`),
+    /// with the one that lists `Media/Commentaries` (`isNamedAsItself`, a
+    /// folder used only under its own spelling) asked of this placement's
+    /// own listing rather than a fresh one for each picture. An install
+    /// still asks core, live (`destination(forRemotePath:)`).
+    private func plannedDestination(moduleID: String, name: String) -> URL? {
+        let folders = folders(for: moduleID)
+        guard !folders.read.isEmpty, folders.kindOnly.contains(folders.install),
+              isNamedAsItselfHere(moduleID) else { return nil }
+        let url = folders.install.appendingPathComponent(name)
+        return isClearOnTheWay(to: url) ? url : nil
+    }
+
+    /// Core's rule for a folder used only under its own spelling
+    /// (`LampBookMediaFiles.names(_:itselfAmong:)`), asked of this
+    /// placement's one listing of `Media/Commentaries`.
+    private func isNamedAsItselfHere(_ moduleID: String) -> Bool {
+        LampBookMediaFiles.names(moduleID, itselfAmong: held)
+    }
+
     /// The commentaries here whose pictures this Mac holds but cannot sync,
     /// because the commentary has no folder (`folders(for:)`), once each,
     /// with why. Their pictures are neither published nor refused, so
@@ -794,9 +824,10 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
             guard folders(for: moduleID).read.isEmpty,
                   let folder = (heldByKey[fold(moduleID)] ?? []).first(where: holdsAFile)
             else { return nil }
-            let reason = Self.isPlainName(moduleID)
-                ? "Its pictures, in Media/Commentaries/\(folder), share that folder with another commentary's as this Mac compares names, so they stay on this Mac."
-                : "Its pictures, in Media/Commentaries/\(folder), stay on this Mac: its ID, \(moduleID), isn't a plain name of ASCII letters, digits, '.', '_' and '-'."
+            // Core's reason for an ID no picture can sync under, as core
+            // words it for every app (`unsynced(commentaryID:)`).
+            let reason = LampBookMediaFiles.unsynced(commentaryID: moduleID)?.errorDescription
+                ?? "Its pictures, in Media/Commentaries/\(folder), share that folder with another commentary's as this Mac compares names, so they stay on this Mac."
             return LampSyncLocalFiles.Unreadable(path: "CommentaryMedia/\(moduleID)", reason: reason)
         }
     }
@@ -813,16 +844,20 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     }
 
     /// Whether every part from `Media` down to `url`'s folder that is there
-    /// is a folder, not a link or a file.
+    /// is a folder, not a link or a file. Asked once a folder a pass.
     private func isClearOnTheWay(to url: URL) -> Bool {
+        let start = url.deletingLastPathComponent().standardizedFileURL
+        if let clear = lock.withLock({ clearFolders[start.path] }) { return clear }
         let media = libraryRoot.appendingPathComponent("Media", isDirectory: true).standardizedFileURL.path
-        var folder = url.deletingLastPathComponent().standardizedFileURL
+        var folder = start
+        var clear = true
         while folder.path.count >= media.count {
-            if let type = type(of: folder), type != .typeDirectory { return false }
+            if let type = type(of: folder), type != .typeDirectory { clear = false; break }
             if folder.path == media { break }
             folder = folder.deletingLastPathComponent()
         }
-        return true
+        lock.withLock { clearFolders[start.path] = clear }
+        return clear
     }
 
     /// A folder's names by the name each is on this volume, read and folded
@@ -841,15 +876,6 @@ public final class CommentaryMediaPlacement: @unchecked Sendable {
     /// the server.
     static func noFolder(_ moduleID: String) -> String {
         "Its folder on this Mac, Media/Commentaries/\(moduleID), would be another commentary's too, or its name is not one a folder of pictures can have, so the picture was left on the server."
-    }
-
-    /// One plain name, as a commentary's media names are
-    /// (`LampBookMediaFiles.isPlainMediaPath`, which core keeps internal).
-    static func isPlainName(_ name: String) -> Bool {
-        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-".utf8)
-        let bytes = Array(name.utf8)
-        guard (1...255).contains(bytes.count) else { return false }
-        return bytes.first != UInt8(ascii: ".") && bytes.allSatisfy(allowed.contains)
     }
 
     /// A name as this Mac's volume tells names apart: case folded and

@@ -581,7 +581,7 @@ struct LampSyncLocalFilesTests {
 
         #expect(found.candidates.isEmpty)
         #expect(found.unplaceable.map(\.path) == ["CommentaryMedia/John Study"])
-        #expect(found.unplaceable.first?.reason.contains("isn't a plain name") == true)
+        #expect(found.unplaceable.first?.reason == LampBookMediaFiles.unsynced(commentaryID: "John Study")?.errorDescription)
     }
 
     /// One fold, the volume's: `ſtudy.png` is `study.png` on this Mac's
@@ -621,6 +621,35 @@ struct LampSyncLocalFilesTests {
         #expect(found.refused.isEmpty)
         #expect(found.candidates.count == count)
         #expect(placement.folds - before <= 3 * count, "\(placement.folds - before) folds")
+    }
+
+    /// The gather lists `Media/Commentaries` once and each commentary's
+    /// folder once, however many pictures the manifest names: a member's
+    /// check does not list the folders again.
+    @Test func theGatherListsEachFolderOnce() throws {
+        let library = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: library) }
+        let folders = 50, each = 6
+        var paths: [String] = []
+        for f in 0..<folders {
+            for p in 0..<each {
+                try write("p", at: "Media/Commentaries/c\(f)/plate-\(p).png", in: library)
+                paths.append("CommentaryMedia/c\(f)/plate-\(p).png")
+            }
+        }
+        let ids = (0..<folders).map { "c\($0)" }
+        let counting = CountingFileManager()
+        let placement = CommentaryMediaPlacement(
+            libraryRoot: library, commentariesHere: ids, remotePaths: paths, fileManager: counting
+        )
+
+        let found = LampSyncLocalFiles.commentaryMedia(
+            commentaries: Set(ids), remotePaths: paths, placement: placement, fileManager: counting
+        )
+
+        #expect(found.refused.isEmpty)
+        #expect(found.candidates.count == folders * each)
+        #expect(counting.listings <= 2 * folders + 5, "\(counting.listings) listings for \(paths.count) pictures")
     }
 
     @Test func aLibraryWithNoBookPicturesYieldsNothing() throws {
@@ -802,4 +831,23 @@ private func gatheredCommentaryMedia(
             libraryRoot: library, commentariesHere: commentariesHere, remotePaths: remotePaths
         )
     )
+}
+
+/// A file manager that counts the folders it is asked to list.
+final class CountingFileManager: FileManager, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _listings = 0
+    var listings: Int { lock.withLock { _listings } }
+
+    override func contentsOfDirectory(atPath path: String) throws -> [String] {
+        lock.withLock { _listings += 1 }
+        return try super.contentsOfDirectory(atPath: path)
+    }
+
+    override func contentsOfDirectory(
+        at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: FileManager.DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        lock.withLock { _listings += 1 }
+        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+    }
 }

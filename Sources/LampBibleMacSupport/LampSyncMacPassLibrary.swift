@@ -89,6 +89,29 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         }
     }
 
+    /// The calls that put a picture in place without replacing anything,
+    /// each answering 0 or the `errno` it failed with. The system's by
+    /// default; a test hands in ones that fail as a volume without them does.
+    public struct ExclusiveMoves: Sendable {
+        /// Moves a file to where nothing is (`renamex_np` with `RENAME_EXCL`).
+        public var rename: @Sendable (_ from: String, _ to: String) -> Int32
+        /// Gives a file a second name where nothing is (`link(2)`).
+        public var link: @Sendable (_ from: String, _ to: String) -> Int32
+
+        public init(
+            rename: @escaping @Sendable (String, String) -> Int32,
+            link: @escaping @Sendable (String, String) -> Int32
+        ) {
+            self.rename = rename
+            self.link = link
+        }
+
+        public static let system = ExclusiveMoves(
+            rename: { renamex_np($0, $1, UInt32(RENAME_EXCL)) == 0 ? 0 : errno },
+            link: { Darwin.link($0, $1) == 0 ? 0 : errno }
+        )
+    }
+
     /// What a pass learns from the files it installs, for the caller to keep.
     ///
     /// A reference because installing happens inside the pass, which holds
@@ -119,6 +142,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// Set by the gather; see `Placement`.
     public let placement: Placement
     private let beforePlacingAPicture: ((URL) -> Void)?
+    private let exclusiveMoves: ExclusiveMoves
 
     /// `workspace` is a scratch directory for this pass; `readRemote` fetches
     /// a path's bytes, which only writing attachments need.
@@ -130,8 +154,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         highlightSetIDsByModule: [String: String] = [:],
         placement: Placement = Placement(),
         beforePlacingAPicture: ((URL) -> Void)? = nil,
+        exclusiveMoves: ExclusiveMoves = .system,
         readRemote: @escaping (String) async throws -> Data
     ) {
+        self.exclusiveMoves = exclusiveMoves
         self.placement = placement
         self.beforePlacingAPicture = beforePlacingAPicture
         self.highlightSetIDsByModule = highlightSetIDsByModule
@@ -396,10 +422,44 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         try fileManager.copyItem(at: url, to: incoming)
         defer { try? fileManager.removeItem(at: incoming) }
         beforePlacingAPicture?(destination)
-        guard renamex_np(incoming.path, destination.path, UInt32(RENAME_EXCL)) != 0 else { return }
-        let failure = errno
+        var failure = exclusiveMoves.rename(incoming.path, destination.path)
+        // A volume without an exclusive rename, as SMB's is: a second name
+        // for the copy, which `link` gives only where nothing is, and then
+        // the hidden one goes. Without links either, the place is made new
+        // (`O_EXCL`) and the copy written into it. Never one that replaces.
+        if Self.isUnsupported(failure) {
+            failure = exclusiveMoves.link(incoming.path, destination.path)
+            if Self.isUnsupported(failure) {
+                failure = writeExclusively(from: incoming, to: destination)
+            }
+        }
+        guard failure != 0 else { return }
         guard failure == EEXIST, try isHeld(url, at: destination, remotePath: remotePath) else {
             throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
+        }
+    }
+
+    /// The `errno` a volume answers for a call it does not support.
+    private static func isUnsupported(_ failure: Int32) -> Bool {
+        failure == ENOTSUP || failure == EINVAL || failure == EPERM || failure == EOPNOTSUPP || failure == EXDEV
+    }
+
+    /// Copies `source` into a file made new at `destination`, failing with
+    /// `EEXIST` where anything is there. What it made is removed if the copy
+    /// fails part way, and nothing else ever is.
+    private func writeExclusively(from source: URL, to destination: URL) -> Int32 {
+        let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        guard descriptor >= 0 else { return errno }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: Data(contentsOf: source, options: .mappedIfSafe))
+            try handle.synchronize()
+            try handle.close()
+            return 0
+        } catch {
+            try? handle.close()
+            unlink(destination.path)
+            return EIO
         }
     }
 

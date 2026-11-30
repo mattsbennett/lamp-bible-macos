@@ -2131,12 +2131,41 @@ extension LibrarySyncController {
             fileManager: fileManager
         )
         passLibrary.placement.set(placement)
-        let commentaryPictures = LampSyncLocalFiles.commentaryMedia(
-            commentaries: Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id)),
+        let commentariesWithFiles = Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id))
+        var commentaryPictures = LampSyncLocalFiles.commentaryMedia(
+            commentaries: commentariesWithFiles,
             remotePaths: manifest.members.map(\.path),
             placement: placement,
             fileManager: fileManager
         )
+        // A first copy goes up from a folder this placement says is its
+        // commentary's. The pass may yet find, in the server's listing, a
+        // commentary no manifest names that shares the folder, and install
+        // it, after the uploads were planned; core's pass has no point at
+        // which an upload already planned can be asked again. So where
+        // anything would go up for the first time, the commentaries the
+        // server lists are counted first, one listing of their folder,
+        // and the pictures gathered again if one of them changes whose a
+        // folder is. A pass with nothing new to send lists nothing.
+        let members = Set(manifest.members.map(\.path))
+        if commentaryPictures.candidates.contains(where: { !members.contains($0.path) }) {
+            let listed = (try? await store.list(directory: LampSyncContentKind.commentaries.folder + "/")) ?? []
+            var counted = false
+            for entry in listed where !entry.isDirectory {
+                let path = "\(LampSyncContentKind.commentaries.folder)/\(entry.name)"
+                guard LampSyncFolderLayout.kind(of: path) == .module(.commentaries),
+                      let moduleID = LampSyncFolderLayout.remoteModuleID(of: path) else { continue }
+                counted = placement.add(commentary: moduleID) || counted
+            }
+            if counted {
+                commentaryPictures = LampSyncLocalFiles.commentaryMedia(
+                    commentaries: commentariesWithFiles,
+                    remotePaths: manifest.members.map(\.path),
+                    placement: placement,
+                    fileManager: fileManager
+                )
+            }
+        }
         candidates += commentaryPictures.candidates
         result.gaps += commentaryPictures.unplaceable
         // To the pass alone, which reports each (`decisions/0013`).
@@ -2492,6 +2521,12 @@ extension LibrarySyncController {
                 .filter { !($0.kind?.isListed ?? true) && !withheld.contains($0.path) }
                 // A kind this Mac does not sync costs no listing either.
                 .filter { $0.kind != .workspaceFile || syncsWorkspaceFilesThisPass }
+                // Nor does a commentary's picture: the plan decides one by
+                // whether this Mac holds it, never by its revision
+                // (`LampSyncFilePlan.change` for media), and on a folder
+                // provider asking would read, and on iCloud download, every
+                // picture the manifest names on every pass.
+                .filter { $0.kind != .commentaryMedia }
                 .map(\.path),
             from: store
         )

@@ -336,6 +336,33 @@ struct LampSyncMacPassLibraryTests {
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Media/Commentaries/r/one.png").path))
     }
 
+    /// On a volume without an exclusive rename, as SMB's is, a picture is
+    /// put in place by a second name (`link`), and without links by a file
+    /// made new (`O_EXCL`): it installs where nothing is, and never over a
+    /// picture there already.
+    @Test(arguments: [false, true])
+    func aPictureInstallsWithoutAnExclusiveRename(withoutLinks: Bool) async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let noLink: @Sendable (String, String) -> Int32 = { _, _ in ENOTSUP }
+        let link = withoutLinks ? noLink : LampSyncMacPassLibrary.ExclusiveMoves.system.link
+        let unsupported = LampSyncMacPassLibrary.ExclusiveMoves(rename: { _, _ in ENOTSUP }, link: link)
+        let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, exclusiveMoves: unsupported) { _ in Data() }
+        let picture = workspace.appendingPathComponent("downloaded-picture")
+        try Data("theirs".utf8).write(to: picture)
+        let folder = root.appendingPathComponent("Media/Commentaries/R", isDirectory: true)
+
+        try await pass.install("CommentaryMedia/R/one.png", from: picture)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("one.png")) == Data("theirs".utf8))
+
+        try Data("mine".utf8).write(to: folder.appendingPathComponent("two.png"))
+        await #expect(throws: LampSyncMacPassLibrary.PassError.anotherPictureIsHere("CommentaryMedia/R/two.png")) {
+            try await pass.install("CommentaryMedia/R/two.png", from: picture)
+        }
+        #expect(try Data(contentsOf: folder.appendingPathComponent("two.png")) == Data("mine".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["one.png", "two.png"])
+    }
+
     /// A removed commentary's folder is not another's of its spelling: a
     /// picture for `Study` is not put over `study`'s.
     @Test func aPictureIsNotInstalledInARemovedCommentarysFolder() async throws {
