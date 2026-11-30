@@ -168,4 +168,135 @@ struct CommentaryBlockAttachmentTests {
         #expect(attachment.height(at: 378) == first)
         #expect(attachment.height(at: 700) > 0)
     }
+
+    // MARK: Review round 1
+
+    /// A list item's picture is drawn under it, and a nested item's under
+    /// that, set in, as the book reader draws them.
+    @Test func picturesPlacedInListItemsAreDrawnUnderThem() throws {
+        let blocks = #"""
+        [{"type":"list","items":[
+           {"content":{"text":"Eden","annotations":[{"type":"media","start":0,"end":4,"data":{"mediaId":"map-1"}}]},
+            "children":[{"content":{"text":"Havilah","annotations":[{"type":"media","start":0,"end":7,"data":{"mediaId":"map-2"}}]}}]},
+           {"content":{"text":"Nod"}}]}]
+        """#
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_008, order: 1, blocks: blocks),
+        ])], style: style, media: moduleMedia([try Self.media("map-1"), try Self.media("map-2")]))
+        let string = document.text.string as NSString
+        let found = attachments(in: document)
+        let ids = found.compactMap { if case .media(let media) = $0.1.content { media.id } else { nil } }
+        #expect(ids == ["map-1", "map-2"])
+        try #require(found.count == 2)
+        let eden = string.range(of: "Eden").location
+        let havilah = string.range(of: "Havilah").location
+        let nod = string.range(of: "Nod").location
+        #expect(eden < found[0].0 && found[0].0 < havilah && havilah < found[1].0 && found[1].0 < nod)
+        let outer = try #require(document.text.attribute(.paragraphStyle, at: found[0].0, effectiveRange: nil) as? NSParagraphStyle)
+        let inner = try #require(document.text.attribute(.paragraphStyle, at: found[1].0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(outer.headIndent > 0 && inner.headIndent > outer.headIndent)
+    }
+
+    /// An untitled unit whose only block is a picture keeps its verse label
+    /// over it.
+    @Test func aUnitOfOnlyAPictureKeepsItsLabel() {
+        let only = LampCommentaryUnit(
+            unitID: "p", moduleID: "ESVSB", moduleName: "ESVSB", bookNumber: 1, chapterNumber: 2,
+            startReference: 1_002_008, endReference: nil, unitType: "verse", level: 2,
+            orderIndex: 1, blocksJSON: #"[{"type":"image","mediaId":"map-1"}]"#
+        )
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [only])], style: style)
+        #expect((document.text.string as NSString).range(of: "v. 8").location != NSNotFound)
+        #expect(attachments(in: document).count == 1)
+    }
+
+    /// Dividers are paragraphs of their own: two together are two, and one
+    /// ending the chapter is drawn, as a hairline with room above and below.
+    @Test func dividersEachDraw() throws {
+        let blocks = #"[{"type":"paragraph","content":{"text":"Before."}},{"type":"thematic-break"},{"type":"thematic-break"},{"type":"paragraph","content":{"text":"After."}},{"type":"thematic-break"}]"#
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_008, order: 1, blocks: blocks),
+        ])], style: style)
+        var rules: [Int] = []
+        document.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: document.text.length)) { value, range, _ in
+            if value is CommentaryRuleAttachment { rules.append(range.location) }
+        }
+        let string = document.text.string as NSString
+        #expect(rules.count == 3)
+        try #require(rules.count == 3)
+        #expect(rules[2] > string.range(of: "After.").location)
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        pane.show(document)
+        pane.layOut()
+        for location in rules {
+            let line = try #require(pane.fragment(at: location)?.textLineFragments.first)
+            #expect(abs(line.typographicBounds.height - (2 * CommentaryRuleAttachment.gap + 1)) < 0.01)
+        }
+        let rule = CommentaryRuleAttachment()
+        let location = try #require(pane.layoutManager.location(pane.layoutManager.documentRange.location, offsetBy: rules[0]))
+        #expect(rule.image(for: CGRect(x: 0, y: 0, width: 378, height: 21), attributes: [:], location: location, textContainer: nil) != nil)
+        #expect(!pane.switchedToTextKit1)
+    }
+
+    /// A recording's waveform is part of what the chapter is keyed on, its
+    /// samples and not only how many there are.
+    @Test func aWaveformsSamplesAreFingerprinted() throws {
+        func recording(_ samples: String) throws -> LampBookMedia {
+            try JSONDecoder().decode(LampBookMedia.self, from: Data(#"""
+            {"id":"a-1","type":"audio","filename":"a-1.m4a","mimeType":"audio/mp4","waveform":[\#(samples)]}
+            """#.utf8))
+        }
+        let pages = [LampCommentaryPage(units: [unit("a", start: 1_002_008, order: 1, blocks: #"[{"type":"audio","mediaId":"a-1"}]"#)])]
+        #expect(CommentaryDocument.contentFingerprint(of: pages, media: moduleMedia([try recording("0.1,0.5,0.9")]))
+            != CommentaryDocument.contentFingerprint(of: pages, media: moduleMedia([try recording("0.9,0.5,0.1")])))
+    }
+
+    /// A picture the module gives no size for takes the room of its loading
+    /// state first; once read, its paragraph takes the picture's height and
+    /// what follows moves down.
+    @Test func aPictureThatGrowsOnceReadMovesWhatFollows() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-commentary-grow-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Media/Commentaries/ESVSB", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("map-1.png"))
+        let sizeless = try JSONDecoder().decode(LampBookMedia.self, from: Data(#"""
+        {"id":"map-1","type":"image","filename":"map-1.png","mimeType":"image/png"}
+        """#.utf8))
+        let blocks = #"[{"type":"paragraph","content":{"text":"Before the map."}},{"type":"image","mediaId":"map-1"},{"type":"paragraph","content":{"text":"After the map."}}]"#
+        let document = CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: [
+            unit("a", start: 1_002_008, order: 1, blocks: blocks),
+        ])], style: style, media: moduleMedia([sizeless], root: root))
+        let (offset, attachment) = try #require(attachments(in: document).first)
+        let after = (document.text.string as NSString).range(of: "After the map.").location
+        let pane = try GatePane(width: 410)
+        defer { pane.close() }
+        pane.show(document)
+        pane.layOut()
+        let lineWidth = try #require(pane.textView.textContainer?.size.width)
+        let loading = attachment.height(at: lineWidth)
+        let afterBefore = try #require(pane.fragment(at: after)).layoutFragmentFrame.minY
+        // Frames until the picture is read and the view has grown. Awaited,
+        // so the main actor is free between them: the picture is read on
+        // another thread and set on the main actor, which a run loop spun
+        // inside the test never let happen.
+        for _ in 0..<300 where attachment.height(at: lineWidth) <= loading + 0.5 {
+            pane.layOut()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        pane.layOut()
+        let grown = attachment.height(at: lineWidth)
+        #expect(grown > loading + 50, "loading \(loading), grown \(grown)")
+        let line = try #require(pane.fragment(at: offset)?.textLineFragments.first)
+        #expect(abs(line.typographicBounds.height - grown) < 0.01)
+        let afterNow = try #require(pane.fragment(at: after)).layoutFragmentFrame.minY
+        #expect(abs((afterNow - afterBefore) - (grown - loading)) < 0.5, "moved \(afterNow - afterBefore) for \(grown - loading)")
+        #expect(!pane.switchedToTextKit1)
+    }
 }

@@ -547,8 +547,16 @@ private struct CommentaryTextWriter {
     ) -> (start: Int?, label: String?) {
         let links = unit.scriptureLinks
         let unmatched = Self.unmatchedLinks(of: unit, links: links)
+        // A unit whose blocks draw is drawn by them, where their copy for an
+        // older reader is stored, and its other columns as before; any other
+        // unit by its columns. Its parts are read once: each read decodes
+        // its blocks.
+        let parts = unit.blocksJSON == nil ? [] : unit.storedParts
+        let drawsBlocks = parts.contains(where: { if case .blocks = $0 { true } else { false } })
+        // Blocks are a body, words or none: an uncaptioned picture alone
+        // still has its verse label over it.
         let hasBody = [unit.introduction, unit.translation, unit.commentary, unit.footnotes]
-            .contains { $0 != nil } || !unmatched.isEmpty
+            .contains { $0 != nil } || !unmatched.isEmpty || drawsBlocks
         var spacing = spacingBefore
         var start: Int?
         var label: String?
@@ -588,12 +596,6 @@ private struct CommentaryTextWriter {
                 }
             }
         }
-        // A unit whose blocks draw is drawn by them, where their copy for an
-        // older reader is stored, and its other columns as before; any other
-        // unit by its columns. Its parts are read once: each read decodes
-        // its blocks.
-        let parts = unit.blocksJSON == nil ? [] : unit.storedParts
-        let drawsBlocks = parts.contains(where: { if case .blocks = $0 { true } else { false } })
         // A unit drawn by its blocks numbers its notes and draws each, as
         // core numbers them (`LampCommentaryUnit.footnoteNumbers`); read
         // once here, as each read decodes them.
@@ -611,10 +613,8 @@ private struct CommentaryTextWriter {
                         switch piece {
                         case .text(let text, let space):
                             add(text, spacedBy: space)
-                        case .attachment(let attachment, let space):
-                            add(attachmentParagraph(attachment), spacedBy: space)
-                        case .rule:
-                            ruleBeforeNext(gapAbove: 10, gapBelow: 10)
+                        case .attachment(let attachment, let space, let indent):
+                            add(attachmentParagraph(attachment, indent: indent), spacedBy: space)
                         }
                     }
                 }
@@ -639,13 +639,12 @@ private struct CommentaryTextWriter {
         return (start, label)
     }
 
-    /// One thing a unit's blocks draw in the pane: a paragraph or more of
-    /// text, a block drawn by a view, each with the space above it, or a
-    /// rule above the next.
+    /// One thing a unit's blocks draw in the pane, with the space above it:
+    /// a paragraph or more of text, or an attachment of its own, a block
+    /// drawn by a view or a divider, set in by `indent`.
     enum BlockPiece {
         case text(NSAttributedString, spacing: CGFloat)
-        case attachment(CommentaryBlockAttachment, spacing: CGFloat)
-        case rule
+        case attachment(NSTextAttachment, spacing: CGFloat, indent: CGFloat)
     }
 
     /// A unit's blocks as the pane draws them. Prose is text: a paragraph,
@@ -713,8 +712,25 @@ private struct CommentaryTextWriter {
                                           marks: marks), spacing: spacing))
             for item in placedMedia(content) {
                 if let attachment = attachment(.media(item), spoken: item.alt ?? item.filename) {
-                    pieces.append(.attachment(attachment, spacing: 12))
+                    pieces.append(.attachment(attachment, spacing: 12, indent: indent))
                 }
+            }
+        }
+        /// A list's items, each its own paragraph, its marker hanging in
+        /// the indent; then each picture or recording its words place, set
+        /// in under it, as the book reader draws an item's; then its own
+        /// items, one step in.
+        func listItems(_ items: [LampBookListItem], numbered: Bool, depth: Int, first: inout Bool) {
+            for (index, item) in items.enumerated() {
+                pieces.append(.text(listItemText(item, marker: numbered ? "\(index + 1).\t" : "•\t", depth: depth,
+                                                 marks: marks), spacing: first ? 10 : 0))
+                first = false
+                for media in placedMedia(item.content) {
+                    if let attachment = attachment(.media(media), spoken: media.alt ?? media.filename) {
+                        pieces.append(.attachment(attachment, spacing: 6, indent: CGFloat(depth + 1) * Self.listStep))
+                    }
+                }
+                listItems(item.children, numbered: false, depth: depth + 1, first: &first)
             }
         }
         for block in drawn {
@@ -733,14 +749,16 @@ private struct CommentaryTextWriter {
                     prose(content, font: proseFont(size: max(fontSize - 1, 10)), indent: 16)
                 }
             case "list":
-                pieces.append(.text(listText(block.items, numbered: block.listType == "numbered", depth: 0,
-                                             marks: marks), spacing: 10))
+                var first = true
+                listItems(block.items, numbered: block.listType == "numbered", depth: 0, first: &first)
             case "thematic-break":
-                pieces.append(.rule)
+                // A paragraph of its own, so a divider ending the chapter,
+                // or two together, each draw.
+                pieces.append(.attachment(CommentaryRuleAttachment(), spacing: 0, indent: 0))
             case _ where isView(block):
                 let spoken = LampBookDrawnText.projection(of: [block], figures: .asParts).text
                 if let attachment = attachment(.block(block), spoken: spoken) {
-                    pieces.append(.attachment(attachment, spacing: 14))
+                    pieces.append(.attachment(attachment, spacing: 14, indent: 0))
                 }
             default:
                 // A paragraph's kin, and a figure drawn by its content.
@@ -772,9 +790,11 @@ private struct CommentaryTextWriter {
     /// A block drawn by a view: its attachment character as a paragraph of
     /// its own, with no line spacing or least line height of its own, so
     /// its line is the block's height.
-    func attachmentParagraph(_ attachment: CommentaryBlockAttachment) -> NSAttributedString {
+    func attachmentParagraph(_ attachment: NSTextAttachment, indent: CGFloat = 0) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.baseWritingDirection = .leftToRight
+        paragraph.firstLineHeadIndent = indent
+        paragraph.headIndent = indent
         let text = NSMutableAttributedString(attachment: attachment)
         text.addAttributes([
             .font: proseFont(size: fontSize),
@@ -783,28 +803,21 @@ private struct CommentaryTextWriter {
         return text
     }
 
-    /// A list's items, each a paragraph with its marker hanging in the
-    /// indent, an item's own items under it one step in.
-    func listText(_ items: [LampBookListItem], numbered: Bool, depth: Int, marks: CommentaryNoteMarks) -> NSAttributedString {
+    /// How far each level of a list is set in.
+    static let listStep: CGFloat = 22
+
+    /// A list item's own paragraph: its marker hanging in the indent of its
+    /// level, then its words.
+    func listItemText(_ item: LampBookListItem, marker: String, depth: Int, marks: CommentaryNoteMarks) -> NSAttributedString {
         let font = proseFont(size: fontSize)
-        let step: CGFloat = 22
-        let result = NSMutableAttributedString()
-        for (index, item) in items.enumerated() {
-            if result.length > 0 { result.append(NSAttributedString(string: "\n", attributes: attributes(font: font))) }
-            let paragraph = paragraphStyle(font: font, headIndent: CGFloat(depth + 1) * step).mutableCopy() as! NSMutableParagraphStyle
-            paragraph.firstLineHeadIndent = CGFloat(depth) * step
-            paragraph.tabStops = [NSTextTab(textAlignment: .left, location: CGFloat(depth + 1) * step)]
-            let marker = numbered ? "\(index + 1).\t" : "•\t"
-            result.append(NSAttributedString(string: marker, attributes: [
-                .font: font, .foregroundColor: NSColor.lampSecondaryText, .paragraphStyle: paragraph,
-            ]))
-            result.append(blockText(item.content, font: font, color: .lampProse, paragraph: paragraph,
-                                    marks: marks))
-            if !item.children.isEmpty {
-                result.append(NSAttributedString(string: "\n", attributes: attributes(font: font)))
-                result.append(listText(item.children, numbered: false, depth: depth + 1, marks: marks))
-            }
-        }
+        let step = Self.listStep
+        let paragraph = paragraphStyle(font: font, headIndent: CGFloat(depth + 1) * step).mutableCopy() as! NSMutableParagraphStyle
+        paragraph.firstLineHeadIndent = CGFloat(depth) * step
+        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: CGFloat(depth + 1) * step)]
+        let result = NSMutableAttributedString(string: marker, attributes: [
+            .font: font, .foregroundColor: NSColor.lampSecondaryText, .paragraphStyle: paragraph,
+        ])
+        result.append(blockText(item.content, font: font, color: .lampProse, paragraph: paragraph, marks: marks))
         return result
     }
 

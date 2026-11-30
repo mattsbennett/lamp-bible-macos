@@ -426,9 +426,15 @@ struct CommentaryPaneMeasurementTests {
                     pane.close()
 
                     // Paragraph by paragraph from the top, in a pane laid out
-                    // nowhere yet: what each paragraph took on its own.
+                    // nowhere yet: what each paragraph took on its own. Of a
+                    // chapter built afresh, so no block's height is already
+                    // measured: the first measure of a table is the longest
+                    // thing one paragraph does.
+                    let fresh = CommentaryDocument.build(
+                        title: "Galatians 2", pages: [LampCommentaryPage(units: try fixture.makeUnits())], style: Self.style
+                    )
                     let second = try Pane(width: width)
-                    second.coordinator.show(document)
+                    second.coordinator.show(fresh)
                     let manager = second.layoutManager
                     var last = clock.now
                     var longest = Duration.zero

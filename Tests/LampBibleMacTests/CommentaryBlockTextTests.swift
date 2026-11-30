@@ -95,7 +95,10 @@ struct CommentaryBlockTextTests {
         let outer = try #require(document.text.attribute(.paragraphStyle, at: pishon.location, effectiveRange: nil) as? NSParagraphStyle)
         #expect(inner.headIndent > outer.headIndent)
         let quotation = try range(of: "A river", in: document)
-        #expect(document.text.attribute(.lampCommentaryRuleAbove, at: quotation.location, effectiveRange: nil) != nil)
+        // The divider before it is a paragraph of its own.
+        let divider = (document.text.string as NSString).range(of: "\u{FFFC}")
+        #expect(divider.location != NSNotFound && divider.location < quotation.location)
+        #expect(document.text.attribute(.attachment, at: divider.location, effectiveRange: nil) is CommentaryRuleAttachment)
         let quoted = try #require(document.text.attribute(.paragraphStyle, at: quotation.location, effectiveRange: nil) as? NSParagraphStyle)
         #expect(quoted.headIndent > 0)
     }
