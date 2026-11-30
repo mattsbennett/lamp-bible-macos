@@ -178,6 +178,22 @@ struct SlidePresentationRequest: Codable, Hashable {
     let deckID: String
 }
 
+/// What saving the deck on screen came to: whether the library now holds
+/// the deck as it is.
+enum SlideStudioSave: Equatable {
+    /// Stored now, or already as stored.
+    case stored
+    /// Not valid, so kept beside the app as a draft, not in the library.
+    case heldAsDraft
+    /// Couldn't be written; the error was shown.
+    case failed
+    case noDeck
+
+    /// Whether Play may cue a presenter, which reads the deck from the
+    /// library: only once it holds the deck as edited.
+    var letsPlayCue: Bool { self == .stored }
+}
+
 /// The slide rail's tiles in view, by slide id, kept out of SwiftUI's
 /// state: read only when a key arrives.
 final class SlideRailVisibility {
@@ -1757,9 +1773,11 @@ struct SlideStudioView: View {
     /// preview and the workspace import each validate what they read. An editor
     /// that will not remember what you typed is a worse failure than a deck
     /// that is briefly unpresentable.
-    private func saveNow() {
+    @discardableResult
+    private func saveNow() -> SlideStudioSave {
         saveTask?.cancel()
-        guard let deck, deck != savedDeck else { return }
+        guard let deck else { return .noDeck }
+        guard deck != savedDeck else { return .stored }
         do {
             let stored = deck.withoutEmptyTextBlocks
             try store.save(stored)
@@ -1778,23 +1796,27 @@ struct SlideStudioView: View {
             LampSlideStudioDrafts.discard(
                 forDeck: deck.id, inApplicationSupport: applicationSupportURL
             )
+            return .stored
         } catch let error as LampPresentationDeckStoreError {
             // The library takes valid decks only. Keep the work beside the app
             // so closing the window does not throw it away, and say that it is
             // held rather than stored.
             guard case .invalidDeck = error else {
                 errorMessage = error.localizedDescription
-                return
+                return .failed
             }
             do {
                 try LampSlideStudioDrafts.write(deck, inApplicationSupport: applicationSupportURL)
                 // The draft keeps everything as typed, empty blocks and all.
                 statusMessage = "Unfinished — fix the errors to save"
+                return .heldAsDraft
             } catch {
                 errorMessage = error.localizedDescription
+                return .failed
             }
         } catch {
             errorMessage = error.localizedDescription
+            return .failed
         }
     }
 
@@ -2700,13 +2722,20 @@ struct SlideStudioView: View {
     }
 
     private func presentDeck() {
-        saveNow()
-        guard let deck, LampPresentationDeckValidator.errors(in: deck.withoutEmptyTextBlocks).isEmpty else { return }
+        // Only the deck as stored is presented: a presenter reads the
+        // library, so cueing after a save that failed would reset a live
+        // presentation to the deck before these edits (Codex, round 4).
+        // `saveNow` has already said why it couldn't store it.
+        guard saveNow().letsPlayCue, let deck,
+              LampPresentationDeckValidator.errors(in: deck.withoutEmptyTextBlocks).isEmpty else { return }
         remoteHost.start()
         // From the slide chosen here, not the deck's first; the request
         // names the deck alone, so a presenter already open on it is the
         // one brought forward (`SlidePresenterCues`).
-        SlidePresenterCues.shared.cue(selectedSlide?.id, for: deck.id)
+        // The deck as this window shows and has stored it goes with the cue:
+        // a presenter reading the library could find a revision written
+        // since by sync or another window (Codex, round 5).
+        SlidePresenterCues.shared.cue(selectedSlide?.id, in: deck.withoutEmptyTextBlocks)
         openWindow(id: "slide-presenter", value: SlidePresentationRequest(deckID: deck.id))
     }
 

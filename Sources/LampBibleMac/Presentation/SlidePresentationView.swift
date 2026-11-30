@@ -17,6 +17,12 @@ final class SlidePresenterCues: ObservableObject {
 
     struct Cue: Equatable {
         let slideID: String?
+        /// The deck as Studio showed and stored it when Play was pressed,
+        /// which the presenter presents rather than what it finds on disk:
+        /// sync or another window may have written another revision since,
+        /// one the presenter would reset a live presentation to (Codex,
+        /// round 5). Nil from a cue that names no deck.
+        let deck: LampPresentationDeck?
         /// Each press of Play its own, so pressing it again on the same
         /// slide still brings an open presenter back to it.
         let token = UUID()
@@ -25,8 +31,9 @@ final class SlidePresenterCues: ObservableObject {
     /// The last cue for each deck, by its id.
     @Published private(set) var cues: [String: Cue] = [:]
 
-    func cue(_ slideID: String?, for deckID: String) {
-        cues[deckID] = Cue(slideID: slideID)
+    /// Cues the presenter of `deck`, as stored, at the slide `slideID`.
+    func cue(_ slideID: String?, in deck: LampPresentationDeck) {
+        cues[deck.id] = Cue(slideID: slideID, deck: deck)
     }
 }
 
@@ -51,6 +58,27 @@ enum SlidePresentationStart {
     /// Asked of the presenter's state so a test can hold that none of it
     /// carries over (Codex, rounds 1 to 3: a blackout, then a pause, kept
     /// by a cue the presenter took for staying where it was).
+    /// What a presenter does with a cue: presents the deck the cue carries,
+    /// or else the one on disk, from the cued slide's start (`cued`), whether
+    /// it was showing a deck or recovering from one it couldn't show; where
+    /// that deck has nothing to show, it stays as it was, or says why where
+    /// it was showing nothing (Codex, round 5).
+    enum CueOutcome: Equatable {
+        case present(LampPresentationDeck, Cued)
+        case stay
+        case unavailable
+    }
+
+    static func outcome(
+        of cue: SlidePresenterCues.Cue, onDisk: () -> LampPresentationDeck?, showing: Bool,
+        from position: LampPresentationPosition, isBlack: Bool, isClipPaused: Bool
+    ) -> CueOutcome {
+        guard let deck = cue.deck ?? onDisk(), deck.slides.contains(where: { !$0.isHidden }) else {
+            return showing ? .stay : .unavailable
+        }
+        return .present(deck, cued(cue.slideID, in: deck.slides, from: position, isBlack: isBlack, isClipPaused: isClipPaused))
+    }
+
     struct Cued: Equatable {
         var position: LampPresentationPosition
         var isBlack = false
@@ -202,7 +230,8 @@ struct SlidePresentationView: View {
     private func loadDeck() {
         do {
             let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
-            guard let loaded = try store.deck(id: request.deckID) else {
+            // The deck Studio stored as Play was pressed, else the library's.
+            guard let loaded = try cues.cues[request.deckID]?.deck ?? store.deck(id: request.deckID) else {
                 errorMessage = "The deck was removed or is no longer available."
                 return
             }
@@ -221,35 +250,42 @@ struct SlidePresentationView: View {
         }
     }
 
-    /// Moves an open presentation to where `cue` asks, in the deck as it is
-    /// now on disk: Studio saves before it cues, and the slide chosen may be
-    /// one this presenter's copy doesn't have yet. The clock keeps running;
-    /// a deck no longer presentable stays as it was on screen.
+    /// Presents what `cue` asks, as `SlidePresentationStart.outcome` says:
+    /// the deck Studio stored, from the cued slide's start, the screen lit,
+    /// as for a presenter showing a deck as for one recovering from a deck
+    /// it couldn't show, whose screen may have been blacked out meanwhile.
+    /// The clock keeps running, unless the presenter was showing nothing.
     private func takeCue(_ cue: SlidePresenterCues.Cue) {
-        guard deck != nil else {
-            loadDeck()
-            return
-        }
         let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
-        guard let loaded = try? store.deck(id: request.deckID),
-              loaded.slides.contains(where: { !$0.isHidden }) else { return }
-        deck = loaded
-        let cued = SlidePresentationStart.cued(
-            cue.slideID, in: loaded.slides, from: position, isBlack: isBlack, isClipPaused: isClipPaused
-        )
-        let animation = (loaded.transition ?? .dissolve).animation(
-            changesSlide: true,
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        )
-        withAnimation(animation) {
-            if cued.arrivesAfresh { slideLayer += 1 }
-            position = cued.position
-            isBlack = cued.isBlack
+        let showing = deck != nil
+        switch SlidePresentationStart.outcome(
+            of: cue, onDisk: { try? store.deck(id: request.deckID) }, showing: showing,
+            from: position, isBlack: isBlack, isClipPaused: isClipPaused
+        ) {
+        case .stay:
+            return
+        case .unavailable:
+            loadDeck()
+        case let .present(loaded, cued):
+            deck = loaded
+            if !showing {
+                errorMessage = nil
+                presentationStartedAt = Date()
+            }
+            let animation = (loaded.transition ?? .dissolve).animation(
+                changesSlide: true,
+                reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            )
+            withAnimation(animation) {
+                if cued.arrivesAfresh { slideLayer += 1 }
+                position = cued.position
+                isBlack = cued.isBlack
+            }
+            isClipPaused = cued.isClipPaused
+            // Told whatever changed: the remote hears the cue though the
+            // position compares equal (Codex, round 3).
+            broadcastRemoteState()
         }
-        isClipPaused = cued.isClipPaused
-        // Told whatever changed: the remote hears the cue though the
-        // position compares equal (Codex, round 3).
-        broadcastRemoteState()
     }
 
     private func advance() {

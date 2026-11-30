@@ -95,14 +95,67 @@ struct SlidePresentationStartTests {
         ) == fresh)
     }
 
+    /// Play cues a presenter only once the library holds the deck as
+    /// edited: after a save that failed, or a deck kept as a draft, a
+    /// presenter already open stays where it was (Codex, round 4).
+    @Test func playCuesOnlyOnceTheDeckIsStored() {
+        #expect(SlideStudioSave.stored.letsPlayCue)
+        #expect(!SlideStudioSave.failed.letsPlayCue)
+        #expect(!SlideStudioSave.heldAsDraft.letsPlayCue)
+        #expect(!SlideStudioSave.noDeck.letsPlayCue)
+    }
+
     /// Each Play is a cue of its own, so pressing it again on the same
     /// slide moves an open presenter back there.
     @Test func eachPlayIsANewCue() {
         let cues = SlidePresenterCues.shared
-        cues.cue("b", for: "cue-test-deck")
-        let first = cues.cues["cue-test-deck"]
-        cues.cue("b", for: "cue-test-deck")
-        #expect(cues.cues["cue-test-deck"]?.slideID == "b")
-        #expect(cues.cues["cue-test-deck"] != first)
+        let deck = LampPresentationDeck(title: "Cued", slides: slides(hidden: []))
+        cues.cue("b", in: deck)
+        let first = cues.cues[deck.id]
+        cues.cue("b", in: deck)
+        #expect(cues.cues[deck.id]?.slideID == "b")
+        #expect(cues.cues[deck.id]?.deck == deck)
+        #expect(cues.cues[deck.id] != first)
+    }
+
+    /// The presenter presents the deck Studio stored and showed as Play was
+    /// pressed, not a revision written to disk since by sync or another
+    /// window, which could have lost the slide chosen (Codex, round 5).
+    @Test func aCuePresentsTheDeckStudioStored() {
+        let shown = LampPresentationDeck(title: "Shown", slides: slides(hidden: []))
+        var since = shown
+        since.slides.removeAll { $0.id == "c" }
+        let cue = SlidePresenterCues.Cue(slideID: "c", deck: shown)
+        let outcome = SlidePresentationStart.outcome(
+            of: cue, onDisk: { since }, showing: true, from: .init(slide: 0, step: 0), isBlack: false, isClipPaused: false
+        )
+        #expect(outcome == .present(shown, .init(position: .init(slide: 2, step: 0))))
+        // A cue naming no deck reads the library's.
+        let bare = SlidePresenterCues.Cue(slideID: "d", deck: nil)
+        #expect(SlidePresentationStart.outcome(
+            of: bare, onDisk: { since }, showing: true, from: .init(), isBlack: false, isClipPaused: false
+        ) == .present(since, .init(position: .init(slide: 2, step: 0))))
+    }
+
+    /// A presenter opened on a deck with every slide hidden shows nothing,
+    /// and can be blacked out meanwhile. Play once a slide is shown again
+    /// presents it from its start with the screen lit, as any cue does
+    /// (Codex, round 5); with still nothing to show it says so again, and
+    /// one already showing a deck stays as it was.
+    @Test func playRecoveringADeckLightsTheScreen() {
+        let deck = LampPresentationDeck(title: "Recovered", slides: slides(hidden: []))
+        let cue = SlidePresenterCues.Cue(slideID: "a", deck: deck)
+        let recovered = SlidePresentationStart.outcome(
+            of: cue, onDisk: { nil }, showing: false, from: .init(), isBlack: true, isClipPaused: true
+        )
+        #expect(recovered == .present(deck, .init(position: .init(slide: 0, step: 0))))
+        let hidden = LampPresentationDeck(title: "Hidden", slides: slides(hidden: ["a", "b", "c", "d", "e"]))
+        let none = SlidePresenterCues.Cue(slideID: "a", deck: hidden)
+        #expect(SlidePresentationStart.outcome(
+            of: none, onDisk: { nil }, showing: false, from: .init(), isBlack: true, isClipPaused: false
+        ) == .unavailable)
+        #expect(SlidePresentationStart.outcome(
+            of: none, onDisk: { nil }, showing: true, from: .init(), isBlack: false, isClipPaused: false
+        ) == .stay)
     }
 }
