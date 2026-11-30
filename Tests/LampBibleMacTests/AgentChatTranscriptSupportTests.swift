@@ -95,7 +95,7 @@ struct AgentChatTranscriptTests {
             )
             guard let queueAt else { return }
             try AgentChatQueueStore.save(
-                AgentChatQueue(messages: [], taken: [AgentChatQueue.Message(text: "Use the blue theme")]), providerID: "codex", in: workspace
+                AgentChatQueue(messages: [AgentChatQueue.Message(text: "Use the blue theme")]), providerID: "codex", in: workspace
             )
             try FileManager.default.setAttributes(
                 [.modificationDate: base.addingTimeInterval(queueAt)],

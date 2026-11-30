@@ -209,14 +209,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// stopped as any CLI is. With `stopGraceSeconds` after it, the worst
     /// case stays inside what quitting waits for.
     static let acpCancelGraceSeconds = 2.0
-    /// How long a Codex turn that has ended waits for the answers to steers
-    /// already written. Codex takes a steer into the turn before it answers
-    /// the request, so a turn can end between the two; the answer follows at
-    /// once, and one not come in this long is taken as missed, and the
-    /// message waits for the next turn.
-    static let steerSettleSeconds = 2.0
-    /// This runner's, which a test lengthens to hold the wait open.
-    var steerSettleSeconds = AgentCLIProcessRunner.steerSettleSeconds
 
     func setWaitingOnPerson(_ waiting: Bool) {
         lock.lock()
@@ -1328,7 +1320,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             // Why Lamp ended the run itself, before the turn.
             var refusal: String?
             var commentary = AgentCodexRun.Commentary()
-            var turnEnded = false
             /// Settles a steer from Codex's answer to it; false for anything
             /// else.
             func settledSteer(_ message: [String: Any]?) -> Bool {
@@ -1356,8 +1347,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     // turn's output: a refused one would read as the turn
                     // failing.
                     if settledSteer(message) { continue }
-                    // After the turn's end only those answers are read.
-                    if turnEnded { continue }
                     if let message, AgentCodexRun.isUnread(message) || commentary.isCommentary(message) { continue }
                     collected += Data(line.utf8) + Data([0x0A])
                     onLine?(line)
@@ -1438,19 +1427,9 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             answered = status == "completed"
                             failed = status == "failed"
                             explained = true
-                            // No steer is written from here, but those
-                            // already written may still be answered: the rest
-                            // of this read, and a little after, is read for
-                            // them.
-                            turnEnded = true
-                            closeSteering()
-                            // And its requests end with it, now, not after
-                            // the wait for steers' answers: nothing more is
-                            // allowed, the card goes, and Allow for This Chat
-                            // can't keep a grant for a turn that has ended.
-                            stateLock.lock(); stopped = true; stateLock.unlock()
-                            declineAll()
-                            continue
+                            // A steer still unanswered now is missed: it goes
+                            // back to waiting, first, and is the next turn.
+                            break reading
                         case "error":
                             explained = true
                         default:
@@ -1494,29 +1473,6 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                         if isCancelled { acpCancel?() }
                     default:
                         break
-                    }
-                }
-                if turnEnded { break reading }
-            }
-            // The answers to steers written before the turn ended, for a
-            // bounded while: Codex takes a steer before it answers it.
-            if turnEnded {
-                let deadline = Date().addingTimeInterval(steerSettleSeconds)
-                settling: while true {
-                    stateLock.lock()
-                    let waitingOn = !steerReplies.isEmpty
-                    stateLock.unlock()
-                    let left = deadline.timeIntervalSinceNow
-                    guard waitingOn, left > 0 else { break }
-                    var readable = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
-                    guard poll(&readable, 1, Int32(max(1, left * 1000))) > 0 else { break }
-                    let chunk = handle.availableData
-                    if chunk.isEmpty { break settling }
-                    lock.lock()
-                    lastOutput = Date()
-                    lock.unlock()
-                    for line in reader.lines(from: chunk) {
-                        _ = settledSteer(try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
                     }
                 }
             }
@@ -2899,38 +2855,13 @@ struct QueuedMessagesView: View {
     var way: (AgentChatQueue.Message) -> AgentChatSteering.Way? = { _ in nil }
     /// The button pressed, with what it showed, which is what is done.
     var sendNow: (UUID, AgentChatSteering.Way) -> Void = { _, _ in }
-    /// Steers a running turn took that the conversation doesn't hold yet:
-    /// sent, and shown so, never to be sent again.
-    var taken: [AgentChatQueue.Message] = []
 
     var body: some View {
-        if !messages.isEmpty || !taken.isEmpty {
+        if !messages.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                if !messages.isEmpty {
-                    Text(messages.count == 1 ? "1 message waiting" : "\(messages.count) messages waiting")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(taken) { message in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "checkmark")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                        Text(message.text)
-                            .font(.callout)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Sent")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Remove", systemImage: "xmark") { remove(message.id) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.plain)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .help("Stop showing this sent message here")
-                    }
-                }
+                Text(messages.count == 1 ? "1 message waiting" : "\(messages.count) messages waiting")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                     let shown = way(message)
                     QueuedMessageRow(
@@ -3357,9 +3288,6 @@ final class NativeAgentChatModel: ObservableObject {
     private var removedAt: Date?
     /// Messages written while a reply was still arriving, in the order they
     /// will be sent.
-    /// Steers a running turn took, kept until the conversation holds them
-    /// (`AgentChatQueue.taken`): shown as sent, never sent again.
-    @Published private(set) var takenSteers: [AgentChatQueue.Message] = []
     @Published private(set) var queued: [AgentChatQueue.Message] = [] {
         didSet {
             // Nothing left that was held: the hold goes with it, so it
@@ -3656,14 +3584,6 @@ final class NativeAgentChatModel: ObservableObject {
         didLoad = true
         knownModificationDate = transcriptModificationDate()
         var waiting = AgentChatQueueStore.load(providerID: provider.rawValue, in: workspace)
-        if Self.queuesClearedUnsaved.contains(queueHoldKey) {
-            // Cleared by New Chat here, though the file couldn't be.
-            waiting = AgentChatQueue()
-            try? AgentChatQueueStore.save(waiting, providerID: provider.rawValue, in: workspace)
-            if !FileManager.default.fileExists(atPath: AgentChatQueueStore.url(providerID: provider.rawValue, in: workspace).path) {
-                Self.queuesClearedUnsaved.remove(queueHoldKey)
-            }
-        }
         // Held for the person's word before a quit: still held.
         if Self.holdWasKept(provider: provider, workspace: workspace) {
             heldForTheirWord = true
@@ -3685,7 +3605,6 @@ final class NativeAgentChatModel: ObservableObject {
             try? AgentChatQueueStore.save(waiting, providerID: provider.rawValue, in: workspace)
         }
         queued = waiting.messages
-        takenSteers = waiting.taken ?? []
         // What was restored may be waiting with nothing about to run, and
         // the queue is otherwise drained only by a reply landing. Without
         // this, messages recovered at launch sat there until the next one.
@@ -3747,23 +3666,6 @@ final class NativeAgentChatModel: ObservableObject {
         continuityNotice = transcript.sessionID != nil && sessionID == nil
             ? "This chat continues from an earlier session that can’t be resumed on this Mac. \(provider.shortName) will be given a recap of the conversation."
             : nil
-        reconcileTakenSteers(with: transcript)
-    }
-
-    /// The one place the taken steers are held against a transcript, and the
-    /// queue written if that changes them: one the transcript holds, or names
-    /// as undone, goes, and so does one whose conversation the transcript
-    /// has replaced. Called wherever a transcript is taken in (`show`: a load,
-    /// a reload of a synced copy, an undo, every save, the turn's end) and by
-    /// the steer's save with what it wrote.
-    private func reconcileTakenSteers(with transcript: AgentChatTranscript) {
-        guard !takenSteers.isEmpty else { return }
-        var queue = AgentChatQueue(taken: takenSteers)
-        queue.removeAlreadySaid(in: transcript)
-        queue.removeWrittenElsewhere(than: transcript.conversationID)
-        let kept = queue.taken ?? []
-        guard kept != takenSteers else { return }
-        changeQueue { $0.taken = kept.isEmpty ? nil : kept }
     }
 
     private func transcriptModificationDate() -> Date? {
@@ -4201,12 +4103,7 @@ final class NativeAgentChatModel: ObservableObject {
         // answering a question nobody asked here; keeping them while the
         // transcript that recorded their having been sent is cleared is how
         // one of them gets sent a second time.
-        // Both lists, waiting and taken, whatever is in them; and held empty if
-        // the file can't be cleared, so a chat made again this session doesn't
-        // read the old messages back and send them.
-        if !changeQueue({ $0 = AgentChatQueue() }) {
-            Self.queuesClearedUnsaved.insert(queueHoldKey)
-        }
+        if !queued.isEmpty { changeQueue { $0 = AgentChatQueue() } }
         errorMessage = nil
         continuityNotice = nil
         persistTranscript()
@@ -4842,10 +4739,7 @@ final class NativeAgentChatModel: ObservableObject {
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
         // was launched with, plus what this turn added.
-        // The conversation the turn ran in, before the merge can replace it:
-        // a steer it took late is that conversation's.
-        let finishing = conversationID
-        persistTranscript(endingRun: runLaunch.map { ($0, addedThisRun) })
+        let endSaved = persistTranscript(endingRun: runLaunch.map { ($0, addedThisRun) })
         runLaunch = nil
         addedThisRun = []
         // A reservation outlives nothing. If the save that should have
@@ -4853,25 +4747,31 @@ final class NativeAgentChatModel: ObservableObject {
         // — unsendable, unremovable, and uneditable — while the reply it
         // asked for has already arrived. The transcript is the receipt, so
         // it is asked now: in the conversation means sent, and absent
-        // means it goes back to waiting. A steer Codex took was sent,
-        // whatever the merge kept: it is never sent again.
+        // means it goes back to waiting.
         if let reserved = reservedQueued {
             // A steer still being made, or not taken, is the next turn.
             let wasSteer = steering != nil && steering?.token == reservationToken
             steering = nil
+            let held = knownTranscript?.messages.contains(where: { $0.id == reserved }) == true
             if result.acceptedSteers.contains(reserved.uuidString) {
-                // Kept as sent until the conversation holds it.
-                reservedQueued = nil
-                changeQueue { $0.take(reserved, in: finishing) }
-            } else if knownTranscript?.messages.contains(where: { $0.id == reserved }) == true {
+                // A steer Codex took: sent where the conversation holds it,
+                // or where the end's save was made, a replacement or an undo
+                // having taken its turn. Where nothing could be saved, it
+                // waits again, first, for the person's Send.
+                if held || endSaved {
+                    completeQueued(reserved)
+                } else {
+                    releaseQueued(reserved)
+                    changeQueue { $0.sendFirst(reserved) }
+                    holdQueue()
+                }
+            } else if held {
                 completeQueued(reserved)
             } else {
                 releaseQueued(reserved)
                 if wasSteer { changeQueue { $0.sendFirst(reserved) } }
             }
         }
-        // The steer just taken, held against what the turn's end took in.
-        if let knownTranscript { reconcileTakenSteers(with: knownTranscript) }
         // A reply arriving was the other thing a pending release waited
         // for, and this is where it stops arriving.
         defer { letGoIfFinishedWith() }
@@ -5089,25 +4989,12 @@ final class NativeAgentChatModel: ObservableObject {
     /// Whether anything is waiting that nothing is sending yet.
     var hasWaitingMessage: Bool { reservedQueued == nil && !queued.isEmpty }
 
-    /// Whether the file now says what memory does.
-    @discardableResult
-    private func changeQueue(_ change: (inout AgentChatQueue) -> Void) -> Bool {
-        var queue = AgentChatQueue(messages: queued, taken: takenSteers.isEmpty ? nil : takenSteers)
+    private func changeQueue(_ change: (inout AgentChatQueue) -> Void) {
+        var queue = AgentChatQueue(messages: queued)
         change(&queue)
         queued = queue.messages
-        takenSteers = queue.taken ?? []
-        guard (try? AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)) != nil else { return false }
-        let empty = queue.messages.isEmpty && (queue.taken ?? []).isEmpty
-        let saved = !empty || !FileManager.default.fileExists(atPath: AgentChatQueueStore.url(providerID: provider.rawValue, in: workspace).path)
-        if saved { Self.queuesClearedUnsaved.remove(queueHoldKey) }
-        return saved
+        try? AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)
     }
-
-    /// Queues New Chat cleared in memory but couldn't clear on disk, this
-    /// session: read as empty, never as the old messages, and cleared on
-    /// disk again when they can be.
-    private static var queuesClearedUnsaved: Set<String> = []
-    private var queueHoldKey: String { "\(provider.rawValue)|\(workspace.standardizedFileURL.path)" }
 
     /// Keeps a typed message the chat refused, waiting, held for the
     /// person's word; whether it was saved. Saved, it is the one copy to send
@@ -5218,7 +5105,7 @@ final class NativeAgentChatModel: ObservableObject {
             errorMessage = "Lamp couldn’t read this chat’s saved copy to check the message belongs to it, so it didn’t stop the reply."
             return
         }
-        var queue = AgentChatQueue(messages: queued, taken: takenSteers.isEmpty ? nil : takenSteers)
+        var queue = AgentChatQueue(messages: queued)
         queue.sendFirst(id)
         do {
             try AgentChatQueueStore.save(queue, providerID: provider.rawValue, in: workspace)
@@ -5311,12 +5198,11 @@ final class NativeAgentChatModel: ObservableObject {
             return false
         }
         steering = nil
-        // Taken: out of the waiting messages, and kept, on disk, as sent
-        // until the conversation holds it.
-        reservedQueued = nil
-        changeQueue { [conversationID] in $0.take(message.id, in: conversationID) }
         recordSteer(message, at: Date())
-        persistTranscript(duringRun: true)
+        // The transcript is the receipt. Saved, it is sent; not (the write
+        // failed, or a replacement would have won), it stays reserved, shown
+        // as being sent, until the turn's end decides.
+        if persistTranscript(duringRun: true) { completeQueued(message.id) }
         return true
     }
 
@@ -5525,12 +5411,8 @@ final class NativeAgentChatModel: ObservableObject {
             // The steer's save writes the merged receipt and adopts nothing:
             // what the chat shows, its conversation and its turns, the running
             // question included, stays as it is until the turn's end, whose
-            // merge takes in what this one found. The steer leaves the taken
-            // list now that the file holds it.
-            if duringRun {
-                reconcileTakenSteers(with: transcript)
-                return true
-            }
+            // merge takes in what this one found.
+            if duringRun { return true }
             // Shown only once it is saved. Adopted before the write, a
             // failed save left this pane describing a conversation that is
             // not on disk — and the receipt check reads what this pane
@@ -5968,8 +5850,7 @@ struct NativeAgentChatView: View {
                 remove: { model.removeQueued($0) },
                 moveUp: { model.sendQueuedSooner($0) },
                 way: { model.steerWay(for: $0, paneCanSend: paneCanSendNow) },
-                sendNow: { sendWaitingNow($0, shown: $1) },
-                taken: model.takenSteers
+                sendNow: { sendWaitingNow($0, shown: $1) }
             )
             ZStack {
                 ChatView(messages: shownMessages, scrollToBottom: $scrollToBottom) {

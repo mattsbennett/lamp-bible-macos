@@ -608,9 +608,9 @@ struct WorkspaceConversationAndHistorySyncTests {
     }
 
     /// A waiting-message queue never travels as a conversation: not sent,
-    /// whether it holds only sent steers (which decode as an empty transcript)
-    /// or waiting messages, and not taken in from another Mac's export, where
-    /// it would replace this Mac's queue.
+    /// whether it is empty (which decodes as an empty transcript) or holds
+    /// waiting messages, and not taken in from another Mac's export, where it
+    /// would replace this Mac's queue.
     @Test func aQueueFileNeverSyncsAsAConversation() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -622,8 +622,10 @@ struct WorkspaceConversationAndHistorySyncTests {
             AgentChatTranscript(messages: [AgentChatTranscript.Message(role: .user, text: "Build the deck", date: base)]),
             providerID: "codex", in: workspaceA
         )
-        let sentOnly = AgentChatQueue(messages: [], taken: [AgentChatQueue.Message(text: "Use the blue theme")])
-        try AgentChatQueueStore.save(sentOnly, providerID: "codex", in: workspaceA)
+        // A queue with nothing in it decodes as an empty transcript: the store
+        // never writes one, but an older or interrupted writer can leave it.
+        let emptyQueue = Data(#"{"messages":[]}"#.utf8)
+        try emptyQueue.write(to: AgentChatQueueStore.url(providerID: "codex", in: workspaceA))
         try AgentChatQueueStore.save(AgentChatQueue(messages: [AgentChatQueue.Message(text: "Check the references")]), providerID: "claude", in: workspaceA)
 
         try await LampWorkspaceSync.exportPortableWorkspaces(from: macA, to: backup, installID: "mac-a")
@@ -633,8 +635,7 @@ struct WorkspaceConversationAndHistorySyncTests {
 
         // Another Mac's export carrying one anyway.
         let conversations = backup.appendingPathComponent("Workspaces/Devotionals/talk-123/Conversations", isDirectory: true)
-        try JSONEncoder().encode(sentOnly)
-            .write(to: conversations.appendingPathComponent("native-chat-queue-codex.json"))
+        try emptyQueue.write(to: conversations.appendingPathComponent("native-chat-queue-codex.json"))
         let workspaceB = try workspace(in: macB)
         let waiting = AgentChatQueue(messages: [AgentChatQueue.Message(text: "Add a map")])
         try AgentChatQueueStore.save(waiting, providerID: "codex", in: workspaceB)
