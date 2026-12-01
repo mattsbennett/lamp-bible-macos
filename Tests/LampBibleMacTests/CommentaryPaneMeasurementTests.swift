@@ -72,6 +72,9 @@ import Testing
 /// 5), and a `mean` line follows the runs. Every line of output begins
 /// `SCALE commentaryPane`. Nothing asserts a timing; it asserts only that
 /// each chapter decoded whole and was laid out.
+///
+/// The tests run one at a time: run together, each timed the others.
+@Suite(.serialized)
 struct CommentaryPaneMeasurementTests {
     private static func enabled() -> Bool {
         ProcessInfo.processInfo.environment["LAMP_SCALE"] == "1"
