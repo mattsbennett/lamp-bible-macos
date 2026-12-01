@@ -857,6 +857,63 @@ public enum LampWorkspaceFiles {
         return file
     }
 
+    /// Why `openSoleFile` refused a file.
+    public enum SoleRefusal: Error, Equatable {
+        /// Not a plain file reached by plain folder steps.
+        case notReachable
+        case unreadable
+        /// A file with another name too, which may be outside the folder.
+        case hardLink(links: Int)
+        /// Its name led to another file, or to none, by the time it was
+        /// looked at again.
+        case changed
+    }
+
+    /// The plain file at `relativePath` under the open folder `root`, open
+    /// for reading, reached as `openPlainFile` reaches one, and taken only
+    /// with one name (record 0102). A file with a second name is refused,
+    /// since a hard link can make a file outside the folder look like one
+    /// in it; and its name is looked at again in the folder holding it,
+    /// without following it, to be this very file with this one name, since
+    /// a second name removed, or the name replaced, between the open and the
+    /// check would leave the descriptor one name, and that name outside. Read
+    /// it through the descriptor returned, and close it. `afterOpening`
+    /// runs between the open and the second look, for tests.
+    nonisolated public static func openSoleFile(
+        _ relativePath: String, in root: Int32, afterOpening: (() -> Void)? = nil
+    ) throws(SoleRefusal) -> (file: Int32, status: stat) {
+        guard let parts = try? parts(of: relativePath) else { throw .notReachable }
+        let folder: Int32
+        if parts.count == 1 {
+            folder = dup(root)
+        } else if let opened = try? openPlainFolder(parts.dropLast().joined(separator: "/"), in: root) {
+            folder = opened
+        } else {
+            throw .notReachable
+        }
+        guard folder >= 0 else { throw .notReachable }
+        defer { close(folder) }
+        let name = parts[parts.count - 1]
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw .notReachable }
+        var handedOver = false
+        defer { if !handedOver { close(file) } }
+        var status = stat()
+        guard fstat(file, &status) == 0 else { throw .unreadable }
+        guard (status.st_mode & S_IFMT) == S_IFREG else { throw .notReachable }
+        afterOpening?()
+        var named = stat()
+        guard fstatat(folder, name, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              named.st_dev == status.st_dev, named.st_ino == status.st_ino
+        else { throw .changed }
+        // The file as it is now, after the look at its name.
+        guard fstat(file, &status) == 0 else { throw .unreadable }
+        let links = max(status.st_nlink, named.st_nlink)
+        guard links <= 1 else { throw .hardLink(links: Int(links)) }
+        handedOver = true
+        return (file, status)
+    }
+
     /// Whether `relativePath` is a plain file in `workspace`, reached so.
     nonisolated public static func exists(_ relativePath: String, in workspace: URL) -> Bool {
         let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)

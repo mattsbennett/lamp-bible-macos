@@ -18,10 +18,12 @@ import WebKit
 /// The page can read only the files in its own folder and Lamp's copy of
 /// three.js, which it imports as `three`. Every other address, on the
 /// network or on disk, is refused, so a page never depends on a CDN or a
-/// file elsewhere and draws the same each time. That is for the video's
-/// sake, not a wall against the page's author: the agent that writes a page
-/// can reach the network itself, so a browser feature that slipped past these
-/// rules would give it nothing it lacks.
+/// file elsewhere and draws the same each time. Since pages now sync with
+/// a deck, from a Mac or an agent that may not be this one's, that is also a
+/// wall against the page (record 0114): content rules refuse every other
+/// address, a Content-Security-Policy on every page served refuses what the
+/// rules can't see, and each file is read through its folder held open,
+/// following no link and taking no file with a second name.
 @MainActor
 public enum LampAnimationRenderer {
     public struct Options: Sendable {
@@ -46,6 +48,10 @@ public enum LampAnimationRenderer {
         /// `window.lamp.ready`. `readyTimeout` unless a test chooses another,
         /// `.infinity` among them, as `frameTimeout` is chosen.
         public var readyTimeout: Double
+        /// The workspace the page is in, and its folder's path there: the
+        /// folder is then opened from the workspace a folder at a time,
+        /// following no link (record 0114). Nil opens it by its path.
+        public var workspace: (root: URL, folder: String)?
 
         public init(
             width: Int = 1_920,
@@ -262,14 +268,27 @@ public enum LampAnimationRenderer {
         let stillURL = scratch.appendingPathComponent("still.jpg")
 
         let folder = page.deletingLastPathComponent()
-        // The page's folder, held open from the start: the video and still
-        // are put there through this handle, so a folder renamed or swapped
-        // for a link meanwhile cannot send them anywhere else.
+        // The page's folder, held open from the start: the page's files are
+        // read through this handle, and the video and still put there
+        // through it, so a folder renamed or swapped for a link meanwhile
+        // cannot send them anywhere else. From a workspace, it is reached
+        // from the workspace a folder at a time, no step a link.
         let folderAtStart = folder.standardizedFileURL.resolvingSymlinksInPath().path
-        let folderHandle = open(folderAtStart, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        let folderHandle: Int32
+        if let workspace = options.workspace {
+            let root = open(workspace.root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard root >= 0 else { throw RenderError.outsideFolder(page.lastPathComponent) }
+            defer { close(root) }
+            folderHandle = workspace.folder.isEmpty
+                ? dup(root)
+                : (try? LampWorkspaceFiles.openPlainFolder(workspace.folder, in: root)) ?? -1
+            guard folderHandle >= 0 else { throw RenderError.outsideFolder(page.lastPathComponent) }
+        } else {
+            folderHandle = open(folderAtStart, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        }
         guard folderHandle >= 0 else { throw RenderError.outputMoved }
         defer { close(folderHandle) }
-        let server = SceneFiles(folder: folder, three: three)
+        let server = SceneFiles(folder: folderHandle, three: three)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(server, forURLScheme: scheme)
@@ -874,17 +893,96 @@ public enum LampAnimationRenderer {
     /// Serves the page's folder and Lamp's three.js, and nothing else; and
     /// keeps what the page reports going wrong.
     final class SceneFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
-        let folder: URL
+        /// The page's folder, held open: its own copy of the handle, so a
+        /// request after the render ends reads nothing.
+        let folder: Int32
         let three: URL
         /// The files of three.js Lamp ships, by npm's path: the only ones
         /// served from it.
         let threeFiles: Set<String>
         private(set) var pageErrors: [String] = []
 
-        init(folder: URL, three: URL) {
-            self.folder = folder.standardizedFileURL.resolvingSymlinksInPath()
+        init(folder: Int32, three: URL) {
+            self.folder = dup(folder)
             self.three = three
             threeFiles = LampAnimationRuntime.manifest(in: three).map { Set($0.files.keys) } ?? []
+        }
+
+        deinit { if folder >= 0 { close(folder) } }
+
+        /// What every page is served under (record 0114): scripts, styles,
+        /// pictures, fonts and media only from Lamp's own address (and
+        /// inline, since every page and Lamp's import map are), pictures,
+        /// fonts and media from `data:` and `blob:` too, connections only to
+        /// Lamp's address, and no worker, base address or form; no `eval`
+        /// and no WebAssembly, since nothing asks for them. An egress wall,
+        /// not an isolation of the page's own script.
+        static let contentSecurityPolicy = [
+            "default-src 'none'",
+            "script-src \(LampAnimationRenderer.scheme): 'unsafe-inline'",
+            "style-src \(LampAnimationRenderer.scheme): 'unsafe-inline'",
+            "img-src \(LampAnimationRenderer.scheme): data: blob:",
+            "font-src \(LampAnimationRenderer.scheme): data: blob:",
+            "media-src \(LampAnimationRenderer.scheme): data: blob:",
+            "connect-src \(LampAnimationRenderer.scheme):",
+            // Else a worker falls back to the scripts' sources, and its
+            // own script is served with no policy.
+            "worker-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+        ].joined(separator: "; ")
+
+        /// A response's headers: its type and length, and on a page, the
+        /// policy.
+        static func headers(type: String, bytes: Int) -> [String: String] {
+            var headers = ["Content-Type": type, "Content-Length": "\(bytes)"]
+            if type.hasPrefix("text/html") { headers["Content-Security-Policy"] = contentSecurityPolicy }
+            return headers
+        }
+
+        /// Why a file was not served.
+        struct Refusal: Error {
+            var code: URLError.Code
+            var why: String
+        }
+
+        /// The file at `relative` in the open folder `folder`, a plain file
+        /// with one name reached with no step a link
+        /// (`LampWorkspaceFiles.openSoleFile`), read through that one
+        /// descriptor, and no larger than `largestPageFile`.
+        nonisolated static func read(_ relative: String, in folder: Int32) -> Swift.Result<Data, Refusal> {
+            guard LampPresentationDeckValidator.isSafeAssetPath(relative) else {
+                return .failure(.init(code: .noPermissionsToReadFile, why: "outside the page's folder"))
+            }
+            let file: Int32
+            let status: stat
+            do {
+                (file, status) = try LampWorkspaceFiles.openSoleFile(relative, in: folder)
+            } catch {
+                let refusal: Refusal = switch error {
+                case .hardLink: .init(code: .noPermissionsToReadFile, why: "a file with a second name, which may be outside the page's folder")
+                case .notReachable: .init(code: .fileDoesNotExist, why: "no plain file there in the page's folder; Lamp follows no link")
+                case .unreadable, .changed: .init(code: .cannotOpenFile, why: "it could not be read as it was")
+                }
+                return .failure(refusal)
+            }
+            defer { close(file) }
+            guard status.st_size <= LampAnimationRenderer.largestPageFile else {
+                return .failure(.init(code: .dataLengthExceedsMaximum, why: "over 64 MB"))
+            }
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 256 * 1_024)
+            while true {
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
+                if count == 0 { break }
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return .failure(.init(code: .cannotOpenFile, why: "it could not be read")) }
+                data.append(contentsOf: buffer[0..<count])
+                guard data.count <= LampAnimationRenderer.largestPageFile else {
+                    return .failure(.init(code: .dataLengthExceedsMaximum, why: "over 64 MB"))
+                }
+            }
+            return .success(data)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -924,35 +1022,35 @@ public enum LampAnimationRenderer {
                 }
                 file = three.appendingPathComponent(relative)
             } else {
+                // Only within the page's folder as held, however the path is
+                // spelled, and through no link (record 0114).
                 let relative = String(path.drop { $0 == "/" })
-                let candidate = folder.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
-                // Only within the page's folder, however the path is spelled
-                // and wherever a link inside it points.
-                guard LampPresentationDeckValidator.isSafeAssetPath(relative),
-                      candidate.path.hasPrefix(folder.path + "/")
-                else { return refuse(task, path, .noPermissionsToReadFile, "outside the page's folder") }
-                file = candidate
+                switch Self.read(relative, in: folder) {
+                case .success(var data):
+                    let type = Self.mimeType((relative as NSString).pathExtension)
+                    if type.hasPrefix("text/html") {
+                        // `import * as THREE from "three"` finds Lamp's copy,
+                        // and `three/addons/...` its addons.
+                        data = Data(Self.withImportMap(String(decoding: data, as: UTF8.self), Self.importMapTag).utf8)
+                    }
+                    return respond(task, url, data, type)
+                case .failure(let refusal):
+                    return refuse(task, path, refusal.code, refusal.why)
+                }
             }
             let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             guard size <= LampAnimationRenderer.largestPageFile else {
                 return refuse(task, path, .dataLengthExceedsMaximum, "over 64 MB")
             }
-            guard var data = try? Data(contentsOf: file) else {
-                return refuse(task, path, .fileDoesNotExist, "no such file in the page's folder")
+            guard let data = try? Data(contentsOf: file) else {
+                return refuse(task, path, .fileDoesNotExist, "missing from Lamp's three.js; reinstall Lamp")
             }
-            let type = Self.mimeType(file.pathExtension)
-            if type.hasPrefix("text/html") {
-                // `import * as THREE from "three"` finds Lamp's copy, and
-                // `three/addons/...` its addons.
-                data = Data(Self.withImportMap(String(decoding: data, as: UTF8.self), Self.importMapTag).utf8)
-            }
-            respond(task, url, data, type)
+            respond(task, url, data, Self.mimeType(file.pathExtension))
         }
 
         private func respond(_ task: any WKURLSchemeTask, _ url: URL, _ data: Data, _ type: String) {
             task.didReceive(HTTPURLResponse(
-                url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": type, "Content-Length": "\(data.count)"]
+                url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: Self.headers(type: type, bytes: data.count)
             )!)
             task.didReceive(data)
             task.didFinish()
@@ -998,6 +1096,11 @@ public enum LampAnimationRenderer {
             case "webp": "image/webp"
             case "svg": "image/svg+xml"
             case "glb": "model/gltf-binary"
+            case "woff2": "font/woff2"
+            case "woff": "font/woff"
+            case "ttf": "font/ttf"
+            case "otf": "font/otf"
+            case "gif": "image/gif"
             case "gltf": "model/gltf+json"
             default: "application/octet-stream"
             }

@@ -475,6 +475,13 @@ public actor LampMCPToolHandler {
         guard let three = LampAnimationRuntime.threeFolderURL else { throw LampMCPToolError.noAnimationRuntime }
         let base = pageURL.deletingPathExtension()
         let relativeTo = { (url: URL) in String(url.path.dropFirst(folder.path.count + 1)) }
+        // The page's folder reached from the workspace, following no link
+        // (record 0114).
+        let within = { (options: LampAnimationRenderer.Options) -> LampAnimationRenderer.Options in
+            var options = options
+            options.workspace = (workspaceURL, (page as NSString).deletingLastPathComponent)
+            return options
+        }
         if arguments["still"]?.boolValue == true {
             // One frame, as a still alone, and no video (record 0072).
             let at = arguments["at"].flatMap { value -> Double? in
@@ -483,12 +490,12 @@ public actor LampMCPToolHandler {
             } ?? 0
             let drawn = try await LampAnimationRenderer.renderStill(
                 page: pageURL, three: three, stillURL: base.appendingPathExtension("jpg"), at: at,
-                options: .init(
+                options: within(.init(
                     width: arguments["width"]?.intValue ?? 1_920,
                     height: arguments["height"]?.intValue ?? 1_080,
                     duration: arguments["duration"]?.intValue.map(Double.init),
                     fingerprintsNames: true
-                )
+                ))
             )
             let report: [String: Value] = [
                 "still": .string(relativeTo(drawn.stillURL)),
@@ -512,13 +519,13 @@ public actor LampMCPToolHandler {
             three: three,
             videoURL: base.appendingPathExtension("mp4"),
             stillURL: base.appendingPathExtension("jpg"),
-            options: .init(
+            options: within(.init(
                 width: arguments["width"]?.intValue ?? 1_920,
                 height: arguments["height"]?.intValue ?? 1_080,
                 framesPerSecond: arguments["fps"]?.intValue ?? 30,
                 duration: arguments["duration"]?.intValue.map(Double.init),
                 fingerprintsNames: true
-            )
+            ))
         )
         let relative = relativeTo
         let range = Self.videoRangeValue(rendered.videoRange)

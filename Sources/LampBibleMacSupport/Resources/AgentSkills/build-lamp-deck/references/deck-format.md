@@ -1155,10 +1155,16 @@ and copy the `videoRange` it returns onto the same block, beside `video`.
   `count`), stops with what is missing when it is drawn again; the video
   made before is untouched. Update the page to 0.187.
 - **Everything the page loads must be there.** A file it asks for that is
-  missing, outside its folder, or over 64 MB, and any error it throws, stops
-  the render with the reason, rather than making a video of a broken scene.
+  missing, outside its folder, reached through a link, a hard link (a file
+  with a second name), or over 64 MB, and any error it throws, stops the
+  render with the reason, rather than making a video of a broken scene.
   Nothing from the network loads at all; Lamp reports most attempts, but a
   CSS `url()` to the network simply draws nothing, so look at the frames.
+- **The page runs under a content security policy.** Scripts and styles
+  come from its folder, Lamp's three.js or the page itself (inline);
+  pictures, fonts and media from those or `data:` and `blob:`; `fetch` reaches
+  only the page's own files. `eval` and `new Function`, workers and
+  WebAssembly are refused, and fail the render.
 - **Time comes only from `t`.** Never `Date.now()`, `performance.now()` or
   `requestAnimationFrame`; Lamp calls `render(t)` for each frame. Seed any
   randomness, so the page draws the same each time.

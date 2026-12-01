@@ -97,36 +97,19 @@ public enum LampDeckTools {
         let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard root >= 0 else { throw DeckFileRefusal.notReachable(relativePath) }
         defer { close(root) }
-        let parts: [String]
-        do { parts = try LampWorkspaceFiles.parts(of: relativePath) } catch {
-            throw DeckFileRefusal.notReachable(relativePath)
-        }
-        let folder: Int32
+        let file: Int32
+        let status: stat
         do {
-            folder = parts.count == 1
-                ? dup(root)
-                : try LampWorkspaceFiles.openPlainFolder(parts.dropLast().joined(separator: "/"), in: root)
+            (file, status) = try LampWorkspaceFiles.openSoleFile(relativePath, in: root, afterOpening: afterOpeningADeckFile)
         } catch {
-            throw DeckFileRefusal.notReachable(relativePath)
+            switch error {
+            case .notReachable: throw DeckFileRefusal.notReachable(relativePath)
+            case .unreadable: throw DeckFileRefusal.unreadable(relativePath)
+            case .changed: throw DeckFileRefusal.changed(relativePath)
+            case .hardLink(let links): throw DeckFileRefusal.hardLink(relativePath, links: links)
+            }
         }
-        guard folder >= 0 else { throw DeckFileRefusal.notReachable(relativePath) }
-        defer { close(folder) }
-        let name = parts[parts.count - 1]
-        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard file >= 0 else { throw DeckFileRefusal.notReachable(relativePath) }
         defer { close(file) }
-        var status = stat()
-        guard fstat(file, &status) == 0 else { throw DeckFileRefusal.unreadable(relativePath) }
-        guard (status.st_mode & S_IFMT) == S_IFREG else { throw DeckFileRefusal.notReachable(relativePath) }
-        afterOpeningADeckFile?()
-        var named = stat()
-        guard fstatat(folder, name, &named, AT_SYMLINK_NOFOLLOW) == 0,
-              named.st_dev == status.st_dev, named.st_ino == status.st_ino
-        else { throw DeckFileRefusal.changed(relativePath) }
-        // The file as it is now, after the look at its name.
-        guard fstat(file, &status) == 0 else { throw DeckFileRefusal.unreadable(relativePath) }
-        let links = max(status.st_nlink, named.st_nlink)
-        guard links <= 1 else { throw DeckFileRefusal.hardLink(relativePath, links: Int(links)) }
         guard status.st_size <= Int64(largestDeckFile) else {
             throw DeckFileRefusal.tooLarge(relativePath, bytes: Int64(status.st_size))
         }

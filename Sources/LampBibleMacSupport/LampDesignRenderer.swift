@@ -293,6 +293,8 @@ public final class LampDesignRenderer {
     /// Each drawing's address is its own: `d1`, `d2`, ….
     private var drawings = 0
     nonisolated static let readerWorld = "lamp-design-reader"
+    /// The workspace's folder a design's page and its files are in.
+    nonisolated static let assets = "Assets"
 
     /// A session drawing with `three`, Lamp's copy of three.js
     /// (`LampAnimationRuntime.threeFolderURL`), for a page that imports it.
@@ -313,21 +315,40 @@ public final class LampDesignRenderer {
         navigation = nil
     }
 
-    /// Draws `page` at `size` in `theme` with `settings`, and reads its
-    /// frames and settings schema. Only the page's own folder, and Lamp's
-    /// three.js, are served to it.
+    /// Draws `page`, a path in `workspace` under its `Assets` folder, at
+    /// `size` in `theme` with `settings`, and reads its frames and settings
+    /// schema. The page is served the files of `Assets` and Lamp's three.js,
+    /// and nothing else (record 0114): `Assets` is opened from the
+    /// workspace, following no link, when the drawing starts, and every file
+    /// is read through that folder as `LampWorkspaceFiles.openSoleFile`
+    /// reaches one.
     public func render(
-        page: URL,
+        page: String,
+        in workspace: URL,
         size: Size = .widescreen,
         theme: LampPresentationTheme,
         settings: [String: Value] = [:]
     ) async throws -> Drawn {
-        guard ["html", "htm"].contains(page.pathExtension.lowercased()),
-              FileManager.default.fileExists(atPath: page.path)
-        else { throw RenderError.notAPage(page.lastPathComponent) }
         guard (128...3_840).contains(size.width), (128...3_840).contains(size.height),
               size.width % 2 == 0, size.height % 2 == 0
         else { throw RenderError.badSize(size.width, size.height) }
+        let inAssets = String(page.dropFirst(Self.assets.count + 1))
+        guard page.hasPrefix(Self.assets + "/"), ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased()),
+              LampPresentationDeckValidator.isSafeAssetPath(page)
+        else { throw RenderError.notAPage(page) }
+        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard root >= 0 else { throw RenderError.notAPage(page) }
+        defer { Darwin.close(root) }
+        guard let assets = try? LampWorkspaceFiles.openPlainFolder(Self.assets, in: root) else {
+            throw RenderError.notAPage(page)
+        }
+        defer { Darwin.close(assets) }
+        do {
+            let (file, _) = try LampWorkspaceFiles.openSoleFile(inAssets, in: assets)
+            Darwin.close(file)
+        } catch {
+            throw RenderError.notAPage(page)
+        }
         guard !busy else { throw RenderError.busy }
         busy = true
         defer { busy = false }
@@ -359,10 +380,7 @@ public final class LampDesignRenderer {
         }
         drawings += 1
         let host = "d\(drawings)"
-        files.begin(
-            host: host, folder: page.deletingLastPathComponent(),
-            head: Self.head(tokens: tokens, settings: settings)
-        )
+        files.begin(host: host, assets: assets, head: Self.head(tokens: tokens, settings: settings))
         defer { files.end() }
         let readyWait = LampAnimationRenderer.ceiling(options.readyTimeout, usual: LampAnimationRenderer.readyTimeout)
         let frameWait = LampAnimationRenderer.ceiling(options.frameTimeout, usual: LampAnimationRenderer.frameTimeout)
@@ -379,8 +397,9 @@ public final class LampDesignRenderer {
             if let error = files.pageErrors.first { throw RenderError.script(error) }
         }
 
-        let relative = page.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
-            ?? page.lastPathComponent
+        let relative = inAssets.split(separator: "/").map {
+            $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? String($0)
+        }.joined(separator: "/")
         try await step("to load", readyWait) {
             try await navigation.load(URL(string: "\(LampAnimationRenderer.scheme)://\(host)/\(relative)")!, in: view)
         }
@@ -421,16 +440,18 @@ public final class LampDesignRenderer {
         let read = try await step("to be read", frameWait) {
             try await Self.run(view, Self.reader, in: .world(name: Self.readerWorld), files: files) as? String
         }
-        guard let read, let report = try? JSONDecoder().decode(Report.self, from: Data(read.utf8)) else {
-            throw RenderError.unreadable("frames")
-        }
-        let frames = report.frames.map(\.frame)
+        guard let read, read.utf8.count <= Self.largestReport,
+              let report = try? JSONDecoder().decode(Report.self, from: Data(read.utf8))
+        else { throw RenderError.unreadable("frames") }
+        let (frames, frameNotes) = Self.frames(from: report, size: size)
+        notes += frameNotes
         var settingsSchema: [Setting] = []
         if let schema = report.schema {
-            let parsed = Self.settings(fromSchema: schema)
+            let parsed = Self.settings(fromSchema: schema, cut: report.schemaCut == true)
             settingsSchema = parsed.settings
             notes += parsed.notes
         }
+        notes = Self.bounded(notes)
         stage("read")
 
         let configuration = WKSnapshotConfiguration()
@@ -567,20 +588,36 @@ public final class LampDesignRenderer {
 
     // MARK: - What is read from the page
 
+    /// The most frames read from a page, the most of its elements looked at
+    /// for them, and the most characters taken of what the page says: the
+    /// page's text is bounded before Lamp reads it (record 0114).
+    nonisolated static let mostFrames = 32
+    nonisolated static let mostElements = 64
+    nonisolated static let longestAttribute = 200
+    nonisolated static let longestSchema = 16_384
+    nonisolated static let largestReport = 256 * 1_024
+    nonisolated static let mostNotes = 20
+    nonisolated static let mostSettings = 32
+    /// A frame's or setting's name: what a block's `frame` can name.
+    nonisolated static let namePattern = #"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"#
+
     /// Lamp's reader: each `data-lamp-frame` element's content box and
     /// border box, as fractions of the slide to four places, with what it
     /// says of its words; and the settings schema's text, parsed in Swift.
+    /// Every string is cut short here, before it leaves the page.
     static let reader = """
     const W = innerWidth, H = innerHeight;
     const four = value => Math.round(value * 10000) / 10000;
     const rect = (left, top, right, bottom) =>
       ({ x: four(left / W), y: four(top / H), width: four((right - left) / W), height: four((bottom - top) / H) });
+    const cut = value => value === null ? null : String(value).slice(0, \(longestAttribute));
+    const elements = document.querySelectorAll("[data-lamp-frame]");
     const frames = [];
-    for (const element of document.querySelectorAll("[data-lamp-frame]")) {
+    for (const element of Array.prototype.slice.call(elements, 0, \(mostElements))) {
       const box = element.getBoundingClientRect();
       const style = getComputedStyle(element);
       const px = name => parseFloat(style.getPropertyValue(name)) || 0;
-      const said = name => element.getAttribute("data-lamp-frame" + name);
+      const said = name => cut(element.getAttribute("data-lamp-frame" + name));
       frames.push({
         name: said(""), align: said("-align"), anchor: said("-anchor"), size: said("-size"), takes: said("-takes"),
         surface: rect(box.left, box.top, box.right, box.bottom),
@@ -592,7 +629,12 @@ public final class LampDesignRenderer {
       });
     }
     const schema = document.querySelector('script[type="application/lamp-settings+json"]');
-    return JSON.stringify({ frames, schema: schema ? schema.textContent : null });
+    const text = schema ? String(schema.textContent) : null;
+    return JSON.stringify({
+      frames, elements: elements.length,
+      schema: text === null ? null : text.slice(0, \(longestSchema)),
+      schemaCut: text !== null && text.length > \(longestSchema)
+    });
     """
 
     /// What the reader returns.
@@ -605,24 +647,91 @@ public final class LampDesignRenderer {
             var takes: String?
             var content: Rect
             var surface: Rect
-
-            var frame: Frame {
-                Frame(
-                    name: name ?? "", align: align, anchor: anchor, size: size.flatMap(Double.init),
-                    takes: takes.map { $0.split { $0 == " " || $0 == "," }.map(String.init) },
-                    content: content, surface: surface
-                )
-            }
         }
 
         var frames: [Read]
+        var elements: Int?
         var schema: String?
+        var schemaCut: Bool?
+    }
+
+    /// The frames Lamp keeps of what the page reported, and why it left any
+    /// out: a name not of letters, digits, dashes and underscores, or one
+    /// given before; a frame with no room for words, or past the slide; and
+    /// any past `mostFrames`. An alignment, anchor, size or list of block
+    /// kinds Lamp can't read is dropped from its frame, which is kept.
+    static func frames(from report: Report, size: Size) -> (frames: [Frame], notes: [String]) {
+        var frames: [Frame] = []
+        var notes: [String] = []
+        var seen = Set<String>()
+        let slack = LampPresentationFrame.tolerance
+        if (report.elements ?? 0) > mostElements {
+            notes.append("The page marks \(report.elements ?? 0) elements with data-lamp-frame; Lamp reads the first \(mostElements).")
+        }
+        for read in report.frames {
+            let name = read.name ?? ""
+            let shown = String(name.prefix(40))
+            guard name.range(of: namePattern, options: .regularExpression) != nil else {
+                notes.append("A frame named ‘\(shown)’ is left out: a name is 1 to 40 letters, digits, dashes or underscores.")
+                continue
+            }
+            guard seen.insert(name).inserted else {
+                notes.append("A second frame named ‘\(name)’ is left out.")
+                continue
+            }
+            let content = read.content
+            let values = [content.x, content.y, content.width, content.height, read.surface.x, read.surface.y,
+                          read.surface.width, read.surface.height]
+            guard values.allSatisfy(\.isFinite), content.width > 0, content.height > 0,
+                  content.x >= -slack, content.y >= -slack,
+                  content.x + content.width <= 1 + slack, content.y + content.height <= 1 + slack
+            else {
+                notes.append("The frame ‘\(name)’ is left out: it has no room for words inside its padding, or runs past the slide.")
+                continue
+            }
+            guard frames.count < mostFrames else {
+                notes.append("The frame ‘\(name)’ is left out: Lamp reads at most \(mostFrames) frames.")
+                continue
+            }
+            var align = read.align
+            if let given = align, LampPresentationFrame.Align(rawValue: given) == nil {
+                notes.append("The frame ‘\(name)’ aligns ‘\(given.prefix(20))’, which isn't leading, center or trailing; it takes Lamp's.")
+                align = nil
+            }
+            var anchor = read.anchor
+            if let given = anchor, LampPresentationFrame.Anchor(rawValue: given) == nil {
+                notes.append("The frame ‘\(name)’ is anchored ‘\(given.prefix(20))’, which isn't top, middle or bottom; it takes Lamp's.")
+                anchor = nil
+            }
+            var points: Double?
+            if let given = read.size {
+                if let value = Double(given), value.isFinite, LampPresentationFrame.sizes.contains(value) {
+                    points = value
+                } else {
+                    notes.append("The frame ‘\(name)’ asks a size of ‘\(given.prefix(20))’; a size runs from 14 to 160 design units.")
+                }
+            }
+            var takes: [String]?
+            if let given = read.takes {
+                let kinds = given.split { $0 == " " || $0 == "," }.map(String.init)
+                if kinds.count <= 8, kinds.allSatisfy({ $0.range(of: #"^[a-z]{1,20}$"#, options: .regularExpression) != nil }) {
+                    takes = kinds
+                } else {
+                    notes.append("The frame ‘\(name)’ lists what it takes as Lamp can't read: up to 8 block kinds, in lowercase.")
+                }
+            }
+            frames.append(Frame(
+                name: name, align: align, anchor: anchor, size: points, takes: takes, content: content, surface: read.surface
+            ))
+        }
+        return (frames, notes)
     }
 
     /// The controls a settings schema offers: a list of them, or an object
     /// holding one as `settings`. An entry Lamp can't read is left out and
-    /// noted.
-    static func settings(fromSchema text: String) -> (settings: [Setting], notes: [String]) {
+    /// noted; each is bounded, as names, labels, choices and text are.
+    static func settings(fromSchema text: String, cut: Bool = false) -> (settings: [Setting], notes: [String]) {
+        if cut { return ([], ["The page's settings schema is over \(longestSchema) characters; it offers no settings."]) }
         guard let parsed = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]) else {
             return ([], ["The page's settings schema isn't JSON; it offers no settings."])
         }
@@ -630,32 +739,53 @@ public final class LampDesignRenderer {
         guard let entries else { return ([], ["The page's settings schema isn't a list of settings."]) }
         var settings: [Setting] = []
         var notes: [String] = []
+        var seen = Set<String>()
         for (index, entry) in entries.enumerated() {
+            guard settings.count < mostSettings else {
+                notes.append("The settings schema lists \(entries.count) settings; Lamp reads the first \(mostSettings).")
+                break
+            }
             guard let object = entry as? [String: Any],
-                  let name = object["name"] as? String, !name.isEmpty,
+                  let name = object["name"] as? String, name.range(of: namePattern, options: .regularExpression) != nil,
                   let kind = (object["kind"] as? String).flatMap(Setting.Kind.init(rawValue:))
             else {
-                notes.append("Setting \(index + 1) needs a name and a kind (toggle, count, amount, choice or picture).")
+                notes.append("Setting \(index + 1) is left out: it needs a name of 1 to 40 letters, digits, dashes or "
+                    + "underscores, and a kind (toggle, count, amount, choice or picture).")
+                continue
+            }
+            guard seen.insert(name).inserted else {
+                notes.append("A second setting named ‘\(name)’ is left out.")
                 continue
             }
             func number(_ key: String) -> Double? {
-                guard let value = object[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
+                guard let value = object[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                      value.doubleValue.isFinite
+                else { return nil }
                 return value.doubleValue
+            }
+            func short(_ value: Any?, _ longest: Int) -> String? {
+                (value as? String).map { String($0.prefix(longest)) }
             }
             var defaultValue: Value?
             switch object["default"] {
             case let value as NSNumber where CFGetTypeID(value) == CFBooleanGetTypeID(): defaultValue = .bool(value.boolValue)
-            case let value as NSNumber: defaultValue = .number(value.doubleValue)
-            case let value as String: defaultValue = .text(value)
+            case let value as NSNumber where value.doubleValue.isFinite: defaultValue = .number(value.doubleValue)
+            case let value as String: defaultValue = .text(String(value.prefix(longestAttribute)))
             default: defaultValue = nil
             }
             settings.append(Setting(
-                name: name, kind: kind, label: object["label"] as? String, defaultValue: defaultValue,
+                name: name, kind: kind, label: short(object["label"], 80), defaultValue: defaultValue,
                 min: number("min"), max: number("max"), step: number("step"),
-                choices: (object["choices"] as? [Any])?.compactMap { $0 as? String }
+                choices: (object["choices"] as? [Any]).map { Array($0.compactMap { short($0, 60) }.prefix(16)) }
             ))
         }
         return (settings, notes)
+    }
+
+    /// At most `mostNotes`, the last saying how many more there were.
+    static func bounded(_ notes: [String]) -> [String] {
+        guard notes.count > mostNotes else { return notes }
+        return Array(notes.prefix(mostNotes - 1)) + ["… and \(notes.count - mostNotes + 1) more."]
     }
 
     // MARK: - Fingerprint
@@ -730,16 +860,17 @@ private final class DesignNavigation: NSObject, WKNavigationDelegate {
     }
 }
 
-/// Serves one drawing's page, the files in its folder, and Lamp's three.js,
-/// at that drawing's address alone; and keeps the hash of each file served,
-/// and what the page reports going wrong.
+/// Serves one drawing's page, the files in the workspace's `Assets`, and
+/// Lamp's three.js, at that drawing's address alone; and keeps the hash of
+/// each file served, and what the page reports going wrong.
 @MainActor
 final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     let three: URL
     /// Lamp's three.js files by npm's path, and the hash its manifest gives.
     let threeFiles: [String: String]
     private var host: String?
-    private var folder: URL?
+    /// `Assets`, as opened when the drawing started; -1 between drawings.
+    private var assets: Int32 = -1
     private var head = ""
     private(set) var served: [String: String] = [:]
     private(set) var pageErrors: [String] = []
@@ -749,9 +880,11 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
         threeFiles = LampAnimationRuntime.manifest(in: three)?.files ?? [:]
     }
 
-    func begin(host: String, folder: URL, head: String) {
+    /// Serves from `assets`, a folder held open, until `end`.
+    func begin(host: String, assets: Int32, head: String) {
+        end()
         self.host = host
-        self.folder = folder.standardizedFileURL.resolvingSymlinksInPath()
+        self.assets = dup(assets)
         self.head = head
         served = [:]
         pageErrors = []
@@ -760,7 +893,8 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     /// Nothing more is served for the drawing that ended.
     func end() {
         host = nil
-        folder = nil
+        if assets >= 0 { close(assets) }
+        assets = -1
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -779,7 +913,7 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let url = task.request.url, let host, let folder, url.host == host else {
+        guard let url = task.request.url, let host, assets >= 0, url.host == host else {
             // A file asked for by a drawing that has ended.
             return task.didFailWithError(URLError(.cancelled))
         }
@@ -797,20 +931,16 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
             served[path] = hash
             return respond(task, url, data, LampAnimationRenderer.SceneFiles.mimeType(url.pathExtension))
         }
+        // From `Assets` as held, a plain file with one name, no step a link
+        // (record 0114).
         let relative = String(path.drop { $0 == "/" })
-        let file = folder.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
-        guard LampPresentationDeckValidator.isSafeAssetPath(relative), file.path.hasPrefix(folder.path + "/") else {
-            return refuse(task, path, .noPermissionsToReadFile, "outside the page's folder")
-        }
-        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        guard size <= LampAnimationRenderer.largestPageFile else {
-            return refuse(task, path, .dataLengthExceedsMaximum, "over 64 MB")
-        }
-        guard var data = try? Data(contentsOf: file) else {
-            return refuse(task, path, .fileDoesNotExist, "no such file in the page's folder")
+        var data: Data
+        switch LampAnimationRenderer.SceneFiles.read(relative, in: assets) {
+        case .success(let read): data = read
+        case .failure(let refusal): return refuse(task, path, refusal.code, refusal.why)
         }
         served[path] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let type = LampAnimationRenderer.SceneFiles.mimeType(file.pathExtension)
+        let type = LampAnimationRenderer.SceneFiles.mimeType((relative as NSString).pathExtension)
         if type.hasPrefix("text/html") {
             data = Data(LampAnimationRenderer.SceneFiles.withImportMap(String(decoding: data, as: UTF8.self), head).utf8)
         }
@@ -820,7 +950,8 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     private func respond(_ task: any WKURLSchemeTask, _ url: URL, _ data: Data, _ type: String) {
         task.didReceive(HTTPURLResponse(
             url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": type, "Content-Length": "\(data.count)", "Cache-Control": "no-store"]
+            headerFields: LampAnimationRenderer.SceneFiles.headers(type: type, bytes: data.count)
+                .merging(["Cache-Control": "no-store"]) { $1 }
         )!)
         task.didReceive(data)
         task.didFinish()

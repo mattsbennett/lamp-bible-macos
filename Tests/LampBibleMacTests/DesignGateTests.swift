@@ -6,6 +6,18 @@ import LampPresentationUI
 import Testing
 @testable import LampBibleMacSupport
 
+extension LampDesignRenderer {
+    /// `page`, a file in the `Assets` of a test's workspace, drawn.
+    func render(
+        file page: URL, size: Size = .widescreen, theme: LampPresentationTheme, settings: [String: Value] = [:]
+    ) async throws -> Drawn {
+        try await render(
+            page: "Assets/\(page.lastPathComponent)", in: page.deletingLastPathComponent().deletingLastPathComponent(),
+            size: size, theme: theme, settings: settings
+        )
+    }
+}
+
 extension LampDesignRenderer.Options {
     /// No ceiling of Lamp's: the suite's time limit is the only bound, so a
     /// loaded machine is waited out (record 0102's practice).
@@ -64,7 +76,7 @@ struct DesignGateTests {
                 for aspect in LampPresentationAspectRatio.allCases {
                     let label = "\(name) \(theme.id) \(aspect.rawValue)"
                     let size: LampDesignRenderer.Size = aspect == .widescreen ? .widescreen : .standard
-                    let design = try await session.render(page: page, size: size, theme: theme)
+                    let design = try await session.render(file: page, size: size, theme: theme)
                     #expect(design.frames.count >= 2, "\(label): \(design.frames.map(\.name))")
                     if name == "table" { try await surfacesAreWhereDrawn(design, theme: theme, label: label) }
                     let still = "Assets/still-\(drawn).png"
@@ -235,19 +247,19 @@ struct DesignGateTests {
             .write(to: css, atomically: true, encoding: .utf8)
         let session = LampDesignRenderer(three: three, options: .waitingOut)
         defer { session.close() }
-        let first = try await session.render(page: page, theme: Self.vespers)
+        let first = try await session.render(file: page, theme: Self.vespers)
         #expect(Set(first.served.keys) == ["/served.html", "/kit.css"], "\(first.served)")
-        let again = try await session.render(page: page, theme: Self.vespers)
+        let again = try await session.render(file: page, theme: Self.vespers)
         #expect(again.fingerprint == first.fingerprint)
-        let tall = try await session.render(page: page, theme: Self.vespers, settings: ["tall": .bool(true)])
+        let tall = try await session.render(file: page, theme: Self.vespers, settings: ["tall": .bool(true)])
         #expect(tall.fingerprint != first.fingerprint)
         #expect(tall.frames.first?.surface.height == 0.5556, "\(tall.frames)")
         #expect(first.frames.first?.surface.height == 0.2778, "\(first.frames)")
-        let parchment = try await session.render(page: page, theme: .parchment)
+        let parchment = try await session.render(file: page, theme: .parchment)
         #expect(parchment.fingerprint != first.fingerprint)
         try "body { margin: 0; background: var(--lamp-ground); } #box { margin: 120px; height: 300px; }"
             .write(to: css, atomically: true, encoding: .utf8)
-        let restyled = try await session.render(page: page, theme: Self.vespers)
+        let restyled = try await session.render(file: page, theme: Self.vespers)
         #expect(restyled.fingerprint != first.fingerprint)
         #expect(restyled.frames.first?.surface.x == 0.0625, "\(restyled.frames)")
     }
@@ -298,7 +310,7 @@ struct DesignGateTests {
         """.write(to: page, atomically: true, encoding: .utf8)
         let session = LampDesignRenderer(three: three, options: .waitingOut)
         defer { session.close() }
-        let design = try await session.render(page: page, theme: Self.vespers)
+        let design = try await session.render(file: page, theme: Self.vespers)
         let heights = Dictionary(uniqueKeysWithValues: design.frames.map { ($0.name, $0.surface.height) })
         #expect(heights["order"] == 0.2778, "ready then drawn, clock still: \(heights)")
         #expect(heights["moving"] == 0.0463, "no animation: \(heights)")
@@ -317,9 +329,9 @@ struct DesignGateTests {
         for (name, page) in pages {
             var draws: [(how: String, design: LampDesignRenderer.Drawn)] = []
             for index in 0..<5 {
-                draws.append(("kept \(index)", try await kept.render(page: page, theme: Self.vespers)))
+                draws.append(("kept \(index)", try await kept.render(file: page, theme: Self.vespers)))
                 let fresh = LampDesignRenderer(three: three, options: .waitingOut)
-                draws.append(("fresh \(index)", try await fresh.render(page: page, theme: Self.vespers)))
+                draws.append(("fresh \(index)", try await fresh.render(file: page, theme: Self.vespers)))
                 fresh.close()
             }
             let first = draws[0].design
@@ -347,7 +359,7 @@ struct DesignGateTests {
         // Saturated, where the display's colours and sRGB part most.
         let blue = LampPresentationTheme(id: "blue", backgroundColor: "#1E6BE5", foregroundColor: "#FFFFFF", accentColor: "#FFC107")
         for theme in Self.themes + [grey, blue] {
-            let design = try await session.render(page: page, size: .standard, theme: theme)
+            let design = try await session.render(file: page, size: .standard, theme: theme)
             let ground = try #require(LampPresentationColor(hex: theme.backgroundColor))
             let read = try await cells(of: design.still, columns: 8, rows: 6)
             for (index, value) in read.enumerated() {
@@ -402,14 +414,14 @@ struct DesignGateTests {
         func total(_ design: LampDesignRenderer.Drawn) -> Double { design.stages.map(\.seconds).reduce(0, +) }
         for page in golden + fixtures {
             let fresh = LampDesignRenderer(three: three, options: .waitingOut)
-            let cold = try await fresh.render(page: page, theme: Self.vespers)
+            let cold = try await fresh.render(file: page, theme: Self.vespers)
             fresh.close()
             colds.append(total(cold))
             for (stage, seconds) in cold.stages { coldStages[stage, default: []].append(seconds) }
-            for _ in 0..<3 { _ = try await warm.render(page: page, theme: Self.vespers) }
+            for _ in 0..<3 { _ = try await warm.render(file: page, theme: Self.vespers) }
             var totals: [Double] = []
             for _ in 0..<20 {
-                let design = try await warm.render(page: page, theme: Self.vespers)
+                let design = try await warm.render(file: page, theme: Self.vespers)
                 totals.append(total(design))
                 for (stage, seconds) in design.stages { byStage[stage, default: []].append(seconds) }
             }
