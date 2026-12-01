@@ -1,0 +1,248 @@
+import AppKit
+import Foundation
+import LampCore
+import LampModuleKit
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
+
+// A 2.3 commentary's front matter (introductions, outlines, key themes) as
+// the commentary pane draws it: one section at a time, as a document of the
+// pane's own, built off the main thread as a chapter is. The read and the
+// outline are core's (`LampLibrary.commentaryFrontMatterSection`,
+// `LampCommentaryFrontMatterContents`); the Mac only draws.
+
+/// One front-matter section read to be drawn: the book's outline, the
+/// section with its blocks, and the volume's media its blocks name.
+struct CommentaryFrontMatterPage: Sendable {
+    /// Where it opens, at the section's own id.
+    let place: CommentaryFrontMatterPlace
+    let contents: LampCommentaryFrontMatterContents
+    let page: LampCommentaryFrontMatterPage
+    let media: CommentaryModuleMedia
+}
+
+/// What a place opens.
+enum CommentaryFrontMatterLoad: Sendable {
+    case page(CommentaryFrontMatterPage)
+    /// The book's front matter from its top, where it has several
+    /// top-level sections: a list of them all.
+    case top(CommentaryFrontMatterPlace, LampCommentaryFrontMatterContents)
+    /// No such section, or no front matter in that book: the book's
+    /// outline, empty where it has none.
+    case missing(CommentaryFrontMatterPlace, LampCommentaryFrontMatterContents)
+
+    var contents: LampCommentaryFrontMatterContents {
+        switch self {
+        case .page(let page): page.contents
+        case .top(_, let contents), .missing(_, let contents): contents
+        }
+    }
+}
+
+enum CommentaryFrontMatterReader {
+    /// What `place` opens, through the library's own reads, which run off
+    /// the main actor: the book's sections, then the section asked for (or
+    /// its only top-level one), then the volume's media. `.top` where a
+    /// place with no section finds several top-level sections, `.missing`
+    /// where it finds none or not the one asked for.
+    ///
+    /// `commentaryIDs` are the installed commentaries, which the media
+    /// folders are told apart from.
+    static func load(
+        _ place: CommentaryFrontMatterPlace, library: LampLibrary, commentaryIDs: [String]
+    ) async throws -> CommentaryFrontMatterLoad {
+        let sections = try await library.commentaryFrontMatterSections(moduleID: place.moduleID, bookNumber: place.bookNumber)
+        let contents = LampCommentaryFrontMatterContents(sections: sections)
+        try Task.checkCancellation()
+        guard let sectionID = place.sectionID ?? contents.entrySectionID else {
+            return contents.sections.isEmpty ? .missing(place, contents) : .top(place, contents)
+        }
+        guard let page = try await library.commentaryFrontMatterSection(
+            moduleID: place.moduleID, bookNumber: place.bookNumber, sectionID: sectionID
+        ) else { return .missing(place, contents) }
+        try Task.checkCancellation()
+        // None read is none drawn, as a chapter's: each block says its file
+        // is missing.
+        let items = (try? await library.commentaryMedia(moduleID: place.moduleID, bookNumber: place.bookNumber)) ?? []
+        let root = library.rootURL
+        let media = CommentaryModuleMedia(
+            items: items,
+            folders: LampBookMediaFiles.libraryFolders(
+                libraryRootURL: root, moduleID: place.moduleID, kind: .commentary, otherModulesOfKind: commentaryIDs
+            ),
+            libraryRootURL: root
+        )
+        return .page(CommentaryFrontMatterPage(
+            place: place.at(page.section.sectionID), contents: contents, page: page, media: media
+        ))
+    }
+}
+
+extension NSAttributedString.Key {
+    /// On a front-matter section's link: the section (`CommentarySectionMark`),
+    /// which clicking it opens.
+    static let lampCommentarySection = NSAttributedString.Key("lampCommentarySection")
+}
+
+/// On a link to a front-matter section: where it opens. The pane's own
+/// attribute, so a module's text cannot forge one with a link of its own.
+final class CommentarySectionMark: NSObject, @unchecked Sendable {
+    /// What a section's link links to; the section is the link's own
+    /// attribute.
+    static let url = URL(string: "lampbible://commentary-section")!
+
+    let place: CommentaryFrontMatterPlace
+
+    init(place: CommentaryFrontMatterPlace) {
+        self.place = place
+    }
+}
+
+extension CommentaryDocument {
+    /// Everything about a front-matter load that is drawn, hashed: the
+    /// book's outline (the trail above a section and the list below it),
+    /// the section's title and stored blocks, and the media they name.
+    static func contentFingerprint(of load: CommentaryFrontMatterLoad) -> Int {
+        var hasher = Hasher()
+        let contents: LampCommentaryFrontMatterContents
+        switch load {
+        case .page(let page):
+            hasher.combine(0)
+            contents = page.contents
+            hasher.combine(LampExactID(page.page.section.sectionID))
+            hasher.combine(page.page.section.title)
+            if let json = page.page.blocksJSON {
+                hasher.combine(json)
+            } else {
+                // A page made without its stored blocks: their encoding.
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .sortedKeys
+                hasher.combine((try? encoder.encode(page.page.blocks)) ?? Data())
+            }
+            page.media.hash(into: &hasher)
+        case .top(_, let top):
+            hasher.combine(1)
+            contents = top
+        case .missing(_, let missing):
+            hasher.combine(2)
+            contents = missing
+        }
+        hasher.combine(contents.sections.count)
+        for section in contents.sections {
+            hasher.combine(LampExactID(section.sectionID))
+            hasher.combine(section.parentSectionID.map(LampExactID.init))
+            hasher.combine(section.title)
+            hasher.combine(section.depth)
+            hasher.combine(section.orderIndex)
+        }
+        return hasher.finalize()
+    }
+
+    /// A front-matter section as the pane draws it, or the list of a book's
+    /// sections from its top; nil for a load that found nothing.
+    ///
+    /// A section draws the sections above it as a quiet trail, each a link
+    /// to its own, then its title, then its blocks as a unit's are drawn
+    /// (front matter has no notes), then every section below it, each a
+    /// link, set in by how far below it is. The list from the top is every
+    /// section, set in by its place in the outline.
+    ///
+    /// It has no anchors and no targets: no verse is followed to it, and
+    /// nothing in it moves the reader.
+    static func build(frontMatter load: CommentaryFrontMatterLoad, style: CommentaryTextStyle) -> CommentaryDocument? {
+        let place: CommentaryFrontMatterPlace
+        let title: String
+        switch load {
+        case .page(let page):
+            place = page.place
+            title = page.page.section.title
+        case .top(let top, _):
+            place = top.at(nil)
+            title = "Front Matter"
+        case .missing:
+            return nil
+        }
+        let contents = load.contents
+        var writer = CommentaryTextWriter(style: style)
+        var spacing: CGFloat = 0
+        func add(_ block: NSAttributedString, spacedBy space: CGFloat) {
+            writer.append(block, spacingBefore: space)
+        }
+        func mark(_ section: LampCommentaryFrontMatterSection) -> CommentarySectionMark {
+            CommentarySectionMark(place: place.at(section.sectionID))
+        }
+
+        let shownID: String?
+        let listed: [LampCommentaryFrontMatterSection]
+        if case .page(let page) = load {
+            let section = page.page.section
+            shownID = section.sectionID
+            writer.media = [place.moduleID: page.media]
+            let trail = contents.ancestors(of: section.sectionID)
+            if !trail.isEmpty {
+                add(writer.outlinePath(trail.map(\.title), marks: trail.map(mark)), spacedBy: 0)
+            }
+            add(writer.heading(title), spacedBy: trail.isEmpty ? 0 : 6)
+            spacing = 14
+            let (pieces, _) = writer.blockPieces(
+                page.page.blocks, sectionID: section.id, moduleID: place.moduleID, notes: [], numbers: [:]
+            )
+            for (index, piece) in pieces.enumerated() {
+                switch piece {
+                case .text(let text, let space):
+                    add(text, spacedBy: index == 0 ? spacing : space)
+                case .attachment(let attachment, let space, let indent):
+                    add(writer.attachmentParagraph(attachment, indent: indent), spacedBy: index == 0 ? spacing : space)
+                }
+            }
+            if !pieces.isEmpty { spacing = 18 }
+            listed = contents.below(section.sectionID)
+        } else {
+            shownID = nil
+            add(writer.heading(title), spacedBy: 0)
+            spacing = 14
+            listed = contents.sections
+        }
+        // Each section listed is set in by how many sections stand between
+        // it and the one shown, by core's outline.
+        let base = shownID.map { contents.ancestors(of: $0).count + 1 } ?? 0
+        for (index, section) in listed.enumerated() {
+            let depth = max(contents.ancestors(of: section.sectionID).count - base, 0)
+            add(writer.sectionLink(section.title, mark: mark(section), depth: depth), spacedBy: index == 0 ? spacing : 6)
+        }
+        return CommentaryDocument(
+            key: Key(
+                title: title, unitIDs: [], content: contentFingerprint(of: load), style: style,
+                frontMatter: place
+            ),
+            text: writer.output,
+            anchors: [],
+            anchorLocations: [],
+            targets: [],
+            targetLocations: []
+        )
+    }
+}
+
+extension CommentaryTextWriter {
+    /// A front-matter section's title, as a top-level unit's is set.
+    func heading(_ title: String) -> NSAttributedString {
+        NSAttributedString(
+            string: LampBidiNumbers.holdingLeftToRight(title),
+            attributes: attributes(font: proseFont(size: fontSize + 3, weight: .bold), color: .labelColor, spaced: false)
+        )
+    }
+
+    /// A link to a front-matter section, set in `depth` steps.
+    func sectionLink(_ title: String, mark: CommentarySectionMark, depth: Int) -> NSAttributedString {
+        let font = proseFont(size: fontSize)
+        return NSAttributedString(string: LampBidiNumbers.holdingLeftToRight(title), attributes: [
+            .font: font,
+            .foregroundColor: NSColor.lampLink,
+            .paragraphStyle: paragraphStyle(font: font, spaced: false, headIndent: CGFloat(depth) * Self.listStep),
+            .link: CommentarySectionMark.url,
+            .lampCommentarySection: mark,
+        ])
+    }
+}

@@ -30,6 +30,16 @@ import Testing
 ///   two captioned pictures and one 4-column table.
 /// - (d) `esvsb-2.3+figures+24x40`: (c) with the book pane's 24-column,
 ///   40-row table as a bare table block in the middle.
+/// - (e) `front-matter-78k`: not a chapter but one front-matter section,
+///   built as the pane builds one (`CommentaryDocument.build(frontMatter:)`),
+///   shaped as ESVSB's Chronicles Key Themes is: 78,000 characters in 10
+///   blocks, a heading, eight paragraphs and a 6-column, 14-row comparison
+///   table.
+///
+/// `measuresTheFrontMatterReads` times the three library reads a section
+/// opens with (its book's sections, the section, the volume's media) on a
+/// scratch library holding that section among 22 top-level ones, as
+/// Revelation's are.
 ///
 /// The pane draws a 2.3 unit's prose blocks as its text, and its figures,
 /// tables and pictures as the book reader's views of them, each an
@@ -213,6 +223,68 @@ struct CommentaryPaneMeasurementTests {
         /// figures by views.
         let draws: String
         let makeUnits: () throws -> [LampCommentaryUnit]
+        /// A front-matter section in place of a chapter's units.
+        var makeFrontMatter: (() throws -> CommentaryFrontMatterLoad)? = nil
+
+        /// What one run builds from, made afresh, and how many units or
+        /// blocks it is.
+        enum Input {
+            case pages([LampCommentaryPage])
+            case frontMatter(CommentaryFrontMatterLoad)
+        }
+
+        func input() throws -> (Input, Int) {
+            if let makeFrontMatter {
+                let load = try makeFrontMatter()
+                guard case .page(let page) = load else { throw CancellationError() }
+                return (.frontMatter(load), page.page.blocks.count)
+            }
+            let units = try makeUnits()
+            return (.pages([LampCommentaryPage(units: units)]), units.count)
+        }
+
+        /// The document, built as the pane builds it.
+        static func build(_ input: Input) -> CommentaryDocument? {
+            switch input {
+            case .pages(let pages):
+                CommentaryDocument.build(title: "Galatians 2", pages: pages, style: CommentaryPaneMeasurementTests.style)
+            case .frontMatter(let load):
+                CommentaryDocument.build(frontMatter: load, style: CommentaryPaneMeasurementTests.style)
+            }
+        }
+    }
+
+    /// (e)'s section: a heading, eight paragraphs of comment and a
+    /// comparison table, 78,000 characters in all.
+    static func frontMatterBlocks() -> String {
+        let table = table(id: 5, columns: 6, rows: 14)
+        let tableText = LampBookDrawnText.projection(
+            of: LampPortableBookJSON.decodeArray("[" + table + "]", as: LampBookContentBlock.self).items, figures: .asParts
+        ).text.count
+        let paragraphs = (0..<8).map { _ in paragraphBlock(comment(length: (78_000 - 40 - tableText) / 8)) }
+        let heading = #"{"type":"heading","level":2,"content":{"text":"Key Themes of Chronicles"}}"#
+        return "[" + ([heading] + paragraphs.prefix(4) + [table] + paragraphs.suffix(4)).joined(separator: ",") + "]"
+    }
+
+    static func frontMatterLoad() throws -> CommentaryFrontMatterLoad {
+        let json = frontMatterBlocks()
+        let blocks = LampPortableBookJSON.decodeArray(json, as: LampBookContentBlock.self)
+        #expect(blocks.discardedCount == 0 && blocks.items.count == 10, "the section's blocks decode whole")
+        let section = LampCommentaryFrontMatterSection(
+            moduleID: "SCALE", bookNumber: 13, sectionID: "themes", parentSectionID: nil,
+            title: "Key Themes", depth: 0, orderIndex: 0
+        )
+        let root = URL(fileURLWithPath: "/nonexistent-library")
+        return .page(CommentaryFrontMatterPage(
+            place: CommentaryFrontMatterPlace(moduleID: "SCALE", bookNumber: 13, sectionID: "themes"),
+            contents: LampCommentaryFrontMatterContents(sections: [section]),
+            page: LampCommentaryFrontMatterPage(section: section, blocks: blocks.items, blocksJSON: json),
+            media: CommentaryModuleMedia(
+                items: [],
+                folders: LampBookMediaFiles.libraryFolders(libraryRootURL: root, moduleID: "SCALE", kind: .commentary, otherModulesOfKind: ["SCALE"]),
+                libraryRootURL: root
+            )
+        ))
     }
 
     private static let sectionTitles = [
@@ -299,6 +371,7 @@ struct CommentaryPaneMeasurementTests {
             Fixture(name: "b-esvsb-2.3", draws: "blocks", makeUnits: esvsb(extra: [])),
             Fixture(name: "c-esvsb-2.3+figures", draws: "blocks+views", makeUnits: esvsb(extra: figureUnits)),
             Fixture(name: "d-esvsb-2.3+figures+24x40", draws: "blocks+views", makeUnits: esvsb(extra: figureUnits + [bigTable])),
+            Fixture(name: "e-front-matter-78k", draws: "blocks+views", makeUnits: { [] }, makeFrontMatter: frontMatterLoad),
         ]
     }
 
@@ -381,16 +454,17 @@ struct CommentaryPaneMeasurementTests {
                 for run in 1...max(runs, 1) {
                     var numbers = Numbers()
                     // Fresh units: a unit keeps the references it has read.
-                    let units = try fixture.makeUnits()
-                    unitCount = units.count
-                    let pages = [LampCommentaryPage(units: units)]
+                    let (input, count) = try fixture.input()
+                    unitCount = count
                     var built: CommentaryDocument?
                     numbers.buildMs = Self.milliseconds(clock.measure {
-                        built = CommentaryDocument.build(title: "Galatians 2", pages: pages, style: Self.style)
+                        built = Fixture.build(input)
                     })
                     let document = try #require(built)
                     characters = document.text.length
-                    #expect(document.anchors.count >= Self.pericopes, "\(fixture.name) drew every unit")
+                    if fixture.makeFrontMatter == nil {
+                        #expect(document.anchors.count >= Self.pericopes, "\(fixture.name) drew every unit")
+                    }
                     var attachmentRanges: [NSRange] = []
                     document.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: document.text.length)) { value, range, _ in
                         if value != nil { attachmentRanges.append(range) }
@@ -430,9 +504,7 @@ struct CommentaryPaneMeasurementTests {
                     // chapter built afresh, so no block's height is already
                     // measured: the first measure of a table is the longest
                     // thing one paragraph does.
-                    let fresh = CommentaryDocument.build(
-                        title: "Galatians 2", pages: [LampCommentaryPage(units: try fixture.makeUnits())], style: Self.style
-                    )
+                    let fresh = try #require(Fixture.build(try fixture.input().0))
                     let second = try Pane(width: width)
                     second.coordinator.show(fresh)
                     let manager = second.layoutManager
@@ -464,6 +536,52 @@ struct CommentaryPaneMeasurementTests {
                     units=\(unitCount) characters=\(characters) \(Numbers.mean(all).line)
                     """)
             }
+        }
+    }
+    /// The three library reads a front-matter section opens with, on a
+    /// scratch library: its book's 22 top-level sections, then (e)'s
+    /// section, then the volume's media. Run 1 is the library's first read
+    /// of the module.
+    @Test(.enabled(if: enabled()))
+    func measuresTheFrontMatterReads() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-front-matter-reads-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let others = (1..<22).map { index in
+            #"{"id":"s\#(index)","title":"Section \#(index)","blocks":[\#(Self.paragraphBlock(Self.comment(length: 1_200)))]}"#
+        }
+        let themes = #"{"id":"themes","title":"Key Themes","blocks":\#(Self.frontMatterBlocks())}"#
+        let volume = #"""
+        {"meta":{"schemaVersion":"2.3","id":"SCALE_1Chr","type":"commentary","seriesAbbrev":"SCALE",
+                 "seriesFull":"Scale Notes","title":"Scale Notes on 1 Chronicles"},
+         "book":"1 Chronicles","bookNumber":13,
+         "media":[{"id":"map","type":"image","filename":"map.png","mimeType":"image/png","width":800,"height":500}],
+         "frontMatter":{"sections":[\#(([themes] + others).joined(separator: ","))]},
+         "chapters":[{"chapter":1,"verses":[{"sv":13001001,"commentary":{"text":"Adam, Seth, Enosh."}}]}]}
+        """#
+        let archive = root.appendingPathComponent("SCALE_1Chr.lamp")
+        _ = try LampModuleCompiler().compile(data: Data(volume.utf8), sourceFilename: "SCALE_1Chr.json", destinationURL: archive)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true))
+        _ = try await library.install(from: archive)
+
+        let clock = ContinuousClock()
+        for run in 1...max(runs, 1) {
+            var start = clock.now
+            let sections = try await library.commentaryFrontMatterSections(moduleID: "SCALE_1Chr", bookNumber: 13)
+            let sectionsMs = Self.milliseconds(clock.now - start)
+            start = clock.now
+            let page = try await library.commentaryFrontMatterSection(moduleID: "SCALE_1Chr", bookNumber: 13, sectionID: "themes")
+            let sectionMs = Self.milliseconds(clock.now - start)
+            start = clock.now
+            let media = try await library.commentaryMedia(moduleID: "SCALE_1Chr", bookNumber: 13)
+            let mediaMs = Self.milliseconds(clock.now - start)
+            #expect(sections.count == 22 && page?.blocks.count == 10 && media.count == 1, "the reads found the section")
+            print(String(
+                format: "SCALE commentaryFrontMatterReads run=%d sections=%d blocks=%d blocksJSON=%d sectionsMs=%.2f sectionMs=%.2f mediaMs=%.2f totalMs=%.2f",
+                run, sections.count, page?.blocks.count ?? 0, page?.blocksJSON?.utf8.count ?? 0,
+                sectionsMs, sectionMs, mediaMs, sectionsMs + sectionMs + mediaMs
+            ))
         }
     }
 }

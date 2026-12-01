@@ -33,6 +33,9 @@ struct CommentaryDocument: @unchecked Sendable {
         /// `contentFingerprint(of:)` of the pages.
         let content: Int
         let style: CommentaryTextStyle
+        /// The front-matter section drawn, or the book's front matter from
+        /// its top (no section id); nil for a chapter.
+        var frontMatter: CommentaryFrontMatterPlace? = nil
     }
 
     /// Everything about the pages that is drawn, hashed: the units' order,
@@ -382,7 +385,7 @@ final class CommentaryIcon: NSObject {
 
 /// Builds the chapter's text, a paragraph style per block so the gaps match
 /// the stack the pane used to be.
-private struct CommentaryTextWriter {
+struct CommentaryTextWriter {
     let style: CommentaryTextStyle
     /// Each commentary's media and folders, by module, for the blocks
     /// drawn by views, and its media by id, built once for the chapter.
@@ -393,8 +396,8 @@ private struct CommentaryTextWriter {
     let output = NSMutableAttributedString()
     /// A rule to draw above the next block: the gap over it and under it.
     private var pendingRule: (above: CGFloat, below: CGFloat)?
-    private let fontSize: CGFloat
-    private let lineSpacing: CGFloat
+    let fontSize: CGFloat
+    let lineSpacing: CGFloat
 
     init(style: CommentaryTextStyle) {
         self.style = style
@@ -502,8 +505,10 @@ private struct CommentaryTextWriter {
 
     /// Where the comment sits in the commentary's outline: its headings that
     /// have nothing under them, as one quiet line ("Opening discussion ›
-    /// Text, Exposition, and Notes") cut short in the middle.
-    func outlinePath(_ titles: [String]) -> NSAttributedString {
+    /// Text, Exposition, and Notes") cut short in the middle. A title with
+    /// a mark in `marks`, at its place, is a link to that front-matter
+    /// section.
+    func outlinePath(_ titles: [String], marks: [CommentarySectionMark] = []) -> NSAttributedString {
         let font = NSFont.systemFont(ofSize: max(fontSize - 2, 11), weight: .medium)
         let icon = CommentaryIcon(
             symbolName: "list.bullet.indent",
@@ -525,7 +530,12 @@ private struct CommentaryTextWriter {
                 separator[.foregroundColor] = NSColor.tertiaryLabelColor
                 path.append(NSAttributedString(string: "  ›  ", attributes: separator))
             }
-            path.append(NSAttributedString(string: LampBidiNumbers.holdingLeftToRight(title), attributes: base))
+            var attributes = base
+            if marks.indices.contains(index) {
+                attributes[.link] = CommentarySectionMark.url
+                attributes[.lampCommentarySection] = marks[index]
+            }
+            path.append(NSAttributedString(string: LampBidiNumbers.holdingLeftToRight(title), attributes: attributes))
         }
         base.removeAll()
         return path
@@ -610,7 +620,9 @@ private struct CommentaryTextWriter {
                 case .text(let column, _):
                     addColumn(column)
                 case .blocks(let blocks):
-                    let (pieces, unitMarks) = blockPieces(blocks, of: unit, notes: notes, numbers: unit.footnoteNumbers)
+                    let (pieces, unitMarks) = blockPieces(
+                        blocks, sectionID: unit.id, moduleID: unit.moduleID, notes: notes, numbers: unit.footnoteNumbers
+                    )
                     marks = unitMarks
                     for piece in pieces {
                         switch piece {
@@ -631,7 +643,7 @@ private struct CommentaryTextWriter {
                 // A note's pictures and recordings, under it, by the one
                 // lookup: a note may hold nothing else.
                 for item in marks.document.placedMedia(BookMediaPlacement.placements(in: note.content.annotatedText)) {
-                    let attachment = blockAttachment(.media(item), document: marks.document, unit: unit, spoken: item.alt ?? item.filename)
+                    let attachment = blockAttachment(.media(item), document: marks.document, moduleID: unit.moduleID, spoken: item.alt ?? item.filename)
                     add(attachmentParagraph(attachment, indent: 20), spacedBy: 6)
                 }
             }
@@ -706,7 +718,8 @@ private struct CommentaryTextWriter {
         case attachment(NSTextAttachment, spacing: CGFloat, indent: CGFloat)
     }
 
-    /// A unit's blocks as the pane draws them. Prose is text: a paragraph,
+    /// A unit's blocks, or a front-matter section's, as the pane draws them,
+    /// in the document of `sectionID` in `moduleID`. Prose is text: a paragraph,
     /// heading, quotation, list, divider, a block of a kind no reader knows
     /// (drawn as a paragraph, as both apps draw it), and the content of a
     /// figure none of whose parts draws, each text resolved by core
@@ -717,12 +730,12 @@ private struct CommentaryTextWriter {
     /// reader draws them. A block that draws nothing by core's rule
     /// (`LampBookDrawnText.draws`) adds nothing.
     func blockPieces(
-        _ blocks: [LampBookContentBlock], of unit: LampCommentaryUnit,
+        _ blocks: [LampBookContentBlock], sectionID: String, moduleID: String,
         notes: [LampBookFootnote], numbers footnoteNumbers: [String: Int]
     ) -> (pieces: [BlockPiece], marks: CommentaryNoteMarks) {
         let drawn = blocks.filter(LampBookDrawnText.draws)
-        let moduleMedia = media[unit.moduleID]
-        let mediaByID = mediaIndex[unit.moduleID] ?? [:]
+        let moduleMedia = media[moduleID]
+        let mediaByID = mediaIndex[moduleID] ?? [:]
         func isView(_ block: LampBookContentBlock) -> Bool {
             switch block.type {
             case "figure": !LampBookDrawnText.drawsContentInstead(block)
@@ -735,8 +748,8 @@ private struct CommentaryTextWriter {
         // which a marker opens.
         let viewBlocks = drawn.filter(isView)
         let document = BookSectionReaderDocument(
-            sectionID: unit.id,
-            moduleID: unit.moduleID,
+            sectionID: sectionID,
+            moduleID: moduleID,
             decoded: BookReaderDecodedBlocks(blocks: viewBlocks, discardedBlockCount: 0),
             footnotes: notes,
             footnoteNumbers: footnoteNumbers,
@@ -752,7 +765,7 @@ private struct CommentaryTextWriter {
             document.placedMedia(BookMediaPlacement.placements(in: content))
         }
         func attachment(_ content: CommentaryBlockAttachment.Content, spoken: String) -> CommentaryBlockAttachment? {
-            blockAttachment(content, document: document, unit: unit, spoken: spoken)
+            blockAttachment(content, document: document, moduleID: moduleID, spoken: spoken)
         }
 
         var pieces: [BlockPiece] = []
@@ -819,15 +832,15 @@ private struct CommentaryTextWriter {
         return (pieces, marks)
     }
 
-    /// A block, or a picture or recording, drawn by a view, in `unit`'s
-    /// document.
+    /// A block, or a picture or recording, drawn by a view, in `document`,
+    /// of `moduleID`.
     func blockAttachment(
         _ content: CommentaryBlockAttachment.Content, document: BookSectionReaderDocument,
-        unit: LampCommentaryUnit, spoken: String
+        moduleID: String, spoken: String
     ) -> CommentaryBlockAttachment {
         CommentaryBlockAttachment(
             content: content, document: document,
-            libraryRootURL: media[unit.moduleID]?.libraryRootURL ?? URL(fileURLWithPath: NSTemporaryDirectory()),
+            libraryRootURL: media[moduleID]?.libraryRootURL ?? URL(fileURLWithPath: NSTemporaryDirectory()),
             fontSize: Double(fontSize), lineSpacing: Double(lineSpacing), typeface: style.typeface, spokenText: spoken
         )
     }
@@ -1241,6 +1254,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard document.key != self.document?.key, let textView, let scrollView else { return }
             let sameChapter = self.document.map {
                 $0.key.title == document.key.title && $0.key.unitIDs == document.key.unitIDs
+                    && $0.key.frontMatter == document.key.frontMatter
             } ?? false
             self.document = document
             moveItself {
