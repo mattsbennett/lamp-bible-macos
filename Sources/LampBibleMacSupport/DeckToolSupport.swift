@@ -17,7 +17,7 @@ import LampPresentationUI
 /// variants stay for the command line, which does have a folder, and both go
 /// through the same code so a tool and a flag cannot disagree. A session in a
 /// writing's workspace may name the deck's file instead, which `deckFile`
-/// reads from inside the workspace alone and hands on as text (record 0101).
+/// reads from inside the workspace alone and hands on as text (record 0102).
 public enum LampDeckTools {
     public enum ToolError: Error, LocalizedError, Equatable {
         case undecodableDeck(String)
@@ -36,7 +36,7 @@ public enum LampDeckTools {
     // MARK: - A deck file in the workspace
 
     /// Why a deck file named by its path in the workspace was not read
-    /// (record 0101).
+    /// (record 0102).
     public enum DeckFileRefusal: Error, LocalizedError, Equatable {
         /// Not a plain file reached from the workspace by plain folder
         /// steps: missing, outside it, through or at a link, or a folder,
@@ -81,7 +81,7 @@ public enum LampDeckTools {
     @TaskLocal static var afterOpeningADeckFile: (@Sendable () -> Void)?
 
     /// The bytes of the deck file at `relativePath` in `workspace`, for the
-    /// deck tools to take in place of the deck's text (record 0101).
+    /// deck tools to take in place of the deck's text (record 0102).
     ///
     /// Reached as `LampWorkspaceFiles` reaches any file there: the workspace
     /// itself opened as a folder that is not a link, then a folder at a time,
@@ -91,7 +91,7 @@ public enum LampDeckTools {
     /// at again in the folder held open, without following it, to be this
     /// very file with this one name, since a second name removed, or the name
     /// replaced, between the open and the check would leave the descriptor
-    /// one name, and that name outside (Codex, round 1 on 0101). It is read
+    /// one name, and that name outside (Codex, round 1 on 0102). It is read
     /// through the descriptor checked.
     public static func deckFile(_ relativePath: String, in workspace: URL) throws -> Data {
         let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)

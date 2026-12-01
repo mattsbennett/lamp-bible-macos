@@ -279,14 +279,14 @@ public enum LampMCPToolCatalog {
     /// since macOS does not ship `python3`. The deck goes in as text and the
     /// answer comes back as values, so the work is the same wherever it runs;
     /// or, in a session opened on a writing's workspace, as the path of its
-    /// file there, read only from inside it (record 0101), since a whole deck
+    /// file there, read only from inside it (record 0102), since a whole deck
     /// is too much to paste into every call. Only such a session is offered
     /// `path`, and there one of the two is asked for (`anyOf`, which clients
     /// already take from `search_scripture` and `import_writing`; a top-level
     /// `oneOf` is one some clients refuse in a tool's schema, so a call naming
     /// both is refused by the handler with what to send); any other is asked
     /// for `deck`, so no other session is offered a `path` it can't use
-    /// (Codex, round 1 on 0101).
+    /// (Codex, round 1 on 0102).
     public static func deckTools(workspace: Bool) -> [Tool] { [
         tool(
             "validate_deck",
@@ -389,14 +389,14 @@ public enum LampMCPToolCatalog {
     ] }
 
     /// The deck as its text, and in a workspace session as its file there
-    /// instead (record 0101).
+    /// instead (record 0102).
     private static func deckArguments(workspace: Bool) -> [String: Value] {
         workspace
             ? ["deck": string("The deck's complete JSON. Give this or path, not both."), "path": deckPath]
             : ["deck": string("The deck's complete JSON.")]
     }
 
-    /// The deck as its file in the session's workspace (record 0101).
+    /// The deck as its file in the session's workspace (record 0102).
     private static let deckPath = string(
         "In a session opened on a writing's workspace, the deck's file there, relative to it, such as "
             + "presentation.lampdeck, in place of deck. Lamp reads it as a plain file reached from the "

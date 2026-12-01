@@ -6,7 +6,7 @@ import MCP
 import Testing
 
 /// The deck tools read a deck from its file in the session's workspace, in
-/// place of its text, and only from inside the workspace (record 0101).
+/// place of its text, and only from inside the workspace (record 0102).
 struct DeckToolPathTests {
     /// A one-slide deck, its slide set to a missing picture behind it so the
     /// survey has a slide to refuse by name.
@@ -157,7 +157,7 @@ struct DeckToolPathTests {
     /// In a workspace session each deck tool offers `path` and asks for one
     /// of it and `deck` (`anyOf`, as clients already take; never a top-level
     /// `oneOf`); in any other it offers no `path` and asks for `deck`
-    /// (Codex, round 1 on 0101).
+    /// (Codex, round 1 on 0102).
     @Test func theDeckToolsOfferAPathOnlyInAWorkspace() throws {
         let anyOf: Value = .array([
             .object(["required": .array([.string("deck")])]),
@@ -188,7 +188,7 @@ struct DeckToolPathTests {
     }
 
     /// A workspace that is itself a link is not read through: the link
-    /// could lead anywhere (Codex, round 1 on 0101).
+    /// could lead anywhere (Codex, round 1 on 0102).
     @Test func aWorkspaceThatIsALinkIsRefused() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -208,7 +208,7 @@ struct DeckToolPathTests {
     /// A deck whose second name, outside, is all that is left of it by the
     /// time it is checked, or whose name is replaced under the open, is not
     /// read: its name is looked at again in the folder held, and must be the
-    /// file opened with one name (Codex, round 1 on 0101). The swap is made
+    /// file opened with one name (Codex, round 1 on 0102). The swap is made
     /// between the open and that look, where the race would land.
     @Test(arguments: [false, true])
     func aDeckFileChangedUnderTheOpenIsRefused(replaced: Bool) throws {
