@@ -24,6 +24,10 @@ struct LampMCPCommand {
                 try await renderDeck(deckURL, options: options)
                 return
             }
+            if let page = options.renderDesignPage {
+                try await renderDesign(page, options: options)
+                return
+            }
             // An outside app's config names this helper and nothing more, so
             // what it was not told it reads from the descriptor Lamp keeps.
             // Anything given explicitly still wins: a workspace config that
@@ -135,6 +139,45 @@ struct LampMCPCommand {
         if !built.resolved { exit(1) }
     }
 
+    /// Draws a design page as `render_design` does, through the same
+    /// function (record 0115): the still written beside the page, and the
+    /// report printed.
+    @MainActor
+    private static func renderDesign(_ page: String, options: Options) async throws {
+        guard let workspace = options.workspaceURL else {
+            throw OptionError.invalidValue("--render-design", "Give the workspace the page is in with --workspace.")
+        }
+        let source: LampDesignTool.Source
+        switch (options.deckPath, options.themeJSON) {
+        case let (deck?, nil):
+            source = .deck(path: deck, slide: options.slideNumber)
+        case let (nil, theme?):
+            guard options.slideNumber == nil else {
+                throw OptionError.invalidValue("--slide", "A slide is chosen from a deck; give --deck with it.")
+            }
+            source = .theme(try LampDesignTool.theme(fromJSON: Data(theme.utf8)))
+        default:
+            throw OptionError.invalidValue("--render-design", "Give a deck to draw in with --deck, or a theme with --theme, not both.")
+        }
+        var settings: [String: LampDesignRenderer.Value] = [:]
+        if let given = options.settingsJSON {
+            guard let decoded = try? JSONDecoder().decode([String: LampDesignRenderer.Value].self, from: Data(given.utf8)) else {
+                throw OptionError.invalidValue("--settings", "Give an object of names and values that are true or false, numbers or text.")
+            }
+            settings = decoded
+        }
+        guard let three = LampAnimationRuntime.threeFolderURL else {
+            throw OptionError.invalidValue("--render-design", "Lamp's three.js is missing from this install; reinstall Lamp.")
+        }
+        let session = LampDesignRenderer(three: three)
+        defer { session.close() }
+        let drawn = try await LampDesignTool.render(
+            .init(page: page, source: source, settings: settings), in: workspace, session: session
+        )
+        FileHandle.standardOutput.write(drawn.json)
+        FileHandle.standardOutput.write(Data("\n".utf8))
+    }
+
     /// Draws a deck's slides to PNGs and prints what the drawing showed.
     @MainActor
     private static func renderDeck(_ deckURL: URL, options: Options) async throws {
@@ -167,6 +210,13 @@ private struct Options {
     let policyURL: URL?
     let healthCheck: Bool
     let renderDeckURL: URL?
+    /// A design page to draw, relative to `--workspace`, with `--deck`
+    /// (and `--slide`) or `--theme`, and `--settings`.
+    let renderDesignPage: String?
+    let deckPath: String?
+    let slideNumber: Int?
+    let themeJSON: String?
+    let settingsJSON: String?
     let buildDeckURL: URL?
     /// A folder or file to check as a writing import, printing the report.
     let planWritingImportURL: URL?
@@ -196,6 +246,11 @@ private struct Options {
         var policyURL: URL?
         var healthCheck = false
         var renderDeckURL: URL?
+        var renderDesignPage: String?
+        var deckPath: String?
+        var slideNumber: Int?
+        var themeJSON: String?
+        var settingsJSON: String?
         var buildDeckURL: URL?
         var planWritingImportURL: URL?
         var manuscriptURL: URL?
@@ -232,6 +287,29 @@ private struct Options {
                 index += 1
                 guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
                 renderDeckURL = URL(fileURLWithPath: arguments[index])
+            case "--render-design":
+                index += 1
+                guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
+                renderDesignPage = arguments[index]
+            case "--deck":
+                index += 1
+                guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
+                deckPath = arguments[index]
+            case "--slide":
+                index += 1
+                guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
+                guard let number = Int(arguments[index]), number >= 1 else {
+                    throw OptionError.invalidValue(argument, "Use a slide's number, from 1.")
+                }
+                slideNumber = number
+            case "--theme":
+                index += 1
+                guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
+                themeJSON = arguments[index]
+            case "--settings":
+                index += 1
+                guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
+                settingsJSON = arguments[index]
             case "--build-deck":
                 index += 1
                 guard arguments.indices.contains(index) else { throw OptionError.missingValue(argument) }
@@ -298,10 +376,10 @@ private struct Options {
         // A writing import is compared with the library Lamp describes,
         // unless one was named, wherever in the arguments it was.
         if planWritingImportURL != nil && libraryRootURL == nil { usesDescriptor = true }
-        // Rendering a deck reads the deck and the images beside it, so it needs
-        // no library; every other mode serves one, named here or in the
-        // descriptor.
-        if renderDeckURL == nil && buildDeckURL == nil && libraryRootURL == nil && !usesDescriptor {
+        // Rendering a deck reads the deck and the images beside it, and a
+        // design its page's folder, so neither needs a library; every other
+        // mode serves one, named here or in the descriptor.
+        if renderDeckURL == nil && renderDesignPage == nil && buildDeckURL == nil && libraryRootURL == nil && !usesDescriptor {
             throw OptionError.missingLibraryRoot
         }
         self.libraryRootURL = libraryRootURL
@@ -309,6 +387,11 @@ private struct Options {
         self.policyURL = policyURL
         self.healthCheck = healthCheck
         self.renderDeckURL = renderDeckURL
+        self.renderDesignPage = renderDesignPage
+        self.deckPath = deckPath
+        self.slideNumber = slideNumber
+        self.themeJSON = themeJSON
+        self.settingsJSON = settingsJSON
         self.buildDeckURL = buildDeckURL
         self.planWritingImportURL = planWritingImportURL
         self.manuscriptURL = manuscriptURL
@@ -336,6 +419,7 @@ private enum OptionError: Error, LocalizedError {
         Usage: lamp-mcp [--external]
                lamp-mcp --library-root PATH [--bundled-modules-archive PATH] [--policy PATH] [--workspace DIR] [--skills DIR] [--reader-chat ID [--reader-chat-provider NAME]] [--health-check]
                lamp-mcp --render-deck PATH [--output DIR] [--overview FILE] [--slides 1,3,5] [--width 1600] [--library-root PATH [--bundled-modules-archive PATH] [--policy PATH]] [--manuscript PATH]
+               lamp-mcp --render-design PAGE --workspace DIR (--deck PATH [--slide N] | --theme JSON) [--settings JSON]
                lamp-mcp --build-deck PATH --manuscript PATH [--library-root PATH [--bundled-modules-archive PATH] [--policy PATH]]
                lamp-mcp --plan-writing-import PATH [--library-root PATH] [--policy PATH]
         """
