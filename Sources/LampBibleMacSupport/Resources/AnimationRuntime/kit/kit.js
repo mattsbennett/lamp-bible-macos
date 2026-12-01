@@ -201,27 +201,107 @@
   /* A frame of Lamp's words at rect, [x, y, width, height] as fractions of
      the slide, the rect a canvas page drew its surface at: the element's
      border box is that rect, and its content box is inset by padding, in
-     design units (0 unless given). Options also give the frame's align,
-     anchor, size, scale, ink, rule and takes, as data-lamp-frame-*.
-     Returns the element. */
+     design units (its classes' own, or none, unless given). Options also give the frame's align,
+     anchor, size, scale, ink, rule and takes, as data-lamp-frame-*, and
+     class, the kit's classes it is drawn with. Returns the element. */
   function frame(name, rect, options = {}) {
     const [x, y, w, h] = rect.map(Number);
-    const element = document.createElement("div");
+    const element = place(options.class || "", [x, y, w, h]);
     element.dataset.lampFrame = name;
     for (const key of ["align", "anchor", "size", "scale", "ink", "rule", "takes"]) {
       if (options[key] !== undefined && options[key] !== null) {
         element.setAttribute("data-lamp-frame-" + key, String(options[key]));
       }
     }
-    const padding = number(options.padding, 0);
+    // Its classes' own padding stands unless padding is given.
+    if (options.padding !== undefined && options.padding !== null) {
+      element.style.padding = `calc(${number(options.padding, 0)} * var(--lamp-unit))`;
+    }
+    return element;
+  }
+
+  // An element of the kit's classes at rect, as fractions of the slide.
+  function place(classes, rect) {
+    const [x, y, w, h] = rect.map(Number);
+    const element = document.createElement("div");
+    if (classes) element.className = classes;
     element.style.cssText = [
       "position: absolute", "box-sizing: border-box", "margin: 0",
       `left: ${x * W()}px`, `top: ${y * H()}px`, `width: ${w * W()}px`, `height: ${h * H()}px`,
-      `padding: calc(${padding} * var(--lamp-unit))`,
     ].join("; ");
     slide().appendChild(element);
     return element;
   }
 
-  window.lampKit = Object.freeze({ color, ground, tone, frame });
+  /* Every template's own settings are followed by these: the ground lit or
+     flat, and how much glow and grain. */
+  const common = [
+    { name: "ground", kind: "choice", label: "Ground", choices: ["lit", "flat"], default: "lit" },
+    { name: "glow", kind: "amount", label: "Glow", min: 0, max: 1, step: 0.05, default: 1 },
+    { name: "grain", kind: "amount", label: "Grain", min: 0, max: 1, step: 0.05, default: 1 },
+  ];
+
+  // What the page was given, read against the schema: each setting its
+  // default where it was not given or can't be used, a count a whole number
+  // within its range, an amount within its range, a choice one offered.
+  function settled(schema, given) {
+    const settings = {};
+    for (const entry of schema) {
+      const has = given && Object.prototype.hasOwnProperty.call(given, entry.name);
+      let value = has ? given[entry.name] : entry.default;
+      switch (entry.kind) {
+        case "toggle":
+          value = typeof value === "boolean" ? value : entry.default;
+          break;
+        case "count":
+          value = Number.isFinite(Number(value)) && value !== null && value !== ""
+            ? Math.round(Math.max(entry.min, Math.min(entry.max, Number(value)))) : entry.default;
+          break;
+        case "amount":
+          value = Number.isFinite(Number(value)) && value !== null && value !== ""
+            ? Math.max(entry.min, Math.min(entry.max, Number(value))) : entry.default;
+          break;
+        case "choice":
+          value = entry.choices.includes(value) ? value : entry.default;
+          break;
+        case "picture":
+          value = typeof value === "string" && value ? value : (entry.default || null);
+          break;
+      }
+      settings[entry.name] = value;
+    }
+    return settings;
+  }
+
+  /* A template: definition.settings, its own schema entries, and
+     definition.build(settings, page), which lays out its structure and
+     frames with page.place and page.frame, and may tone a picture into
+     page.canvas. The template's schema is written into the page for Lamp
+     to read, the settings Lamp gave are read against it, the ground is
+     drawn, lit or flat, and window.lamp.ready settles once build has. */
+  function template(definition) {
+    const schema = [...(definition.settings || []), ...common];
+    const tag = document.createElement("script");
+    tag.type = "application/lamp-settings+json";
+    tag.textContent = JSON.stringify(schema);
+    document.head.appendChild(tag);
+    const settings = settled(schema, window.lampSettings || {});
+    if (!document.querySelector(".lamp-slide")) {
+      const host = document.createElement("div");
+      host.className = "lamp-slide";
+      document.body.appendChild(host);
+    }
+    const ready = (async () => {
+      const lit = settings.ground === "lit";
+      const canvas = ground({
+        glow: lit ? settings.glow : 0, vignette: lit ? 0.45 : 0, grain: settings.grain,
+        light: definition.light,
+      });
+      await definition.build(settings, { canvas, frame, place, tone, color });
+    })();
+    window.lamp = { ready };
+    return ready;
+  }
+
+  window.lampKit = Object.freeze({ color, ground, tone, frame, template });
 })();

@@ -85,23 +85,27 @@
 
 /* A table: cells in --lamp-columns columns, rows of equal height. A cell
    marked lamp-head stands on a band with an accent rule under it; lamp-alt
-   marks a row's cells to band it. */
+   marks a row's cells to band it. A lamp-cell is drawn as a table's cell
+   wherever it is placed, so a template can place each cell itself. */
 .lamp-table {
   box-sizing: border-box;
   display: grid;
   grid-template-columns: repeat(var(--lamp-columns, 3), minmax(0, 1fr));
   grid-auto-rows: minmax(0, 1fr);
 }
-.lamp-table > * {
+.lamp-table > *,
+.lamp-cell {
   box-sizing: border-box;
   padding: calc(14 * var(--lamp-unit)) calc(20 * var(--lamp-unit));
   border-bottom: calc(1.25 * var(--lamp-unit)) solid var(--lamp-hairline);
 }
-.lamp-table > .lamp-head {
+.lamp-table > .lamp-head,
+.lamp-cell.lamp-head {
   background: color-mix(in srgb, var(--lamp-accent) 16%, var(--lamp-surface));
   border-bottom: calc(3 * var(--lamp-unit)) solid var(--lamp-accent);
 }
-.lamp-table > .lamp-alt {
+.lamp-table > .lamp-alt,
+.lamp-cell.lamp-alt {
   background: var(--lamp-surface);
 }
 
