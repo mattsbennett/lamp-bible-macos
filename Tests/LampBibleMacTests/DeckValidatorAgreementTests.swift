@@ -848,16 +848,21 @@ struct DeckValidatorAgreementTests {
         // typeface; highlights unnamed, faint or only the slide's; and type
         // Lamp draws otherwise, on the deck, a slide and a frame.
         DeckValidatorAgreementTests.themedDeck,
-        // Over a picture every frame has a cover, so frames with no
-        // backing that overlap there are warned of too (record 0071).
+        // Over a picture, only a frame whose backing always lays a cover
+        // (a shade, a plate, an opacity above 0) is warned of overlapping
+        // another; Lamp's own cover is left to the drawing (record 0106).
         LampPresentationDeck(title: "Covers", slides: [
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .image, assetPath: "Assets/a.jpg", altText: "A", placement: .background),
                 .init(kind: .title, text: "A", frame: "a"),
                 .init(kind: .title, text: "B", frame: "b"),
+                .init(kind: .title, text: "C", frame: "c"),
+                .init(kind: .title, text: "D", frame: "d"),
             ], composition: .init(frames: [
                 .init(name: "a", x: 0, y: 0, width: 0.5, height: 0.5),
-                .init(name: "b", x: 0.4, y: 0.4, width: 0.3, height: 0.3),
+                .init(name: "b", x: 0.4, y: 0.4, width: 0.3, height: 0.3, backing: .init(opacity: 0.3)),
+                .init(name: "c", x: 0.45, y: 0, width: 0.3, height: 0.3, backing: .init(form: "auto", opacity: 0)),
+                .init(name: "d", x: 0.65, y: 0.6, width: 0.3, height: 0.3, backing: .init(form: "glass", opacity: 2)),
             ])),
             .init(layout: .titleAndBody, blocks: [
                 .init(kind: .title, text: "A", frame: "a"),

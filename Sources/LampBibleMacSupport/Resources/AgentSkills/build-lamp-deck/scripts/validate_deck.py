@@ -1166,6 +1166,19 @@ def blocks_of(slide: dict) -> list:
     return slide.get("blocks") if isinstance(slide.get("blocks"), list) else []
 
 
+def asks_for_cover(frame: dict) -> bool:
+    """Whether a frame's backing lays a cover however quiet the picture
+    under its words is: a shade, a plate, or an opacity above 0, the floor
+    under Lamp's own (record 0071). Mirrors core's
+    `LampPresentationFrame.asksForCover` (record 0106)."""
+    backing = frame.get("backing")
+    if not isinstance(backing, dict):
+        return False
+    form = backing.get("form") if backing.get("form") in BACKING_FORMS else "auto"
+    opacity = frame_number(backing, "opacity")
+    return form != "auto" or (opacity is not None and opacity > BACKING_OPACITIES[0])
+
+
 def readability_issues(
     frame: dict, theme: object, frame_path: str, grounds: object = None, stands_a_chart: bool = False
 ) -> list[str]:
@@ -1878,23 +1891,23 @@ def composition_issues(
             and blocks_of(slide)[held[2]].get("kind") == "chart"
         )
         warnings.extend(readability_issues(frame, theme, frame_path, grounds, stands_a_chart))
-    # Readability (record 0071): a backing is kept within its own frame, but
-    # a frame lying over another can still put it under that frame's words.
-    # Over a picture every frame has a cover, its own backing or Lamp's
-    # automatic one.
+    # Readability (records 0071 and 0106): a backing is kept within its own
+    # frame, but a frame lying over another can still put it under that
+    # frame's words. Said here of a frame whose backing always lays a cover;
+    # Lamp's automatic cover is laid only where the words need it, which
+    # render_deck's drawing says.
     frames = composition_frames(slide)
     drawn = [index for index, _ in drawn_frames(frames)]
-    covered = composed is not None and composed["background"] is not None
     for index in drawn:
         frame = frames[index]
-        if not covered and not isinstance(frame.get("backing"), dict):
+        if not asks_for_cover(frame):
             continue
         other = next((o for o in drawn if o != index and frames_overlap(frame, frames[o])), None)
         if other is not None:
             warnings.append(
-                f"{base}.frames[{index}].backing: this frame's cover overlaps frame "
-                f"'{frame_name(frames[other])}', and can lie under its words; keep a frame with a backing, "
-                "or any frame over a picture, clear of the others"
+                f"{base}.frames[{index}].backing: this frame's backing always lays a cover, which overlaps frame "
+                f"'{frame_name(frames[other])}' and can lie under its words; keep a frame with a shade, a plate "
+                "or an opacity clear of the others"
             )
     if composed is None:
         warnings.append(

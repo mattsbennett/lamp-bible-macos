@@ -179,6 +179,33 @@ enum LampDeckPreview {
         return notes
     }
 
+    /// A cover Lamp laid of itself, for a frame whose words needed one, over
+    /// another drawn frame, where it can lie under that frame's words (core
+    /// record 0106). The validator says so of a frame whose backing always
+    /// lays a cover, a shade, a plate or an opacity, so it is said here only
+    /// of the rest, and only where the drawing laid one under a frame the
+    /// drawing reports drawing words in: an empty frame has none for it to
+    /// lie under (Codex, round 1 on item 3).
+    static func overlappingCoverNotes(
+        _ frames: [LampPresentationFrameTreatment], composed: LampPresentationComposedPlan?
+    ) -> [String] {
+        guard let composed else { return [] }
+        let drawn = Set(frames.map(\.name))
+        return frames.compactMap { treatment in
+            let percent = Int((treatment.cover * 100).rounded())
+            guard percent > 0,
+                  let placed = composed.frames.first(where: { $0.id == treatment.name }),
+                  !placed.frame.asksForCover,
+                  let other = composed.frames.first(where: {
+                      $0.id != placed.id && drawn.contains($0.id) && placed.frame.overlaps($0.frame)
+                  })
+            else { return nil }
+            return "Frame '\(placed.id)' needed a cover of \(percent)% for its words to read, and overlaps frame "
+                + "'\(other.id)', so the cover can lie under that frame's words. Move the frames apart, or put "
+                + "frame '\(placed.id)' where its words need no cover."
+        }
+    }
+
     /// What `render_deck` says of a frame whose rule reaches 3:1 in no
     /// colour Lamp has where it stands (core's record 0071), from its
     /// `verdicts`.
@@ -372,6 +399,7 @@ enum LampDeckPreview {
             // A colour a frame named that Lamp couldn't use (record 0071).
             notes.append(contentsOf: Self.overruledNotes(frameTreatments))
             notes.append(contentsOf: Self.shortRuleNotes(frameTreatments))
+            notes.append(contentsOf: Self.overlappingCoverNotes(frameTreatments, composed: slide.composedPlan))
             // A composed slide's frames may stand at the slide's edge, so ink
             // there proves nothing; whether its words were cut is its
             // frames' to say (record 0058).

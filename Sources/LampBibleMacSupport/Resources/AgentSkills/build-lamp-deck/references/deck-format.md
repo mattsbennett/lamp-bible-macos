@@ -495,8 +495,11 @@ each block the `frame` it is drawn in.
     with a `color` is drawn, raised from its `opacity` as far as its words
     need. A shade's or a plate's words stand in from the frame by its
     `padding`, and every backing is kept within its frame, so size the frame
-    for the words and the padding together, and keep a frame with a backing
-    clear of the other frames. A cover that isn't a plate fades out over 24
+    for the words and the padding together. A frame laid over another can
+    still put its cover under that frame's words, so keep frames apart
+    wherever a cover may fall: the validator warns of a frame whose backing
+    always lays one (a `shade`, a `plate`, or an `opacity` above 0) over
+    another, and `render_deck` says where a cover Lamp laid of itself does. A cover that isn't a plate fades out over 24
     design units past its padding, and the frame's edge cuts that fade
     straight, which shows as a hard line: where cover may fall, keep the
     frame larger than its words by the padding plus 24 on every side. Words

@@ -921,6 +921,90 @@ struct DeckToolTests {
         }
     }
 
+    /// A cover Lamp laid of itself over another frame is said where the
+    /// drawing laid one (core record 0106): not where the frames stand
+    /// apart, not where the words needed none, and not for a frame whose
+    /// backing always lays a cover, which the validator says.
+    @MainActor
+    @Test func aCoverLampLaidOverAnotherFrameIsSaidWhereItWasDrawn() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        // Stripes the greys' words need most of the picture covered over
+        // (as in `heavyCoverPointsToTheSurvey`), and black, which their
+        // light ink reads on with none.
+        func write(_ name: String, stripes: Bool) throws {
+            let image = NSImage(size: NSSize(width: 1_600, height: 900), flipped: false) { rect in
+                NSColor.black.setFill()
+                rect.fill()
+                if stripes {
+                    NSColor.white.setFill()
+                    for x in stride(from: 0, to: 1_600, by: 160) { NSRect(x: x, y: 0, width: 80, height: 900).fill() }
+                }
+                return true
+            }
+            let rep = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try #require(rep.representation(using: .png, properties: [:])).write(to: workspace.appendingPathComponent("Assets/\(name).png"))
+        }
+        try write("stripes", stripes: true)
+        try write("black", stripes: false)
+        let greys = LampPresentationTheme(id: "greys", backgroundColor: "#333333", foregroundColor: "#CCCCCC", accentColor: "#F59E0B")
+        func slide(_ picture: String, b x: Double, a backing: LampPresentationFrameBacking? = nil) -> LampPresentationSlide {
+            .init(layout: .titleAndBody, blocks: [
+                .init(kind: .image, assetPath: "Assets/\(picture).png", altText: "Picture", placement: .background),
+                .init(kind: .title, text: "Living Hope", frame: "a"),
+                .init(kind: .body, text: "Born again to a living hope", frame: "b"),
+            ], composition: .init(frames: [
+                .init(name: "a", x: 0.05, y: 0.1, width: 0.45, height: 0.4, backing: backing),
+                .init(name: "b", x: x, y: 0.4, width: 0.4, height: 0.4),
+            ]))
+        }
+        let deck = LampPresentationDeck(title: "D", theme: greys, slides: [
+            slide("stripes", b: 0.4),
+            slide("stripes", b: 0.55),
+            slide("stripes", b: 0.4, a: .init(form: "shade")),
+            slide("black", b: 0.4),
+            // Over an empty frame: no words for the cover to lie under.
+            {
+                var empty = slide("stripes", b: 0.4)
+                empty.blocks.removeAll { $0.frame == "b" }
+                return empty
+            }(),
+        ])
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONEncoder().encode(deck), manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 800,
+            workspace: workspace
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let slides = try #require(report["slides"] as? [[String: Any]])
+        func said(_ index: Int) -> [String] {
+            ((slides[index]["notes"] as? [String]) ?? []).filter { $0.contains("needed a cover of") }
+        }
+        func cover(_ index: Int, _ name: String) -> Double? {
+            (slides[index]["frames"] as? [[String: Any]])?.first { $0["name"] as? String == name }?["cover"] as? Double
+        }
+        // Overlapping over stripes: each frame's own cover lies over the other.
+        #expect((cover(0, "a") ?? 0) > 0.3 && (cover(0, "b") ?? 0) > 0.3, "\(slides[0])")
+        #expect(said(0).count == 2, "\(said(0))")
+        #expect(said(0).contains { $0.hasPrefix("Frame 'a' needed a cover of") && $0.contains("overlaps frame 'b'") })
+        #expect(said(0).contains { $0.hasPrefix("Frame 'b' needed a cover of") && $0.contains("overlaps frame 'a'") })
+        // Apart, nothing to say.
+        #expect(said(1).isEmpty, "\(said(1))")
+        // A shade is the validator's to warn of; the automatic cover beside
+        // it is still said.
+        #expect(said(2).map { $0.prefix(9) } == ["Frame 'b'"], "\(said(2))")
+        #expect(LampPresentationDeckValidator.validate(deck).contains { $0.path == "slides[2].composition.frames[0].backing" })
+        // Over black the words need no cover, so none was laid.
+        #expect(cover(3, "a") == 0 && cover(3, "b") == 0, "\(slides[3])")
+        #expect(said(3).isEmpty, "\(said(3))")
+        #expect((cover(4, "a") ?? 0) > 0.3, "\(slides[4])")
+        #expect(said(4).isEmpty, "\(said(4))")
+        // And the validator is quiet of every automatic cover.
+        #expect(!LampPresentationDeckValidator.validate(deck).contains {
+            $0.path.hasSuffix(".backing") && !$0.path.hasPrefix("slides[2].composition.frames[0]")
+        })
+    }
+
     /// Each of a composed slide's frames is reported with its ink and
     /// cover, and an ink Lamp overruled is said to be, frame by frame
     /// (record 0071).
