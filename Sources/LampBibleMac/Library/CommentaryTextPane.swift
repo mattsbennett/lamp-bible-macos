@@ -860,12 +860,15 @@ struct CommentaryTextWriter {
         output.enumerateAttribute(.link, in: NSRange(location: start, length: output.length - start)) { value, _, _ in
             if let url = value as? URL, let link = LampScriptureLink(previewURL: url) {
                 linked.insert(Passage(link.startReference, link.endReference))
+            } else if let url = value as? URL, let cited = BookTextLink.citedPassage(of: url) {
+                // A see-note citation, drawn as its note's place.
+                linked.insert(Passage(cited.startReference, cited.endReference))
             }
         }
         for document in documents {
             for content in document.index.annotatedTexts {
                 for run in document.attributedText(for: content).runs {
-                    if let url = run.link, case .passage(let passage) = BookTextLink(url: url) {
+                    if let url = run.link, let passage = BookTextLink.citedPassage(of: url) {
                         linked.insert(Passage(passage.startReference, passage.endReference))
                     }
                 }
@@ -1288,7 +1291,9 @@ struct CommentaryTextPane: NSViewRepresentable {
     var readerSync: CommentaryReaderSync? = nil
     /// A place a link names clicked, in the text or a block: the place,
     /// where the click was, and what to do where it opens nothing.
-    var openPlace: ((LampApplicationLink, CGRect, @escaping @MainActor () -> Void) -> Void)? = nil
+    /// `cited`: a see-note citation, whose `otherwise` previews its own
+    /// passage, the fallback where no note opens.
+    var openPlace: ((LampApplicationLink, CGRect, _ cited: Bool, @escaping @MainActor () -> Void) -> Void)? = nil
     /// Any other link followed, which overtakes a place still being read.
     var followed: (() -> Void)? = nil
     /// The place to land on once (`StudyPaneState.placeLanding`).
@@ -1339,7 +1344,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// followed, and every row reported to the reader is mapped back to
         /// a verse it has loaded, or not reported. Nil syncs by verse ids.
         var readerSync: CommentaryReaderSync?
-        var openPlace: ((LampApplicationLink, CGRect, @escaping @MainActor () -> Void) -> Void)?
+        var openPlace: ((LampApplicationLink, CGRect, _ cited: Bool, @escaping @MainActor () -> Void) -> Void)?
         var followed: (() -> Void)?
 
         private weak var scrollView: CommentaryScrollView?
@@ -1965,8 +1970,15 @@ struct CommentaryTextPane: NSViewRepresentable {
                 // A place, as the pane writes it (`BookTextLink.place`); an
                 // address naming no real place opens nothing.
                 if case .place(let place, let web)? = BookTextLink(url: url) {
-                    openPlace?(place, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView)) {
-                        if let web { NSWorkspace.shared.open(web) }
+                    let clickedAt = pointerRect() ?? rect(ofLinkAt: charIndex, in: textView)
+                    if let web, case .passage(let cited)? = BookTextLink(url: web) {
+                        // A see-note citation: its own passage where no
+                        // note opens.
+                        openPlace?(place, clickedAt, true) { [weak self] in self?.previewPassage(cited) }
+                    } else {
+                        openPlace?(place, clickedAt, false) {
+                            if let web { NSWorkspace.shared.open(web) }
+                        }
                     }
                 }
                 return true
@@ -1998,9 +2010,9 @@ struct CommentaryTextPane: NSViewRepresentable {
 
         /// A place clicked in a block drawn by a view: opened as one in the
         /// pane's own text is.
-        func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
+        func openPlace(_ link: LampApplicationLink, cited: Bool = false, otherwise: @escaping @MainActor () -> Void) {
             guard let openPlace else { return otherwise() }
-            openPlace(link, pointerRect() ?? .zero, otherwise)
+            openPlace(link, pointerRect() ?? .zero, cited, otherwise)
         }
 
         /// A citation clicked in a block drawn by a view: previewed as one

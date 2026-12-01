@@ -26,8 +26,10 @@ struct ReaderReferenceActions: Equatable {
     /// book's section, in Books (the owner's call, M4).
     var openPlace: (LampApplicationLink) -> Void = { _ in }
     /// A commentary link followed through this window's reader and pane, as
-    /// one request (`CommentaryLinkRoute`): the pane's Open in Reader.
-    var followCommentary: (CommentaryLinkRoute.Target) -> Void = { _ in }
+    /// one request (`CommentaryLinkRoute`): the pane's Open in Reader, and a
+    /// book's link with the destination Books read, its lookup the request's
+    /// token (`origin`) to the end.
+    var followCommentary: (CommentaryLinkRoute.Target, _ origin: @escaping () -> Bool) -> Void = { _, _ in }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
@@ -147,6 +149,13 @@ final class StudyPaneState {
     /// Whether `link` is still the latest followed in this tab.
     func isLatestLink(_ link: BookPlaceLookups.Lookup) -> Bool {
         linkLookups.isLatest(link)
+    }
+
+    /// Whether a link this pane began may still land in it: the latest, and
+    /// its tab the one on screen. One whose tab was left while it was read
+    /// lands nowhere, in this pane or another (Codex, round 3).
+    func isLinkWanted(_ link: BookPlaceLookups.Lookup) -> Bool {
+        isLatestLink(link) && isOnScreen
     }
 
     /// Any link still being read lands nowhere.
@@ -3323,7 +3332,8 @@ private struct CommentaryInspectorView: View {
     @EnvironmentObject private var scrollLink: ReaderScrollLink
     /// The chapter as drawn, built away from the main thread.
     @State private var document: CommentaryDocument?
-    @State private var previewLink: LampScriptureLink?
+    /// The passage previewed, and the translation it is in, set together.
+    @State private var preview: CommentaryShownPreview?
     @State private var previewAnchor = CGRect.zero
     /// The way into the reader's book's front matter.
     @State private var entry = CommentaryFrontMatterEntry()
@@ -3612,7 +3622,9 @@ private struct CommentaryInspectorView: View {
         .resolve(
             place: studyPane.commentaryPlace, homeModuleID: activeModuleID,
             installedModuleIDs: model.commentaries.map(\.id), hasChapter: reader.chapter != nil,
-            shown: request.pages
+            shown: request.pages,
+            // The one home check, as the state's transitions take it.
+            drawn: { if case .note(let note)? = studyPane.commentaryPlace { homeDrawn(note) } else { nil } }()
         )
     }
 
@@ -3779,7 +3791,7 @@ private struct CommentaryInspectorView: View {
                     // pane: the reader moves there (leaving a plan reading
                     // that cannot show it), and arriving at a chapter that
                     // draws the note takes the pane home, landed on it.
-                    referenceActions.followCommentary(.destination(.place(.note(note))))
+                    referenceActions.followCommentary(.destination(.place(.note(note))), { true })
                 }
                 .help("Open this note's passage in the reader")
             }
@@ -3798,11 +3810,19 @@ private struct CommentaryInspectorView: View {
     /// section in Books (the owner's call), and else `otherwise`, the link's
     /// web address. The last link followed wins: one still being read when
     /// another is followed opens nothing.
-    private func openPlace(_ link: LampApplicationLink, at rect: CGRect, otherwise: @escaping @MainActor () -> Void) {
+    ///
+    /// `cited`: a see-note citation, whose `otherwise` previews its own
+    /// passage; where the resolver finds no note it is that passage, not
+    /// the target's, that is previewed (Codex, round 3).
+    private func openPlace(
+        _ link: LampApplicationLink, at rect: CGRect, cited: Bool = false, otherwise: @escaping @MainActor () -> Void
+    ) {
         // Bound to this tab's pane, whose link it is: Back, another
-        // commentary, a verse chosen or a newer link overtakes it.
+        // commentary, a verse chosen or a newer link overtakes it, and its
+        // tab no longer on screen drops it (Codex, round 3).
         let pane = studyPane
         let lookup = pane.beginLink()
+        func stillWanted() -> Bool { pane.isLinkWanted(lookup) }
         let library = model.library
         if case .book = link {
             // Books only where the book still has the section; else the
@@ -3810,7 +3830,7 @@ private struct CommentaryInspectorView: View {
             let bookIDs = model.modules.filter { $0.kind == .book }.map(\.id)
             Task {
                 let opens = await CommentaryBookLink.opens(link, bookIDs: bookIDs) { try await library.bookSections(moduleID: $0) }
-                guard pane.isLatestLink(lookup) else { return }
+                guard stillWanted() else { return }
                 opens ? referenceActions.openPlace(link) : otherwise()
             }
             return
@@ -3820,18 +3840,22 @@ private struct CommentaryInspectorView: View {
             let destination = try? await CommentaryLinkReader.read(link, installed: installed) {
                 try await library.resolveCommentaryLink($0)
             }
-            guard pane.isLatestLink(lookup) else { return }
+            guard stillWanted() else { return }
             switch destination {
             case .place(let place)?:
                 pane.showCommentary(place, homeModuleID: activeModuleID, shown: request.pages, drawn: homeDrawn)
             case .passage(let start, let end)?:
-                // In the numbering of the translation the preview reads
-                // (the reader's): the Septuagint previews the English
-                // Psalm 51 as its 50 (Codex, round 2). None there: the link's
-                // own way.
-                guard let shown = CommentaryPreview.passage(start, through: end, in: readerNumbering) else { return otherwise() }
+                // A citation's own passage first. Else the passage in the
+                // numbering of the reader's translation, previewed in that
+                // translation, the two passed together (Codex, rounds 2
+                // and 3). None there: the link's own way.
+                guard !cited,
+                      let shown = CommentaryPreview.target(
+                        start, through: end, in: readerNumbering, translationID: reader.chapter?.translationID
+                      )
+                else { return otherwise() }
                 previewAnchor = rect
-                previewLink = LampScriptureLink(startReference: shown.start, endReference: shown.end)
+                preview = CommentaryShownPreview(target: shown)
             case .missingSection(let section)?:
                 // M3's "Section Not Found", under the bar.
                 pane.showCommentary(.frontMatter(section, block: nil), homeModuleID: activeModuleID, shown: request.pages)
@@ -4052,7 +4076,7 @@ private struct CommentaryInspectorView: View {
                 studyPane.supersedeLinks()
                 guard let link = LampScriptureLink(previewURL: url) else { return }
                 previewAnchor = rect
-                previewLink = link
+                preview = CommentaryShownPreview(link: link)
             },
             presentImage: { image, caption in
                 presentedImage = CommentaryPresentedImage(image: image, caption: caption)
@@ -4066,7 +4090,7 @@ private struct CommentaryInspectorView: View {
                 open($0)
             },
             readerSync: readerSync,
-            openPlace: { link, rect, otherwise in openPlace(link, at: rect, otherwise: otherwise) },
+            openPlace: { link, rect, cited, otherwise in openPlace(link, at: rect, cited: cited, otherwise: otherwise) },
             followed: { studyPane.supersedeLinks() },
             landing: studyPane.placeLanding
         )
@@ -4093,7 +4117,18 @@ private struct CommentaryInspectorView: View {
                         shownNote = nil
                         openPlace(link, at: noteAnchor, otherwise: otherwise)
                     },
-                    followed: { studyPane.supersedeLinks() }
+                    followed: { studyPane.supersedeLinks() },
+                    // Its own passage, previewed in the pane, the note put
+                    // away.
+                    openCitation: { link, cited, _ in
+                        shownNote = nil
+                        openPlace(link, at: noteAnchor, cited: true) {
+                            previewAnchor = noteAnchor
+                            preview = CommentaryShownPreview(
+                                link: LampScriptureLink(startReference: cited.startReference, endReference: cited.endReference)
+                            )
+                        }
+                    }
                 ))
             }
         }
@@ -4116,12 +4151,13 @@ private struct CommentaryInspectorView: View {
             .frame(minWidth: 780, minHeight: 600)
         }
         .popover(
-            item: $previewLink,
+            item: $preview,
             attachmentAnchor: previewAnchor == .zero ? .rect(.bounds) : .rect(.rect(previewAnchor))
-        ) { link in
+        ) { shown in
             ScriptureReferencePopover(
-                link: link,
-                contextAmount: previewContextAmount
+                link: shown.link,
+                contextAmount: previewContextAmount,
+                translationID: shown.translationID
             )
         }
     }
@@ -4410,12 +4446,34 @@ struct ScriptureReferenceButton: View {
     }
 }
 
+/// A passage previewed in the commentary pane, with the translation it is
+/// in where the pane mapped it into one (nil: the translation selected).
+private struct CommentaryShownPreview: Identifiable {
+    let id = UUID()
+    let link: LampScriptureLink
+    let translationID: String?
+
+    init(link: LampScriptureLink, translationID: String? = nil) {
+        self.link = link
+        self.translationID = translationID
+    }
+
+    init(target: CommentaryPreviewTarget) {
+        self.init(
+            link: LampScriptureLink(startReference: target.start, endReference: target.end), translationID: target.translationID
+        )
+    }
+}
+
 struct ScriptureReferencePopover: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.readerReferenceActions) private var referenceActions
     @EnvironmentObject private var model: LibraryModel
     let link: LampScriptureLink
     let contextAmount: ScripturePreviewContextAmount
+    /// The translation `link`'s verses are numbered in, where its host
+    /// mapped them into one; nil reads the one selected.
+    var translationID: String? = nil
     /// The panel's text, whatever opened this: see `StudyPanelText`.
     private var panel = StudyPanelText()
     private var typeface: ProseTypeface { panel.typeface }
@@ -4520,7 +4578,17 @@ struct ScriptureReferencePopover: View {
     }
 
     private var translation: LampInstalledModule? {
-        model.selectedTranslation ?? model.translations.first
+        Self.translation(translationID, installed: model.translations, selected: model.selectedTranslation)
+    }
+
+    /// The translation a preview reads: the one its host named with the
+    /// passage, by its id's bytes, never the selected one apart from it
+    /// (Codex, round 3); with none named, the one selected, else the first.
+    static func translation(
+        _ id: String?, installed: [LampInstalledModule], selected: LampInstalledModule?
+    ) -> LampInstalledModule? {
+        if let id { return installed.first { LampExactID($0.id) == LampExactID(id) } }
+        return selected ?? installed.first
     }
 
     private var referenceDescription: String {

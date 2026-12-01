@@ -41,7 +41,9 @@ enum CommentaryLinkRoute {
         var resolve: (LampApplicationLink) async throws -> LampCommentaryReader.LinkDestination?
         /// A translation's numbering (`CommentaryNumberings`).
         var numbering: (String) async -> CommentaryReaderNumbering
-        /// A translation's books' chapter counts.
+        /// A translation's books' chapter counts, read for that translation
+        /// (`LampLibrary.translationBooks`), never a reader's books, which
+        /// lag a switch of translation (Codex, round 3).
         var chapterCounts: (String) async -> [Int: Int]
         /// The ranges of the plan reading on screen, nil where none is.
         var planReadings: () -> [ClosedRange<Int>]?
@@ -56,12 +58,18 @@ enum CommentaryLinkRoute {
     /// link of that tab and that tab still on screen, moves the reader
     /// (`CommentaryReaderNumbering.readerMove`) and sends the pane to the
     /// place, landed on once the reader's chapter draws it.
+    ///
+    /// `origin` is the lookup of the place the link was followed from, where
+    /// that place read it already: a book's, whose resolved destination
+    /// comes here (`.destination`) and whose lookup stays the request's
+    /// token through to the reader moving (Codex, round 3). A link followed
+    /// in Books then lands nowhere once another is, or Books is left.
     @discardableResult
-    static func follow(_ target: Target, in window: Window) async -> Bool {
+    static func follow(_ target: Target, in window: Window, origin: @escaping () -> Bool = { true }) async -> Bool {
         await window.ready()
         let tab = window.currentTab()
         let lookup = tab.pane.beginLink()
-        func stillWanted() -> Bool { tab.pane.isLatestLink(lookup) && window.isCurrent(tab.pane) }
+        func stillWanted() -> Bool { origin() && tab.pane.isLatestLink(lookup) && window.isCurrent(tab.pane) }
 
         let destination: CommentaryLinkDestination?
         switch target {
@@ -83,8 +91,14 @@ enum CommentaryLinkRoute {
         let opening = CommentaryLinkOpening.opening(
             for: destination, numbering: numbering, chapterCounts: chapters, planReadings: window.planReadings()
         )
-        if case .leavePlanAndOpen = opening.move { window.leavePlan() }
-        if let verse = opening.move.verse { tab.workspace.openReference(verse, translationID: translationID) }
+        // The translation the coverage was read for must still be the one
+        // read: a switch while it was read is the person's, and the link
+        // does not undo it (Codex, round 3). The pane still goes there.
+        let sameTranslation = tab.workspace.selectedTranslationID.map { LampExactID($0) } == translationID.map { LampExactID($0) }
+        if sameTranslation {
+            if case .leavePlanAndOpen = opening.move { window.leavePlan() }
+            if let verse = opening.move.verse { tab.workspace.openReference(verse, translationID: translationID) }
+        }
         if let place = opening.place {
             // Away until the reader's chapter draws it, which the pane tells
             // (`StudyPaneState.readerShows`).

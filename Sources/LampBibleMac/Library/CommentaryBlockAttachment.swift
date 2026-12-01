@@ -55,6 +55,9 @@ struct CommentaryBlockActions {
     /// A place clicked in the block, as the pane opens one in its own text,
     /// and what to do where it opens nothing.
     var openPlace: @MainActor (LampApplicationLink, @escaping @MainActor () -> Void) -> Void = { $1() }
+    /// A see-note citation clicked in the block: its note, and its own
+    /// passage previewed where none opens.
+    var openCitation: @MainActor (LampApplicationLink, ScriptureAnnotationLink, @escaping @MainActor () -> Void) -> Void = { $2() }
     /// Any other link followed in the block.
     var followed: @MainActor () -> Void = {}
     /// The view's own size, each time it changes: a picture read, a
@@ -68,6 +71,7 @@ struct CommentaryBlockActions {
         var actions = BookLinkActions()
         actions.previewPassage = previewPassage
         actions.open = openPlace
+        actions.openCitation = openCitation
         actions.followed = followed
         return actions
     }
@@ -289,6 +293,10 @@ final class CommentaryBlockViewProvider: NSTextAttachmentViewProvider {
                 openPlace: { [weak coordinator] link, otherwise in
                     guard let coordinator else { return otherwise() }
                     coordinator.openPlace(link, otherwise: otherwise)
+                },
+                openCitation: { [weak coordinator] link, _, otherwise in
+                    guard let coordinator else { return otherwise() }
+                    coordinator.openPlace(link, cited: true, otherwise: otherwise)
                 },
                 followed: { [weak coordinator] in coordinator?.followed?() },
                 sizeDidChange: { [weak self] size in

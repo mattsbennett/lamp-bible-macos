@@ -23,6 +23,10 @@ struct BookLinkActions {
     /// outside the app's SwiftUI tree, where that popover's library is not,
     /// so the pane previews it as it previews a citation in its own text.
     var previewPassage: (@MainActor (ScriptureAnnotationLink) -> Void)? = nil
+    /// A see-note citation followed: its note, and `otherwise` previewing
+    /// the cited passage where none opens. Nil opens it as any place
+    /// (`open`).
+    var openCitation: (@MainActor (_ link: LampApplicationLink, _ cited: ScriptureAnnotationLink, _ otherwise: @escaping @MainActor () -> Void) -> Void)? = nil
 }
 
 extension EnvironmentValues {

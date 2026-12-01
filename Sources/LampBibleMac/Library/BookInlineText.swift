@@ -73,8 +73,13 @@ struct BookInlineText: View {
             // A see-note citation falls back to its own preview; a link to
             // its web address.
             if let web, case .passage(let scripture)? = BookTextLink(url: web) {
-                actions.open(place) {
+                let previewIt: @MainActor () -> Void = {
                     if let previewPassage = actions.previewPassage { previewPassage(scripture) } else { preview(scripture) }
+                }
+                if let openCitation = actions.openCitation {
+                    openCitation(place, scripture, previewIt)
+                } else {
+                    actions.open(place, previewIt)
                 }
             } else {
                 actions.open(place) { if let web { openWeb(web) } }

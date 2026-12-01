@@ -41,8 +41,10 @@ struct CommentaryAwayTests {
         }
         #expect(link(passage: passage, footnote: footnote, target: noteTarget, scripture: noteTarget, web: web) == .note(id: "n1"))
         #expect(link(passage: passage, target: noteTarget, web: web) == .place(noteLink, web: web))
-        // A see-note citation opens the note (the owner's call).
-        #expect(link(passage: passage, scripture: noteTarget) == .place(noteLink, web: nil))
+        // A see-note citation opens the note (the owner's call), carrying
+        // its own passage as the fallback (Codex, round 3).
+        let cited = try #require(ScriptureAnnotationLink(startReference: 39_004_001))
+        #expect(link(passage: passage, scripture: noteTarget) == .place(noteLink, web: BookTextLink.passage(cited).url))
         // A citation's note target without its passage is no citation.
         #expect(link(scripture: noteTarget) == nil)
         #expect(link(passage: passage, web: web) == .passage(start: 39_004_001, end: nil))
@@ -297,15 +299,27 @@ struct CommentaryAwayTests {
         let pane = try Pane()
         defer { pane.close() }
         var opened: [LampApplicationLink] = []
-        pane.coordinator.openPlace = { link, _, _ in opened.append(link) }
+        var cited: [Bool] = []
+        var previewed: [URL] = []
+        pane.coordinator.openLink = { url, _ in previewed.append(url) }
+        pane.coordinator.openPlace = { link, _, isCited, otherwise in
+            opened.append(link)
+            cited.append(isCited)
+            otherwise()
+        }
         pane.show(document)
         let textView = try #require(pane.scrollView.documentView as? NSTextView)
         let string = document.text.string as NSString
         let day = string.range(of: "day of the Lord")
         let written = try #require(document.text.attribute(.link, at: day.location, effectiveRange: nil) as? URL)
-        #expect(BookTextLink(url: written) == .place(noteLink, web: nil), "the see-note citation is a place")
+        let citedPassage = try #require(ScriptureAnnotationLink(startReference: 39_004_001))
+        #expect(BookTextLink(url: written) == .place(noteLink, web: BookTextLink.passage(citedPassage).url),
+                "the see-note citation is a place carrying its own passage")
         #expect(pane.coordinator.textView(textView, clickedOnLink: written, at: day.location))
         #expect(opened == [noteLink])
+        #expect(cited == [true])
+        // Where no note opens, its own passage is previewed.
+        #expect(previewed.compactMap { LampScriptureLink(previewURL: $0)?.startReference } == [39_004_001])
         // A place that is no place.
         let verse = try #require("lampbible://verse/1001001".addingPercentEncoding(withAllowedCharacters: .alphanumerics))
         let forged = try #require(URL(string: "lamp-book://place?to=\(verse)"))

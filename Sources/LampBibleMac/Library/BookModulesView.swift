@@ -611,8 +611,18 @@ struct BookModulesView: View {
                     try await library.resolveCommentaryLink($0)
                 }
                 guard placeLookups.isLatest(lookup) else { return }
-                if case .place? = destination {
-                    referenceActions.openPlace(link)
+                if case .place? = destination, let destination {
+                    if referenceActions.opensTabs {
+                        // The destination read here, under this lookup, to
+                        // the end: no second read under another (Codex,
+                        // round 3).
+                        referenceActions.followCommentary(.destination(destination), { placeLookups.isLatest(lookup) })
+                    } else {
+                        // The standalone book window has no reader: the
+                        // link goes to a library window by the app's own
+                        // address, which reads it there.
+                        referenceActions.openPlace(link)
+                    }
                 } else {
                     otherwise()
                 }

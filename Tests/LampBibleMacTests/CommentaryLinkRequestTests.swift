@@ -214,6 +214,125 @@ struct CommentaryLinkRequestTests {
         #expect(!(await opens(.book(moduleID: "ATLAS", sectionID: "maps", anchor: nil), books: [])), "not installed")
     }
 
+    // MARK: Codex, round 3
+
+    /// A book's link, read in Books, comes with its destination and its
+    /// lookup: another link followed in Books, or Books left, while the
+    /// request reads the translation drops it.
+    @Test func aBooksLookupStaysTheRequestsToken() async {
+        let fake = Fake()
+        var booksLookupLatest = true
+        let counts = fake.chapterCounts
+        let window = { () -> CommentaryLinkRoute.Window in
+            var window = fake.window
+            window.chapterCounts = { _ in
+                booksLookupLatest = false
+                return counts
+            }
+            return window
+        }()
+        #expect(!(await CommentaryLinkRoute.follow(.destination(.place(.note(Self.note))), in: window, origin: { booksLookupLatest })))
+        #expect(fake.tab.pane.commentaryPlace == nil)
+        #expect(fake.tab.workspace.selectedChapterNumber == 23)
+    }
+
+    /// A pane's link lands only while its tab is on screen.
+    @Test func aPanesLinkNeedsItsTabOnScreen() {
+        let pane = StudyPaneState()
+        let lookup = pane.beginLink()
+        #expect(pane.isLinkWanted(lookup))
+        pane.isOnScreen = false
+        #expect(!pane.isLinkWanted(lookup))
+        pane.isOnScreen = true
+        #expect(pane.isLinkWanted(lookup))
+    }
+
+    /// Coverage is read for the translation the request captured, and a
+    /// switch of translation while it was read is not undone: the reader
+    /// stays, the note still opens in the pane.
+    @Test func coverageIsTheCapturedTranslations() async {
+        let fake = Fake()
+        var asked: [String] = []
+        let counts = fake.chapterCounts
+        let window = { () -> CommentaryLinkRoute.Window in
+            var window = fake.window
+            window.chapterCounts = { id in
+                asked.append(id)
+                fake.tab.workspace.selectPassage(translationID: "WEB", bookNumber: 40, chapterNumber: 5)
+                return counts
+            }
+            return window
+        }()
+        #expect(await CommentaryLinkRoute.follow(.link(Self.link), in: window))
+        #expect(asked == ["KJV"])
+        #expect(fake.tab.workspace.selectedTranslationID == "WEB")
+        #expect(fake.tab.workspace.selectedChapterNumber == 5, "the switch stands")
+        #expect(fake.tab.pane.commentaryPlace == .note(Self.note))
+    }
+
+    /// A see-note citation carries its own passage: the address read back
+    /// gives it, so a reference drawn as a note's place counts as drawn.
+    @Test func aSeeNoteCitationCarriesItsPassage() throws {
+        let passage = LampBookPassage(start: 45_008_003, end: 45_008_004)
+        let target = LampLinkTarget(startReference: 45_008_001, unit: "flesh")
+        let link = try #require(CommentaryLink(passage: passage, footnote: nil, linkTarget: nil, scriptureTarget: target, web: nil, moduleID: "NIC"))
+        guard case .place(let note, let web?) = link else {
+            Issue.record("not a place with its passage: \(link)")
+            return
+        }
+        let url = try #require(BookTextLink.place(note, web: web).url)
+        #expect(BookTextLink.citedPassage(of: url) == ScriptureAnnotationLink(startReference: 45_008_003, endReference: 45_008_004))
+        // A link's web address is no cited passage.
+        let away = try #require(BookTextLink.place(note, web: URL(string: "https://example.com")).url)
+        #expect(BookTextLink.citedPassage(of: away) == nil)
+
+        // Drawn as a note's place in a unit's blocks, the same reference in
+        // the unit's stored links is not appended again.
+        let json = #"""
+        [{"type":"paragraph","content":{"text":"As Rom 8:3 says.","annotations":[
+          {"type":"scripture","start":3,"end":10,"data":{"sv":45008003,"ev":45008004,"target":{"sv":45008001,"unit":"flesh"}}}]}}]
+        """#
+        let document = CommentaryDocument.build(title: "Romans 8", pages: [LampCommentaryPage(units: [LampCommentaryUnit(
+            unitID: "u", moduleID: "NIC", moduleName: "NIC", bookNumber: 45, chapterNumber: 8,
+            startReference: 45_008_003, endReference: nil, unitType: "verse", level: 2, commentary: "As Rom 8:3 says.",
+            scriptureLinks: [LampScriptureLink(text: "Rom 8:3", startReference: 45_008_003, endReference: 45_008_004)],
+            orderIndex: 1, blocksJSON: json
+        )])], style: CommentaryTextStyle(fontSize: 15, lineSpacing: 4, typeface: .serif))
+        #expect(document.text.string.components(separatedBy: "Rom 8:3").count == 2, "drawn once: \(document.text.string)")
+    }
+
+    /// The fallback preview carries its mapped passage and its translation
+    /// together, and the preview reads that translation, not the one
+    /// selected apart from it.
+    @Test func aPreviewCarriesItsTranslation() {
+        let septuagint = CommentaryReaderNumbering(versification: .standard(.septuagint), titleVerses: [])
+        #expect(CommentaryPreview.target(19_051_001, through: nil, in: septuagint, translationID: "LXX")
+                == CommentaryPreviewTarget(start: 19_050_003, end: nil, translationID: "LXX"))
+        let kjv = LampInstalledModule(id: "KJV", kind: .translation, name: "KJV")
+        let lxx = LampInstalledModule(id: "LXX", kind: .translation, name: "LXX")
+        #expect(ScriptureReferencePopover.translation("LXX", installed: [kjv, lxx], selected: kjv)?.id == "LXX")
+        #expect(ScriptureReferencePopover.translation(nil, installed: [kjv, lxx], selected: lxx)?.id == "LXX")
+        #expect(ScriptureReferencePopover.translation("GONE", installed: [kjv, lxx], selected: kjv) == nil, "never the selected one")
+    }
+
+    /// Reinstalled under the same id, a commentary's new note filed in the
+    /// chapter shown, which the cached home document does not draw, is away,
+    /// as the pane's state holds it, so its page is read and landed on.
+    @Test func aNoteTheHomeDocumentLacksIsAway() {
+        let note = CommentaryNotePlace(moduleID: "NIC", bookNumber: 39, chapterNumber: 4, unitID: "new")
+        let shown = [LampVersification.Chapter(book: 39, chapter: 4)]
+        func resolve(_ drawn: Bool?) -> CommentaryPaneContent {
+            .resolve(place: .note(note), homeModuleID: "NIC", installedModuleIDs: ["NIC"], hasChapter: true, shown: shown, drawn: drawn)
+        }
+        #expect(resolve(false) == .away(note))
+        #expect(resolve(true) == .chapter)
+        #expect(resolve(nil) == .chapter, "no document up: its chapter stands in")
+        let pane = StudyPaneState()
+        pane.showCommentary(.note(note), homeModuleID: "NIC", shown: shown, drawn: { _ in false })
+        #expect(pane.commentaryPlace == .note(note))
+        #expect(pane.placeLanding?.place == .note(note))
+    }
+
     /// The pane in a window never put on screen.
     @MainActor
     private final class Pane {

@@ -112,6 +112,22 @@ public enum BookTextLink: Equatable, Sendable {
         }
     }
 
+    /// The passage a see-note citation carries as its fallback, or a
+    /// citation's own: what a run's address shows of a cited passage
+    /// whichever way it is written, so a reference drawn as either is not
+    /// appended again (Codex, round 3).
+    public static func citedPassage(of url: URL) -> ScriptureAnnotationLink? {
+        switch BookTextLink(url: url) {
+        case .passage(let scripture)?:
+            return scripture
+        case .place(_, let web?)?:
+            if case .passage(let scripture)? = BookTextLink(url: web) { return scripture }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     public var url: URL? {
         switch self {
         case .passage(let scripture):
@@ -186,8 +202,9 @@ public enum BookTextLink: Equatable, Sendable {
 /// - anything else: nothing, plain words.
 public enum CommentaryLink: Equatable, Sendable {
     case note(id: String)
-    /// A place, and the web address a link falls back to where the place
-    /// opens nothing.
+    /// A place, and what it falls back to where it opens nothing: a link's
+    /// web address, or a see-note citation's own passage
+    /// (`BookTextLink.passage`'s address, `citedPassage`).
     case place(LampApplicationLink, web: URL?)
     case passage(start: Int, end: Int?)
     case web(URL)
@@ -207,8 +224,12 @@ public enum CommentaryLink: Equatable, Sendable {
             self = .note(id: footnote.id)
         } else if let link = place(linkTarget) {
             self = .place(link, web: web)
-        } else if passage != nil, let link = place(scriptureTarget) {
-            self = .place(link, web: nil)
+        } else if let passage, let link = place(scriptureTarget) {
+            // A see-note citation carries its own passage, the fallback
+            // where no note opens or the link cannot be read (Codex,
+            // round 3).
+            self = .place(link, web: ScriptureAnnotationLink(startReference: passage.start, endReference: passage.end)
+                .flatMap { BookTextLink.passage($0).url })
         } else if let passage {
             self = .passage(start: passage.start, end: passage.end)
         } else if let web {

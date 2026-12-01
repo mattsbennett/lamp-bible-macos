@@ -81,10 +81,15 @@ public enum CommentaryPaneContent: Equatable, Sendable {
     /// another commentary than `homeModuleID`, the one the preference names,
     /// or in a chapter outside `shown`, the English chapters the reader's
     /// chapter covers, or filed under no chapter (`isHome`).
+    ///
+    /// `drawn` is the same document-aware answer the state's transitions
+    /// take (`isHome`): a note the home document does not draw is away,
+    /// though its chapter is shown, so its page is read and landed on
+    /// (Codex, round 3).
     public static func resolve(
         place: CommentaryPlace?, homeModuleID: String?,
         installedModuleIDs: [String], hasChapter: Bool,
-        shown: [LampVersification.Chapter] = []
+        shown: [LampVersification.Chapter] = [], drawn: Bool? = nil
     ) -> CommentaryPaneContent {
         guard !installedModuleIDs.isEmpty else { return .noCommentary }
         if let place, isShown(place, installed: installedModuleIDs) {
@@ -92,7 +97,7 @@ public enum CommentaryPaneContent: Equatable, Sendable {
             case .frontMatter(let section, _):
                 return .frontMatter(section)
             case .note(let note):
-                if !isHome(note, homeModuleID: homeModuleID, shown: shown) { return .away(note) }
+                if !isHome(note, homeModuleID: homeModuleID, shown: shown, drawn: drawn) { return .away(note) }
             }
         }
         return hasChapter ? .chapter : .noChapter

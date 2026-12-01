@@ -287,9 +287,33 @@ public struct CommentaryChapterRequest: Hashable, Sendable {
     }
 }
 
+/// A passage to preview and the translation its verses are numbered in,
+/// passed together to the preview (Codex, round 3).
+public struct CommentaryPreviewTarget: Equatable, Sendable {
+    public let start: Int
+    public let end: Int?
+    public let translationID: String?
+
+    public init(start: Int, end: Int?, translationID: String?) {
+        self.start = start
+        self.end = end
+        self.translationID = translationID
+    }
+}
+
 /// A commentary's passage as a preview shows it: in the numbering of the
 /// translation the preview reads, the reader's (Codex, round 2).
 public enum CommentaryPreview {
+    /// `passage(_:through:in:)` with the translation it is mapped into, the
+    /// reader's, `translationID`.
+    public static func target(
+        _ start: Int, through end: Int?, in numbering: CommentaryReaderNumbering?, translationID: String?
+    ) -> CommentaryPreviewTarget? {
+        passage(start, through: end, in: numbering).map {
+            CommentaryPreviewTarget(start: $0.start, end: $0.end, translationID: translationID)
+        }
+    }
+
     /// English `start` through `end` as `numbering` opens them
     /// (`readerOpens`): the Septuagint previews the English Psalm 51:1 as
     /// its 50:3. Nil where that translation has no verse for it. With no

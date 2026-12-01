@@ -464,7 +464,7 @@ struct LibraryRootView: View {
                     break
                 }
             },
-            followCommentary: { followCommentary($0) }
+            followCommentary: { followCommentary($0, origin: $1) }
         ))
         .onOpenURL { handleOpenURL($0) }
         .confirmationDialog(
@@ -2145,8 +2145,8 @@ extension LibraryRootView {
     /// reader's chapter draws it. The link's commentary is the pane's only
     /// while it is away there: the preference is the picker's alone (the
     /// owner's call, M4).
-    private func followCommentary(_ target: CommentaryLinkRoute.Target) {
-        Task { await CommentaryLinkRoute.follow(target, in: commentaryLinkWindow) }
+    private func followCommentary(_ target: CommentaryLinkRoute.Target, origin: @escaping () -> Bool = { true }) {
+        Task { await CommentaryLinkRoute.follow(target, in: commentaryLinkWindow, origin: origin) }
     }
 
     private var commentaryLinkWindow: CommentaryLinkRoute.Window {
@@ -2172,9 +2172,7 @@ extension LibraryRootView {
                 return await CommentaryNumberings.read(key, translationID: translationID, library: library)
             },
             chapterCounts: { translationID in
-                let books = workspace.selectedTranslationID == translationID && !workspace.books.isEmpty
-                    ? workspace.books
-                    : ((try? await library.translationBooks(moduleID: translationID)) ?? [])
+                let books = (try? await library.translationBooks(moduleID: translationID)) ?? []
                 return Dictionary(books.map { ($0.id, $0.chapterCount) }, uniquingKeysWith: { first, _ in first })
             },
             planReadings: { planReadingMode.map { $0.readings.map { $0.startReference...max($0.startReference, $0.endReference) } } },
