@@ -35,3 +35,137 @@
   color: var(--lamp-ink);
   font-family: var(--lamp-face-body);
 }
+
+/* Structure. Every size is in design units, a 900th of the slide's height,
+   so a design keeps its proportions at either aspect. A class marks what an
+   element is; where Lamp's words go is the page's data-lamp-frame, which may
+   sit on the same element: a card's content box is where its words go, and
+   its border box is the surface they stand on. Nothing here clips, so a
+   frame inside any of these is read at the size it is drawn. */
+
+/* A card: a flat surface with a hairline edge. Flat, so the words on it are
+   judged over one colour, and with no shadow unless raised, so its edge is
+   where its surface is read. */
+.lamp-card {
+  box-sizing: border-box;
+  padding: calc(28 * var(--lamp-unit));
+  border: calc(1.25 * var(--lamp-unit)) solid var(--lamp-hairline);
+  border-radius: calc(16 * var(--lamp-unit));
+  background: var(--lamp-surface);
+  --lamp-card-rule: inset 0 0 0 0 var(--lamp-accent);
+  --lamp-card-raise: 0 0 0 0 var(--lamp-shade);
+  box-shadow: var(--lamp-card-rule), var(--lamp-card-raise);
+}
+/* An accent bar across the card's top, inside its edge and corners. */
+.lamp-card.lamp-ruled {
+  --lamp-card-rule: inset 0 calc(5 * var(--lamp-unit)) 0 0 var(--lamp-accent);
+}
+/* A shadow below the card, in shade: drawn outside its surface. */
+.lamp-card.lamp-raised {
+  --lamp-card-raise: 0 calc(12 * var(--lamp-unit)) calc(32 * var(--lamp-unit))
+    oklch(from var(--lamp-shade) l c h / 0.55);
+}
+
+/* A band: a stripe of the accent over the surface, edged above and below. */
+.lamp-band {
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--lamp-accent) 16%, var(--lamp-surface));
+  border-block: calc(1.25 * var(--lamp-unit)) solid var(--lamp-hairline);
+}
+
+/* A grid of equal columns, --lamp-columns of them (3 unless set), with
+   --lamp-gap between (32 units unless set). */
+.lamp-grid {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(var(--lamp-columns, 3), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: var(--lamp-gap, calc(32 * var(--lamp-unit)));
+}
+
+/* A table: cells in --lamp-columns columns, rows of equal height. A cell
+   marked lamp-head stands on a band with an accent rule under it; lamp-alt
+   marks a row's cells to band it. */
+.lamp-table {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(var(--lamp-columns, 3), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+}
+.lamp-table > * {
+  box-sizing: border-box;
+  padding: calc(14 * var(--lamp-unit)) calc(20 * var(--lamp-unit));
+  border-bottom: calc(1.25 * var(--lamp-unit)) solid var(--lamp-hairline);
+}
+.lamp-table > .lamp-head {
+  background: color-mix(in srgb, var(--lamp-accent) 16%, var(--lamp-surface));
+  border-bottom: calc(3 * var(--lamp-unit)) solid var(--lamp-accent);
+}
+.lamp-table > .lamp-alt {
+  background: var(--lamp-surface);
+}
+
+/* Steps: equal columns, each under a hairline, for a number and its words. */
+.lamp-steps {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(var(--lamp-columns, 3), minmax(0, 1fr));
+  gap: var(--lamp-gap, calc(32 * var(--lamp-unit)));
+}
+.lamp-steps > * {
+  box-sizing: border-box;
+  border-top: calc(2 * var(--lamp-unit)) solid var(--lamp-hairline);
+}
+
+/* A timeline: a line across at --lamp-line (half way unless set), with a
+   lamp-dot placed on it by the page for each event. */
+.lamp-timeline {
+  box-sizing: border-box;
+  position: relative;
+}
+.lamp-timeline::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--lamp-line, 50%) - 1.5 * var(--lamp-unit));
+  height: calc(3 * var(--lamp-unit));
+  background: color-mix(in srgb, var(--lamp-accent) 55%, var(--lamp-ground));
+}
+.lamp-dot {
+  position: absolute;
+  box-sizing: border-box;
+  width: calc(20 * var(--lamp-unit));
+  height: calc(20 * var(--lamp-unit));
+  margin: calc(-10 * var(--lamp-unit)) 0 0 calc(-10 * var(--lamp-unit));
+  border-radius: 50%;
+  background: var(--lamp-accent);
+  box-shadow: 0 0 0 calc(10 * var(--lamp-unit)) oklch(from var(--lamp-accent) l c h / 0.2);
+}
+
+/* A rule: an accent bar, --lamp-weight units thick (4 unless set); across,
+   or down where it is lamp-down. */
+.lamp-rule {
+  display: block;
+  box-sizing: border-box;
+  border: 0;
+  margin: 0;
+  height: calc(var(--lamp-weight, 4) * var(--lamp-unit));
+  background: var(--lamp-accent);
+}
+.lamp-rule.lamp-down {
+  height: auto;
+  width: calc(var(--lamp-weight, 4) * var(--lamp-unit));
+}
+
+/* A quotation mark, drawn as the page's own, in the heading face. */
+.lamp-quote-mark {
+  display: block;
+  font-family: var(--lamp-face-heading);
+  font-size: calc(var(--lamp-mark, 220) * var(--lamp-unit));
+  line-height: 1;
+  color: var(--lamp-accent);
+}
+.lamp-quote-mark::before {
+  content: "\201C";
+}

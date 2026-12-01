@@ -358,4 +358,180 @@ struct DesignKitTests {
         #expect(drawn.frames.last?.ink == "accent" && drawn.frames.last?.scale == 2)
         #expect(drawn.frames.last?.rule == LampPresentationFrameRule(edge: "leading", weight: 8))
     }
+
+    // MARK: - The structure classes
+
+    /// CSS's named colours and `transparent`: none may appear in the kit.
+    static let colourNames: Set<String> = Set("""
+    aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood
+    cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray
+    darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen
+    darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue
+    firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew
+    hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan
+    lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray
+    lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue
+    mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred
+    midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid
+    palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple
+    rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue
+    slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white
+    whitesmoke yellow yellowgreen transparent
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    /// What in `text`, a kit file's, names a colour of its own rather than
+    /// a token's: a `#hex`; a colour function, unless it is a relative
+    /// colour from a Lamp token (`oklch(from var(--lamp-…) …)`); a six-digit
+    /// `0x` number; and a colour's name, as a CSS word in a stylesheet or
+    /// inside a string in a script. Comments are left out first.
+    static func colours(in text: String, script: Bool) -> [String] {
+        var code = text.replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: " ", options: .regularExpression)
+        if script {
+            code = code.replacingOccurrences(of: #"(?m)(^|[^:"'`\\])//[^\n]*"#, with: "$1", options: .regularExpression)
+        }
+        var found: [String] = []
+        func matches(_ pattern: String, in text: String, options: NSRegularExpression.Options = []) -> [String] {
+            let expression = try! NSRegularExpression(pattern: pattern, options: options)
+            return expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).map {
+                String(text[Range($0.range, in: text)!])
+            }
+        }
+        found += matches(#"#[0-9A-Fa-f]{3,8}\b"#, in: code)
+        found += matches(#"\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(\s*(?!from\s+var\(--lamp-)"#, in: code, options: .caseInsensitive)
+        found += matches(#"\b0x[0-9A-Fa-f]{6}\b"#, in: code)
+        let places = script ? matches(#""[^"\n]*"|'[^'\n]*'|`[^`]*`"#, in: code) : [code]
+        for place in places {
+            for word in matches(#"[A-Za-z][A-Za-z0-9-]*"#, in: place) where colourNames.contains(word.lowercased()) {
+                found.append(word)
+            }
+        }
+        return found
+    }
+
+    /// The kit names no colour: every colour in it is a token, or mixed from
+    /// tokens, so a theme change re-colours a design and a grey theme draws
+    /// grey. The lint itself is checked against what it must catch.
+    @Test func theKitNamesNoColour() throws {
+        for (sample, script) in [
+            ("a { color: #fff; }", false), ("a { color: rgb(1 2 3); }", false), ("a { color: hsl(0 0% 0%); }", false),
+            ("a { color: oklch(0.5 0.1 30); }", false), ("a { border: 1px solid tan; }", false),
+            ("a { background: color-mix(in srgb, red 5%, var(--lamp-ink)); }", false),
+            ("a { color: transparent; }", false), ("g.fillStyle = 'gold';", true), ("const c = \"#E39B5C\";", true),
+            ("const ground = 0x211117;", true), ("ctx.fillStyle = `rgba(0, 0, 0, ${a})`;", true),
+        ] {
+            #expect(!Self.colours(in: sample, script: script).isEmpty, "the lint missed \(sample)")
+        }
+        for (sample, script) in [
+            ("a { color: oklch(from var(--lamp-accent) l c h / 0.2); white-space: nowrap; }", false),
+            ("/* red, #fff */ a { background: color-mix(in srgb, var(--lamp-ink) 6%, var(--lamp-ground)); }", false),
+            ("const seed = 0x6D2B79F5; // gold, #fff\nconst tan = Math.tan(1);", true),
+        ] {
+            #expect(Self.colours(in: sample, script: script).isEmpty, "the lint flagged \(sample): \(Self.colours(in: sample, script: script))")
+        }
+        let files = try Self.listed(in: kit)
+        #expect(files.contains("kit.css"))
+        for path in files.sorted() {
+            let text = try String(contentsOf: kit.appendingPathComponent(path), encoding: .utf8)
+            let found = Self.colours(in: text, script: path.hasSuffix(".js"))
+            #expect(found.isEmpty, "\(path) names colours of its own: \(found)")
+        }
+    }
+
+    /// A page using each structure class, laid out over the slide.
+    static let structures = """
+    <!doctype html><html><head><link rel="stylesheet" href="/lamp/kit/kit.css"><style>
+    .at { position: absolute; }
+    </style></head><body><div class="lamp-slide">
+    <div class="at lamp-card" data-lamp-frame="card" style="left: 100px; top: 100px; width: 400px; height: 300px"></div>
+    <div class="at lamp-card lamp-ruled lamp-raised" style="left: 600px; top: 100px; width: 400px; height: 300px"></div>
+    <div class="at lamp-band" data-lamp-frame="band" style="left: 1100px; top: 140px; width: 700px; height: 200px"></div>
+    <div class="at lamp-grid" style="left: 100px; top: 480px; width: 500px; height: 150px; --lamp-columns: 2">
+      <div class="lamp-card"></div><div class="lamp-card"></div></div>
+    <div class="at lamp-table" style="left: 700px; top: 480px; width: 600px; height: 200px">
+      <div class="lamp-head"></div><div class="lamp-head"></div><div class="lamp-head"></div>
+      <div></div><div></div><div></div><div class="lamp-alt"></div><div class="lamp-alt"></div><div class="lamp-alt"></div></div>
+    <div class="at lamp-steps" style="left: 1400px; top: 480px; width: 400px; height: 200px">
+      <div></div><div></div><div></div></div>
+    <div class="at lamp-timeline" style="left: 100px; top: 760px; width: 1000px; height: 100px">
+      <div class="lamp-dot" style="left: 10%; top: 50%"></div><div class="lamp-dot" style="left: 60%; top: 50%"></div></div>
+    <hr class="at lamp-rule" style="left: 1200px; top: 780px; width: 300px">
+    <div class="at lamp-rule lamp-down" style="left: 1550px; top: 740px; height: 200px"></div>
+    <div class="at lamp-quote-mark" style="left: 1650px; top: 740px"></div>
+    </div></body></html>
+    """
+
+    /// The structure classes in a grey theme draw grey: no cell's red,
+    /// green and blue differ by more than 3/255, so no colour comes from
+    /// anywhere but the tokens.
+    @Test func aGreyThemeDrawsGrey() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/structures.html")
+        try Self.structures.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        for (ground, ink, accent) in [("#3A3A3A", "#E6E6E6", "#A8A8A8"), ("#F2F2F2", "#1C1C1C", "#5A5A5A")] {
+            let grey = LampPresentationTheme(id: "grey", backgroundColor: ground, foregroundColor: ink, accentColor: accent)
+            let design = try await session.render(file: page, theme: grey)
+            let cells = try await Task.detached { [still = design.still] in
+                try DesignGateTests.means(of: still, columns: 96, rows: 54)
+            }.value
+            var worst = 0.0
+            for cell in stride(from: 0, to: cells.count, by: 3) {
+                let channels = cells[cell..<(cell + 3)]
+                worst = max(worst, (channels.max() ?? 0) - (channels.min() ?? 0))
+            }
+            #expect(worst <= 3.0 / 255 + 1e-9, "\(ground): a cell's channels differ by \(worst * 255)/255")
+            // And the page drew something besides its ground.
+            #expect(Set(cells.map { ($0 * 255).rounded() }).count > 4, "\(ground): nothing but the ground was drawn")
+        }
+    }
+
+    /// A card's and a band's edges lie where their surface is read: three
+    /// pixels inside the middle of each reported edge is the surface the
+    /// class draws, and three outside is the ground, in a dark theme and a
+    /// light one.
+    @Test func cardAndBandEdgesAreWhereTheirSurfacesAreRead() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/structures.html")
+        try Self.structures.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        for theme in [LampPresentationTheme.vespers, .parchment] {
+            let ground = try #require(LampPresentationColor(hex: theme.backgroundColor))
+            let ink = try #require(LampPresentationColor(hex: theme.foregroundColor))
+            let accent = try #require(LampPresentationColor(hex: theme.accentColor))
+            let surface = ground.under(ink, opacity: 0.06)
+            let band = surface.under(accent, opacity: 0.16)
+            let design = try await session.render(file: page, theme: theme)
+            #expect(design.frames.map(\.name) == ["card", "band"], "\(theme.id): \(design.frames.map(\.name))")
+            let pixels = try await Task.detached { [still = design.still] in try DesignGateTests.pixels(of: still) }.value
+            let width = Double(design.still.width), height = Double(design.still.height)
+            func at(_ x: Double, _ y: Double) -> LampPresentationColor {
+                let index = (Int(y.rounded(.down)) * design.still.width + Int(x.rounded(.down))) * 4
+                return .init(red: Double(pixels[index]) / 255, green: Double(pixels[index + 1]) / 255, blue: Double(pixels[index + 2]) / 255)
+            }
+            func near(_ color: LampPresentationColor, _ want: LampPresentationColor) -> Bool {
+                max(abs(color.red - want.red), abs(color.green - want.green), abs(color.blue - want.blue)) <= 3.0 / 255 + 1e-9
+            }
+            for (frame, inside) in [("card", surface), ("band", band)] {
+                let rect = try #require(design.frames.first { $0.name == frame }?.surface)
+                let left = rect.x * width, right = (rect.x + rect.width) * width
+                let top = rect.y * height, bottom = (rect.y + rect.height) * height
+                let middleX = (left + right) / 2, middleY = (top + bottom) / 2
+                let probes: [(String, (Double, Double), (Double, Double))] = [
+                    ("top", (middleX, top + 3), (middleX, top - 3)),
+                    ("bottom", (middleX, bottom - 3), (middleX, bottom + 3)),
+                    ("left", (left + 3, middleY), (left - 3, middleY)),
+                    ("right", (right - 3, middleY), (right + 3, middleY)),
+                ]
+                for (side, inPoint, outPoint) in probes {
+                    let read = at(inPoint.0, inPoint.1), beyond = at(outPoint.0, outPoint.1)
+                    #expect(near(read, inside), "\(theme.id) \(frame) inside its \(side): \(read), not \(inside)")
+                    #expect(near(beyond, ground), "\(theme.id) \(frame) outside its \(side): \(beyond), not \(ground)")
+                }
+            }
+        }
+    }
 }

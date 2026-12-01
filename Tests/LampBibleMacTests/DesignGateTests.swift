@@ -762,7 +762,7 @@ struct DesignGateTests {
         try await Task.detached { try Self.means(of: image, columns: columns, rows: rows) }.value
     }
 
-    private nonisolated static func means(of image: CGImage, columns: Int, rows: Int) throws -> [Double] {
+    nonisolated static func means(of image: CGImage, columns: Int, rows: Int) throws -> [Double] {
         let width = image.width, height = image.height
         let pixels = try Self.pixels(of: image)
         var means: [Double] = []
