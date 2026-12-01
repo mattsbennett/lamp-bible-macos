@@ -109,10 +109,15 @@ public enum LampDesignTool {
     ) async throws -> Result {
         let applied = try checkedSettings(request.settings)
         let (theme, size) = try theme(for: request.source, in: workspace)
+        // The page's folder held open from the start, as the animation
+        // renderer holds its own: the still goes into this folder, and
+        // only while the page's path still names it (Codex, round 2).
+        let folder = try PageFolder(page: request.page, in: workspace)
         let drawn = try await session.render(
             page: request.page, in: workspace, size: size, theme: theme, settings: applied
         )
-        let still = try write(drawn.still, besidePage: request.page, in: workspace, size: size)
+        afterDrawing?()
+        let still = try write(drawn.still, besidePage: request.page, into: folder, in: workspace, size: size)
         var notes = drawn.notes
         let offered = Set(drawn.settings.map(\.name))
         for name in applied.keys.sorted() where !offered.contains(name) {
@@ -201,7 +206,9 @@ public enum LampDesignTool {
             }
             let size: LampDesignRenderer.Size = deck.aspectRatio == .widescreen ? .widescreen : .standard
             guard let number else { return (deck.theme, size) }
-            guard deck.slides.indices.contains(number - 1) else {
+            // Range-checked before any arithmetic: `Int.min - 1` traps
+            // (Codex, round 2 on item 6).
+            guard number >= 1, number <= deck.slides.count else {
                 throw LampDeckTools.ToolError.noSuchSlide(number, deck.slides.count)
             }
             let slide = deck.slides[number - 1]
@@ -228,30 +235,66 @@ public enum LampDesignTool {
         }
     }
 
-    /// Writes `image` as a JPEG beside the page, named after the page and
-    /// the first eight hex digits of the JPEG's SHA-256, through the page's
-    /// folder reached from the workspace with no step a link; returns its
-    /// path in the workspace.
+    /// Run, for tests, between the drawing and the still's writing: where a
+    /// folder can be swapped under the page.
+    @TaskLocal static var afterDrawing: (@Sendable () -> Void)?
+
+    /// The page's folder, reached from the workspace a folder at a time, no
+    /// step a link, and held open.
+    final class PageFolder {
+        let path: String
+        let handle: Int32
+
+        init(page: String, in workspace: URL) throws {
+            path = (page as NSString).deletingLastPathComponent
+            let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard root >= 0 else { throw ToolError.stillNotWritten("the workspace can't be opened") }
+            defer { close(root) }
+            // A page whose folder isn't reached is no page, as the renderer
+            // would say.
+            guard page.hasPrefix(LampDesignRenderer.assets + "/"),
+                  let handle = try? LampWorkspaceFiles.openPlainFolder(path, in: root)
+            else { throw LampDesignRenderer.RenderError.notAPage(page) }
+            self.handle = handle
+        }
+
+        deinit { close(handle) }
+
+        /// Whether the page's path in `workspace` still names this folder,
+        /// reached the same way.
+        func isStill(in workspace: URL) -> Bool {
+            let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard root >= 0 else { return false }
+            defer { close(root) }
+            guard let now = try? LampWorkspaceFiles.openPlainFolder(path, in: root) else { return false }
+            defer { close(now) }
+            var held = stat()
+            var named = stat()
+            return fstat(handle, &held) == 0 && fstat(now, &named) == 0
+                && held.st_dev == named.st_dev && held.st_ino == named.st_ino
+        }
+    }
+
+    /// Writes `image` as a JPEG into `folder`, the page's, held open since
+    /// the drawing began, named after the page and the first eight hex
+    /// digits of the JPEG's SHA-256; only while the page's path still names
+    /// that folder. Returns its path in the workspace.
     @MainActor
     static func write(
-        _ image: CGImage, besidePage page: String, in workspace: URL, size: LampDesignRenderer.Size
+        _ image: CGImage, besidePage page: String, into folder: PageFolder, in workspace: URL,
+        size: LampDesignRenderer.Size
     ) throws -> String {
-        let folderPath = (page as NSString).deletingLastPathComponent
         let stem = ((page as NSString).lastPathComponent as NSString).deletingPathExtension
-        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard root >= 0 else { throw ToolError.stillNotWritten("the workspace can't be opened") }
-        defer { close(root) }
-        guard let folder = try? LampWorkspaceFiles.openPlainFolder(folderPath, in: root) else {
-            throw ToolError.stillNotWritten("the page's folder isn't reached without a link")
-        }
-        defer { close(folder) }
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: scratch) }
         try LampAnimationRenderer.jpeg(image, width: size.width, height: size.height, quality: 0.9)
             .write(to: scratch, options: .atomic)
         let name = "\(stem)-\(try LampAnimationRenderer.fingerprint(of: scratch)).jpg"
-        try LampAnimationRenderer.publish([(scratch, name)], in: folder)
-        return folderPath.isEmpty ? name : "\(folderPath)/\(name)"
+        guard folder.isStill(in: workspace) else {
+            throw ToolError.stillNotWritten("the page's folder was moved or replaced while it was drawn")
+        }
+        try LampAnimationRenderer.publish([(scratch, name)], in: folder.handle)
+        return folder.path.isEmpty ? name : "\(folder.path)/\(name)"
     }
 }

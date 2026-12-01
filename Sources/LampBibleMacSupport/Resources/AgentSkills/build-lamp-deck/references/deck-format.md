@@ -1085,9 +1085,12 @@ page marks, so the writer can still edit them in Slide Studio.
   (the kinds of block the frame is for, such as `title body`). Lamp reads an
   element's content box, inside its border and padding, as the frame's rect,
   and its border box as its `surface`, what the page drew for the words to
-  stand on: give the element the padding you want around its words. A
-  scaled element is read as drawn; one turned by a rotation or skew is left
-  out, since Lamp sets words upright. Lamp reads up to 32 frames.
+  stand on: give the element the padding you want around its words. A frame
+  may be moved, as with `transform: translate(…)`, but never turned, flipped
+  or resized: one under any other `transform`, a `rotate`, `scale`,
+  `offset-path` or `zoom`, on it or an ancestor, or inside an SVG, is left
+  out with a note. Lamp reads up to 32 frames, and keeps one only where it
+  lies on the slide.
 - **Settings.** Offer controls in a
   `<script type="application/lamp-settings+json">`: a list of
   `{"name", "kind", "label", "default", "min", "max", "step", "choices"}`,
@@ -1100,7 +1103,10 @@ page marks, so the writer can still edit them in Slide Studio.
   page's scripts run, not after an `await`: a page that sets it later is
   drawn before it does. `Math.random` is seeded and the clock stands still,
   so a page draws the same each time; CSS animations and transitions are off,
-  and the appearance is light. A three.js page, WebGPU included, draws as an
+  and the appearance is light. Each page is drawn in a web view of its own.
+  The frames are read before the still is taken and again after: a page whose
+  frames still move once `render(0)` returns, by a timer or an animation of
+  its own, is refused. A three.js page, WebGPU included, draws as an
   animation's does.
 - **Give it the deck.** Pass `deck`, the deck's file, and the `slide` the
   design goes on: Lamp draws in the deck's theme with that slide's own theme

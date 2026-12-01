@@ -89,8 +89,9 @@ struct DesignToolTests {
         let frames = try #require(drawn["frames"] as? [[String: Any]])
         #expect(frames.map { $0["name"] as? String } == ["accent", "ground"])
         let accent = try #require(frames.first)
-        // 300 pixels of content inside 10 of padding, in the slide's accent.
-        #expect(accent["height"] as? Double == 0.2778)
+        // 300 pixels of content inside 10 of padding, in the slide's accent:
+        // its edges at 10 and 310 of 1080, each rounded.
+        #expect(accent["height"] as? Double == 0.2777)
         #expect((accent["surface"] as? [String: Any])?["height"] as? Double == 0.2963)
         #expect(frames.last?["height"] as? Double == 0.2778, "the slide's own ground: \(frames)")
         #expect(drawn["takes"] as? [String: [String]] == ["accent": ["title"]])
@@ -111,7 +112,7 @@ struct DesignToolTests {
             LampPresentationComposition.self, from: JSONSerialization.data(withJSONObject: try #require(use["composition"]))
         )
         #expect(composition.drawnFrames.map(\.name) == ["accent", "ground"])
-        #expect(composition.frames.first?.height == 0.2778)
+        #expect(composition.frames.first?.height == 0.2777)
 
         // The same inputs draw the same still, under the same name.
         let again = try report(try await fixture.handler.call(name: "render_design", arguments: arguments))
@@ -131,7 +132,7 @@ struct DesignToolTests {
             ]),
         ]))
         #expect(themed["width"] as? Int == 1_920)
-        #expect((themed["frames"] as? [[String: Any]])?.map { $0["height"] as? Double } == [0.2778, 0.2778])
+        #expect((themed["frames"] as? [[String: Any]])?.map { $0["height"] as? Double } == [0.2777, 0.2778])
         let decks = try report(try await fixture.handler.call(name: "render_design", arguments: [
             "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"),
         ]))
@@ -199,6 +200,99 @@ struct DesignToolTests {
         }
         for (name, text) in [("skill", skill), ("format", format), ("prompt", prompt)] {
             #expect(text.contains("`tint`, `motion` or `focus`"), "\(name)")
+        }
+    }
+
+    /// Frames with an edge swept half a pixel either way across each of the
+    /// slide's edges: every frame `use` offers is one core draws, and lies
+    /// inside its surface; one at or inside the edge is kept (Codex, round 2
+    /// on item 6).
+    @Test func framesAtTheSlidesEdgesAreOnesCoreDraws() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let offsets: [(label: String, pixels: Double)] = [
+            ("out50", -0.5), ("out25", -0.25), ("at", 0), ("in25", 0.25), ("in50", 0.5),
+        ]
+        var boxes: [String] = []
+        for (label, pixels) in offsets {
+            for (edge, place) in [
+                ("left", "left: \(pixels)px; top: 300px"), ("top", "left: 300px; top: \(pixels)px"),
+                ("right", "right: \(pixels)px; top: 600px"), ("bottom", "left: 800px; bottom: \(pixels)px"),
+            ] {
+                boxes.append(#"<div data-lamp-frame="\#(edge)-\#(label)" style="position: absolute; \#(place); width: 200px; height: 80px"></div>"#)
+            }
+        }
+        // A tenth of a pixel past the left edge: under one unit of the slide.
+        boxes.append(#"<div data-lamp-frame="left-out10" style="position: absolute; left: -0.1px; top: 400px; width: 200px; height: 80px"></div>"#)
+        try """
+        <!doctype html><html><body style="margin: 0">\(boxes.joined(separator: "\n"))</body></html>
+        """.write(to: fixture.workspace.appendingPathComponent("Assets/edges.html"), atomically: true, encoding: .utf8)
+        let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/edges.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
+        ]))
+        let use = try #require(drawn["use"] as? [String: Any])
+        let composition = try JSONDecoder().decode(
+            LampPresentationComposition.self, from: JSONSerialization.data(withJSONObject: try #require(use["composition"]))
+        )
+        for frame in composition.frames {
+            #expect(frame.isDrawable, "\(frame.name ?? "") at \(frame.x ?? -1), \(frame.y ?? -1), \(frame.width ?? -1) by \(frame.height ?? -1)")
+        }
+        let frames = try #require(drawn["frames"] as? [[String: Any]])
+        for frame in frames {
+            let surface = try #require(frame["surface"] as? [String: Double])
+            let x = try #require(frame["x"] as? Double), y = try #require(frame["y"] as? Double)
+            let width = try #require(frame["width"] as? Double), height = try #require(frame["height"] as? Double)
+            #expect(x >= surface["x"]! && y >= surface["y"]! && x + width <= surface["x"]! + surface["width"]! + 1e-9
+                    && y + height <= surface["y"]! + surface["height"]! + 1e-9, "\(frame)")
+        }
+        let kept = Set(composition.frames.compactMap(\.name))
+        // Under a unit past the left edge: snapped onto the slide, and kept.
+        #expect(kept.contains("left-out10"), "\(kept.sorted())")
+        for edge in ["left", "top", "right", "bottom"] {
+            for label in ["at", "in25", "in50"] {
+                #expect(kept.contains("\(edge)-\(label)"), "\(edge)-\(label): \(kept.sorted())")
+            }
+        }
+    }
+
+    /// A slide number far out of range is refused, not a trap: `Int.min`
+    /// can't be made an index (Codex, round 2 on item 6).
+    @Test func aSlideFarOutOfRangeIsRefused() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        for number in [Int.min, -1, 0, Int.max] {
+            await #expect(throws: LampDeckTools.ToolError.noSuchSlide(number, 2)) {
+                try await fixture.handler.call(name: "render_design", arguments: [
+                    "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"), "slide": .int(number),
+                ])
+            }
+        }
+    }
+
+    /// The page's folder is held from the start, and the still is written
+    /// only while the page's path still names it: swapped for another
+    /// while the page draws, nothing is written to either (Codex, round 2).
+    @Test func aFolderSwappedWhileThePageDrawsGetsNoStill() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let assets = fixture.workspace.appendingPathComponent("Assets")
+        let moved = fixture.workspace.appendingPathComponent("Assets-before")
+        await #expect(throws: LampDesignTool.ToolError.stillNotWritten("the page's folder was moved or replaced while it was drawn")) {
+            try await LampDesignTool.$afterDrawing.withValue({
+                try? FileManager.default.moveItem(at: assets, to: moved)
+                try? FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+                try? FileManager.default.copyItem(
+                    at: moved.appendingPathComponent("cards.html"), to: assets.appendingPathComponent("cards.html")
+                )
+            }) {
+                try await fixture.handler.call(name: "render_design", arguments: [
+                    "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"),
+                ])
+            }
+        }
+        for folder in [assets, moved] {
+            let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            #expect(!names.contains { $0.hasSuffix(".jpg") }, "\(folder.lastPathComponent): \(names)")
         }
     }
 

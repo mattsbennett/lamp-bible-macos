@@ -245,10 +245,8 @@ struct SceneWallTests {
         #expect(LampAnimationRenderer.SceneFiles.problem(["a": 1]) == "The page reported a problem that isn't text.")
     }
 
-    /// A drawing given up on while it waits for the page unloads the page
-    /// and lets the web view go, so nothing of the page runs on, and the
-    /// session draws again after; as one that fails or times out does,
-    /// by the same path (Codex, round 1 on item 6). Given up on as it
+    /// A drawing given up on while it waits for the page ends, and the
+    /// session draws again after (Codex, round 1 on item 6). Given up on as it
     /// starts waiting on `lamp.ready`, which never settles: told so by the
     /// renderer, not by a clock.
     @Test func aDrawingGivenUpOnUnloadsItsPage() async throws {
@@ -259,7 +257,6 @@ struct SceneWallTests {
         let session = LampDesignRenderer(three: three, options: .waitingOut)
         defer { session.close() }
         _ = try await session.render(page: "Assets/fine.html", in: root, theme: .lampDark)
-        #expect(session.holdsAView)
         final class Held: @unchecked Sendable { var task: Task<LampDesignRenderer.Drawn, Error>? }
         let held = Held()
         held.task = Task { @MainActor in
@@ -270,38 +267,143 @@ struct SceneWallTests {
             }
         }
         await #expect(throws: CancellationError.self) { _ = try await held.task?.value }
-        #expect(!session.holdsAView)
         let again = try await session.render(page: "Assets/fine.html", in: root, theme: .lampDark)
         #expect(again.frames.count == 1)
     }
 
     // MARK: - What the page says
 
-    /// A frame under a scale is read where it is drawn, its padding scaled
-    /// as its box is; one rotated or skewed, by itself or an ancestor, is
-    /// left out, since Lamp sets words upright (Codex, round 1 on item 6).
-    @Test func aScaledFrameIsReadAsDrawnAndATurnedOneLeftOut() async throws {
+    /// A frame may be moved, never turned, flipped or resized: one flipped
+    /// by `scaleX(-1)` or `scale: -1 1`, halved by `scale(.5)`, under an
+    /// ancestor's `rotate` (half a turn, which keeps its size), on an
+    /// `offset-path`, zoomed by less than a pixel, or in an SVG, is
+    /// left out with a note; one centred by a translation is kept, where
+    /// it is (Codex, round 2 on item 6).
+    @Test func aFrameMayBeMovedButNotTurnedFlippedOrResized() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
         try """
         <!doctype html><html><body style="margin: 0">
-        <div style="transform: scale(0.5); transform-origin: 0 0">
-          <div data-lamp-frame="scaled" style="width: 400px; height: 200px; padding: 40px; box-sizing: border-box"></div>
-        </div>
-        <div style="transform: rotate(10deg)"><div data-lamp-frame="rotated" style="height: 100px"></div></div>
-        <div data-lamp-frame="turned" style="rotate: 5deg; height: 100px"></div>
-        <div data-lamp-frame="skewed" style="transform: skewX(10deg); height: 100px"></div>
+        <div data-lamp-frame="mirrored" style="transform: scaleX(-1); height: 100px; padding-left: 40px"></div>
+        <div data-lamp-frame="flipped" style="scale: -1 1; height: 100px"></div>
+        <div data-lamp-frame="halved" style="transform: scale(.5); height: 100px"></div>
+        <div style="rotate: 180deg; width: 300px"><div data-lamp-frame="turned" style="width: 300px; height: 100px"></div></div>
+        <div data-lamp-frame="pathed" style="offset-path: path('M 0 0 L 100 0'); width: 300px; height: 100px"></div>
+        <div data-lamp-frame="zoomed" style="zoom: 1.002; width: 300px; height: 50px"></div>
+        <svg width="300" height="100"><foreignObject width="300" height="100">
+          <div xmlns="http://www.w3.org/1999/xhtml" data-lamp-frame="drawn" style="height: 100px"></div>
+        </foreignObject></svg>
+        <div data-lamp-frame="moved" style="transform: translate(10px, 5px); width: 300px; height: 100px"></div>
         </body></html>
         """.write(to: root.appendingPathComponent("Assets/moved.html"), atomically: true, encoding: .utf8)
         let drawn = try await draw("moved.html", in: root)
-        #expect(drawn.frames.map(\.name) == ["scaled"], "\(drawn.frames.map(\.name))")
-        let scaled = try #require(drawn.frames.first)
-        // 200 by 100 on screen, its padding 20 on screen.
-        #expect(scaled.surface.width == 0.1042 && scaled.surface.height == 0.0926, "\(scaled.surface)")
-        #expect(scaled.content.x == 0.0104 && scaled.content.y == 0.0185, "\(scaled.content)")
-        #expect(scaled.content.width == 0.0833 && scaled.content.height == 0.0556, "\(scaled.content)")
-        for name in ["rotated", "turned", "skewed"] {
-            #expect(drawn.notes.contains { $0.contains("‘\(name)’ is left out: it is rotated or skewed") }, "\(name): \(drawn.notes)")
+        #expect(drawn.frames.map(\.name) == ["moved"], "\(drawn.frames.map(\.name)) \(drawn.notes)")
+        try """
+        <!doctype html><html><body style="margin: 0">
+        <div data-lamp-frame="centred" style="position: absolute; left: 50%; top: 50%; width: 480px; height: 270px;
+             transform: translate(-50%, -50%); padding: 24px; box-sizing: border-box"></div>
+        </body></html>
+        """.write(to: root.appendingPathComponent("Assets/centred.html"), atomically: true, encoding: .utf8)
+        let centred = try #require(try await draw("centred.html", in: root).frames.first)
+        // 480 by 270 about the middle of 1920 by 1080, its padding 24.
+        #expect(centred.surface == .init(x: 0.375, y: 0.375, width: 0.25, height: 0.25), "\(centred.surface)")
+        #expect(centred.content == .init(x: 0.3875, y: 0.3972, width: 0.225, height: 0.2056), "\(centred.content)")
+        for name in ["mirrored", "flipped", "halved", "turned", "pathed", "zoomed", "drawn"] {
+            #expect(drawn.notes.contains { $0.contains("‘\(name)’ is left out") && $0.contains("may be moved") },
+                    "\(name): \(drawn.notes)")
+        }
+    }
+
+    // MARK: - One drawing, one page
+
+    /// Each drawing has a web view of its own, at one address: a page that
+    /// sizes its frame from its history and its address draws the same
+    /// three times in one session (Codex, round 2 on item 6).
+    @Test func aDrawingSeesNoOtherDrawingsHistoryOrAddress() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try page("where.html", in: root, loads: """
+        document.getElementById("box").style.height = (history.length * 100 + location.host.length * 10) + "px";
+        """)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        var drawn: [[LampDesignRenderer.Frame]] = []
+        for _ in 0..<3 { drawn.append(try await session.render(page: "Assets/where.html", in: root, theme: .lampDark).frames) }
+        #expect(drawn[1] == drawn[0] && drawn[2] == drawn[0], "\(drawn.map { $0.first?.surface.height ?? -1 })")
+    }
+
+    /// An error a page throws after its drawing has returned is its own,
+    /// and fails no later drawing (Codex, round 2 on item 6). The first page
+    /// throws as it is hidden, on `pagehide`, which fires when its document
+    /// is replaced: with a view kept between drawings, that is when the next
+    /// drawing's page loads in it, while the next drawing listens, so it
+    /// would fail every time; with a view of each drawing's own, it is when
+    /// the first drawing is torn down, after every check it makes and with
+    /// nothing listening. No clock decides either.
+    @Test func anErrorAfterADrawingFailsNoLaterOne() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try page("leaving.html", in: root, loads: """
+        addEventListener("pagehide", () => { throw new Error("thrown leaving, and not the next drawing's"); });
+        """)
+        try page("next.html", in: root)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let leaving = try await session.render(page: "Assets/leaving.html", in: root, theme: .lampDark)
+        #expect(leaving.frames.count == 1)
+        let next = try await session.render(page: "Assets/next.html", in: root, theme: .lampDark)
+        #expect(next.frames.count == 1)
+    }
+
+    /// An endless CSS animation the page made `!important`, outranking
+    /// Lamp's rule against motion, is cancelled before the frames are
+    /// read: the page reports what its obedient twin does (Codex, round 2).
+    /// Running, it holds the frame between 500 and 800 pixels at every
+    /// moment, never the twin's 100, so whenever it is read uncancelled
+    /// the two differ.
+    @Test func anImportantEndlessAnimationIsStoppedAsAnObedientOneIs() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func twin(_ name: String, important: Bool) throws {
+            try page(name, in: root, head: """
+            <style>
+            @keyframes grow { from { height: 500px; } to { height: 800px; } }
+            #box { animation: grow 0.5s linear infinite\(important ? " !important" : ""); }
+            </style>
+            """)
+        }
+        try twin("obedient.html", important: false)
+        try twin("important.html", important: true)
+        let obedient = try await draw("obedient.html", in: root)
+        let important = try await draw("important.html", in: root)
+        #expect(important.frames == obedient.frames, "\(important.frames) against \(obedient.frames)")
+        #expect(obedient.frames.first?.surface.height == 0.0926)
+    }
+
+    /// A page whose frames move between Lamp's two reads, the first before
+    /// the snapshot and the second after it, is refused: its picture and
+    /// its frames may not agree (Codex, round 2 on item 6). Nothing in this
+    /// WebKit is certain to run the page's script between them (not
+    /// `requestAnimationFrame`, which a windowless view's snapshot doesn't
+    /// run), so the test stands in for a timer of the page's landing there:
+    /// it calls the page's own mover in that gap, every time. A page with
+    /// a mover that is never called draws, so it is the move that is
+    /// refused.
+    @Test func aPageThatMovesBetweenItsReadsIsRefused() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try page("moving.html", in: root, loads: """
+        let height = 100;
+        window.tick = () => { document.getElementById("box").style.height = (height += 3) + "px"; };
+        """)
+        let still = try await draw("moving.html", in: root)
+        #expect(still.frames.count == 1)
+        await #expect(throws: LampDesignRenderer.RenderError.moving) {
+            try await LampDesignRenderer.$afterSnapshot.withValue({ view in
+                _ = try? await view.evaluateJavaScript("tick(); true")
+            }) {
+                _ = try await draw("moving.html", in: root)
+            }
         }
     }
 

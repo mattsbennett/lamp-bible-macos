@@ -255,7 +255,7 @@ struct DesignGateTests {
         #expect(again.fingerprint == first.fingerprint)
         let tall = try await session.render(file: page, theme: Self.vespers, settings: ["tall": .bool(true)])
         #expect(tall.fingerprint != first.fingerprint)
-        #expect(tall.frames.first?.surface.height == 0.5556, "\(tall.frames)")
+        #expect(tall.frames.first?.surface.height == 0.5555, "\(tall.frames)")
         #expect(first.frames.first?.surface.height == 0.2778, "\(first.frames)")
         let parchment = try await session.render(file: page, theme: .parchment)
         #expect(parchment.fingerprint != first.fingerprint)
@@ -314,7 +314,7 @@ struct DesignGateTests {
         defer { session.close() }
         let design = try await session.render(file: page, theme: Self.vespers)
         let heights = Dictionary(uniqueKeysWithValues: design.frames.map { ($0.name, $0.surface.height) })
-        #expect(heights["order"] == 0.2778, "ready then drawn, clock still: \(heights)")
+        #expect(heights["order"] == 0.2777, "ready then drawn, clock still: \(heights)")
         #expect(heights["moving"] == 0.0463, "no animation: \(heights)")
         #expect(heights["scheme"] == 0.0926, "light appearance: \(heights)")
     }
@@ -439,8 +439,9 @@ struct DesignGateTests {
     /// On asking (`LAMP_DESIGN_GATES=1`), on the owner's Mac only: it reads
     /// the library, copied out first, and is meant to be measured on a
     /// quiet machine in Release. Each page, the golden deck's and the
-    /// fixtures, at 1920 × 1080: one cold draw in a session of its own, 3
-    /// to warm up, then 20, each stage timed. It prints what it measures,
+    /// fixtures, at 1920 × 1080: one cold draw in a session of its own,
+    /// then 20 back to back, each in a web view of its own as every drawing
+    /// is, each stage timed. It prints what it measures,
     /// prefixed `G1`, and asserts no time.
     @Test(
         .enabled(if: ProcessInfo.processInfo.environment["LAMP_DESIGN_GATES"] == "1"
@@ -476,7 +477,6 @@ struct DesignGateTests {
             fresh.close()
             colds.append(total(cold))
             for (stage, seconds) in cold.stages { coldStages[stage, default: []].append(seconds) }
-            for _ in 0..<3 { _ = try await warm.render(file: page, theme: Self.vespers) }
             var totals: [Double] = []
             for _ in 0..<20 {
                 let design = try await warm.render(file: page, theme: Self.vespers)
@@ -487,7 +487,7 @@ struct DesignGateTests {
             pageTimes.append(line)
             print(String(format: "G1 page %@ median %.1f ms p90 %.1f ms cold %.1f ms", line.0, line.1 * 1_000, line.2 * 1_000, line.3 * 1_000))
         }
-        for stage in ["load", "fonts", "images", "ready", "draw", "read", "snapshot", "still", "fingerprint"] {
+        for stage in ["view", "load", "fonts", "images", "ready", "draw", "settle", "read", "snapshot", "reread", "still", "fingerprint"] {
             let times = byStage[stage] ?? []
             print(String(format: "G1 stage %@ median %.2f ms p90 %.2f ms (n %d)", stage, Self.median(times) * 1_000,
                          Self.percentile(times, 0.9) * 1_000, times.count))

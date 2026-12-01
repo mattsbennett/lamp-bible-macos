@@ -10,10 +10,10 @@ import WebKit
 /// the page draws only what lies behind them, and says where each frame
 /// of words goes with `data-lamp-frame`.
 ///
-/// A session keeps one web view, without a window, its rules and its
-/// scripts, so a second drawing costs only the page. Each drawing is a new
-/// document at an address of its own, so nothing of the last page, its
-/// files included, is reused.
+/// A session keeps the content rules, compiled once, and what it reads of
+/// Lamp's own files. Each drawing has a web view, without a window, and a
+/// server of its own, torn down however the drawing ends, so nothing of one
+/// page, its address, history, timers or errors, reaches the next.
 ///
 /// What the page is given is pinned, so the same inputs draw the same
 /// picture: the theme as CSS tokens and `window.lampSettings`, written after
@@ -27,12 +27,15 @@ import WebKit
 /// painted.
 ///
 /// The frames are read by a script of Lamp's in a content world of its own,
-/// so nothing the page defines can change what is read.
+/// so nothing the page defines can change what is read: after any CSS
+/// motion the page kept is cancelled, and again after the snapshot, so a
+/// page still moving is refused rather than drawn out of step with its
+/// frames. A frame may be moved, but not turned, flipped or resized.
 @MainActor
 public final class LampDesignRenderer {
     /// The reader's version, in the fingerprint: a change to what is read
     /// or how changes every fingerprint.
-    nonisolated public static let readerVersion = 1
+    nonisolated public static let readerVersion = 2
     /// What a setting's value, or a schema's default, may be.
     public enum Value: Codable, Equatable, Sendable {
         case bool(Bool)
@@ -273,6 +276,8 @@ public final class LampDesignRenderer {
         case busy
         case offlineRulesUnavailable
         case unreadable(String)
+        /// The frames read differently after the snapshot than before it.
+        case moving
 
         public var errorDescription: String? {
             switch self {
@@ -285,6 +290,9 @@ public final class LampDesignRenderer {
             case .offlineRulesUnavailable:
                 "Lamp could not set up the rules that keep the page offline, so it was not drawn."
             case .unreadable(let what): "Lamp could not read the page's \(what)."
+            case .moving:
+                "The page's frames moved while it was drawn, so its picture and its frames may not agree: something "
+                    + "on it still moves, a timer or a script's animation. Draw it still once window.lamp.render(0) returns."
             }
         }
     }
@@ -293,15 +301,21 @@ public final class LampDesignRenderer {
 
     let three: URL
     let options: Options
-    private var view: WKWebView?
-    private var files: DesignFiles?
-    private var navigation: DesignNavigation?
+    /// What a session keeps between drawings, and all it keeps: the content
+    /// rules, compiled once, three.js's manifest, and the WebGPU keep
+    /// script's source. Each drawing has a web view and a server of its own,
+    /// torn down however it ends, so nothing of one page reaches the next:
+    /// a kept view kept its address, its history, its timers and its late
+    /// errors (Codex, round 2 on item 6).
+    private var rules: WKContentRuleList?
+    private var threeFiles: [String: String]?
+    private var keepWebGPU: String?
     private var busy = false
-    /// Each drawing's address is its own: `d1`, `d2`, ….
-    private var drawings = 0
     nonisolated static let readerWorld = "lamp-design-reader"
     /// The workspace's folder a design's page and its files are in.
     nonisolated static let assets = "Assets"
+    /// Every drawing's address, as an animation's is.
+    nonisolated static let host = "scene"
 
     /// A session drawing with `three`, Lamp's copy of three.js
     /// (`LampAnimationRuntime.threeFolderURL`), for a page that imports it.
@@ -310,21 +324,12 @@ public final class LampDesignRenderer {
         self.options = options
     }
 
-    /// Whether the session holds a web view, and so perhaps a page.
-    var holdsAView: Bool { view != nil }
-
-    /// Ends the session: the page is unloaded and the web view let go.
+    /// Ends the session, letting go of what it kept. No drawing holds a
+    /// page once it has returned.
     public func close() {
-        view?.stopLoading()
-        navigation?.cancel()
-        view?.navigationDelegate = nil
-        // Ends the page's script, and settles any call still waiting on it.
-        view?.loadHTMLString("", baseURL: nil)
-        view?.configuration.userContentController.removeAllUserScripts()
-        view?.configuration.userContentController.removeAllScriptMessageHandlers()
-        view = nil
-        files = nil
-        navigation = nil
+        rules = nil
+        threeFiles = nil
+        keepWebGPU = nil
     }
 
     /// Draws `page`, a path in `workspace` under its `Assets` folder, at
@@ -374,14 +379,11 @@ public final class LampDesignRenderer {
             clock = now
         }
 
-        if view == nil {
-            try await setUp()
+        if rules == nil {
+            try await prepare()
             stage("setup")
         }
-        guard let view, let files, let navigation else { throw RenderError.offlineRulesUnavailable }
-        if view.frame.size != CGSize(width: size.width, height: size.height) {
-            view.setFrameSize(CGSize(width: size.width, height: size.height))
-        }
+        guard let rules, let threeFiles, let keepWebGPU else { throw RenderError.offlineRulesUnavailable }
 
         var tokens = Tokens(theme: theme, height: size.height)
         var notes = tokens.notes
@@ -390,15 +392,14 @@ public final class LampDesignRenderer {
         where !Self.isInstalled(typeface) {
             notes.append("The typeface ‘\(typeface)’ isn't on this Mac; the page draws the system's in its place.")
         }
-        drawings += 1
-        let host = "d\(drawings)"
-        files.begin(host: host, assets: assets, head: Self.head(tokens: tokens, settings: settings))
-        defer { files.end() }
-        // A drawing that fails, times out or is given up on unloads its page
-        // and lets the web view go, so nothing of it runs on; the next draws
-        // cold (Codex, round 1 on item 6).
-        var drawn = false
-        defer { if !drawn { close() } }
+        let files = DesignFiles(
+            three: three, threeFiles: threeFiles, assets: assets, head: Self.head(tokens: tokens, settings: settings)
+        )
+        let (view, navigation) = Self.view(files: files, rules: rules, keepWebGPU: keepWebGPU, size: size)
+        // However the drawing ends: the page unloaded, its handlers gone,
+        // its files no longer served, and the view let go.
+        defer { Self.tearDown(view, navigation: navigation, files: files) }
+        stage("view")
         let readyWait = LampAnimationRenderer.ceiling(options.readyTimeout, usual: LampAnimationRenderer.readyTimeout)
         let frameWait = LampAnimationRenderer.ceiling(options.frameTimeout, usual: LampAnimationRenderer.frameTimeout)
         func step<Answer: Sendable>(_ name: String, _ ceiling: Double?, _ work: @escaping @MainActor () async throws -> Answer) async throws -> Answer {
@@ -418,7 +419,7 @@ public final class LampDesignRenderer {
             $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? String($0)
         }.joined(separator: "/")
         try await step("to load", readyWait) {
-            try await navigation.load(URL(string: "\(LampAnimationRenderer.scheme)://\(host)/\(relative)")!, in: view)
+            try await navigation.load(URL(string: "\(LampAnimationRenderer.scheme)://\(Self.host)/\(relative)")!, in: view)
         }
         try checked()
         stage("load")
@@ -461,14 +462,21 @@ public final class LampDesignRenderer {
             }) == true else { break }
         }
         stage("draw")
+        // CSS motion the page kept past Lamp's rule against it, an
+        // `!important` animation, cancelled, as that rule would have.
+        _ = try await step("to settle", frameWait) {
+            try await Self.run(view, Self.settle, in: .world(name: Self.readerWorld), files: files)
+        }
+        stage("settle")
 
+        let reader = WKContentWorld.world(name: Self.readerWorld)
         let read = try await step("to be read", frameWait) {
-            try await Self.run(view, Self.reader, in: .world(name: Self.readerWorld), files: files) as? String
+            try await Self.run(view, Self.reader, in: reader, files: files) as? String
         }
         guard let read, read.utf8.count <= Self.largestReport,
               let report = try? JSONDecoder().decode(Report.self, from: Data(read.utf8))
         else { throw RenderError.unreadable("frames") }
-        let (frames, frameNotes) = Self.frames(from: report, size: size)
+        let (frames, frameNotes) = Self.frames(from: report)
         notes += frameNotes
         var settingsSchema: [Setting] = []
         if report.schemaCut == true || report.schema != nil {
@@ -486,6 +494,15 @@ public final class LampDesignRenderer {
         }
         try checked()
         stage("snapshot")
+        await Self.afterSnapshot?(view)
+        // Read again: frames moved between the read and the snapshot, by a
+        // timer or a script's own animation, mean the still and the frames
+        // may not agree, so the drawing is refused.
+        let again = try await step("to be read again", frameWait) {
+            try await Self.run(view, Self.reader, in: reader, files: files) as? String
+        }
+        guard again == read else { throw RenderError.moving }
+        stage("reread")
         guard let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let still = Self.sRGB(image, size: size)
         else { throw RenderError.unreadable("picture") }
@@ -496,16 +513,35 @@ public final class LampDesignRenderer {
             page: page, size: size, tokens: tokens.properties, settings: settings, files: served
         )
         stage("fingerprint")
-        drawn = true
         return Drawn(
             still: still, size: size, frames: frames, settings: settingsSchema, fingerprint: fingerprint,
             served: served, notes: notes, stages: stages
         )
     }
 
-    /// The web view, its scripts and its rules, made once a session.
-    private func setUp() async throws {
-        let files = DesignFiles(three: three)
+    /// Run, for tests, between the snapshot and the second read of the
+    /// frames: where a timer of the page's could land.
+    @TaskLocal static var afterSnapshot: (@MainActor @Sendable (WKWebView) async -> Void)?
+
+    /// What a session keeps: the rules, compiled once; three's manifest;
+    /// the WebGPU keep script.
+    private func prepare() async throws {
+        guard let keep = LampAnimationRenderer.keepWebGPU(three: three)?.source else {
+            throw RenderError.script("Lamp's WebGPU capture is missing from this install; reinstall Lamp.")
+        }
+        // Without its rules the page could reach the network.
+        guard let rules = try? await LampAnimationRenderer.blockEverythingElse() else {
+            throw RenderError.offlineRulesUnavailable
+        }
+        self.rules = rules
+        threeFiles = LampAnimationRuntime.manifest(in: three)?.files ?? [:]
+        keepWebGPU = keep
+    }
+
+    /// A web view of a drawing's own, serving `files`, at `size`.
+    private static func view(
+        files: DesignFiles, rules: WKContentRuleList, keepWebGPU: String, size: Size
+    ) -> (WKWebView, DesignNavigation) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(files, forURLScheme: LampAnimationRenderer.scheme)
@@ -515,30 +551,34 @@ public final class LampDesignRenderer {
         // Problems are reported from Lamp's own world, which the page can't
         // reach, so it can't post to the handler itself (Codex, round 1 on
         // item 6).
-        let reader = WKContentWorld.world(name: Self.readerWorld)
+        let reader = WKContentWorld.world(name: readerWorld)
         content.add(files, contentWorld: reader, name: "lampError")
-        content.addUserScript(WKUserScript(source: Self.pinned, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        content.addUserScript(WKUserScript(source: pinned, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         content.addUserScript(WKUserScript(
-            source: Self.reporting, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: reader
+            source: reporting, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: reader
         ))
         // A WebGPU frame kept on the page's canvas, so the snapshot sees it
         // (record 0025), with the animation renderer's own script.
-        guard let keepWebGPU = LampAnimationRenderer.keepWebGPU(three: three) else {
-            throw RenderError.script("Lamp's WebGPU capture is missing from this install; reinstall Lamp.")
-        }
-        content.addUserScript(keepWebGPU)
-        // Without its rules the page could reach the network.
-        guard let rules = try? await LampAnimationRenderer.blockEverythingElse() else {
-            throw RenderError.offlineRulesUnavailable
-        }
+        content.addUserScript(WKUserScript(source: keepWebGPU, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         content.add(rules)
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1_920, height: 1_080), configuration: configuration)
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: size.width, height: size.height), configuration: configuration)
         view.appearance = NSAppearance(named: .aqua)
         let navigation = DesignNavigation()
         view.navigationDelegate = navigation
-        self.view = view
-        self.files = files
-        self.navigation = navigation
+        return (view, navigation)
+    }
+
+    /// Ends a drawing: the page unloaded, which ends its script and settles
+    /// any call still waiting on it, its scripts and handlers gone, and
+    /// nothing more served.
+    private static func tearDown(_ view: WKWebView, navigation: DesignNavigation, files: DesignFiles) {
+        view.stopLoading()
+        navigation.cancel()
+        view.navigationDelegate = nil
+        view.loadHTMLString("", baseURL: nil)
+        view.configuration.userContentController.removeAllUserScripts()
+        view.configuration.userContentController.removeAllScriptMessageHandlers()
+        files.end()
     }
 
     /// `body` run in `view`, failing with the page's own error where it
@@ -653,31 +693,36 @@ public final class LampDesignRenderer {
     nonisolated static let namePattern = #"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"#
 
     /// Lamp's reader: each `data-lamp-frame` element's content box and
-    /// border box, as fractions of the slide to four places, with what it
-    /// says of its words; and the settings schema's text, parsed in Swift.
+    /// border box, as their edges in pixels, with what it says of its words
+    /// and anything that turns, flips or resizes it; and the settings schema's text, parsed in Swift.
     /// Every string is cut short here, before it leaves the page.
     static let reader = """
     const W = innerWidth, H = innerHeight;
-    const four = value => Math.round(value * 10000) / 10000;
-    const rect = (left, top, right, bottom) =>
-      ({ x: four(left / W), y: four(top / H), width: four((right - left) / W), height: four((bottom - top) / H) });
+    const edges = (left, top, right, bottom) => ({ left, top, right, bottom });
     // Whole characters, and no half of one the page left alone, which
     // would fail the whole report (Codex, round 1 on item 6).
     const whole = value => (String.prototype.toWellFormed ? String(value).toWellFormed() : String(value));
     const cut = value => value === null ? null
       : Array.from(whole(String(value).slice(0, \(longestAttribute * 2)))).slice(0, \(longestAttribute)).join("");
-    // Turned by a rotation or skew of its own or an ancestor's, which a
-    // frame of upright words can't follow (Codex, round 1 on item 6).
-    const turned = element => {
+    // A frame may be moved, never turned, flipped or resized, by itself or
+    // an ancestor: what does so, or null (Codex, round 2 on item 6).
+    const changed = element => {
+      if (!(element instanceof HTMLElement) || element.closest("svg")) return "svg";
       for (let at = element; at && at.nodeType === 1; at = at.parentElement) {
         const style = getComputedStyle(at);
-        if (style.rotate && style.rotate !== "none" && parseFloat(style.rotate) !== 0) return true;
         if (style.transform && style.transform !== "none") {
           const matrix = new DOMMatrix(style.transform);
-          if (!matrix.is2D || matrix.b !== 0 || matrix.c !== 0) return true;
+          if (!matrix.is2D || matrix.a !== 1 || matrix.b !== 0 || matrix.c !== 0 || matrix.d !== 1) return "transform";
         }
+        if (style.rotate && style.rotate !== "none") return "rotate";
+        if (style.scale && style.scale !== "none") return "scale";
+        const path = style.offsetPath ?? style.getPropertyValue("offset-path");
+        if (path && path !== "none") return "offset-path";
+        if (style.zoom && parseFloat(style.zoom) !== 1) return "zoom";
       }
-      return false;
+      const box = element.getBoundingClientRect();
+      if (Math.abs(box.width - element.offsetWidth) >= 1 || Math.abs(box.height - element.offsetHeight) >= 1) return "size";
+      return null;
     };
     const elements = document.querySelectorAll("[data-lamp-frame]");
     const frames = [];
@@ -686,26 +731,22 @@ public final class LampDesignRenderer {
       const style = getComputedStyle(element);
       const px = name => parseFloat(style.getPropertyValue(name)) || 0;
       const said = name => cut(element.getAttribute("data-lamp-frame" + name));
-      // Padding and border are laid out unscaled, the box on screen scaled:
-      // each scaled as the box is, so both are where they are drawn.
-      const across = element.offsetWidth ? box.width / element.offsetWidth : 1;
-      const down = element.offsetHeight ? box.height / element.offsetHeight : 1;
       frames.push({
         name: said(""), align: said("-align"), anchor: said("-anchor"), size: said("-size"), takes: said("-takes"),
-        turned: turned(element),
-        surface: rect(box.left, box.top, box.right, box.bottom),
-        content: rect(
-          box.left + (px("border-left-width") + px("padding-left")) * across,
-          box.top + (px("border-top-width") + px("padding-top")) * down,
-          box.right - (px("border-right-width") + px("padding-right")) * across,
-          box.bottom - (px("border-bottom-width") + px("padding-bottom")) * down)
+        changed: changed(element),
+        surface: edges(box.left, box.top, box.right, box.bottom),
+        content: edges(
+          box.left + px("border-left-width") + px("padding-left"),
+          box.top + px("border-top-width") + px("padding-top"),
+          box.right - px("border-right-width") - px("padding-right"),
+          box.bottom - px("border-bottom-width") - px("padding-bottom"))
       });
     }
     const schema = document.querySelector('script[type="application/lamp-settings+json"]');
     const text = schema ? String(schema.textContent) : null;
     const schemaCut = text !== null && text.length > \(longestSchema);
     return JSON.stringify({
-      frames, elements: elements.length,
+      width: W, height: H, frames, elements: elements.length,
       // Not sent at all when it is too long to read.
       schema: text === null || schemaCut ? null : whole(text),
       schemaCut
@@ -714,17 +755,26 @@ public final class LampDesignRenderer {
 
     /// What the reader returns.
     struct Report: Decodable {
+        struct Edges: Decodable {
+            var left: Double
+            var top: Double
+            var right: Double
+            var bottom: Double
+        }
+
         struct Read: Decodable {
             var name: String?
             var align: String?
             var anchor: String?
             var size: String?
             var takes: String?
-            var turned: Bool?
-            var content: Rect
-            var surface: Rect
+            var changed: String?
+            var content: Edges
+            var surface: Edges
         }
 
+        var width: Double
+        var height: Double
         var frames: [Read]
         var elements: Int?
         var schema: String?
@@ -733,14 +783,14 @@ public final class LampDesignRenderer {
 
     /// The frames Lamp keeps of what the page reported, and why it left any
     /// out: a name not of letters, digits, dashes and underscores, or one
-    /// given before; a frame with no room for words, or past the slide; and
-    /// any past `mostFrames`. An alignment, anchor, size or list of block
-    /// kinds Lamp can't read is dropped from its frame, which is kept.
-    static func frames(from report: Report, size: Size) -> (frames: [Frame], notes: [String]) {
+    /// given before; a frame turned, flipped or resized; one that core
+    /// wouldn't draw, with no room for words or past the slide; and any past
+    /// `mostFrames`. An alignment, anchor, size or list of block kinds Lamp
+    /// can't read is dropped from its frame, which is kept.
+    static func frames(from report: Report) -> (frames: [Frame], notes: [String]) {
         var frames: [Frame] = []
         var notes: [String] = []
         var seen = Set<String>()
-        let slack = LampPresentationFrame.tolerance
         if (report.elements ?? 0) > mostElements {
             notes.append("The page marks \(report.elements ?? 0) elements with data-lamp-frame; Lamp reads the first \(mostElements).")
         }
@@ -755,16 +805,24 @@ public final class LampDesignRenderer {
                 notes.append("A second frame named ‘\(name)’ is left out.")
                 continue
             }
-            guard read.turned != true else {
-                notes.append("The frame ‘\(name)’ is left out: it is rotated or skewed, and Lamp's words are set upright.")
+            if let changed = read.changed {
+                let why = switch changed {
+                case "svg": "it is inside an SVG"
+                case "size": "it is drawn at another size than it is laid out"
+                case "transform": "a transform on it or an ancestor does more than move it"
+                default: "it or an ancestor has a \(changed.prefix(20))"
+                }
+                notes.append("The frame ‘\(name)’ is left out: \(why). A frame may be moved, but not turned, flipped or resized.")
                 continue
             }
-            let content = read.content
-            let values = [content.x, content.y, content.width, content.height, read.surface.x, read.surface.y,
-                          read.surface.width, read.surface.height]
-            guard values.allSatisfy(\.isFinite), content.width > 0, content.height > 0,
-                  content.x >= -slack, content.y >= -slack,
-                  content.x + content.width <= 1 + slack, content.y + content.height <= 1 + slack
+            // As core will draw it: each edge rounded, one a unit past the
+            // slide's edge snapped onto it, and kept only if core would draw
+            // it (Codex, round 2 on item 6).
+            guard let content = rect(read.content, width: report.width, height: report.height),
+                  let surface = rect(read.surface, width: report.width, height: report.height),
+                  LampPresentationFrame(
+                      name: name, x: content.x, y: content.y, width: content.width, height: content.height
+                  ).isDrawable
             else {
                 notes.append("The frame ‘\(name)’ is left out: it has no room for words inside its padding, or runs past the slide.")
                 continue
@@ -801,11 +859,47 @@ public final class LampDesignRenderer {
                 }
             }
             frames.append(Frame(
-                name: name, align: align, anchor: anchor, size: points, takes: takes, content: content, surface: read.surface
+                name: name, align: align, anchor: anchor, size: points, takes: takes, content: content, surface: surface
             ))
         }
         return (frames, notes)
     }
+
+    /// `edges`, in pixels of a page `width` by `height`, as a rect of slide
+    /// fractions to four places: each edge rounded, not its origin and
+    /// size, so neighbouring frames keep their shared edge; an edge one
+    /// unit past the slide (core's `tolerance`) snapped onto it. Nil for
+    /// edges that aren't numbers.
+    static func rect(_ edges: Report.Edges, width: Double, height: Double) -> Rect? {
+        guard width > 0, height > 0 else { return nil }
+        let unit = 1 / LampPresentationFrame.tolerance
+        func place(_ value: Double, _ across: Double) -> Int? {
+            let scaled = value / across * unit
+            guard scaled.isFinite, abs(scaled) < 1e7 else { return nil }
+            let rounded = Int(scaled.rounded())
+            return rounded == -1 ? 0 : rounded == Int(unit) + 1 ? Int(unit) : rounded
+        }
+        guard let left = place(edges.left, width), let right = place(edges.right, width),
+              let top = place(edges.top, height), let bottom = place(edges.bottom, height)
+        else { return nil }
+        return Rect(
+            x: Double(left) / unit, y: Double(top) / unit,
+            width: Double(right - left) / unit, height: Double(bottom - top) / unit
+        )
+    }
+
+    /// Run in Lamp's own world before the frames are read: each CSS
+    /// animation and transition cancelled, as Lamp's rule against them
+    /// would have where the page's own outranked it. `finish()` would throw
+    /// on an infinite one.
+    static let settle = """
+    for (const animation of document.getAnimations()) {
+      const css = (typeof CSSAnimation !== "undefined" && animation instanceof CSSAnimation)
+        || (typeof CSSTransition !== "undefined" && animation instanceof CSSTransition);
+      if (css) animation.cancel();
+    }
+    return true;
+    """
 
     /// The controls a settings schema offers: a list of them, or an object
     /// holding one as `settings`. An entry Lamp can't read is left out and
@@ -944,44 +1038,35 @@ private final class DesignNavigation: NSObject, WKNavigationDelegate {
 }
 
 /// Serves one drawing's page, the files in the workspace's `Assets`, and
-/// Lamp's three.js, at that drawing's address alone; and keeps the hash of
-/// each file served, and what the page reports going wrong.
+/// Lamp's three.js, until the drawing ends; and keeps the hash of each file
+/// served, and what the page reports going wrong. One a drawing.
 @MainActor
 final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     let three: URL
     /// Lamp's three.js files by npm's path, and the hash its manifest gives.
     let threeFiles: [String: String]
-    private var host: String?
-    /// `Assets`, as opened when the drawing started; -1 between drawings.
-    private var assets: Int32 = -1
-    private var head = ""
+    /// `Assets`, as opened when the drawing started; -1 once it has ended.
+    private var assets: Int32
+    private let head: String
     private(set) var served: [String: String] = [:]
     private(set) var pageErrors: [String] = []
 
-    init(three: URL) {
-        self.three = three
-        threeFiles = LampAnimationRuntime.manifest(in: three)?.files ?? [:]
-    }
-
     /// Serves from `assets`, a folder held open, until `end`.
-    func begin(host: String, assets: Int32, head: String) {
-        end()
-        self.host = host
+    init(three: URL, threeFiles: [String: String], assets: Int32, head: String) {
+        self.three = three
+        self.threeFiles = threeFiles
         self.assets = dup(assets)
         self.head = head
-        served = [:]
-        pageErrors = []
     }
 
-    /// Nothing more is served for the drawing that ended.
+    /// Nothing more is served, or heard.
     func end() {
-        host = nil
         if assets >= 0 { close(assets) }
         assets = -1
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard host != nil else { return }
+        guard assets >= 0 else { return }
         record(LampAnimationRenderer.SceneFiles.problem(message.body))
     }
 
@@ -996,7 +1081,7 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let url = task.request.url, let host, assets >= 0, url.host == host else {
+        guard let url = task.request.url, assets >= 0, url.host == LampDesignRenderer.host else {
             // A file asked for by a drawing that has ended.
             return task.didFailWithError(URLError(.cancelled))
         }
