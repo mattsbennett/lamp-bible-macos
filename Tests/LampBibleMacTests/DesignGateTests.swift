@@ -463,6 +463,17 @@ struct DesignGateTests {
         #expect(try await code(#""keep""#) == "keep")
         #expect(try await code(#""storage""#) == "storage")
         #expect(try await code("null") == nil)
+        // And what it drew with: only Lamp's own modes cross, whatever the
+        // registry holds (Codex, round 5 on item 6).
+        func modes(_ drew: String) async throws -> String? {
+            _ = try await view.evaluateJavaScript("window.__lampWebGPUKeep = { drew: \(drew) }; true")
+            return try await view.evaluateJavaScript(LampAnimationRenderer.drewWithModes) as? String
+        }
+        #expect(try await modes(#"new Set(["x".repeat(1 << 20)])"#) == "")
+        #expect(try await modes(#"{ has: () => true, toString() { return "x".repeat(1 << 20); } }"#) == "webgl+webgpu")
+        #expect(try await modes(#""y".repeat(1 << 20)"#) == "")
+        #expect(try await modes(#"new Set(["webgpu"])"#) == "webgpu")
+        #expect(try await modes(#"new Set(["webgl", "webgpu"])"#) == "webgl+webgpu")
     }
 
     /// Lamp's three.js is served only as its manifest has it: a file

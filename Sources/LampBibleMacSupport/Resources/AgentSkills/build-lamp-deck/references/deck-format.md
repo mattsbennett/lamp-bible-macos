@@ -1064,7 +1064,9 @@ picture, a clip is content the talk pauses for.
 ### A design behind the slide: `render_design`
 
 For cards, header bands, banded tables, steps, timelines and a lit ground,
-write an HTML page in `Assets` that draws only what lies behind the words,
+write an HTML page directly in `Assets` (not in a folder inside it: a
+deck's pictures sync only from there) that draws only what lies behind the
+words,
 and draw it with the `render_design` tool, in a session opened on the
 writing's workspace. The words stay blocks, set by Lamp in the frames the
 page marks, so the writer can still edit them in Slide Studio.
@@ -1088,9 +1090,15 @@ page marks, so the writer can still edit them in Slide Studio.
   stand on: give the element the padding you want around its words. A frame
   may be moved, as with `transform: translate(…)`, but never turned, flipped
   or resized: one under any other `transform`, a `rotate`, `scale`,
-  `offset-path` or `zoom`, on it or an ancestor, inside an SVG, or cut by a
-  clip (an ancestor's `overflow` other than `visible` or `contain: paint`,
-  or a `clip-path` on it or an ancestor), is left out with a note. Lamp reads up to 32 frames, and keeps one only where it
+  `offset-path` or `zoom`, on it or an ancestor, or inside an SVG, is left
+  out with a note. So is one a clip may cut: a `clip-path`, a mask or a
+  `clip` on it or any ancestor, or an ancestor that clips what it holds
+  (`overflow` other than `visible`, paint containment, or
+  `content-visibility`). The root's own `overflow` doesn't count, nor the
+  body's where the root's is `visible`, nor that of a square-cornered
+  element covering the whole slide, such as `.slide { overflow: hidden }`
+  at full size. Lamp vouches for where a frame's box is, not that the page
+  painted it there. Lamp reads up to 32 frames, and keeps one only where it
   lies on the slide.
 - **Settings.** Offer controls in a
   `<script type="application/lamp-settings+json">`: a list of

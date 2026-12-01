@@ -524,8 +524,16 @@ public actor LampMCPToolHandler {
         if let designSession {
             session = designSession
         } else {
-            session = await MainActor.run { LampDesignRenderer(three: three) }
-            designSession = session
+            let made = await MainActor.run { LampDesignRenderer(three: three) }
+            // Another call may have stored one while this one hopped to the
+            // main actor: that one is used, so there is one session
+            // (Codex, round 5 on item 6).
+            if let designSession {
+                session = designSession
+            } else {
+                designSession = made
+                session = made
+            }
         }
         let request = LampDesignTool.Request(page: page, source: source, settings: settings)
         let drawn = try await LampDesignTool.render(request, in: workspaceURL, session: session)

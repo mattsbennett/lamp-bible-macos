@@ -488,7 +488,7 @@ public enum LampAnimationRenderer {
             let sample = try jpeg(image, width: 640, height: 640 * options.height / options.width, quality: 0.8)
             let kinds = try? await within(pageTimeout, "to say what it drew with") {
                 (try? await view.evaluateJavaScript(
-                    "(() => { try { return [...(window.__lampWebGPUKeep?.drew ?? [])].sort().join('+'); } catch { return ''; } })()"
+                    Self.drewWithModes
                 )) as? String
             }
             try Task.checkCancellation()
@@ -626,7 +626,7 @@ public enum LampAnimationRenderer {
             // about the video, and must not hold the encoder.
             let kinds = try? await within(pageTimeout, "to say what it drew with") {
                 (try? await view.evaluateJavaScript(
-                    "(() => { try { return [...(window.__lampWebGPUKeep?.drew ?? [])].sort().join('+'); } catch { return ''; } })()"
+                    Self.drewWithModes
                 )) as? String
             }
             drewWith = kinds.flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
@@ -698,6 +698,22 @@ public enum LampAnimationRenderer {
     /// Whether the page has drawn with WebGPU, as the keep script saw: a
     /// page that has shows nothing until its first draw has built its
     /// shaders, so its first frame is drawn twice.
+    /// What the page's canvases drew with, as the keep script saw: only the
+    /// modes Lamp knows, `webgl`, `webgpu` or both, joined; nothing for
+    /// anything else, so none of the page's own text crosses, whatever it
+    /// puts on the registry (Codex, round 5 on item 6).
+    nonisolated static let drewWithModes = """
+    (() => {
+      try {
+        const drew = window.__lampWebGPUKeep?.drew;
+        if (!drew || typeof drew.has !== "function") return "";
+        return ["webgl", "webgpu"].filter(mode => { try { return drew.has(mode) === true; } catch { return false; } }).join("+");
+      } catch {
+        return "";
+      }
+    })()
+    """
+
     /// The codes the keep script records.
     nonisolated static let webGPUFailureCodes = ["keep", "offscreen", "storage"]
     /// What crosses when the registry holds anything else.

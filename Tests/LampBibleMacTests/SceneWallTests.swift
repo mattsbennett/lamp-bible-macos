@@ -333,30 +333,84 @@ struct SceneWallTests {
         }
     }
 
-    /// A frame a clip cuts is drawn smaller than it is laid out, so it is
-    /// left out with a note: one an `overflow: hidden` parent cuts, one in a
-    /// `contain: paint` parent, and one under a clip path, which can cut
-    /// anywhere. Its twin the parent holds whole is kept (Codex, round 4 on
-    /// item 6).
-    @Test func aFrameAClipCutsIsLeftOut() async throws {
+    /// Clips by a closed rule, unmeasured (Fable's ruling on Codex's fifth
+    /// round). Kept: panels under a zero-height `body { overflow: hidden }`,
+    /// whose clip the root hands to the viewport; a frame in a full-slide,
+    /// square-cornered `overflow: hidden`; and a frame with its own rounded
+    /// `overflow: hidden`, which cuts only what it holds. Left out, each with
+    /// a note: a frame in that full slide given rounded corners; one wholly
+    /// inside a rounded clipping parent; and one under an ancestor's mask,
+    /// legacy clip or `content-visibility`.
+    @Test func clipsAreJudgedByAClosedRule() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
+        let box = "position: absolute; width: 200px; height: 100px"
         try """
-        <!doctype html><html><body style="margin: 0">
-        <div style="position: absolute; left: 100px; top: 100px; width: 300px; height: 200px; overflow: hidden">
-          <div data-lamp-frame="cut" style="width: 400px; height: 100px"></div></div>
-        <div style="position: absolute; left: 100px; top: 400px; width: 300px; height: 200px; overflow: hidden">
-          <div data-lamp-frame="whole" style="width: 300px; height: 100px"></div></div>
-        <div style="position: absolute; left: 600px; top: 100px; width: 300px; height: 200px; contain: paint">
-          <div data-lamp-frame="contained" style="width: 300px; height: 300px"></div></div>
-        <div style="position: absolute; left: 600px; top: 400px; width: 300px; height: 200px; clip-path: inset(10px)">
-          <div data-lamp-frame="pathed" style="height: 100px"></div></div>
+        <!doctype html><html><body style="margin: 0; overflow: hidden">
+        <div data-lamp-frame="panel" style="\(box); left: 100px; top: 100px"></div>
+        <div style="position: absolute; inset: 0; overflow: hidden">
+          <div data-lamp-frame="inslide" style="\(box); left: 400px; top: 100px"></div>
+          <div data-lamp-frame="rounded" style="\(box); left: 700px; top: 100px; overflow: hidden; border-radius: 20px"></div>
+        </div>
+        <div style="position: absolute; inset: 0; overflow: hidden; border-radius: 20px">
+          <div data-lamp-frame="roundslide" style="\(box); left: 100px; top: 400px"></div>
+        </div>
+        <div style="position: absolute; left: 400px; top: 400px; width: 400px; height: 300px; overflow: hidden; border-radius: 30px">
+          <div data-lamp-frame="inrounded" style="width: 100px; height: 100px; margin: 100px"></div>
+        </div>
+        <div style="position: absolute; left: 100px; top: 750px; mask-image: linear-gradient(black, black); -webkit-mask-image: linear-gradient(black, black)">
+          <div data-lamp-frame="masked" style="width: 200px; height: 100px"></div>
+        </div>
+        <div style="position: absolute; left: 400px; top: 750px; width: 300px; height: 200px; clip: rect(0px, 300px, 200px, 0px)">
+          <div data-lamp-frame="legacy" style="width: 200px; height: 100px"></div>
+        </div>
+        <div style="position: absolute; left: 800px; top: 750px; width: 300px; height: 200px; content-visibility: auto">
+          <div data-lamp-frame="unseen" style="width: 200px; height: 100px"></div>
+        </div>
         </body></html>
-        """.write(to: root.appendingPathComponent("Assets/clipped.html"), atomically: true, encoding: .utf8)
-        let drawn = try await draw("clipped.html", in: root)
-        #expect(drawn.frames.map(\.name) == ["whole"], "\(drawn.frames.map(\.name)) \(drawn.notes)")
-        for name in ["cut", "contained", "pathed"] {
-            #expect(drawn.notes.contains { $0.contains("‘\(name)’ is left out: a clip") }, "\(name): \(drawn.notes)")
+        """.write(to: root.appendingPathComponent("Assets/clips.html"), atomically: true, encoding: .utf8)
+        let drawn = try await draw("clips.html", in: root)
+        #expect(drawn.frames.map(\.name) == ["panel", "inslide", "rounded"], "\(drawn.frames.map(\.name)) \(drawn.notes)")
+        for name in ["roundslide", "inrounded", "masked", "legacy", "unseen"] {
+            #expect(drawn.notes.contains { $0.contains("‘\(name)’ is left out: a clip path") }, "\(name): \(drawn.notes)")
+        }
+        // Where the root clips too, a body of no height cuts what it holds.
+        try """
+        <!doctype html><html style="overflow: hidden"><body style="margin: 0; overflow: hidden; position: relative; height: 0">
+        <div data-lamp-frame="rooted" style="\(box); left: 100px; top: 100px"></div>
+        </body></html>
+        """.write(to: root.appendingPathComponent("Assets/rooted.html"), atomically: true, encoding: .utf8)
+        let rooted = try await draw("rooted.html", in: root)
+        #expect(rooted.frames.isEmpty, "\(rooted.frames)")
+        #expect(rooted.notes.contains { $0.contains("‘rooted’ is left out: a clip path") }, "\(rooted.notes)")
+    }
+
+    /// A drawing answers at most `DesignFiles.mostPaths` distinct paths,
+    /// kept whatever their answer: a page asking for more, misses all, fails
+    /// with that, not with its first miss (Codex, round 5 on item 6). It asks
+    /// in `lamp.ready`, which Lamp awaits, so every request is answered
+    /// before the drawing is judged: no clock decides it.
+    @Test func aDrawingAnswersBoundedlyManyPaths() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try page("many.html", in: root, loads: """
+        window.lamp = { get ready() {
+          return Promise.allSettled(Array.from({ length: \(DesignFiles.mostPaths + 88) }, (_, i) => fetch("miss-" + i + ".txt")));
+        } };
+        """)
+        await #expect(throws: LampDesignRenderer.RenderError.tooManyFiles) {
+            _ = try await draw("many.html", in: root)
+        }
+        try page("few.html", in: root, loads: """
+        window.lamp = { get ready() {
+          return Promise.allSettled(Array.from({ length: 8 }, (_, i) => fetch("miss-" + i + ".txt")));
+        } };
+        """)
+        do {
+            _ = try await draw("few.html", in: root)
+            Issue.record("a page that missed drew")
+        } catch LampDesignRenderer.RenderError.script(let message) {
+            #expect(message.hasPrefix("Could not load /miss-"), "\(message)")
         }
     }
 

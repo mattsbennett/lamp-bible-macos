@@ -35,7 +35,7 @@ import WebKit
 public final class LampDesignRenderer {
     /// The reader's version, in the fingerprint: a change to what is read
     /// or how changes every fingerprint.
-    nonisolated public static let readerVersion = 2
+    nonisolated public static let readerVersion = 3
     /// What a setting's value, or a schema's default, may be.
     public enum Value: Codable, Equatable, Sendable {
         case bool(Bool)
@@ -280,6 +280,8 @@ public final class LampDesignRenderer {
         case moving
         /// Lamp's WebGPU capture failed; its own words, by the code read back.
         case webGPUFrameNotKept(String)
+        /// The page asked for more files than one drawing answers.
+        case tooManyFiles
 
         public var errorDescription: String? {
             switch self {
@@ -293,6 +295,9 @@ public final class LampDesignRenderer {
                 "Lamp could not set up the rules that keep the page offline, so it was not drawn."
             case .unreadable(let what): "Lamp could not read the page's \(what)."
             case .webGPUFrameNotKept(let text): text
+            case .tooManyFiles:
+                "The page asked for more than \(DesignFiles.mostPaths) files, or for files whose names come to more "
+                    + "than \(DesignFiles.longestPaths / 1_024) KB, in one drawing."
             case .moving:
                 "The page's frames moved while it was drawn, so its picture and its frames may not agree: something "
                     + "on it still moves, a timer or a script's animation. Draw it still once window.lamp.render(0) returns."
@@ -413,6 +418,7 @@ public final class LampDesignRenderer {
             }
         }
         func checked() throws {
+            if files.overflowed { throw RenderError.tooManyFiles }
             if let error = files.pageErrors.first { throw RenderError.script(error) }
         }
         /// Whether Lamp's WebGPU capture failed, read back from the page's
@@ -735,23 +741,41 @@ public final class LampDesignRenderer {
       }
       const box = element.getBoundingClientRect();
       if (Math.abs(box.width - element.offsetWidth) >= 1 || Math.abs(box.height - element.offsetHeight) >= 1) return "size";
-      // Drawn smaller than laid out: cut by a clip on it or an ancestor,
-      // which the box on screen doesn't show (Codex, round 4 on item 6).
+      // A clip, by a closed rule and unmeasured (Fable's ruling on Codex's
+      // fifth round): a clip path, a mask or a legacy clip on the frame or
+      // any ancestor, the root included; and on an ancestor, anything that
+      // cuts what it holds (overflow, paint containment, content-visibility),
+      // but the root's own, the body's where the root lets it reach the
+      // viewport, and one square-cornered and covering the slide, whose cut
+      // is off the slide, where the bounds check already refuses a frame.
+      const root = document.documentElement;
+      const rootStyle = getComputedStyle(root);
+      const rootShows = rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible";
+      const corners = ["border-top-left-radius", "border-top-right-radius",
+                       "border-bottom-right-radius", "border-bottom-left-radius"];
       for (let at = element; at && at.nodeType === 1; at = at.parentElement) {
         const style = getComputedStyle(at);
         const path = style.clipPath ?? style.getPropertyValue("clip-path");
-        // Where a clip path cuts can't be read, so any is taken to cut.
         if (path && path !== "none") return "clipped";
-        if (at === element) continue;
-        const contained = /\\b(paint|strict|content)\\b/.test(style.contain || "");
-        const overflows = [style.overflowX, style.overflowY].some(value => value && value !== "visible");
-        if (!contained && !overflows) continue;
+        for (const name of ["mask-image", "-webkit-mask-image"]) {
+          const mask = style.getPropertyValue(name);
+          if (mask && mask !== "none") return "clipped";
+        }
+        const legacy = style.getPropertyValue("clip");
+        if (legacy && legacy !== "auto") return "clipped";
+        if (at === element || at === root) continue;
+        if (at === document.body && rootShows) continue;
+        const cuts = [style.overflowX, style.overflowY].some(value => value && value !== "visible")
+          || /\\b(paint|content|strict)\\b/.test(style.contain || "")
+          || (style.contentVisibility && style.contentVisibility !== "visible");
+        if (!cuts) continue;
+        const square = corners.every(name => (parseFloat(style.getPropertyValue(name)) || 0) === 0);
         const edge = at.getBoundingClientRect();
         const px = name => parseFloat(style.getPropertyValue(name)) || 0;
-        const left = edge.left + px("border-left-width"), right = edge.right - px("border-right-width");
-        const top = edge.top + px("border-top-width"), bottom = edge.bottom - px("border-bottom-width");
-        if (box.left < left - 1 + 1e-6 || box.right > right + 1 - 1e-6
-            || box.top < top - 1 + 1e-6 || box.bottom > bottom + 1 - 1e-6) return "clipped";
+        const covers = edge.left + px("border-left-width") <= 0 && edge.top + px("border-top-width") <= 0
+          && edge.right - px("border-right-width") >= W && edge.bottom - px("border-bottom-width") >= H;
+        if (square && covers) continue;
+        return "clipped";
       }
       return null;
     };
@@ -840,7 +864,10 @@ public final class LampDesignRenderer {
                 let why = switch changed {
                 case "svg": "it is inside an SVG"
                 case "size": "it is drawn at another size than it is laid out"
-                case "clipped": "a clip on it or an ancestor cuts it, so it is drawn smaller than it is laid out"
+                case "clipped":
+                    "a clip path, mask or clip on it or an ancestor, or an ancestor that clips what it holds "
+                        + "(overflow, paint containment or content-visibility), may cut it, and Lamp vouches only for "
+                        + "frames nothing can cut"
                 case "transform": "a transform on it or an ancestor does more than move it"
                 default: "it or an ancestor has a \(changed.prefix(20))"
                 }
@@ -1129,6 +1156,11 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     /// The most bytes of the page's files one drawing holds: past it, a file
     /// is refused.
     nonisolated static let largestDrawing = 2 * LampAnimationRenderer.largestPageFile
+    /// The most distinct paths one drawing answers, and the most bytes of
+    /// their names, kept whatever the answer: past either, the drawing fails
+    /// (Codex, round 5 on item 6).
+    nonisolated static let mostPaths = 512
+    nonisolated static let longestPaths = 64 * 1_024
 
     let three: DesignThree
     /// `Assets`, as opened when the drawing started; -1 once it has ended.
@@ -1136,6 +1168,9 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     private let head: String
     private var answers: [String: Result<(data: Data, type: String), Refusal>] = [:]
     private var held = 0
+    private var pathBytes = 0
+    /// Whether the page asked for more paths than a drawing answers.
+    private(set) var overflowed = false
     private(set) var served: [String: String] = [:]
     private(set) var pageErrors: [String] = []
 
@@ -1172,7 +1207,12 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
         let answer: Result<(data: Data, type: String), Refusal>
         if let known = answers[path] {
             answer = known
+        } else if overflowed || answers.count >= Self.mostPaths || pathBytes + path.utf8.count > Self.longestPaths {
+            // Refused before anything is read or kept, and the drawing fails.
+            overflowed = true
+            return task.didFailWithError(URLError(.resourceUnavailable))
         } else {
+            pathBytes += path.utf8.count
             answer = first(path)
             answers[path] = answer
             if case .failure(let refusal) = answer { record("Could not load \(path): \(refusal.why)") }

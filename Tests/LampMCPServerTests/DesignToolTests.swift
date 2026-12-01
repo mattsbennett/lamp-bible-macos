@@ -255,6 +255,27 @@ struct DesignToolTests {
         }
     }
 
+    /// A design page sits directly in Assets: one in a folder inside it is
+    /// refused before anything is read or written, since a still beside it
+    /// wouldn't sync (Codex, round 5 on item 6).
+    @Test func aPageInAFolderInsideAssetsIsRefused() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let nested = fixture.workspace.appendingPathComponent("Assets/cards", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: fixture.workspace.appendingPathComponent("Assets/cards.html"), to: nested.appendingPathComponent("slide.html")
+        )
+        await #expect(throws: LampDesignTool.ToolError.pageNotInAssets("Assets/cards/slide.html")) {
+            try await fixture.handler.call(name: "render_design", arguments: [
+                "page": .string("Assets/cards/slide.html"), "deck": .string("presentation.lampdeck"),
+            ])
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: nested.path) == ["slide.html"])
+        let assets = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+        #expect(Set(assets) == ["cards.html", "cards"], "\(assets)")
+    }
+
     /// A deck in a subfolder is refused before anything is read or written:
     /// the deck tools and `--render-deck` look for its pictures in different
     /// folders, so no path to the still would serve both (Codex, round 4 on

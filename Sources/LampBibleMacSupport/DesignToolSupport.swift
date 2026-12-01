@@ -39,6 +39,7 @@ public enum LampDesignTool {
         case badSetting(String)
         case badTheme(String)
         case deckNotAtTop(String)
+        case pageNotInAssets(String)
         case stillNotWritten(String)
 
         public var errorDescription: String? {
@@ -48,6 +49,10 @@ public enum LampDesignTool {
                 "The theme isn't one Lamp can read: \(detail). Give backgroundColor, foregroundColor and accentColor as "
                     + "#RRGGBB, and optionally typeface, headingTypeface and highlights."
             case .stillNotWritten(let detail): "The still could not be written beside the page: \(detail)"
+            case .pageNotInAssets(let path):
+                "‘\(path.prefix(200))’ is in a folder inside Assets. A design page sits directly in Assets, so its "
+                    + "still does too: a deck's pictures sync to other devices only from there. Nothing was drawn or "
+                    + "written."
             case .deckNotAtTop(let path):
                 "‘\(path.prefix(200))’ isn't at the workspace's top. render_design draws for a deck there, such as "
                     + "presentation.lampdeck, for now: Lamp's deck tools find a subfolder deck's pictures from the "
@@ -113,6 +118,14 @@ public enum LampDesignTool {
     public static func render(
         _ request: Request, in workspace: URL, session: LampDesignRenderer
     ) async throws -> Result {
+        // Directly in Assets, before anything is read or written: its still
+        // goes beside it, and only Assets' own files sync (Codex, round 5
+        // on item 6).
+        let inAssets = request.page.hasPrefix(LampDesignRenderer.assets + "/")
+            ? String(request.page.dropFirst(LampDesignRenderer.assets.count + 1)) : request.page
+        if request.page.hasPrefix(LampDesignRenderer.assets + "/"), inAssets.contains("/") {
+            throw ToolError.pageNotInAssets(request.page)
+        }
         let applied = try checkedSettings(request.settings)
         let (theme, size) = try theme(for: request.source, in: workspace)
         // The page's folder held open from the start, as the animation
