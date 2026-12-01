@@ -393,10 +393,28 @@ public actor LampMCPToolHandler {
         }
     }
 
-    /// A deck's JSON from the arguments, as text rather than a path: the
-    /// apps this is for have no folder to put a file in.
+    /// A deck's JSON from the arguments: its text, as `deck`, for an app
+    /// with no folder to put a file in; or, in a session opened on a
+    /// writing's workspace, its file there, as `path` (record 0101), since a
+    /// deck of a hundred kilobytes is too much to paste into a call. The file
+    /// is read only from inside the workspace, never through a link or from
+    /// a file with a second name.
     private func deckJSON(_ arguments: [String: Value]) throws -> Data {
-        Data(try requiredString("deck", in: arguments).utf8)
+        switch (arguments["deck"]?.stringValue, arguments["path"]?.stringValue) {
+        case let (text?, nil):
+            return Data(text.utf8)
+        case let (nil, path?):
+            guard let workspaceURL else { throw LampMCPToolError.deckPathNeedsWorkspace }
+            do {
+                return try LampDeckTools.deckFile(path, in: workspaceURL)
+            } catch let refusal as LampDeckTools.DeckFileRefusal {
+                throw LampMCPToolError.invalidArgument("path", refusal.localizedDescription)
+            }
+        case (_?, _?):
+            throw LampMCPToolError.invalidArgument("path", "Pass the deck as its text in ‘deck’ or as its file in ‘path’, not both.")
+        case (nil, nil):
+            throw LampMCPToolError.noDeck
+        }
     }
 
     /// Draws the slides and sends the pictures back with the report.
@@ -1342,6 +1360,10 @@ public enum LampMCPToolError: Error, LocalizedError, Equatable, Sendable {
     case writingImportsNotAllowed
     case writingImportNotHere
     case nowhereToLeaveAPlan
+    /// A deck tool called with neither the deck's text nor its file.
+    case noDeck
+    /// A deck tool given a file in a session that serves no workspace.
+    case deckPathNeedsWorkspace
 
     public var errorDescription: String? {
         switch self {
@@ -1436,6 +1458,16 @@ public enum LampMCPToolError: Error, LocalizedError, Equatable, Sendable {
             This Mac has no Application Support directory, which is where Lamp \
             and this helper agree to leave a request, so there is nowhere to put \
             one.
+            """
+        case .noDeck:
+            """
+            Pass the deck: its file in this writing's workspace as `path`, such \
+            as presentation.lampdeck, or its complete JSON as `deck`.
+            """
+        case .deckPathNeedsWorkspace:
+            """
+            `path` names a deck file in a writing's workspace, and this session \
+            serves none. Pass the deck's complete JSON as `deck` instead.
             """
         case .noWritingWorkspace(let id):
             """

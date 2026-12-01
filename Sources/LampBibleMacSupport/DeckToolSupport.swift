@@ -15,7 +15,9 @@ import LampPresentationUI
 ///
 /// So the deck is passed as text and the answer comes back as values. The file
 /// variants stay for the command line, which does have a folder, and both go
-/// through the same code so a tool and a flag cannot disagree.
+/// through the same code so a tool and a flag cannot disagree. A session in a
+/// writing's workspace may name the deck's file instead, which `deckFile`
+/// reads from inside the workspace alone and hands on as text (record 0101).
 public enum LampDeckTools {
     public enum ToolError: Error, LocalizedError, Equatable {
         case undecodableDeck(String)
@@ -29,6 +31,120 @@ public enum LampDeckTools {
                 "There is no slide \(number): the deck has \(count), numbered from 1."
             }
         }
+    }
+
+    // MARK: - A deck file in the workspace
+
+    /// Why a deck file named by its path in the workspace was not read
+    /// (record 0101).
+    public enum DeckFileRefusal: Error, LocalizedError, Equatable {
+        /// Not a plain file reached from the workspace by plain folder
+        /// steps: missing, outside it, through or at a link, or a folder,
+        /// pipe or device.
+        case notReachable(String)
+        /// A file with another name too, which may be outside the workspace.
+        case hardLink(String, links: Int)
+        case tooLarge(String, bytes: Int64)
+        case unreadable(String)
+        /// Its name led to another file, or to none, by the time it was
+        /// checked: removed or replaced while it was being opened.
+        case changed(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .notReachable(let path):
+                "There is no deck file at ‘\(path)’ in this workspace. Lamp reads a plain file there, by a path relative "
+                    + "to the workspace with no ‘..’, and follows no link on the way to it."
+            case let .hardLink(path, links):
+                "‘\(path)’ is a hard link, one of \(links) names for one file, and Lamp reads a deck only from a file "
+                    + "with one name, since another may be outside the workspace. Write the deck to a file of its own."
+            case let .tooLarge(path, bytes):
+                "‘\(path)’ is \(ByteCountFormatter().string(fromByteCount: bytes)), over the "
+                    + "\(ByteCountFormatter().string(fromByteCount: Int64(LampDeckTools.largestDeckFile))) "
+                    + "Lamp reads as a deck."
+            case .unreadable(let path):
+                "‘\(path)’ could not be read."
+            case .changed(let path):
+                "‘\(path)’ was removed or replaced while Lamp opened it, so Lamp read nothing. Try again once "
+                    + "it is written."
+            }
+        }
+    }
+
+    /// The most a deck file read from the workspace may hold: far past any
+    /// deck (the largest made so far is about 100 KB), short of what would
+    /// fill the helper's memory.
+    public static let largestDeckFile = 16 * 1_024 * 1_024
+
+    /// Run, for tests, between opening a deck file and looking at its name
+    /// again: where a name can be removed or replaced under the open.
+    @TaskLocal static var afterOpeningADeckFile: (@Sendable () -> Void)?
+
+    /// The bytes of the deck file at `relativePath` in `workspace`, for the
+    /// deck tools to take in place of the deck's text (record 0101).
+    ///
+    /// Reached as `LampWorkspaceFiles` reaches any file there: the workspace
+    /// itself opened as a folder that is not a link, then a folder at a time,
+    /// no step a link, the file itself not a link and plain. It is then
+    /// refused if it has more than one name, since a hard link can make a
+    /// file outside the workspace look like one in it; and its name is looked
+    /// at again in the folder held open, without following it, to be this
+    /// very file with this one name, since a second name removed, or the name
+    /// replaced, between the open and the check would leave the descriptor
+    /// one name, and that name outside (Codex, round 1 on 0101). It is read
+    /// through the descriptor checked.
+    public static func deckFile(_ relativePath: String, in workspace: URL) throws -> Data {
+        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard root >= 0 else { throw DeckFileRefusal.notReachable(relativePath) }
+        defer { close(root) }
+        let parts: [String]
+        do { parts = try LampWorkspaceFiles.parts(of: relativePath) } catch {
+            throw DeckFileRefusal.notReachable(relativePath)
+        }
+        let folder: Int32
+        do {
+            folder = parts.count == 1
+                ? dup(root)
+                : try LampWorkspaceFiles.openPlainFolder(parts.dropLast().joined(separator: "/"), in: root)
+        } catch {
+            throw DeckFileRefusal.notReachable(relativePath)
+        }
+        guard folder >= 0 else { throw DeckFileRefusal.notReachable(relativePath) }
+        defer { close(folder) }
+        let name = parts[parts.count - 1]
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { throw DeckFileRefusal.notReachable(relativePath) }
+        defer { close(file) }
+        var status = stat()
+        guard fstat(file, &status) == 0 else { throw DeckFileRefusal.unreadable(relativePath) }
+        guard (status.st_mode & S_IFMT) == S_IFREG else { throw DeckFileRefusal.notReachable(relativePath) }
+        afterOpeningADeckFile?()
+        var named = stat()
+        guard fstatat(folder, name, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              named.st_dev == status.st_dev, named.st_ino == status.st_ino
+        else { throw DeckFileRefusal.changed(relativePath) }
+        // The file as it is now, after the look at its name.
+        guard fstat(file, &status) == 0 else { throw DeckFileRefusal.unreadable(relativePath) }
+        let links = max(status.st_nlink, named.st_nlink)
+        guard links <= 1 else { throw DeckFileRefusal.hardLink(relativePath, links: Int(links)) }
+        guard status.st_size <= Int64(largestDeckFile) else {
+            throw DeckFileRefusal.tooLarge(relativePath, bytes: Int64(status.st_size))
+        }
+        // Read to its end, not to the size seen, but never past the limit:
+        // a file still being written is read as far as it goes.
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { read(file, $0.baseAddress, $0.count) }
+            if count == 0 { break }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw DeckFileRefusal.unreadable(relativePath) }
+            data.append(contentsOf: buffer[0..<count])
+            guard data.count <= largestDeckFile else {
+                throw DeckFileRefusal.tooLarge(relativePath, bytes: Int64(data.count))
+            }
+        }
+        return data
     }
 
     // MARK: - Validate

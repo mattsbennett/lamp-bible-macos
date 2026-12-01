@@ -26,7 +26,8 @@ struct LampMCPServerTests {
     @Test func onlyTheWriteToolsSayTheyWrite() {
         let all = LampMCPToolCatalog.tools(workspace: true)
         #expect(LampMCPToolCatalog.tools.count == 18)
-        #expect(LampMCPToolCatalog.deckTools.count == 5)
+        #expect(LampMCPToolCatalog.deckTools(workspace: false).count == 5)
+        #expect(LampMCPToolCatalog.deckTools(workspace: true).count == 5)
         #expect(LampMCPToolCatalog.animationTools.count == 2)
         // They write into a workspace, so only a session with one is offered them.
         #expect(!LampMCPToolCatalog.tools(workspace: false).contains { $0.name == "render_animation" })

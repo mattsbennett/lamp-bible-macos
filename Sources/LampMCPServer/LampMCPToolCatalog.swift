@@ -277,8 +277,17 @@ public enum LampMCPToolCatalog {
     /// this helper — which an app with no working folder cannot do, and which
     /// was already failing on any Mac without the developer tools installed,
     /// since macOS does not ship `python3`. The deck goes in as text and the
-    /// answer comes back as values, so the work is the same wherever it runs.
-    public static let deckTools: [Tool] = [
+    /// answer comes back as values, so the work is the same wherever it runs;
+    /// or, in a session opened on a writing's workspace, as the path of its
+    /// file there, read only from inside it (record 0101), since a whole deck
+    /// is too much to paste into every call. Only such a session is offered
+    /// `path`, and there one of the two is asked for (`anyOf`, which clients
+    /// already take from `search_scripture` and `import_writing`; a top-level
+    /// `oneOf` is one some clients refuse in a tool's schema, so a call naming
+    /// both is refused by the handler with what to send); any other is asked
+    /// for `deck`, so no other session is offered a `path` it can't use
+    /// (Codex, round 1 on 0101).
+    public static func deckTools(workspace: Bool) -> [Tool] { [
         tool(
             "validate_deck",
             """
@@ -288,10 +297,9 @@ public enum LampMCPToolCatalog {
             needs it. This is the same check as the skill's validate_deck.py, \
             and needs no Python.
             """,
-            properties: [
-                "deck": string("The deck's complete JSON."),
-            ],
-            required: ["deck"]
+            properties: deckArguments(workspace: workspace),
+            required: workspace ? [] : ["deck"],
+            requiredAnyOf: workspace ? ["deck", "path"] : []
         ),
         tool(
             "build_deck",
@@ -305,13 +313,13 @@ public enum LampMCPToolCatalog {
             anchor is no longer in the manuscript, and names the slide.
             """,
             properties: [
-                "deck": string("The deck's complete JSON."),
                 "manuscript": string(
                     "The writing the talk is given from, as Markdown. Needed "
                         + "for a deck whose speakerNotesSource is manuscript."
                 ),
-            ],
-            required: ["deck"]
+            ].merging(deckArguments(workspace: workspace)) { $1 },
+            required: workspace ? [] : ["deck"],
+            requiredAnyOf: workspace ? ["deck", "path"] : []
         ),
         tool(
             "render_deck",
@@ -323,7 +331,6 @@ public enum LampMCPToolCatalog {
             something is drawn. Look at the pictures, and act on every note.
             """,
             properties: [
-                "deck": string("The deck's complete JSON."),
                 "manuscript": string("Optional manuscript, for checking a slide's notes anchor."),
                 "slides": arrayOfStrings(
                     "Optional slide numbers to draw, such as [\"3\", \"7\"]. A run "
@@ -337,8 +344,9 @@ public enum LampMCPToolCatalog {
                         + "which it doesn't know either. Check a composed or themed slide "
                         + "this way once: it is what a phone not yet updated draws."
                 ),
-            ],
-            required: ["deck"]
+            ].merging(deckArguments(workspace: workspace)) { $1 },
+            required: workspace ? [] : ["deck"],
+            requiredAnyOf: workspace ? ["deck", "path"] : []
         ),
         tool(
             "survey_backdrop",
@@ -357,10 +365,10 @@ public enum LampMCPToolCatalog {
             clear rect in that ink, then confirm with render_deck.
             """,
             properties: [
-                "deck": string("The deck's complete JSON."),
                 "slide": integer("The slide's number, from 1."),
-            ],
-            required: ["deck", "slide"]
+            ].merging(deckArguments(workspace: workspace)) { $1 },
+            required: workspace ? ["slide"] : ["deck", "slide"],
+            requiredAnyOf: workspace ? ["deck", "path"] : []
         ),
         tool(
             "find_place",
@@ -378,7 +386,23 @@ public enum LampMCPToolCatalog {
             ],
             required: ["names"]
         ),
-    ]
+    ] }
+
+    /// The deck as its text, and in a workspace session as its file there
+    /// instead (record 0101).
+    private static func deckArguments(workspace: Bool) -> [String: Value] {
+        workspace
+            ? ["deck": string("The deck's complete JSON. Give this or path, not both."), "path": deckPath]
+            : ["deck": string("The deck's complete JSON.")]
+    }
+
+    /// The deck as its file in the session's workspace (record 0101).
+    private static let deckPath = string(
+        "In a session opened on a writing's workspace, the deck's file there, relative to it, such as "
+            + "presentation.lampdeck, in place of deck. Lamp reads it as a plain file reached from the "
+            + "workspace without following a link, and refuses a link, a file with a second name (a hard "
+            + "link), a folder and anything outside the workspace."
+    )
 
     /// Reading the writings that have an agent workspace.
     ///
@@ -527,7 +551,7 @@ public enum LampMCPToolCatalog {
     public static func tools(workspace: Bool) -> [Tool] {
         // `workspaceTools` is offered either way now: with a workspace it
         // serves that writing, and without one it takes a named writing.
-        tools + deckTools + writingTools + chatTools + writeTools + writingImportTools + workspaceTools
+        tools + deckTools(workspace: workspace) + writingTools + chatTools + writeTools + writingImportTools + workspaceTools
             + (workspace ? animationTools : [])
     }
 
