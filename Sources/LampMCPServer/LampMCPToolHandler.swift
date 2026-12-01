@@ -525,16 +525,20 @@ public actor LampMCPToolHandler {
         guard let workspaceURL else { throw LampMCPToolError.animationNeedsWorkspace }
         let page = try requiredString("page", in: arguments)
         let folder = workspaceURL.standardizedFileURL.resolvingSymlinksInPath()
-        let pageURL = folder.appendingPathComponent(page).standardizedFileURL.resolvingSymlinksInPath()
+        let resolved = folder.appendingPathComponent(page).standardizedFileURL.resolvingSymlinksInPath()
         guard LampPresentationDeckValidator.isSafeAssetPath(page),
-              ["html", "htm"].contains(pageURL.pathExtension.lowercased()),
-              pageURL.path.hasPrefix(folder.path + "/")
+              ["html", "htm"].contains((page as NSString).pathExtension.lowercased()),
+              resolved.path.hasPrefix(folder.path + "/")
         else {
             throw LampMCPToolError.invalidArgument(
                 "page", "an .html page inside the workspace, such as Assets/scene.html"
             )
         }
         guard let three = LampAnimationRuntime.threeFolderURL else { throw LampMCPToolError.noAnimationRuntime }
+        // The page by its own name, unresolved, in its folder: the renderer
+        // opens it through the folder held open, so a page that is a link is
+        // refused there (record 0114; Codex, round 1 on item 6).
+        let pageURL = resolved.deletingLastPathComponent().appendingPathComponent((page as NSString).lastPathComponent)
         let base = pageURL.deletingPathExtension()
         let relativeTo = { (url: URL) in String(url.path.dropFirst(folder.path.count + 1)) }
         // The page's folder reached from the workspace, following no link

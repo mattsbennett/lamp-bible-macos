@@ -254,10 +254,12 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
 
     /// Draws `slide` once, its picture behind washed at `wash` where it is
     /// given and as stored where it isn't, and reads what the canvas
-    /// reports.
+    /// reports: with `measuresFits`, how each composed frame fitted its
+    /// words too, which lays out hidden copies of them at each size, so only
+    /// where it is read (Codex, round 1 on item 6).
     @MainActor
     static func probe(
-        slide: LampPresentationSlide, wash: Double?, deck: LampPresentationDeck,
+        slide: LampPresentationSlide, wash: Double?, deck: LampPresentationDeck, measuresFits: Bool = false,
         assetURL: @escaping (LampPresentationBlock) -> URL?
     ) -> Probe {
         var probed = slide
@@ -273,7 +275,8 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
         var fits: [LampPresentationFrameFit] = []
         let canvas = LampPresentationSlideCanvas(
             slide: probed, style: .init(deck: deck), assetURL: assetURL,
-            reportsBackdrop: { layout = $0 }, reportsFrames: { fits = $0 }, reportsFrameTreatments: { frames = $0 }
+            reportsBackdrop: { layout = $0 }, reportsFrames: measuresFits ? { fits = $0 } : nil,
+            reportsFrameTreatments: { frames = $0 }
         )
         .reportingAsks { judged = $0 }
         let width: CGFloat = deck.aspectRatio == .widescreen ? 1_600 : 1_200

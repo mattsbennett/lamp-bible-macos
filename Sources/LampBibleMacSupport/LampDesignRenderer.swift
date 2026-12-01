@@ -160,7 +160,9 @@ public final class LampDesignRenderer {
                     notes.append("The highlight ‘\(name.prefix(40))’ isn't given to the page: its name or colour can't be read.")
                     continue
                 }
-                highlights[name.lowercased()] = color
+                // By its own name: core finds a highlight by the name
+                // emphasis gives, case and all.
+                highlights[name] = color
             }
             self.highlights = highlights
             let body = Self.face(theme.typeface)
@@ -308,11 +310,16 @@ public final class LampDesignRenderer {
         self.options = options
     }
 
+    /// Whether the session holds a web view, and so perhaps a page.
+    var holdsAView: Bool { view != nil }
+
     /// Ends the session: the page is unloaded and the web view let go.
     public func close() {
         view?.stopLoading()
         navigation?.cancel()
         view?.navigationDelegate = nil
+        // Ends the page's script, and settles any call still waiting on it.
+        view?.loadHTMLString("", baseURL: nil)
         view?.configuration.userContentController.removeAllUserScripts()
         view?.configuration.userContentController.removeAllScriptMessageHandlers()
         view = nil
@@ -387,6 +394,11 @@ public final class LampDesignRenderer {
         let host = "d\(drawings)"
         files.begin(host: host, assets: assets, head: Self.head(tokens: tokens, settings: settings))
         defer { files.end() }
+        // A drawing that fails, times out or is given up on unloads its page
+        // and lets the web view go, so nothing of it runs on; the next draws
+        // cold (Codex, round 1 on item 6).
+        var drawn = false
+        defer { if !drawn { close() } }
         let readyWait = LampAnimationRenderer.ceiling(options.readyTimeout, usual: LampAnimationRenderer.readyTimeout)
         let frameWait = LampAnimationRenderer.ceiling(options.frameTimeout, usual: LampAnimationRenderer.frameTimeout)
         func step<Answer: Sendable>(_ name: String, _ ceiling: Double?, _ work: @escaping @MainActor () async throws -> Answer) async throws -> Answer {
@@ -433,13 +445,21 @@ public final class LampDesignRenderer {
         }
         try checked()
         stage("ready")
-        _ = try await step("to draw", frameWait) {
-            try await Self.run(view, """
-            if (typeof window.lamp?.render === "function") await window.lamp.render(0);
-            return true;
-            """, in: .page, files: files)
+        // A page drawing with WebGPU shows nothing until its first draw has
+        // built its shaders: drawn again once it has, as an animation's
+        // first frame is (`LampAnimationRenderer`, record 0025).
+        for warmed in [false, true] {
+            _ = try await step("to draw", frameWait) {
+                try await Self.run(view, """
+                if (typeof window.lamp?.render === "function") await window.lamp.render(0);
+                return true;
+                """, in: .page, files: files)
+            }
+            try checked()
+            guard !warmed, try await step("to say what it drew with", frameWait, {
+                (try? await view.evaluateJavaScript(LampAnimationRenderer.drewWithWebGPU)) as? Bool
+            }) == true else { break }
         }
-        try checked()
         stage("draw")
 
         let read = try await step("to be read", frameWait) {
@@ -451,8 +471,8 @@ public final class LampDesignRenderer {
         let (frames, frameNotes) = Self.frames(from: report, size: size)
         notes += frameNotes
         var settingsSchema: [Setting] = []
-        if let schema = report.schema {
-            let parsed = Self.settings(fromSchema: schema, cut: report.schemaCut == true)
+        if report.schemaCut == true || report.schema != nil {
+            let parsed = Self.settings(fromSchema: report.schema ?? "", cut: report.schemaCut == true)
             settingsSchema = parsed.settings
             notes += parsed.notes
         }
@@ -472,8 +492,11 @@ public final class LampDesignRenderer {
         stage("still")
 
         let served = files.served
-        let fingerprint = Self.fingerprint(size: size, tokens: tokens.properties, settings: settings, files: served)
+        let fingerprint = Self.fingerprint(
+            page: page, size: size, tokens: tokens.properties, settings: settings, files: served
+        )
         stage("fingerprint")
+        drawn = true
         return Drawn(
             still: still, size: size, frames: frames, settings: settingsSchema, fingerprint: fingerprint,
             served: served, notes: notes, stages: stages
@@ -489,8 +512,21 @@ public final class LampDesignRenderer {
         // Nothing plays without a gesture, and nothing here makes one.
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         let content = configuration.userContentController
-        content.add(files, name: "lampError")
+        // Problems are reported from Lamp's own world, which the page can't
+        // reach, so it can't post to the handler itself (Codex, round 1 on
+        // item 6).
+        let reader = WKContentWorld.world(name: Self.readerWorld)
+        content.add(files, contentWorld: reader, name: "lampError")
         content.addUserScript(WKUserScript(source: Self.pinned, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        content.addUserScript(WKUserScript(
+            source: Self.reporting, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: reader
+        ))
+        // A WebGPU frame kept on the page's canvas, so the snapshot sees it
+        // (record 0025), with the animation renderer's own script.
+        guard let keepWebGPU = LampAnimationRenderer.keepWebGPU(three: three) else {
+            throw RenderError.script("Lamp's WebGPU capture is missing from this install; reinstall Lamp.")
+        }
+        content.addUserScript(keepWebGPU)
         // Without its rules the page could reach the network.
         guard let rules = try? await LampAnimationRenderer.blockEverythingElse() else {
             throw RenderError.offlineRulesUnavailable
@@ -581,12 +617,22 @@ public final class LampDesignRenderer {
                           "RTCSessionDescription", "RTCIceCandidate", "WebTransport"]) {
         try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch {}
       }
-      addEventListener("error", e => webkit.messageHandlers.lampError.postMessage(String(e.message)));
-      addEventListener("unhandledrejection", e => webkit.messageHandlers.lampError.postMessage(String(e.reason)));
+    })();
+    """
+
+    /// Run before the page's scripts, in Lamp's own world: errors the page
+    /// throws or rejects, and files that fail to load, reported, each cut
+    /// short before it is posted.
+    static let reporting = """
+    (() => {
+      const report = text => webkit.messageHandlers.lampError.postMessage(
+        Array.from(String(text).slice(0, 1000)).slice(0, 500).join(""));
+      addEventListener("error", e => report(e.message));
+      addEventListener("unhandledrejection", e => report(e.reason));
       addEventListener("error", e => {
         const target = e.target;
         const source = target && target !== window && (target.currentSrc || target.src || target.href);
-        if (source) webkit.messageHandlers.lampError.postMessage("Could not load " + source);
+        if (source) report("Could not load " + source);
       }, true);
     })();
     """
@@ -615,7 +661,24 @@ public final class LampDesignRenderer {
     const four = value => Math.round(value * 10000) / 10000;
     const rect = (left, top, right, bottom) =>
       ({ x: four(left / W), y: four(top / H), width: four((right - left) / W), height: four((bottom - top) / H) });
-    const cut = value => value === null ? null : String(value).slice(0, \(longestAttribute));
+    // Whole characters, and no half of one the page left alone, which
+    // would fail the whole report (Codex, round 1 on item 6).
+    const whole = value => (String.prototype.toWellFormed ? String(value).toWellFormed() : String(value));
+    const cut = value => value === null ? null
+      : Array.from(whole(String(value).slice(0, \(longestAttribute * 2)))).slice(0, \(longestAttribute)).join("");
+    // Turned by a rotation or skew of its own or an ancestor's, which a
+    // frame of upright words can't follow (Codex, round 1 on item 6).
+    const turned = element => {
+      for (let at = element; at && at.nodeType === 1; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.rotate && style.rotate !== "none" && parseFloat(style.rotate) !== 0) return true;
+        if (style.transform && style.transform !== "none") {
+          const matrix = new DOMMatrix(style.transform);
+          if (!matrix.is2D || matrix.b !== 0 || matrix.c !== 0) return true;
+        }
+      }
+      return false;
+    };
     const elements = document.querySelectorAll("[data-lamp-frame]");
     const frames = [];
     for (const element of Array.prototype.slice.call(elements, 0, \(mostElements))) {
@@ -623,22 +686,29 @@ public final class LampDesignRenderer {
       const style = getComputedStyle(element);
       const px = name => parseFloat(style.getPropertyValue(name)) || 0;
       const said = name => cut(element.getAttribute("data-lamp-frame" + name));
+      // Padding and border are laid out unscaled, the box on screen scaled:
+      // each scaled as the box is, so both are where they are drawn.
+      const across = element.offsetWidth ? box.width / element.offsetWidth : 1;
+      const down = element.offsetHeight ? box.height / element.offsetHeight : 1;
       frames.push({
         name: said(""), align: said("-align"), anchor: said("-anchor"), size: said("-size"), takes: said("-takes"),
+        turned: turned(element),
         surface: rect(box.left, box.top, box.right, box.bottom),
         content: rect(
-          box.left + px("border-left-width") + px("padding-left"),
-          box.top + px("border-top-width") + px("padding-top"),
-          box.right - px("border-right-width") - px("padding-right"),
-          box.bottom - px("border-bottom-width") - px("padding-bottom"))
+          box.left + (px("border-left-width") + px("padding-left")) * across,
+          box.top + (px("border-top-width") + px("padding-top")) * down,
+          box.right - (px("border-right-width") + px("padding-right")) * across,
+          box.bottom - (px("border-bottom-width") + px("padding-bottom")) * down)
       });
     }
     const schema = document.querySelector('script[type="application/lamp-settings+json"]');
     const text = schema ? String(schema.textContent) : null;
+    const schemaCut = text !== null && text.length > \(longestSchema);
     return JSON.stringify({
       frames, elements: elements.length,
-      schema: text === null ? null : text.slice(0, \(longestSchema)),
-      schemaCut: text !== null && text.length > \(longestSchema)
+      // Not sent at all when it is too long to read.
+      schema: text === null || schemaCut ? null : whole(text),
+      schemaCut
     });
     """
 
@@ -650,6 +720,7 @@ public final class LampDesignRenderer {
             var anchor: String?
             var size: String?
             var takes: String?
+            var turned: Bool?
             var content: Rect
             var surface: Rect
         }
@@ -682,6 +753,10 @@ public final class LampDesignRenderer {
             }
             guard seen.insert(name).inserted else {
                 notes.append("A second frame named ‘\(name)’ is left out.")
+                continue
+            }
+            guard read.turned != true else {
+                notes.append("The frame ‘\(name)’ is left out: it is rotated or skewed, and Lamp's words are set upright.")
                 continue
             }
             let content = read.content
@@ -796,16 +871,19 @@ public final class LampDesignRenderer {
     // MARK: - Fingerprint
 
     /// SHA-256, in hex, of canonical JSON of what drew a design: the
-    /// reader's version, the size, the tokens, the settings applied, and
+    /// reader's version, the page's path, the size, the tokens, the settings applied, and
     /// each file served with its hash. Not Lamp's version, WebKit's, the
     /// screen's scale or the picture made, so two Macs agree on a deck
     /// neither needs to draw again.
     nonisolated public static func fingerprint(
-        reader: Int = readerVersion, size: Size, tokens: [String: String], settings: [String: Value],
+        reader: Int = readerVersion, page: String, size: Size, tokens: [String: String], settings: [String: Value],
         files: [String: String]
     ) -> String {
         struct Canonical: Encodable {
             var reader: Int
+            /// The page opened, by its path in the workspace: two pages
+            /// loading each other serve the same files (Codex, round 1).
+            var page: String
             var width: Int
             var height: Int
             var tokens: [String: String]
@@ -815,7 +893,7 @@ public final class LampDesignRenderer {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = (try? encoder.encode(Canonical(
-            reader: reader, width: size.width, height: size.height, tokens: tokens, settings: settings, files: files
+            reader: reader, page: page, width: size.width, height: size.height, tokens: tokens, settings: settings, files: files
         ))) ?? Data()
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -904,7 +982,7 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard host != nil else { return }
-        record(String(describing: message.body))
+        record(LampAnimationRenderer.SceneFiles.problem(message.body))
     }
 
     private func record(_ problem: String) {

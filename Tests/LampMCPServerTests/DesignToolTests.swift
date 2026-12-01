@@ -138,6 +138,28 @@ struct DesignToolTests {
         #expect((decks["frames"] as? [[String: Any]])?.map { $0["height"] as? Double } == [0.0926, 0.0926])
     }
 
+    /// `render_animation` opens the page by its own name through its folder
+    /// held open, so a page that is a link is refused, though it points at
+    /// a page beside it (record 0114; Codex, round 1 on item 6).
+    @Test func anAnimationsPageThatIsALinkIsRefused() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let assets = fixture.workspace.appendingPathComponent("Assets")
+        try """
+        <!doctype html><html><body><script>window.lamp = { duration: 1, render() {} };</script></body></html>
+        """.write(to: assets.appendingPathComponent("real.html"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: assets.appendingPathComponent("link.html"), withDestinationURL: assets.appendingPathComponent("real.html")
+        )
+        let still: [String: Value] = ["still": .bool(true), "width": .int(256), "height": .int(256)]
+        _ = try await fixture.handler.call(name: "render_animation", arguments: still.merging(["page": .string("Assets/real.html")]) { $1 })
+        await #expect(throws: (any Error).self) {
+            try await fixture.handler.call(name: "render_animation", arguments: still.merging(["page": .string("Assets/link.html")]) { $1 })
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: assets.path)
+        #expect(!names.contains { $0.hasPrefix("link-") }, "\(names)")
+    }
+
     /// What can't be drawn is refused before anything is written.
     @Test func whatCantBeDrawnIsRefused() async throws {
         let fixture = try fixture()

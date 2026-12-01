@@ -206,7 +206,125 @@ struct SceneWallTests {
         } catch LampAnimationRenderer.RenderError.noScene {}
     }
 
+    /// An SVG can be loaded as a document and run script, so it is served
+    /// under the policy as a page is; a picture of another kind is not
+    /// (Codex, round 1 on item 6).
+    @Test func anSVGIsServedUnderThePolicy() {
+        let policy = LampAnimationRenderer.SceneFiles.contentSecurityPolicy
+        #expect(LampAnimationRenderer.SceneFiles.headers(type: "image/svg+xml", bytes: 3)["Content-Security-Policy"] == policy)
+        #expect(LampAnimationRenderer.SceneFiles.headers(type: "text/html; charset=utf-8", bytes: 3)["Content-Security-Policy"] == policy)
+        #expect(LampAnimationRenderer.SceneFiles.headers(type: "image/png", bytes: 3)["Content-Security-Policy"] == nil)
+    }
+
+    // MARK: - Problems the page reports
+
+    /// A design page's errors are reported from Lamp's own world, so one the
+    /// page throws still fails its drawing, but the page can't post to the
+    /// handler itself (Codex, round 1 on item 6).
+    @Test func aDesignsErrorsAreReportedFromLampsWorldAlone() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try page("throws.html", in: root, loads: #"throw new Error("broken on purpose");"#)
+        do {
+            _ = try await draw("throws.html", in: root)
+            Issue.record("a page that threw drew")
+        } catch LampDesignRenderer.RenderError.script(let message) {
+            #expect(message.contains("broken on purpose"), "\(message)")
+        }
+        try page("posts.html", in: root, loads: """
+        try { webkit.messageHandlers.lampError.postMessage("x".repeat(1000000)); } catch {}
+        """)
+        let drawn = try await draw("posts.html", in: root)
+        #expect(drawn.frames.count == 1)
+    }
+
+    /// What reaches Swift is looked at before it is formatted: text, cut
+    /// to 500 characters, and nothing else.
+    @Test func aReportedProblemIsBoundedBeforeItIsFormatted() {
+        #expect(LampAnimationRenderer.SceneFiles.problem(String(repeating: "y", count: 10_000)).count == 500)
+        #expect(LampAnimationRenderer.SceneFiles.problem(["a": 1]) == "The page reported a problem that isn't text.")
+    }
+
+    /// A drawing given up on while it waits for the page unloads the page
+    /// and lets the web view go, so nothing of the page runs on, and the
+    /// session draws again after; as one that fails or times out does,
+    /// by the same path (Codex, round 1 on item 6). Given up on as it
+    /// starts waiting on `lamp.ready`, which never settles: told so by the
+    /// renderer, not by a clock.
+    @Test func aDrawingGivenUpOnUnloadsItsPage() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try page("stuck.html", in: root, loads: "window.held = new Promise(() => {}); window.lamp = { ready: window.held };")
+        try page("fine.html", in: root)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        _ = try await session.render(page: "Assets/fine.html", in: root, theme: .lampDark)
+        #expect(session.holdsAView)
+        final class Held: @unchecked Sendable { var task: Task<LampDesignRenderer.Drawn, Error>? }
+        let held = Held()
+        held.task = Task { @MainActor in
+            try await LampAnimationRenderer.$waiting.withValue({ step, _ in
+                if step == "for window.lamp.ready" { held.task?.cancel() }
+            }) {
+                try await session.render(page: "Assets/stuck.html", in: root, theme: .lampDark)
+            }
+        }
+        await #expect(throws: CancellationError.self) { _ = try await held.task?.value }
+        #expect(!session.holdsAView)
+        let again = try await session.render(page: "Assets/fine.html", in: root, theme: .lampDark)
+        #expect(again.frames.count == 1)
+    }
+
     // MARK: - What the page says
+
+    /// A frame under a scale is read where it is drawn, its padding scaled
+    /// as its box is; one rotated or skewed, by itself or an ancestor, is
+    /// left out, since Lamp sets words upright (Codex, round 1 on item 6).
+    @Test func aScaledFrameIsReadAsDrawnAndATurnedOneLeftOut() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try """
+        <!doctype html><html><body style="margin: 0">
+        <div style="transform: scale(0.5); transform-origin: 0 0">
+          <div data-lamp-frame="scaled" style="width: 400px; height: 200px; padding: 40px; box-sizing: border-box"></div>
+        </div>
+        <div style="transform: rotate(10deg)"><div data-lamp-frame="rotated" style="height: 100px"></div></div>
+        <div data-lamp-frame="turned" style="rotate: 5deg; height: 100px"></div>
+        <div data-lamp-frame="skewed" style="transform: skewX(10deg); height: 100px"></div>
+        </body></html>
+        """.write(to: root.appendingPathComponent("Assets/moved.html"), atomically: true, encoding: .utf8)
+        let drawn = try await draw("moved.html", in: root)
+        #expect(drawn.frames.map(\.name) == ["scaled"], "\(drawn.frames.map(\.name))")
+        let scaled = try #require(drawn.frames.first)
+        // 200 by 100 on screen, its padding 20 on screen.
+        #expect(scaled.surface.width == 0.1042 && scaled.surface.height == 0.0926, "\(scaled.surface)")
+        #expect(scaled.content.x == 0.0104 && scaled.content.y == 0.0185, "\(scaled.content)")
+        #expect(scaled.content.width == 0.0833 && scaled.content.height == 0.0556, "\(scaled.content)")
+        for name in ["rotated", "turned", "skewed"] {
+            #expect(drawn.notes.contains { $0.contains("‘\(name)’ is left out: it is rotated or skewed") }, "\(name): \(drawn.notes)")
+        }
+    }
+
+    /// What the page says is cut at whole characters, and a half of one the
+    /// page left alone is made whole, so one at the cut can't fail the whole
+    /// report; a schema too long to read isn't sent (Codex, round 1).
+    @Test func whatADesignSaysIsCutAtWholeCharacters() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let atTheCut = String(repeating: "a", count: LampDesignRenderer.longestAttribute - 1) + "😀"
+        let schema = String(repeating: " ", count: LampDesignRenderer.longestSchema - 1) + "😀" + "[]"
+        try """
+        <!doctype html><html><body style="margin: 0">
+        <div id="box" data-lamp-frame="box" data-lamp-frame-align="\(atTheCut)" style="height: 100px"></div>
+        <script type="application/lamp-settings+json">\(schema)</script>
+        <script>document.getElementById("box").setAttribute("data-lamp-frame-anchor", "top\\uD800");</script>
+        </body></html>
+        """.write(to: root.appendingPathComponent("Assets/cut.html"), atomically: true, encoding: .utf8)
+        let drawn = try await draw("cut.html", in: root)
+        #expect(drawn.frames.map(\.name) == ["box"])
+        #expect(drawn.frames.first?.align == nil && drawn.frames.first?.anchor == nil)
+        #expect(drawn.notes.contains { $0.contains("schema is over") }, "\(drawn.notes)")
+    }
 
     /// Frames are kept by name, once each, with room, and no more than
     /// Lamp reads; what a frame says that Lamp can't read is dropped from

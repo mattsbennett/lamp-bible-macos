@@ -308,15 +308,15 @@ public enum LampAnimationRenderer {
         // Errors the page throws or rejects, reported rather than lost.
         configuration.userContentController.addUserScript(WKUserScript(
             source: """
-            addEventListener("error", e => webkit.messageHandlers.lampError.postMessage(String(e.message)));
-            addEventListener("unhandledrejection", e => webkit.messageHandlers.lampError.postMessage(String(e.reason)));
+            addEventListener("error", e => webkit.messageHandlers.lampError.postMessage(String(e.message).slice(0, 500)));
+            addEventListener("unhandledrejection", e => webkit.messageHandlers.lampError.postMessage(String(e.reason).slice(0, 500)));
             // A script, picture or stylesheet that fails to load fires its
             // error on the element, without bubbling: caught on the way down.
             addEventListener("error", e => {
               const target = e.target;
               const source = target && target !== window
                 && (target.currentSrc || target.src || target.srcset || target.href);
-              if (source) webkit.messageHandlers.lampError.postMessage("Could not load " + source);
+              if (source) webkit.messageHandlers.lampError.postMessage(("Could not load " + source).slice(0, 500));
             }, true);
             // An address off the page's own folder is blocked below, and a
             // blocked load never reaches Lamp to be counted: one asked for by
@@ -333,7 +333,8 @@ public enum LampAnimationRenderer {
                 } catch { return true; }
               };
               const report = url => webkit.messageHandlers.lampError.postMessage(
-                "Could not load " + url + ": Lamp loads nothing from the network or outside the page's folder");
+                ("Could not load " + String(url).slice(0, 300)
+                  + ": Lamp loads nothing from the network or outside the page's folder").slice(0, 500));
               // A link loads only for these; one naming a licence or an
               // author loads nothing.
               const fetches = element => element.tagName !== "LINK"
@@ -390,12 +391,10 @@ public enum LampAnimationRenderer {
         // so the snapshot sees it (`decisions/0025`). Beside three.js in
         // Lamp's resources; without it a WebGPU page's every frame would be
         // the one before, so a render stops rather than go on.
-        guard let keepWebGPU = try? String(
-            contentsOf: three.deletingLastPathComponent().appendingPathComponent("webgpu-keep.js"), encoding: .utf8
-        ) else { throw RenderError.script("Lamp's WebGPU capture is missing from this install; reinstall Lamp.") }
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: keepWebGPU, injectionTime: .atDocumentStart, forMainFrameOnly: false
-        ))
+        guard let keepWebGPU = Self.keepWebGPU(three: three) else {
+            throw RenderError.script("Lamp's WebGPU capture is missing from this install; reinstall Lamp.")
+        }
+        configuration.userContentController.addUserScript(keepWebGPU)
         // Without its rules the page could reach the network, so a failure to
         // set them up stops the render rather than going on without them.
         guard let rules = try? await blockEverythingElse() else { throw RenderError.offlineRulesUnavailable }
@@ -464,7 +463,7 @@ public enum LampAnimationRenderer {
             // shaders, as below: drawn once first and not kept.
             let warmsUp = (try? await within(pageTimeout, "to set up its scene") {
                 (try? await view.evaluateJavaScript(
-                    "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
+                    Self.drewWithWebGPU
                 )) as? Bool
             }) ?? false
             for time in (warmsUp == true ? [stillAt, stillAt] : [stillAt]) {
@@ -561,7 +560,7 @@ public enum LampAnimationRenderer {
         // frame would show the first one twice.
         let drawsWithWebGPU = (try? await within(pageTimeout, "to set up its scene") {
             (try? await view.evaluateJavaScript(
-                "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
+                Self.drewWithWebGPU
             )) as? Bool
         }) ?? false
         if drawsWithWebGPU == true {
@@ -684,6 +683,23 @@ public enum LampAnimationRenderer {
             videoRange: videoRange
         )
     }
+
+    /// Lamp's script that keeps a WebGPU frame on the page's own canvas when
+    /// work reaches it, so a snapshot sees it (`decisions/0025`): beside
+    /// three.js in Lamp's resources, nil where it is missing. The design
+    /// renderer draws with it too.
+    static func keepWebGPU(three: URL) -> WKUserScript? {
+        guard let source = try? String(
+            contentsOf: three.deletingLastPathComponent().appendingPathComponent("webgpu-keep.js"), encoding: .utf8
+        ) else { return nil }
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+    }
+
+    /// Whether the page has drawn with WebGPU, as the keep script saw: a
+    /// page that has shows nothing until its first draw has built its
+    /// shaders, so its first frame is drawn twice.
+    nonisolated static let drewWithWebGPU =
+        "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
 
     /// The first eight hex digits of `file`'s SHA-256, read a piece at a time.
     static func fingerprint(of file: URL) throws -> String {
@@ -932,11 +948,14 @@ public enum LampAnimationRenderer {
             "form-action 'none'",
         ].joined(separator: "; ")
 
-        /// A response's headers: its type and length, and on a page, the
-        /// policy.
+        /// A response's headers: its type and length, and on anything that
+        /// can be loaded as a document and run script, a page or an SVG, the
+        /// policy (Codex, round 1 on item 6).
         static func headers(type: String, bytes: Int) -> [String: String] {
             var headers = ["Content-Type": type, "Content-Length": "\(bytes)"]
-            if type.hasPrefix("text/html") { headers["Content-Security-Policy"] = contentSecurityPolicy }
+            if type.hasPrefix("text/html") || type.hasPrefix("image/svg+xml") {
+                headers["Content-Security-Policy"] = contentSecurityPolicy
+            }
             return headers
         }
 
@@ -986,7 +1005,15 @@ public enum LampAnimationRenderer {
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            record(String(describing: message.body))
+            record(Self.problem(message.body))
+        }
+
+        /// What a page reported, as text no longer than a problem is kept:
+        /// the page can post to the handler itself, anything at all, so it
+        /// is looked at before it is formatted (Codex, round 1 on item 6).
+        static func problem(_ body: Any) -> String {
+            guard let text = body as? String else { return "The page reported a problem that isn't text." }
+            return String(text.prefix(500))
         }
 
         /// The first few problems, shortened: enough to say what went wrong,

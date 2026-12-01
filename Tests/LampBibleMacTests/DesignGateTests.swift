@@ -103,7 +103,7 @@ struct DesignGateTests {
                         })
                     )
                     let deck = LampPresentationDeck(title: "G2", aspectRatio: aspect, theme: theme, slides: [slide])
-                    let probe = LampWashSolve.probe(slide: slide, wash: nil, deck: deck) { block in
+                    let probe = LampWashSolve.probe(slide: slide, wash: nil, deck: deck, measuresFits: true) { block in
                         block.assetPath.map { root.appendingPathComponent($0) }
                     }
                     guard case .judged(let asks) = probe.judged else {
@@ -185,17 +185,19 @@ struct DesignGateTests {
         let settings: [String: LampDesignRenderer.Value] = ["columns": .number(3), "rule": .bool(true), "tone": .text("warm")]
         let files = ["/cards.html": String(repeating: "a", count: 64), "/kit.css": String(repeating: "b", count: 64)]
         func mark(
-            reader: Int = LampDesignRenderer.readerVersion, size: LampDesignRenderer.Size = size,
+            reader: Int = LampDesignRenderer.readerVersion, page: String = "Assets/cards.html",
+            size: LampDesignRenderer.Size = size,
             tokens: [String: String] = tokens, settings: [String: LampDesignRenderer.Value] = settings,
             files: [String: String] = files
         ) -> String {
-            LampDesignRenderer.fingerprint(reader: reader, size: size, tokens: tokens, settings: settings, files: files)
+            LampDesignRenderer.fingerprint(reader: reader, page: page, size: size, tokens: tokens, settings: settings, files: files)
         }
         let base = mark()
         #expect(base.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil)
         #expect(mark() == base)
         var changed: [String: String] = [
             "reader": mark(reader: LampDesignRenderer.readerVersion + 1),
+            "the page opened": mark(page: "Assets/kit.html"),
             "width": mark(size: .init(width: 1_440, height: 1_080)),
             "height": mark(size: .init(width: 1_920, height: 1_200)),
             "a new token": mark(tokens: tokens.merging(["--lamp-highlight-red": "#FF0000"]) { $1 }),
@@ -315,6 +317,62 @@ struct DesignGateTests {
         #expect(heights["order"] == 0.2778, "ready then drawn, clock still: \(heights)")
         #expect(heights["moving"] == 0.0463, "no animation: \(heights)")
         #expect(heights["scheme"] == 0.0926, "light appearance: \(heights)")
+    }
+
+    /// Highlights keep their names as written: core finds one by the name
+    /// emphasis gives, so `Gold` and `gold` are two (Codex, round 1).
+    @Test func highlightsKeepTheirCase() {
+        var theme = Self.vespers
+        theme.highlights = ["Gold": "#E3C15C", "gold": "#112233"]
+        let properties = LampDesignRenderer.Tokens(theme: theme, height: 1_080).properties
+        #expect(properties["--lamp-highlight-Gold"] == "#E3C15C")
+        #expect(properties["--lamp-highlight-gold"] == "#112233")
+    }
+
+    /// The wash solve's probe lays out no hidden copies of the words at
+    /// each size unless asked: the solve never reads them (Codex, round 1).
+    @Test func theWashProbeMeasuresFitsOnlyWhenAsked() {
+        _ = NSFont.systemFont(ofSize: 12)
+        let slide = LampPresentationSlide(
+            layout: .blank, blocks: [.init(id: "w", kind: .body, text: "Grace", frame: "f")],
+            composition: .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.3)])
+        )
+        let deck = LampPresentationDeck(title: "Fits", slides: [slide])
+        #expect(LampWashSolve.probe(slide: slide, wash: nil, deck: deck) { _ in nil }.fits.isEmpty)
+        #expect(LampWashSolve.probe(slide: slide, wash: nil, deck: deck, measuresFits: true) { _ in nil }.fits.map(\.name) == ["f"])
+    }
+
+    /// A design page drawing with three's WebGPU renderer, through a
+    /// RenderPipeline, is drawn as an animation's first frame is: its frame
+    /// kept on its canvas, and drawn twice, since the first only builds its
+    /// shaders (record 0025; Codex, round 1).
+    @Test(.enabled(if: LampAnimationCaptureTests.hasWebGPU))
+    func aWebGPUDesignIsKeptAndWarmedUp() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/gpu.html")
+        try """
+        <!doctype html><html><head></head><body style="margin: 0">
+        <script type="module">
+        import * as THREE from "three/webgpu";
+        import { pass } from "three/tsl";
+        const renderer = new THREE.WebGPURenderer();
+        renderer.setSize(innerWidth, innerHeight);
+        document.body.appendChild(renderer.domElement);
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xff0000);
+        const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        camera.position.z = 5;
+        const pipeline = new THREE.RenderPipeline(renderer);
+        pipeline.outputNode = pass(scene, camera);
+        window.lamp = { ready: renderer.init(), render() { pipeline.render(); } };
+        </script></body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let design = try await session.render(file: page, size: .init(width: 256, height: 256), theme: Self.vespers)
+        let corner = try await cells(of: design.still, columns: 4, rows: 4)
+        #expect(corner[0] > 0.8 && corner[1] < 0.2 && corner[2] < 0.2, "the first cell: \(corner.prefix(3))")
     }
 
     /// Five draws of each fixture in one session, and five each in a fresh
