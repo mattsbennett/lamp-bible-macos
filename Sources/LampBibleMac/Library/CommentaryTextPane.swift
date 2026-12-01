@@ -36,6 +36,11 @@ struct CommentaryDocument: @unchecked Sendable {
         /// The front-matter section drawn, or the book's front matter from
         /// its top (no section id); nil for a chapter.
         var frontMatter: CommentaryFrontMatterPlace? = nil
+        /// The reader's chapter, in its own numbering, where the chapters
+        /// drawn are not its own (`CommentaryChapterRequest.readerChapter`):
+        /// the Septuagint's Psalm 50 beside the English 51. Nil where they
+        /// are, as for every English reader, whose key is what it always was.
+        var reader: LampVersification.Chapter? = nil
     }
 
     /// Everything about the pages that is drawn, hashed: the units' order,
@@ -153,7 +158,14 @@ struct CommentaryDocument: @unchecked Sendable {
     /// shown as 2:5, and recorded as 2:3 a later layout read 2:5 as a move
     /// of the pane's own and sent the reader there (found by Codex).
     func passage(showing target: Target) -> Int? {
-        location(of: target).flatMap(anchorIndex(containing:)).map { anchors[$0].reference }
+        anchor(showing: target)?.reference
+    }
+
+    /// The row the pane is read as once it shows `target`
+    /// (`passage(showing:)`), whole: what is mapped to the reader's
+    /// numbering, which a row's range can reach where its start cannot.
+    func anchor(showing target: Target) -> VerseAnchor? {
+        location(of: target).flatMap(anchorIndex(containing:)).map { anchors[$0] }
     }
 
     /// Where verse `reference` is followed to: of the targets covering it,
@@ -210,15 +222,13 @@ struct CommentaryDocument: @unchecked Sendable {
     /// Mark 1 where verse order had forty.
     static func build(
         title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle,
-        media: [String: CommentaryModuleMedia] = [:]
+        media: [String: CommentaryModuleMedia] = [:], reader: LampVersification.Chapter? = nil
     ) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
         // Sorted only to be drawn: the key is the pages as given, as the
         // pane fingerprints them when it reads them, or the two keys
         // differed for pages out of order (found by Codex).
-        let drawn = pages.compactMap { page in page.units.first.map { (page, $0) } }
-            .sorted { ($0.1.moduleName, $0.1.moduleID) < ($1.1.moduleName, $1.1.moduleID) }
-            .map(\.0)
+        let drawn = modulesDrawn(pages)
         var writer = CommentaryTextWriter(style: style)
         writer.media = media
         var anchors: [VerseAnchor] = []
@@ -240,7 +250,7 @@ struct CommentaryDocument: @unchecked Sendable {
             NSAttributedString(string: title, attributes: writer.attributes(font: .systemFont(ofSize: 15, weight: .bold), spaced: false)),
             spacingBefore: 0
         )
-        let rows = drawn.flatMap { LampCommentaryOutline($0).rows(of: $0.units) }
+        let rows = drawn.flatMap { module in module.outline.rows(of: module.units) }
         // The label the reader last saw: a row's own label is drawn only
         // where it says something new. A pericope's exposition runs to
         // several units, each labelled with the pericope's range, and NIC's
@@ -297,13 +307,42 @@ struct CommentaryDocument: @unchecked Sendable {
             targetLocations.append(rowStart)
         }
         return CommentaryDocument(
-            key: Key(title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages, media: media), style: style),
+            key: Key(
+                title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages, media: media), style: style,
+                reader: reader
+            ),
             text: writer.output,
             anchors: anchors,
             anchorLocations: locations,
             targets: targets,
             targetLocations: targetLocations
         )
+    }
+
+    /// Each commentary's pages as one outline, and its units in the order
+    /// they are drawn, each once by its id's bytes: a chapter's own page,
+    /// or the pages of the English chapters a reader's chapter covers, read
+    /// with the passages an earlier chapter starts, so a unit running from
+    /// one into the next is on both. One outline over the joined pages, its
+    /// rows made once, so a section opened on the first page is not opened
+    /// again on the second. Commentaries in the order the pane prints them,
+    /// by name then id; each one's pages in the order given.
+    static func modulesDrawn(_ pages: [LampCommentaryPage]) -> [(outline: LampCommentaryOutline, units: [LampCommentaryUnit])] {
+        var modules: [(first: LampCommentaryUnit, outline: LampCommentaryOutline, units: [LampCommentaryUnit], seen: Set<LampExactID>)] = []
+        for page in pages {
+            guard let first = page.units.first else { continue }
+            let index = modules.firstIndex { LampExactID($0.first.moduleID) == LampExactID(first.moduleID) } ?? {
+                modules.append((first, LampCommentaryOutline(), [], []))
+                return modules.count - 1
+            }()
+            modules[index].outline.add(page)
+            for unit in page.units where modules[index].seen.insert(LampExactID(unit.id)).inserted {
+                modules[index].units.append(unit)
+            }
+        }
+        return modules
+            .sorted { ($0.first.moduleName, $0.first.moduleID) < ($1.first.moduleName, $1.first.moduleID) }
+            .map { ($0.outline, $0.units) }
     }
 
     /// The passage whose comment `offset` falls in: the last to begin at or
@@ -1096,6 +1135,9 @@ struct CommentaryTextPane: NSViewRepresentable {
     var showNote: ((BookReaderFootnote, BookSectionReaderDocument, CGRect) -> Void)? = nil
     /// A front-matter section's link clicked: the section it opens.
     var openSection: ((CommentaryFrontMatterPlace) -> Void)? = nil
+    /// How the reader's verses cross to the commentary's at its chapter;
+    /// nil for the same verse ids both ways.
+    var readerSync: CommentaryReaderSync? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -1113,6 +1155,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         coordinator.presentImage = presentImage
         coordinator.showNote = showNote
         coordinator.openSection = openSection
+        coordinator.readerSync = readerSync
         // The selected verse first, so a chapter shown before the reader has
         // reported a position still opens at it.
         coordinator.follow(focusedReference)
@@ -1138,6 +1181,11 @@ struct CommentaryTextPane: NSViewRepresentable {
         var presentImage: ((NSImage, String) -> Void)?
         var showNote: ((BookReaderFootnote, BookSectionReaderDocument, CGRect) -> Void)?
         var openSection: ((CommentaryFrontMatterPlace) -> Void)?
+        /// How the reader's verses cross to the rows' English ones and back
+        /// (0097): every verse the reader sends is mapped before it is
+        /// followed, and every row reported to the reader is mapped back to
+        /// a verse it has loaded, or not reported. Nil syncs by verse ids.
+        var readerSync: CommentaryReaderSync?
 
         private weak var scrollView: CommentaryScrollView?
         private var textView: CommentaryTextView?
@@ -1303,12 +1351,35 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// (found by Codex).
         private func adoptReaderPosition() {
             guard isOnScreen, followsReader, let scrollLink, let document else { return }
-            let landing = pane?.takeCommentaryLanding(inChapterOf: document.anchors.first?.reference)
+            // The landing is a verse of the reader's, so it is asked by the
+            // reader's chapter: a document drawn from the chapters another
+            // numbering covers names it (`Key.reader`).
+            let readerChapter = document.key.reader.map { $0.book * 1_000_000 + $0.chapter * 1_000 + 1 }
+            let landing = pane?.takeCommentaryLanding(inChapterOf: readerChapter ?? document.anchors.first?.reference)
             scrollLink.prepareForStudyPaneChange()
-            guard let reference = landing ?? scrollLink.currentReaderAnchor ?? focusedReference,
+            guard let reference = (landing ?? scrollLink.currentReaderAnchor ?? focusedReference).flatMap(rowVerse(forReader:)),
                   let target = document.target(for: reference) else { return }
             scroll(to: target)
-            scrollLink.toolDidAdopt(document.passage(showing: target) ?? target.anchor.reference)
+            adopt(target)
+        }
+
+        /// The English verse followed for the reader's `verse`
+        /// (`CommentaryReaderSync.rowVerse(forReader:)`).
+        private func rowVerse(forReader verse: Int) -> Int? {
+            readerSync.map { $0.rowVerse(forReader: verse) } ?? verse
+        }
+
+        /// The reader's verse reported for a row on `anchor`
+        /// (`CommentaryReaderSync.readerVerse(for:)`); nil reports nothing.
+        private func readerVerse(for anchor: VerseAnchor) -> Int? {
+            readerSync.map { $0.readerVerse(for: anchor) } ?? anchor.reference
+        }
+
+        /// Records the row `target` shows as the position adopted from the
+        /// reader, in the reader's numbering, so it is not echoed back.
+        private func adopt(_ target: CommentaryDocument.Target) {
+            guard let document, let verse = readerVerse(for: document.anchor(showing: target) ?? target.anchor) else { return }
+            scrollLink?.toolDidAdopt(verse)
         }
 
         func follow(_ reference: Int?) {
@@ -1320,7 +1391,8 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard reference != focusedReference else { return }
             focusedReference = reference
             guard isOnScreen, followsReader, let reference, let document,
-                  let target = document.target(for: reference) else { return }
+                  let row = rowVerse(forReader: reference),
+                  let target = document.target(for: row) else { return }
             scrollLink?.reset()
             scroll(to: target)
         }
@@ -1329,9 +1401,10 @@ struct CommentaryTextPane: NSViewRepresentable {
             // Not while a person is scrolling the pane: it is the one leading,
             // and following the reader then pulled it back mid-gesture.
             guard isOnScreen, followsReader, !isUserScrolling, let document,
-                  let target = document.target(for: reference) else { return }
+                  let row = rowVerse(forReader: reference),
+                  let target = document.target(for: row) else { return }
             scroll(to: target)
-            scrollLink?.toolDidAdopt(document.passage(showing: target) ?? target.anchor.reference)
+            adopt(target)
         }
 
         // MARK: Scrolling
@@ -1413,8 +1486,9 @@ struct CommentaryTextPane: NSViewRepresentable {
             // Pinned, the pane is where it put itself, and any move is
             // TextKit's own, not a person's scrolling to tell the reader of.
             guard pinnedAnchor == nil, isOnScreen, followsReader, let document,
-                  let index = document.anchorIndex(containing: topOffset) else { return }
-            scrollLink?.toolDidScroll(to: document.anchors[index].reference)
+                  let index = document.anchorIndex(containing: topOffset),
+                  let verse = readerVerse(for: document.anchors[index]) else { return }
+            scrollLink?.toolDidScroll(to: verse)
         }
 
         /// Notes the text at the top edge, for `restoreTop`.

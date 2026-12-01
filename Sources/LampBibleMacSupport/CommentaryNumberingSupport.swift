@@ -1,0 +1,201 @@
+import Foundation
+import LampCore
+import LampModuleKit
+
+/// How the reader beside the commentary pane numbers its verses: its
+/// translation's `LampVersification`, and the psalm titles it keeps as
+/// verse rows (`LampLibrary.titleVerses(moduleID:)`). Read off the main
+/// thread once for a translation; the pane maps by it in memory (core's
+/// 0097, the Mac's half).
+///
+/// Every commentary is keyed to the English scheme, so the pane shows the
+/// English chapters the reader's chapter covers (`chaptersShown`), and its
+/// verse sync crosses between the two numberings (`verseMapping`).
+public struct CommentaryReaderNumbering: Sendable {
+    public let versification: LampVersification
+    /// The verse-0 refs the translation keeps as rows: what core's
+    /// `readerVerse` asks as `holds`.
+    public let titleVerses: Set<Int>
+
+    public init(versification: LampVersification, titleVerses: Set<Int>) {
+        self.versification = versification
+        self.titleVerses = titleVerses
+    }
+
+    /// The commentary chapters the pane shows beside `chapter` of `book` in
+    /// the reader's numbering: core's `englishChapters(covering:of:in:)`,
+    /// which is the reader's own chapter where the numbering is English's.
+    /// The Septuagint's Psalm 50 is the English [51], the original's
+    /// Malachi 3 is [3, 4], the Septuagint's Ezra 13 is Nehemiah [3, 4], and
+    /// the Septuagint's Psalm 151 is none.
+    ///
+    /// A chapter the numbering lacks keeps its own number, as the pane always
+    /// read it: there is nothing to map it by (the phone's rule).
+    public func chaptersShown(book: Int, chapter: Int) -> [LampVersification.Chapter] {
+        guard versification.lastVerse(ofChapterOf: book * 1_000_000 + chapter * 1_000) != nil else {
+            return [LampVersification.Chapter(book: book, chapter: chapter)]
+        }
+        return LampVersification.englishChapters(covering: chapter, of: book, in: versification)
+    }
+
+    /// How the pane's verse sync crosses between the reader's numbering and
+    /// the commentary's at `chapter` of `book`; nil where every verse there
+    /// is its own English counterpart both ways, so the pane syncs by verse
+    /// ids as it always has. Both ways: the Septuagint's Genesis 35 lacks
+    /// 35:21, and an English note on it would move the reader to 35:20 by
+    /// raw ids (the phone's Codex).
+    public func verseMapping(book: Int, chapter: Int) -> CommentaryVerseMapping? {
+        let english = LampVersification.standard(.english)
+        let head = book * 1_000_000 + chapter * 1_000
+        let mapping = CommentaryVerseMapping(reader: versification, titleVerses: titleVerses)
+        for verse in versification.verses(from: head, through: head + 999)
+        where versification.counterparts(of: verse, in: english) != [verse] {
+            return mapping
+        }
+        for verse in english.verses(from: head, through: head + 999)
+        where english.counterparts(of: verse, in: versification) != [verse] {
+            return mapping
+        }
+        return nil
+    }
+}
+
+/// The verse sync between a reader in its own numbering and the commentary
+/// pane's rows in the English scheme, by core's verse map (0097).
+public struct CommentaryVerseMapping: Sendable {
+    /// The reader's numbering.
+    public let reader: LampVersification
+    /// The titles the reader's translation keeps as verse rows.
+    public let titleVerses: Set<Int>
+
+    public init(reader: LampVersification, titleVerses: Set<Int>) {
+        self.reader = reader
+        self.titleVerses = titleVerses
+    }
+
+    /// The English verses the reader's `verse` is, in reading order: every
+    /// one of its counterparts, as a title can be two; none where English
+    /// has none.
+    public func rowVerses(forReader verse: Int) -> [Int] {
+        reader.counterparts(of: verse, in: .standard(.english)).sorted()
+    }
+
+    /// The reader's verse a row covering English `start` through `end` (or
+    /// `start` alone) takes the reader to, among the verses `loaded` accepts:
+    /// core's one rule for both apps (`LampVersification.readerVerse(forEnglish:…)`),
+    /// with the titles the translation keeps as `holds`. Nil where none of
+    /// the row's verses is loaded there: the reader stays where it is.
+    public func readerVerse(forRow start: Int, through end: Int? = nil, loaded: (Int) -> Bool) -> Int? {
+        LampVersification.readerVerse(
+            forEnglish: start, through: end, in: reader, loaded: loaded, holds: { titleVerses.contains($0) }
+        )
+    }
+}
+
+/// The commentary pane's verse sync at the reader's chapter: the mapping
+/// there (nil for the same verse ids both ways) and the verses the reader
+/// has laid out, which is its whole chapter (`ReaderWorkspace.chapter`).
+public struct CommentaryReaderSync: Sendable {
+    public let mapping: CommentaryVerseMapping?
+    public let loaded: Set<Int>
+
+    public init(mapping: CommentaryVerseMapping?, loaded: Set<Int>) {
+        self.mapping = mapping
+        self.loaded = loaded
+    }
+
+    /// The English verse the pane follows for the reader's `verse`: the
+    /// first of its counterparts; nil, following nothing, where it has
+    /// none. The verse itself where the numbering is English's.
+    public func rowVerse(forReader verse: Int) -> Int? {
+        guard let mapping else { return verse }
+        return mapping.rowVerses(forReader: verse).first
+    }
+
+    /// The reader's verse the pane reports for a row on `anchor`, an English
+    /// passage; nil, reporting nothing, where none of its verses is loaded.
+    /// The row's first verse where the numbering is English's, as the pane
+    /// always reported it.
+    public func readerVerse(for anchor: VerseAnchor) -> Int? {
+        guard let mapping else { return anchor.reference }
+        return mapping.readerVerse(forRow: anchor.reference, through: anchor.endReference, loaded: loaded.contains)
+    }
+}
+
+/// What the commentary pane reads beside the reader: the commentary, and
+/// the reader's chapter, or the English chapters it covers.
+///
+/// Keyed on the chapters shown, never on the reader's raw chapter number
+/// while its numbering is still being read (`awaitsNumbering`), so a
+/// Septuagint reader at Psalm 50 never flashes the English Psalm 50.
+public struct CommentaryChapterRequest: Hashable, Sendable {
+    /// The reader's book and chapter, in its own numbering.
+    public let bookNumber: Int?
+    public let chapterNumber: Int?
+    public let moduleID: String?
+    /// The English chapters shown where they are not the reader's own
+    /// chapter; nil where they are, as for every English reader, whose
+    /// request is what it always was.
+    public let covering: [LampVersification.Chapter]?
+    /// The reader has a chapter, but its numbering is not read yet: nothing
+    /// is read until it is.
+    public let awaitsNumbering: Bool
+
+    public init(
+        bookNumber: Int?, chapterNumber: Int?, moduleID: String?,
+        covering: [LampVersification.Chapter]? = nil, awaitsNumbering: Bool = false
+    ) {
+        self.bookNumber = bookNumber
+        self.chapterNumber = chapterNumber
+        self.moduleID = moduleID
+        self.covering = covering
+        self.awaitsNumbering = awaitsNumbering
+    }
+
+    /// The request beside a reader at `chapter` of `book`, numbered by
+    /// `numbering` (nil while it is read).
+    public static func beside(
+        book: Int?, chapter: Int?, moduleID: String?, numbering: CommentaryReaderNumbering?
+    ) -> CommentaryChapterRequest {
+        guard let book, let chapter else {
+            return CommentaryChapterRequest(bookNumber: book, chapterNumber: chapter, moduleID: moduleID)
+        }
+        guard let numbering else {
+            return CommentaryChapterRequest(bookNumber: book, chapterNumber: chapter, moduleID: moduleID, awaitsNumbering: true)
+        }
+        let shown = numbering.chaptersShown(book: book, chapter: chapter)
+        let own = [LampVersification.Chapter(book: book, chapter: chapter)]
+        return CommentaryChapterRequest(
+            bookNumber: book, chapterNumber: chapter, moduleID: moduleID, covering: shown == own ? nil : shown
+        )
+    }
+
+    /// The pages read, in order, each one `commentaryPages` call in its own
+    /// book: the reader's chapter, or each chapter it covers. None while the
+    /// numbering is read, or for a chapter no English chapter holds.
+    public var pages: [LampVersification.Chapter] {
+        guard !awaitsNumbering, let bookNumber, let chapterNumber else { return [] }
+        return covering ?? [LampVersification.Chapter(book: bookNumber, chapter: chapterNumber)]
+    }
+
+    /// Whether each page is read with the passages an earlier chapter starts
+    /// and runs into it: covered English chapters need not run on, so a note
+    /// filed under the chapter between two of them is on the later one
+    /// (Russian Romans 14 covers English 14 and 16). The reader's own
+    /// chapter is read as it always was, without them (the phone's rule).
+    public var includesEarlierPassages: Bool { covering != nil }
+
+    /// The books the pages are in, in order, each once.
+    public var books: [Int] {
+        var books: [Int] = []
+        for page in pages where !books.contains(page.book) { books.append(page.book) }
+        return books
+    }
+
+    /// The reader's chapter as a chapter, for a document drawn from other
+    /// chapters than its own; nil where the pages are its own.
+    public var readerChapter: LampVersification.Chapter? {
+        guard covering != nil, let bookNumber, let chapterNumber else { return nil }
+        return LampVersification.Chapter(book: bookNumber, chapter: chapterNumber)
+    }
+}

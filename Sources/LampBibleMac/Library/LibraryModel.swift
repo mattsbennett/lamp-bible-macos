@@ -112,6 +112,11 @@ final class LibraryModel: ObservableObject {
     /// same id from the one before, which `modules` may not. Published only
     /// when it changes.
     @Published private(set) var commentaryRevisions: [LampExactID: CommentaryModuleRevision] = [:]
+    /// Each installed translation's file as it stood when the library was
+    /// last read, by id, as `commentaryRevisions` is: what tells the
+    /// commentary pane a translation installed again under the same id has
+    /// a numbering to read again (`CommentaryNumberings`).
+    @Published private(set) var translationRevisions: [LampExactID: CommentaryModuleRevision] = [:]
     /// Each translation's own book names, by translation and book number,
     /// read with the modules: a Spanish translation's Génesis rather than
     /// the app's Genesis.
@@ -2093,10 +2098,22 @@ final class LibraryModel: ObservableObject {
     private func readCommentaryRevisions() async {
         let files = (try? await library.installedModuleFiles()) ?? []
         var revisions: [LampExactID: CommentaryModuleRevision] = [:]
-        for file in files where file.module.kind == .commentary {
-            revisions[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
+        var translations: [LampExactID: CommentaryModuleRevision] = [:]
+        for file in files {
+            switch file.module.kind {
+            case .commentary: revisions[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
+            case .translation: translations[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
+            default: break
+            }
         }
         if revisions != commentaryRevisions { commentaryRevisions = revisions }
+        if translations != translationRevisions { translationRevisions = translations }
+    }
+
+    /// The revision of the translation `moduleID` names, by its id's bytes;
+    /// nil for one with no file of its own, as a bundled one.
+    func translationRevision(of moduleID: String) -> CommentaryModuleRevision? {
+        translationRevisions[LampExactID(moduleID)]
     }
 
     /// The revision of the commentary `moduleID` names, by its id's bytes;

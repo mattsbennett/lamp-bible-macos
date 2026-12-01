@@ -39,6 +39,15 @@ import Testing
 /// `measuresSearchingWithFrontMatter` times core's module search with and
 /// without front matter on 27 volumes of it.
 ///
+/// `measuresTheReadersNumbering` times what the pane works out beside a
+/// reader numbered otherwise (M4 item 1): the chapters shown and the verse
+/// map at a chapter, for Psalm 119 in the Septuagint's scheme, and the
+/// mapping each reader-anchor event makes, both ways.
+///
+/// `measuresTwoPagesAgainstOne` times the pane's read and build of the
+/// original's Malachi 3, the English 3 and 4, against the English
+/// Malachi 3 alone, on a scratch library.
+///
 /// `measuresTheFrontMatterReads` times the three library reads a section
 /// opens with (its book's sections, the section, the volume's media) on a
 /// scratch library holding that section among 22 top-level ones, as
@@ -544,6 +553,102 @@ struct CommentaryPaneMeasurementTests {
             }
         }
     }
+    /// The numbering's work beside a Septuagint reader: once a chapter, the
+    /// chapters shown and the verse map; then each reader-anchor event,
+    /// a reader verse to its row and a row back to the reader, which fire
+    /// while scrolling. Psalm 119 is the Septuagint's 118 (176 verses, and
+    /// a map at once), and its own 119 (the English 120); Genesis 1 is a
+    /// chapter numbered alike, which the verse map walks whole both ways.
+    @Test(.enabled(if: enabled()))
+    func measuresTheReadersNumbering() {
+        let clock = ContinuousClock()
+        let septuagint = LampVersification.standard(.septuagint)
+        let numbering = CommentaryReaderNumbering(versification: septuagint, titleVerses: [])
+        let iterations = 200
+        for (book, chapter) in [(19, 118), (19, 119), (1, 1)] {
+            for run in 1...max(runs, 1) {
+                var shown: [LampVersification.Chapter] = []
+                var mapping: CommentaryVerseMapping?
+                let chapterMs = Self.milliseconds(clock.measure {
+                    for _ in 0..<iterations {
+                        shown = numbering.chaptersShown(book: book, chapter: chapter)
+                        mapping = numbering.verseMapping(book: book, chapter: chapter)
+                    }
+                }) / Double(iterations)
+                let head = book * 1_000_000 + chapter * 1_000
+                let verses = septuagint.verses(from: head, through: head + 999)
+                let sync = CommentaryReaderSync(mapping: mapping, loaded: Set(verses))
+                var rows: [Int] = []
+                let toRowMs = Self.milliseconds(clock.measure {
+                    for _ in 0..<iterations { rows = verses.compactMap(sync.rowVerse(forReader:)) }
+                }) / Double(iterations * max(verses.count, 1))
+                var back: [Int] = []
+                let toReaderMs = Self.milliseconds(clock.measure {
+                    for _ in 0..<iterations { back = rows.compactMap { sync.readerVerse(for: VerseAnchor(reference: $0)) } }
+                }) / Double(iterations * max(rows.count, 1))
+                #expect(!rows.isEmpty && !back.isEmpty, "the verses mapped")
+                print(String(
+                    format: "SCALE commentaryNumbering book=%d chapter=%d run=%d verses=%d shown=%@ mapped=%@ chapterMs=%.4f perEventToRowMs=%.5f perEventToReaderMs=%.5f",
+                    book, chapter, run, verses.count, shown.map { "\($0.book):\($0.chapter)" }.joined(separator: ","),
+                    mapping == nil ? "no" : "yes", chapterMs, toRowMs, toReaderMs
+                ))
+            }
+        }
+    }
+
+    /// The pane's read and build of two pages against one: the original's
+    /// Malachi 3, which shows the English 3 and 4 (each 40 notes of 900
+    /// characters, one running from 3 into 4), against the English
+    /// Malachi 3. Read through `CommentaryRead.read`, as the pane reads,
+    /// and built as the pane builds (`CommentaryDocument.build`).
+    @Test(.enabled(if: enabled()))
+    @MainActor
+    func measuresTwoPagesAgainstOne() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-two-pages-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func verses(_ chapter: Int) -> String {
+            (1...40).map { verse in
+                let start = 39_000_000 + chapter * 1_000 + verse
+                let end = chapter == 3 && verse == 40 ? #","ev":39004002"# : ""
+                return #"{"sv":\#(start)\#(end),"commentary":{"text":"\#(Self.comment(length: 900).text)"}}"#
+            }.joined(separator: ",")
+        }
+        let volume = #"""
+        {"meta":{"schemaVersion":"2.3","id":"SCALE_Mal","type":"commentary","seriesAbbrev":"SCALE",
+                 "seriesFull":"Scale Notes","title":"Scale Notes on Malachi"},
+         "book":"Malachi","bookNumber":39,
+         "chapters":[{"chapter":3,"verses":[\#(verses(3))]},{"chapter":4,"verses":[\#(verses(4))]}]}
+        """#
+        let archive = root.appendingPathComponent("SCALE_Mal.lamp")
+        _ = try LampModuleCompiler().compile(data: Data(volume.utf8), sourceFilename: "SCALE_Mal.json", destinationURL: archive)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true))
+        _ = try await library.install(from: archive)
+
+        let clock = ContinuousClock()
+        for (name, scheme) in [("one", LampVersification.Scheme.english), ("two", .original)] {
+            let numbering = CommentaryReaderNumbering(versification: .standard(scheme), titleVerses: [])
+            let request = CommentaryChapterRequest.beside(book: 39, chapter: 3, moduleID: "SCALE_Mal", numbering: numbering)
+            for run in 1...max(runs, 1) {
+                var start = clock.now
+                let read = try await CommentaryRead.read(request, moduleID: "SCALE_Mal", library: library, commentaryIDs: ["SCALE_Mal"])
+                let readMs = Self.milliseconds(clock.now - start)
+                start = clock.now
+                let document = CommentaryDocument.build(
+                    title: "Malachi 3", pages: read.pages, style: Self.style, media: read.media, reader: request.readerChapter
+                )
+                let buildMs = Self.milliseconds(clock.now - start)
+                #expect(document.anchors.count == (name == "one" ? 40 : 80), "\(name) drew every note once")
+                print(String(
+                    format: "SCALE commentaryPages pages=%@ run=%d requested=%d units=%d rows=%d characters=%d readMs=%.2f buildMs=%.2f",
+                    name, run, request.pages.count, read.pages.flatMap(\.units).count, document.anchors.count,
+                    document.text.length, readMs, buildMs
+                ))
+            }
+        }
+    }
+
     /// The three library reads a front-matter section opens with, on a
     /// scratch library: its book's 22 top-level sections, then (e)'s
     /// section, then the volume's media. Run 1 is the library's first read

@@ -164,8 +164,10 @@ final class StudyPaneState {
         commentaryLanding = nil
     }
 
-    /// The verse to land on, once, by a chapter document whose verses are
-    /// in the chapter of `reference`; nil, the landing kept, for any other.
+    /// The verse to land on, once, by a chapter document drawn beside the
+    /// reader's chapter of `reference` (its first row's, or for the English
+    /// chapters another numbering covers, the reader's own: the landing is
+    /// a verse of the reader's); nil, the landing kept, for any other.
     /// A chapter changed while away left the last chapter's document up
     /// while the new one was read, and that document took the landing
     /// (found by Codex).
@@ -2998,12 +3000,87 @@ struct DictionaryResultView: View {
 
 /// A chapter's commentary as read: its pages, and their fingerprint, worked
 /// out with them away from the main actor and kept with them in the recents.
-private struct CommentaryRead: Sendable {
+struct CommentaryRead: Sendable {
     let pages: [LampCommentaryPage]
     /// Each commentary's pictures and recordings for the chapter, which its
     /// blocks draw.
     let media: [String: CommentaryModuleMedia]
     let content: Int
+
+    /// Reads `request` for the commentary `moduleID`: one `commentaryPages`
+    /// call per chapter shown, in that chapter's own book, with the passages
+    /// earlier chapters start only for chapters another numbering covers
+    /// (`CommentaryChapterRequest.includesEarlierPassages`); then the
+    /// volume's media for each book the pages are in, which its blocks
+    /// name, kept in `Media/Commentaries/<module>`. None read is none drawn:
+    /// each block says its file is missing. An English reader's chapter is
+    /// one page and one book, read as it always was.
+    ///
+    /// Fingerprinted away from the main actor, as that reads every unit's
+    /// blocks and references, which core 6.2b works out on a first read.
+    static func read(
+        _ request: CommentaryChapterRequest, moduleID: String, library: LampLibrary, commentaryIDs: [String]
+    ) async throws -> CommentaryRead {
+        var pages: [LampCommentaryPage] = []
+        for page in request.pages {
+            pages += try await library.commentaryPages(
+                bookNumber: page.book,
+                chapterNumber: page.chapter,
+                moduleIDs: [moduleID],
+                includingEarlierPassages: request.includesEarlierPassages
+            )
+        }
+        var items: [LampBookMedia] = []
+        for book in request.books {
+            items += (try? await library.commentaryMedia(moduleID: moduleID, bookNumber: book)) ?? []
+        }
+        let root = library.rootURL
+        let media = [moduleID: CommentaryModuleMedia(
+            items: items,
+            folders: LampBookMediaFiles.libraryFolders(
+                libraryRootURL: root, moduleID: moduleID, kind: .commentary, otherModulesOfKind: commentaryIDs
+            ),
+            libraryRootURL: root
+        )]
+        let read = pages
+        return await Task.detached(priority: .userInitiated) {
+            CommentaryRead(pages: read, media: media, content: CommentaryDocument.contentFingerprint(of: read, media: media))
+        }.value
+    }
+}
+
+/// Each translation's numbering as the commentary pane reads it
+/// (`CommentaryReaderNumbering`), by the translation's id and the revision
+/// of its file: a pane made anew has its reader's on its first frame rather
+/// than waiting a read, and a translation installed again under the same id
+/// is read again, not mapped by the numbering it had.
+@MainActor
+enum CommentaryNumberings {
+    struct Key: Hashable {
+        let translation: LampExactID
+        let revision: CommentaryModuleRevision?
+    }
+
+    private static var known: [Key: CommentaryReaderNumbering] = [:]
+
+    static func known(_ key: Key) -> CommentaryReaderNumbering? {
+        known[key]
+    }
+
+    /// The numbering of `translationID`, read from the library: its
+    /// versification and the psalm titles it keeps as verses. A failed read
+    /// of either is, for now, the English scheme or no titles, and isn't
+    /// kept, so the next pane reads it again (the phone's rule).
+    static func read(_ key: Key, translationID: String, library: LampLibrary) async -> CommentaryReaderNumbering {
+        if let numbering = known[key] { return numbering }
+        let versification = try? await library.versification(moduleID: translationID)
+        let titles = try? await library.titleVerses(moduleID: translationID)
+        let numbering = CommentaryReaderNumbering(
+            versification: versification ?? .standard(.english), titleVerses: titles ?? []
+        )
+        if versification != nil, titles != nil { known[key] = numbering }
+        return numbering
+    }
 }
 
 /// A commentary note opened from its marker.
@@ -3059,12 +3136,6 @@ private struct CommentaryPresentedImage: Identifiable {
     let caption: String
 }
 
-private struct CommentaryRequest: Hashable {
-    let bookNumber: Int?
-    let chapterNumber: Int?
-    let moduleID: String?
-}
-
 /// A front-matter read (`CommentaryFrontMatterReadKey`) at the pane's type.
 private struct CommentaryFrontMatterRequest: Hashable {
     let key: CommentaryFrontMatterReadKey
@@ -3090,7 +3161,7 @@ private struct CommentaryInspectorView: View {
     @EnvironmentObject private var reader: ReaderWorkspace
     @Environment(StudyPaneState.self) private var studyPane
     /// The request `pages` answers, when it was put up from the recent ones.
-    @State private var shownRequest: CommentaryRequest?
+    @State private var shownRequest: CommentaryChapterRequest?
     @AppStorage("studyInspector.commentaryModuleID") private var preferredModuleID = ""
     @AppStorage("commentary.fontSize") private var fontSize = LampTextScale.commentaryText.defaultValue
     @AppStorage("commentary.lineSpacing") private var lineSpacing = LampTextScale.commentaryLineSpacing.defaultValue
@@ -3111,6 +3182,14 @@ private struct CommentaryInspectorView: View {
     /// reinstalled with the same units but new words, or under another
     /// section, is not drawn from the cache.
     @State private var unitsContent = 0
+    /// The reader's chapter `pages` were read beside, where they are the
+    /// chapters another numbering covers (`CommentaryChapterRequest.readerChapter`).
+    @State private var unitsReader: LampVersification.Chapter?
+    /// The reader's translation's numbering, as last read, and the
+    /// translation and revision it was read for.
+    @State private var numbering: (key: CommentaryNumberings.Key, value: CommentaryReaderNumbering)?
+    /// The verse sync at the reader's chapter, worked out once a chapter.
+    @State private var readerSync: CommentaryReaderSync?
     @State private var isLoading = false
     @State private var errorMessage: String?
     @EnvironmentObject private var scrollLink: ReaderScrollLink
@@ -3133,11 +3212,51 @@ private struct CommentaryInspectorView: View {
     /// The whole chapter loads at once, deliberately: a panel that only held the
     /// selected verse would have nothing to scroll through, and reloading on every
     /// verse would make following the reader a stutter of database reads.
-    private var request: CommentaryRequest {
-        CommentaryRequest(
-            bookNumber: reader.chapter?.book.id,
-            chapterNumber: reader.chapter?.number,
-            moduleID: activeModuleID
+    /// The chapters are those the reader's chapter covers in the English
+    /// numbering every commentary is keyed to, read once the reader's
+    /// numbering is (`CommentaryChapterRequest.beside`).
+    private var request: CommentaryChapterRequest {
+        .beside(
+            book: reader.chapter?.book.id,
+            chapter: reader.chapter?.number,
+            moduleID: activeModuleID,
+            numbering: readerNumbering
+        )
+    }
+
+    /// The reader's translation and its file's revision: what its numbering
+    /// is read for.
+    private var numberingKey: CommentaryNumberings.Key? {
+        reader.chapter.map {
+            CommentaryNumberings.Key(
+                translation: LampExactID($0.translationID), revision: model.translationRevision(of: $0.translationID)
+            )
+        }
+    }
+
+    /// The reader's numbering, once read: this pane's own read, or one any
+    /// pane made of the same translation and revision.
+    private var readerNumbering: CommentaryReaderNumbering? {
+        guard let key = numberingKey else { return nil }
+        if let numbering, numbering.key == key { return numbering.value }
+        return CommentaryNumberings.known(key)
+    }
+
+    /// What the verse sync is worked out from: the reader's numbering, once
+    /// read, and its chapter.
+    private struct ReaderSyncKey: Equatable {
+        let numbering: CommentaryNumberings.Key?
+        let read: Bool
+        let book: Int?
+        let chapter: Int?
+        let verses: [Int]
+    }
+
+    private var readerSyncKey: ReaderSyncKey {
+        ReaderSyncKey(
+            numbering: numberingKey, read: readerNumbering != nil,
+            book: reader.chapter?.book.id, chapter: reader.chapter?.number,
+            verses: reader.chapter?.verses.map(\.id) ?? []
         )
     }
 
@@ -3204,6 +3323,22 @@ private struct CommentaryInspectorView: View {
             }
         }
         .task(id: frontMatterRequest) { await loadFrontMatter() }
+        // The reader's numbering, read once a translation and revision.
+        .task(id: numberingKey) {
+            guard let key = numberingKey, let translationID = reader.chapter?.translationID else { return }
+            let read = await CommentaryNumberings.read(key, translationID: translationID, library: model.library)
+            guard !Task.isCancelled, key == numberingKey else { return }
+            numbering = (key, read)
+        }
+        .onChange(of: readerSyncKey, initial: true) { _, key in
+            guard let numbering = readerNumbering, let book = key.book, let chapter = key.chapter else {
+                readerSync = nil
+                return
+            }
+            readerSync = CommentaryReaderSync(
+                mapping: numbering.verseMapping(book: book, chapter: chapter), loaded: Set(key.verses)
+            )
+        }
         // A tab chosen again shows its chapter's commentary in this update,
         // from the recent ones, rather than the last tab's until it is read.
         .onChange(of: request, initial: true) { _, request in
@@ -3215,15 +3350,21 @@ private struct CommentaryInspectorView: View {
             media = recent.media
             unitsTitle = contextDescription
             unitsContent = recent.content
+            unitsReader = request.readerChapter
             errorMessage = nil
             isLoading = false
             shownRequest = request
         }
         .task(id: request) {
-            guard let book = request.bookNumber,
-                  let chapter = request.chapterNumber,
+            guard request.bookNumber != nil, request.chapterNumber != nil,
                   let moduleID = request.moduleID else {
                 pages = []
+                return
+            }
+            // The reader's numbering is still being read: which chapters to
+            // show is not known yet, and its raw number may be another psalm.
+            guard !request.awaitsNumbering else {
+                isLoading = true
                 return
             }
             // Already up from the recent ones: a chapter's commentary cannot
@@ -3233,39 +3374,17 @@ private struct CommentaryInspectorView: View {
             errorMessage = nil
             let title = contextDescription
             do {
-                let pages = try await model.library.commentaryPages(
-                    bookNumber: book,
-                    chapterNumber: chapter,
-                    moduleIDs: [moduleID]
+                // Set with the pages it is of, so the document's key never
+                // pairs them with another chapter's.
+                let read = try await CommentaryRead.read(
+                    request, moduleID: moduleID, library: model.library, commentaryIDs: model.commentaries.map(\.id)
                 )
-                // The volume's media, for the pictures and recordings its
-                // blocks name, kept in `Media/Commentaries/<module>`. None
-                // read is none drawn: each block says its file is missing.
-                let items = (try? await model.library.commentaryMedia(moduleID: moduleID, bookNumber: book)) ?? []
-                let root = model.library.rootURL
-                let media = [moduleID: CommentaryModuleMedia(
-                    items: items,
-                    folders: LampBookMediaFiles.libraryFolders(
-                        libraryRootURL: root, moduleID: moduleID, kind: .commentary,
-                        otherModulesOfKind: model.commentaries.map(\.id)
-                    ),
-                    libraryRootURL: root
-                )]
-                // Fingerprinted away from the main actor, as it reads every
-                // unit's blocks and references, which core 6.2b works out
-                // on a first read; set with the pages it is of, so the
-                // document's key never pairs them with another chapter's.
-                let read = await Task.detached(priority: .userInitiated) {
-                    CommentaryRead(
-                        pages: pages, media: media,
-                        content: CommentaryDocument.contentFingerprint(of: pages, media: media)
-                    )
-                }.value
                 guard !Task.isCancelled else { return }
                 self.pages = read.pages
                 self.media = read.media
                 unitsTitle = title
                 unitsContent = read.content
+                unitsReader = request.readerChapter
                 studyPane.recents.keep(read, for: request)
             } catch {
                 errorMessage = error.localizedDescription
@@ -3283,7 +3402,7 @@ private struct CommentaryInspectorView: View {
             let pages = pages
             let media = media
             let built = await Task.detached(priority: .userInitiated) {
-                CommentaryDocument.build(title: key.title, pages: pages, style: key.style, media: media)
+                CommentaryDocument.build(title: key.title, pages: pages, style: key.style, media: media, reader: key.reader)
             }.value
             // Kept even when the chapter moved on meanwhile, so coming back
             // to it finds it built; shown only if it is still the one up.
@@ -3301,7 +3420,8 @@ private struct CommentaryInspectorView: View {
             title: unitsTitle,
             unitIDs: units.map(\.id),
             content: unitsContent,
-            style: CommentaryTextStyle(fontSize: fontSize, lineSpacing: lineSpacing, typeface: typeface)
+            style: CommentaryTextStyle(fontSize: fontSize, lineSpacing: lineSpacing, typeface: typeface),
+            reader: unitsReader
         )
     }
 
@@ -3583,7 +3703,8 @@ private struct CommentaryInspectorView: View {
                 noteAnchor = rect
                 shownNote = CommentaryShownNote(footnote: footnote, document: document)
             },
-            openSection: { open($0) }
+            openSection: { open($0) },
+            readerSync: readerSync
         )
         // On a view of its own, so it and the reference preview
         // each have a popover.
