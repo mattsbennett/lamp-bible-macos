@@ -1146,9 +1146,6 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// is where the pane starts, not a selection to follow.
         private var focusedReference: Int?
         private var hasSeenFocus = false
-        /// Whether a verse was selected while front matter was up: the
-        /// chapter it returns to then opens at that verse.
-        private var selectedWhileAway = false
         /// The passage the pane last moved itself to, held at the top until a
         /// person scrolls, clicks or types in the pane. TextKit moves the
         /// view itself in its layout passes, and does not always keep what
@@ -1299,12 +1296,16 @@ struct CommentaryTextPane: NSViewRepresentable {
 
         /// A newly shown chapter starts where the reader is, not at its own
         /// first passage, and does not report that first position back.
+        /// A chapter shown on coming back from front matter for a verse chosen
+        /// lands on that verse, which the pane's state carries
+        /// (`StudyPaneState.returnToReader`), not on the reader's top edge:
+        /// a verse chosen again changed no selection for the pane to see
+        /// (found by Codex).
         private func adoptReaderPosition() {
-            let selected = selectedWhileAway ? focusedReference : nil
-            selectedWhileAway = false
             guard isOnScreen, followsReader, let scrollLink, let document else { return }
+            let landing = pane?.takeCommentaryLanding()
             scrollLink.prepareForStudyPaneChange()
-            guard let reference = selected ?? scrollLink.currentReaderAnchor ?? focusedReference,
+            guard let reference = landing ?? scrollLink.currentReaderAnchor ?? focusedReference,
                   let target = document.target(for: reference) else { return }
             scroll(to: target)
             scrollLink.toolDidAdopt(document.passage(showing: target) ?? target.anchor.reference)
@@ -1318,7 +1319,6 @@ struct CommentaryTextPane: NSViewRepresentable {
             }
             guard reference != focusedReference else { return }
             focusedReference = reference
-            if !followsReader, reference != nil { selectedWhileAway = true }
             guard isOnScreen, followsReader, let reference, let document,
                   let target = document.target(for: reference) else { return }
             scrollLink?.reset()

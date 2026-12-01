@@ -2158,15 +2158,24 @@ struct TranslationReaderView: View, Equatable {
 
     private func openVerseStudy(_ verse: LampVerse) {
         prepareChapterForStudy(reference: verse.id)
-        selectVerseFromReader(verse.id)
-        if !Self.keepsVerseTool(studyPane.tool) {
-            if model.hasPersonalNote(for: verse.id) || model.hasInstalledNote(for: verse.id) {
-                studyPane.tool = "notes"
-            } else if verse.hasFootnotes || verse.annotations.contains(where: { $0.strongs != nil }) {
-                studyPane.tool = "verse"
-            }
-        }
+        let endedAway = selectVerseFromReader(verse.id)
+        studyPane.tool = Self.verseStudyTool(
+            current: studyPane.tool, endedCommentaryAway: endedAway,
+            hasNotes: model.hasPersonalNote(for: verse.id) || model.hasInstalledNote(for: verse.id),
+            hasVerseDetail: verse.hasFootnotes || verse.annotations.contains(where: { $0.strongs != nil })
+        )
         showingStudyInspector = true
+    }
+
+    /// The study tool a verse's number opens: Notes or Verse where the verse
+    /// has something there, unless the reader is on either already, or the
+    /// click took the commentary pane back from front matter to the chapter,
+    /// which it then shows (found by Codex). Otherwise the tool as it is.
+    static func verseStudyTool(current: String, endedCommentaryAway: Bool, hasNotes: Bool, hasVerseDetail: Bool) -> String {
+        if keepsVerseTool(current) || (endedCommentaryAway && current == "commentary") { return current }
+        if hasNotes { return "notes" }
+        if hasVerseDetail { return "verse" }
+        return current
     }
 
     /// Notes and Verse are both about the verse clicked, so a reader on
@@ -2192,8 +2201,8 @@ struct TranslationReaderView: View, Equatable {
             // whichever translation holds it.
             prepareChapterForStudy(reference: reference)
             workspace.focusVerse(reference)
-            studyPane.verseWasSelected(reference)
-            if !Self.keepsVerseTool(studyPane.tool) {
+            let endedAway = studyPane.returnToReader(because: .verseChosen(reference))
+            if !Self.keepsVerseTool(studyPane.tool), !(endedAway && studyPane.tool == "commentary") {
                 studyPane.tool = model.hasPersonalNote(for: reference) || model.hasInstalledNote(for: reference)
                     ? "notes"
                     : "verse"
@@ -2537,14 +2546,18 @@ struct TranslationReaderView: View, Equatable {
         showingStudyInspector = true
     }
 
-    private func selectVerseFromReader(_ reference: Int) {
+    /// A verse chosen in the reader on purpose: selected, and the commentary
+    /// pane taken back from front matter to it. Returns whether the pane was
+    /// away.
+    @discardableResult
+    private func selectVerseFromReader(_ reference: Int) -> Bool {
         // Armed only for a change, which is what clears it: choosing the verse
         // already chosen changes nothing, and a flag left armed would swallow
         // the scroll of the next verse chosen from elsewhere in the chapter.
         isSelectingVerseFromReader = reference != workspace.selectedVerseReference
         workspace.focusVerse(reference)
         // The verse chosen again too, which changes no verse number.
-        studyPane.verseWasSelected(reference)
+        return studyPane.returnToReader(because: .verseChosen(reference))
     }
 
     private func openLexicon(_ lookup: LexiconLookupLink) {

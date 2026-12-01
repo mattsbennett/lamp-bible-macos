@@ -82,30 +82,71 @@ public enum CommentaryPaneContent: Equatable, Sendable {
         }
         return hasChapter ? .chapter : .noChapter
     }
+}
 
-    /// What happens while the pane shows front matter.
-    public enum Event: Equatable, Sendable {
-        /// Its Back button.
-        case back
-        /// Another commentary chosen in its picker.
-        case commentaryChosen
-        /// The reader's selected verse set, or cleared (nil).
-        case verseSelected(Int?)
-        /// The reader moved to another chapter.
-        case chapterChanged
-        /// The reader or the pane scrolled.
-        case scrolled
+/// Why the commentary pane goes back from front matter to the reader's
+/// chapter: the one list of what ends "away" (`StudyPaneState.returnToReader`).
+/// Nothing else does. Scrolling, changing chapter, a tab put back where it
+/// was, a passage opened from Search, a link or history, and Read Aloud
+/// moving its focus verse by verse are not reasons, so none of them takes the
+/// pane back (the owner's call, 2026-12-01).
+public enum CommentaryReturnReason: Equatable, Sendable {
+    /// The pane's own Back.
+    case back
+    /// Another commentary chosen in the pane's picker.
+    case commentaryPicked
+    /// A verse chosen on purpose: clicked, its number clicked, or Show Study
+    /// Tools on it, whether or not it was the verse already selected. The
+    /// chapter lands on it.
+    case verseChosen(Int)
+    // M4: the reader arriving at a passage a link in front matter opened.
+
+    /// The verse the chapter lands on; nil lands where the reader is.
+    public var landingVerse: Int? {
+        if case .verseChosen(let verse) = self { verse } else { nil }
+    }
+}
+
+/// A commentary's installed file as it stands: what tells one install from
+/// the next over the same id. Installing replaces the file, so its size,
+/// modification time or file number changes, where the module's id, name and
+/// metadata may not.
+public struct CommentaryModuleRevision: Hashable, Sendable {
+    public let size: UInt64
+    public let modified: Date
+    public let fileNumber: UInt64
+
+    public init(size: UInt64, modified: Date, fileNumber: UInt64) {
+        self.size = size
+        self.modified = modified
+        self.fileNumber = fileNumber
     }
 
-    /// Whether `event` takes the pane back to the reader's chapter: Back,
-    /// another commentary, or a verse selected; never scrolling or a
-    /// chapter change, which clears the selected verse (the owner's call,
-    /// 2026-12-01).
-    public static func returnsToReader(on event: Event) -> Bool {
-        switch event {
-        case .back, .commentaryChosen: true
-        case .verseSelected(let verse): verse != nil
-        case .chapterChanged, .scrolled: false
-        }
+    /// The file at `url` as it stands now, read by `stat` rather than from a
+    /// URL's cached resource values; nil where it cannot be read.
+    public init?(fileAt url: URL) {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        self.init(
+            size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
+            modified: modified,
+            fileNumber: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        )
+    }
+}
+
+/// The one identity of a front-matter read, the entry's and a page's alike:
+/// the commentary by its id's bytes, the book, the section (none for the
+/// entry, or the book's top), and the installed file's revision. Another of
+/// any of these is another read: a commentary installed again over the same
+/// id is read again, and two ids Swift takes for one are two commentaries.
+public struct CommentaryFrontMatterReadKey: Hashable, Sendable {
+    public let place: CommentaryFrontMatterPlace
+    /// Nil for a commentary with no file of its own, as a bundled one.
+    public let revision: CommentaryModuleRevision?
+
+    public init(place: CommentaryFrontMatterPlace, revision: CommentaryModuleRevision?) {
+        self.place = place
+        self.revision = revision
     }
 }

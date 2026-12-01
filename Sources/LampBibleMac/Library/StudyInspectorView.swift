@@ -114,14 +114,35 @@ final class StudyPaneState {
     /// chapter.
     var commentaryPlace: CommentaryFrontMatterPlace?
 
-    /// A verse selected in the reader, whether or not it was the one
-    /// selected already: the commentary pane comes back to the reader's
-    /// chapter (`CommentaryPaneContent.returnsToReader`). Called by the
-    /// selection itself, as choosing the verse already chosen changes no
-    /// verse number for a change handler to see (found by Codex).
-    func verseWasSelected(_ reference: Int?) {
-        guard commentaryPlace != nil, CommentaryPaneContent.returnsToReader(on: .verseSelected(reference)) else { return }
+    /// The verse the commentary pane's chapter lands on when it comes back
+    /// from front matter, where the reason it came back named one; taken
+    /// once, by the pane, as it shows the chapter.
+    @ObservationIgnored private(set) var commentaryLanding: Int?
+
+    /// Takes the commentary pane back from front matter to the reader's
+    /// chapter, for `reason`: the one way it ends "away", called by each
+    /// thing that is a reason (`CommentaryReturnReason`) and by nothing
+    /// else. Returns whether the pane was away. A verse chosen again, which
+    /// changes no verse number, is a reason as much as a new one (found by
+    /// Codex); Read Aloud's focus moving verse by verse is none.
+    @discardableResult
+    func returnToReader(because reason: CommentaryReturnReason) -> Bool {
+        guard commentaryPlace != nil else { return false }
         commentaryPlace = nil
+        commentaryLanding = reason.landingVerse
+        return true
+    }
+
+    /// Sends the commentary pane to `place`.
+    func showCommentary(_ place: CommentaryFrontMatterPlace) {
+        commentaryPlace = place
+        commentaryLanding = nil
+    }
+
+    /// The verse to land on, once.
+    func takeCommentaryLanding() -> Int? {
+        defer { commentaryLanding = nil }
+        return commentaryLanding
     }
 
     /// Takes up a tab's pane. A tab that has never chosen a tool starts on
@@ -462,6 +483,7 @@ private struct NotesInspectorView: View {
         if isReadingNotes {
             NoteReadingCard(group: group, reloadToken: reloadToken) {
                 reader.focusVerse(group.id)
+                studyPane.returnToReader(because: .verseChosen(group.id))
                 isReadingNotes = false
             }
         } else if group.id == reader.selectedVerseReference, !group.hasPersonalNote,
@@ -494,6 +516,7 @@ private struct NotesInspectorView: View {
         } else {
             Button {
                 reader.focusVerse(group.id)
+                studyPane.returnToReader(because: .verseChosen(group.id))
             } label: {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 8) {
@@ -608,6 +631,7 @@ private struct NotesInspectorView: View {
         let color = Color(lampHex: row.highlight.color ?? "FFCC00") ?? .yellow
         return Button {
             reader.focusVerse(row.verse.id)
+            studyPane.returnToReader(because: .verseChosen(row.verse.id))
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 RoundedRectangle(cornerRadius: 2)
@@ -3005,10 +3029,12 @@ private struct CommentaryRequest: Hashable {
     let moduleID: String?
 }
 
-/// A front-matter place asked for at the pane's type.
+/// A front-matter read (`CommentaryFrontMatterReadKey`) at the pane's type.
 private struct CommentaryFrontMatterRequest: Hashable {
-    let place: CommentaryFrontMatterPlace
+    let key: CommentaryFrontMatterReadKey
     let style: CommentaryTextStyle
+
+    var place: CommentaryFrontMatterPlace { key.place }
 }
 
 /// A front-matter place as read and built: its load, its document (nil
@@ -3018,12 +3044,6 @@ private struct CommentaryFrontMatterShown {
     let load: CommentaryFrontMatterLoad?
     let document: CommentaryDocument?
     let failure: String?
-}
-
-/// The commentary and book whose front matter the entry opens.
-private struct CommentaryEntryRequest: Hashable {
-    let moduleID: String?
-    let bookNumber: Int?
 }
 
 private struct CommentaryInspectorView: View {
@@ -3097,7 +3117,7 @@ private struct CommentaryInspectorView: View {
                         set: { chosen in
                             guard chosen != activeModuleID else { return }
                             preferredModuleID = chosen
-                            returnToReader(on: .commentaryChosen)
+                            studyPane.returnToReader(because: .commentaryPicked)
                         }
                     )) {
                         ForEach(model.commentaries) { commentary in
@@ -3144,17 +3164,13 @@ private struct CommentaryInspectorView: View {
         }
         // The way into the reader's book's front matter, read once a
         // commentary and book: a chapter of the same book reads nothing.
-        .task(id: CommentaryEntryRequest(moduleID: activeModuleID, bookNumber: readerBookNumber)) {
+        .task(id: entryKey) {
             let library = model.library
-            await entry.show(moduleID: activeModuleID, bookNumber: readerBookNumber) { moduleID, bookNumber in
+            await entry.show(entryKey) { moduleID, bookNumber in
                 try await library.commentaryFrontMatterSections(moduleID: moduleID, bookNumber: bookNumber)
             }
         }
         .task(id: frontMatterRequest) { await loadFrontMatter() }
-        // A verse selected in the reader brings the pane back to it.
-        .onChange(of: reader.selectedVerseReference) { _, verse in
-            studyPane.verseWasSelected(verse)
-        }
         // A tab chosen again shows its chapter's commentary in this update,
         // from the recent ones, rather than the last tab's until it is read.
         .onChange(of: request, initial: true) { _, request in
@@ -3277,19 +3293,25 @@ private struct CommentaryInspectorView: View {
         CommentaryTextStyle(fontSize: fontSize, lineSpacing: lineSpacing, typeface: typeface)
     }
 
-    private var frontMatterRequest: CommentaryFrontMatterRequest? {
-        guard case .frontMatter(let place) = paneContent else { return nil }
-        return CommentaryFrontMatterRequest(place: place, style: style)
+    /// The one identity of a read: a place and its commentary's installed
+    /// revision.
+    private func readKey(_ place: CommentaryFrontMatterPlace) -> CommentaryFrontMatterReadKey {
+        CommentaryFrontMatterReadKey(place: place, revision: model.commentaryRevision(of: place.moduleID))
     }
 
-    /// Back to the reader's chapter, where `event` takes the pane there.
-    private func returnToReader(on event: CommentaryPaneContent.Event) {
-        guard studyPane.commentaryPlace != nil, CommentaryPaneContent.returnsToReader(on: event) else { return }
-        studyPane.commentaryPlace = nil
+    /// The entry's read: the reader's book in the pane's commentary.
+    private var entryKey: CommentaryFrontMatterReadKey? {
+        guard let activeModuleID, let readerBookNumber else { return nil }
+        return readKey(CommentaryFrontMatterPlace(moduleID: activeModuleID, bookNumber: readerBookNumber))
+    }
+
+    private var frontMatterRequest: CommentaryFrontMatterRequest? {
+        guard case .frontMatter(let place) = paneContent else { return nil }
+        return CommentaryFrontMatterRequest(key: readKey(place), style: style)
     }
 
     private func open(_ place: CommentaryFrontMatterPlace) {
-        studyPane.commentaryPlace = place
+        studyPane.showCommentary(place)
     }
 
     /// Reads the place asked for off the main actor, builds its document
@@ -3325,8 +3347,11 @@ private struct CommentaryInspectorView: View {
     /// chapter's, as long as it has commentary.
     private var displayedDocument: CommentaryDocument? {
         switch paneContent {
-        case .frontMatter:
-            return frontMatter?.document
+        case .frontMatter(let place):
+            // The last one read stays up while the next is, only in the same
+            // commentary and book: another's links would open places there.
+            guard let shown = frontMatter, shown.load?.standsIn(for: place) == true else { return nil }
+            return shown.document
         case .chapter:
             guard !(isLoading && units.isEmpty), errorMessage == nil, !units.isEmpty else { return nil }
             // Until a new chapter is built, which is a moment, the last one
@@ -3367,7 +3392,7 @@ private struct CommentaryInspectorView: View {
         let shownID = navigation?.shownSectionID
         return HStack(spacing: 6) {
             Button {
-                returnToReader(on: .back)
+                studyPane.returnToReader(because: .back)
             } label: {
                 Label(reader.chapter.map { "Back to \($0.book.name) \($0.number)" } ?? "Back", systemImage: "chevron.backward")
                     .lineLimit(1)

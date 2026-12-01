@@ -2084,7 +2084,7 @@ extension LibraryRootView {
             // Its commentary made the pane's, then the place set, as the
             // pane shows a place only in its own commentary.
             preferredCommentaryID = place.moduleID
-            studyPane.commentaryPlace = place
+            studyPane.showCommentary(place)
             studyPane.tool = "commentary"
             readerSidebar = .study
             selection = .section(.reader)

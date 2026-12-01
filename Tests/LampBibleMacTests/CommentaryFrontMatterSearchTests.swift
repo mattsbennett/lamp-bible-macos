@@ -75,4 +75,50 @@ struct CommentaryFrontMatterSearchTests {
         #expect(CommentaryFrontMatterPlace(searchHit: decomposed)
             == CommentaryFrontMatterPlace(moduleID: "FMX_John", bookNumber: 43, sectionID: "cafe\u{301}"))
     }
+
+    /// A commentary installed again over its own id is another revision,
+    /// so the entry and a page, keyed by it, are read again and show what
+    /// the new file holds (found by Codex: neither key changed).
+    @Test func aCommentaryInstalledAgainIsReadAgain() async throws {
+        let (model, fixture) = try await model()
+        let before = try #require(model.commentaryRevision(of: "FMX_John"))
+        let entry = CommentaryFrontMatterEntry()
+        let library = fixture.library
+        let read: CommentaryFrontMatterEntry.Read = { moduleID, book in
+            try await library.commentaryFrontMatterSections(moduleID: moduleID, bookNumber: book)
+        }
+        func key(_ revision: CommentaryModuleRevision?) -> CommentaryFrontMatterReadKey {
+            CommentaryFrontMatterReadKey(place: CommentaryFrontMatterPlace(moduleID: "FMX_John", bookNumber: 43), revision: revision)
+        }
+        await entry.show(key(before), read: read)
+        #expect(entry.way?.title == "Front Matter")
+
+        // The same id, one top-level section now, under another title.
+        let volume = CommentaryFrontMatterTests.volume
+            .replacingOccurrences(of: "Introduction to John", with: "The Fourth Gospel")
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(volume.utf8)) as? [String: Any])
+        var frontMatter = try #require(object["frontMatter"] as? [String: Any])
+        frontMatter["sections"] = Array(try #require(frontMatter["sections"] as? [Any]).prefix(1))
+        var rewritten = object
+        rewritten["frontMatter"] = frontMatter
+        let folder = fixture.root.appendingPathComponent("again-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let archive = folder.appendingPathComponent("FMX_John.lamp")
+        _ = try LampModuleCompiler().compile(
+            data: try JSONSerialization.data(withJSONObject: rewritten), sourceFilename: "FMX_John.json", destinationURL: archive
+        )
+        _ = try await library.install(from: archive)
+        await model.refreshNow()
+        let after = try #require(model.commentaryRevision(of: "FMX_John"))
+        #expect(after != before)
+
+        await entry.show(key(after), read: read)
+        #expect(entry.reads == 2)
+        #expect(entry.way?.title == "The Fourth Gospel")
+        let load = try await CommentaryFrontMatterReader.load(
+            key(after).place.at("intro"), library: library, commentaryIDs: ["FMX_John"]
+        )
+        guard case .page(let page) = load else { Issue.record("a page"); return }
+        #expect(page.page.section.title == "The Fourth Gospel")
+    }
 }

@@ -107,6 +107,11 @@ actor LexiconMappingStore {
 @MainActor
 final class LibraryModel: ObservableObject {
     @Published private(set) var modules: [LampInstalledModule] = []
+    /// Each installed commentary's file as it stood when the library was
+    /// last read, by id: what tells a commentary installed again over the
+    /// same id from the one before, which `modules` may not. Published only
+    /// when it changes.
+    @Published private(set) var commentaryRevisions: [LampExactID: CommentaryModuleRevision] = [:]
     /// Each translation's own book names, by translation and book number,
     /// read with the modules: a Spanish translation's Génesis rather than
     /// the app's Genesis.
@@ -2082,6 +2087,24 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    /// The revision of each installed commentary's file, read with the
+    /// modules every time the library is read again: after every install,
+    /// removal, and sync pass that brought something in.
+    private func readCommentaryRevisions() async {
+        let files = (try? await library.installedModuleFiles()) ?? []
+        var revisions: [LampExactID: CommentaryModuleRevision] = [:]
+        for file in files where file.module.kind == .commentary {
+            revisions[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
+        }
+        if revisions != commentaryRevisions { commentaryRevisions = revisions }
+    }
+
+    /// The revision of the commentary `moduleID` names, by its id's bytes;
+    /// nil for one with no file of its own.
+    func commentaryRevision(of moduleID: String) -> CommentaryModuleRevision? {
+        commentaryRevisions[LampExactID(moduleID)]
+    }
+
     /// Reads what is installed, and chooses the translation a window with
     /// nowhere of its own opens. After the first read the active reader
     /// reads its chapter again, since what changed may be its notes and
@@ -2104,6 +2127,7 @@ final class LibraryModel: ObservableObject {
                 modulesChanged = true
             }
             modulesLoaded = true
+            await readCommentaryRevisions()
             resolveHiddenModules()
             // The reader's own translation first, and the rest after the
             // reader is up (`loadTheRestOfTheLibrary`). Book names for every

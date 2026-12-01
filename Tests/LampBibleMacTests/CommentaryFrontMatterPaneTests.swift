@@ -44,14 +44,40 @@ struct CommentaryFrontMatterPaneTests {
         #expect(resolve(composed, active: "Caf\u{E9}", installed: ["Cafe\u{301}"]) == .chapter)
     }
 
-    @Test func backAnotherCommentaryOrAVerseReturnsButNotScrollingOrAChapter() {
-        #expect(CommentaryPaneContent.returnsToReader(on: .back))
-        #expect(CommentaryPaneContent.returnsToReader(on: .commentaryChosen))
-        #expect(CommentaryPaneContent.returnsToReader(on: .verseSelected(45_008_001)))
-        // A chapter change clears the selected verse: not a selection.
-        #expect(!CommentaryPaneContent.returnsToReader(on: .verseSelected(nil)))
-        #expect(!CommentaryPaneContent.returnsToReader(on: .chapterChanged))
-        #expect(!CommentaryPaneContent.returnsToReader(on: .scrolled))
+    /// Each reason ends "away"; only a verse chosen names where the
+    /// chapter lands, and only once. Not away, a reason does nothing.
+    @Test func eachReasonReturnsThePaneAndAChosenVerseIsWhereItLands() {
+        let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
+        for reason in [CommentaryReturnReason.back, .commentaryPicked, .verseChosen(45_008_020)] {
+            let pane = StudyPaneState()
+            #expect(!pane.returnToReader(because: reason), "not away")
+            #expect(pane.takeCommentaryLanding() == nil)
+            pane.showCommentary(place)
+            #expect(pane.returnToReader(because: reason))
+            #expect(pane.commentaryPlace == nil)
+            #expect(pane.takeCommentaryLanding() == reason.landingVerse)
+            #expect(pane.takeCommentaryLanding() == nil, "taken once")
+        }
+        #expect(CommentaryReturnReason.verseChosen(45_008_020).landingVerse == 45_008_020)
+        #expect(CommentaryReturnReason.back.landingVerse == nil)
+        // Sent away again, the landing of a return before is gone.
+        let pane = StudyPaneState()
+        pane.showCommentary(place)
+        pane.returnToReader(because: .verseChosen(45_008_001))
+        pane.showCommentary(place)
+        #expect(pane.takeCommentaryLanding() == nil)
+    }
+
+    /// A verse's number that takes the pane back from front matter keeps
+    /// Commentary up, to show the chapter; otherwise it opens Notes or
+    /// Verse as before, and Notes or Verse stays.
+    @Test func aVerseNumberEndingAwayKeepsCommentary() {
+        #expect(TranslationReaderView.verseStudyTool(current: "commentary", endedCommentaryAway: true, hasNotes: true, hasVerseDetail: true) == "commentary")
+        #expect(TranslationReaderView.verseStudyTool(current: "commentary", endedCommentaryAway: false, hasNotes: true, hasVerseDetail: true) == "notes")
+        #expect(TranslationReaderView.verseStudyTool(current: "commentary", endedCommentaryAway: false, hasNotes: false, hasVerseDetail: true) == "verse")
+        #expect(TranslationReaderView.verseStudyTool(current: "commentary", endedCommentaryAway: false, hasNotes: false, hasVerseDetail: false) == "commentary")
+        #expect(TranslationReaderView.verseStudyTool(current: "dictionary", endedCommentaryAway: true, hasNotes: true, hasVerseDetail: false) == "notes")
+        #expect(TranslationReaderView.verseStudyTool(current: "verse", endedCommentaryAway: false, hasNotes: true, hasVerseDetail: true) == "verse")
     }
 
     // MARK: The pane
@@ -108,6 +134,7 @@ struct CommentaryFrontMatterPaneTests {
         let coordinator = CommentaryTextPane.Coordinator()
         let scrollView: CommentaryScrollView
         let scrollLink: ReaderScrollLink
+        let state = StudyPaneState()
 
         init() throws {
             window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 410, height: 640),
@@ -119,6 +146,7 @@ struct CommentaryFrontMatterPaneTests {
             scrollLink.isLinked = true
             coordinator.attach(to: scrollView)
             coordinator.scrollLink = scrollLink
+            coordinator.pane = state
         }
 
         func show(_ document: CommentaryDocument) {
@@ -190,26 +218,39 @@ struct CommentaryFrontMatterPaneTests {
         #expect(received == [45_008_005])
     }
 
-    /// Back from front matter, the chapter opens where the reader is; with a
-    /// verse selected while away, at that verse.
+    /// Back from front matter, the chapter opens where the reader is, even
+    /// after Read Aloud moved the focus verse while away, which is no
+    /// reason to return; a verse chosen, the one already selected too, is
+    /// where it lands.
     @Test func returningShowsTheChapterAtTheReadersVerse() throws {
         let chapter = chapter()
         let atTen = try #require(chapter.target(for: 45_008_010).flatMap(chapter.location(of:)))
         let atTwenty = try #require(chapter.target(for: 45_008_020).flatMap(chapter.location(of:)))
+        let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
 
         let pane = try Pane()
         defer { pane.close() }
         pane.coordinator.follow(nil)
         pane.show(chapter)
+        pane.state.showCommentary(place)
         pane.show(try frontMatter())
         #expect(try pane.topOffset() == 0)
         pane.scrollLink.readerDidScroll(to: 45_008_010)
+        // Read Aloud's focus, verse by verse: the pane stays away.
+        pane.coordinator.follow(45_008_020)
+        #expect(pane.state.commentaryPlace == place)
+        #expect(try pane.topOffset() == 0)
+        pane.state.returnToReader(because: .back)
         pane.show(chapter)
         #expect(try pane.topOffset() == atTen)
 
-        // A verse selected while away: the chapter opens there.
+        // 8:20 is the selected verse; the reader's top edge is at 8:10.
+        // Chosen again while away, which changes no selection, the chapter
+        // lands on it, not on the top edge (found by Codex).
+        pane.state.showCommentary(place)
         pane.show(try frontMatter())
         pane.coordinator.follow(45_008_020)
+        #expect(pane.state.returnToReader(because: .verseChosen(45_008_020)))
         pane.show(chapter)
         #expect(try pane.topOffset() == atTwenty)
     }
@@ -269,21 +310,19 @@ struct CommentaryFrontMatterPaneTests {
     }
     // MARK: Review round 2
 
-    /// Selecting a verse brings the pane back though it is the verse
-    /// already selected, which changes no verse number; clearing the
-    /// selection does not.
+    /// Choosing a verse brings the pane back though it is the verse already
+    /// selected, which changes no verse number.
     @Test func reselectingTheSelectedVerseReturnsThePane() {
         let pane = StudyPaneState()
         let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
-        pane.commentaryPlace = place
-        pane.verseWasSelected(nil)
-        #expect(pane.commentaryPlace == place)
-        pane.verseWasSelected(45_008_001)
+        pane.showCommentary(place)
+        pane.returnToReader(because: .verseChosen(45_008_001))
         #expect(pane.commentaryPlace == nil)
         // Again, on the same verse.
-        pane.commentaryPlace = place
-        pane.verseWasSelected(45_008_001)
+        pane.showCommentary(place)
+        pane.returnToReader(because: .verseChosen(45_008_001))
         #expect(pane.commentaryPlace == nil)
+        #expect(pane.takeCommentaryLanding() == 45_008_001)
     }
 
     /// A read held until released.
@@ -375,5 +414,53 @@ struct CommentaryFrontMatterPaneTests {
         )
         let lost = try #require(missing.navigation(toward: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "gone")))
         #expect(lost.shownSectionID == nil && lost.contents.sections.count == 2)
+    }
+
+    // MARK: Review round 3
+
+    /// One read identity for the entry: two commentary ids Swift takes for
+    /// one are two reads, and a commentary installed again is read again.
+    @Test func theEntryIsReadAgainForAnotherIdentity() async throws {
+        let entry = CommentaryFrontMatterEntry()
+        let read: CommentaryFrontMatterEntry.Read = { moduleID, book in
+            [LampCommentaryFrontMatterSection(moduleID: moduleID, bookNumber: book, sectionID: "intro", parentSectionID: nil,
+                                              title: "Intro in \(Array(moduleID.utf8).count) bytes", depth: 0, orderIndex: 0)]
+        }
+        await entry.show(moduleID: "Caf\u{E9}", bookNumber: 45, read: read)
+        await entry.show(moduleID: "Cafe\u{301}", bookNumber: 45, read: read)
+        #expect(entry.reads == 2, "canonically equivalent ids are two commentaries")
+        #expect(entry.way?.place.moduleID.utf8.elementsEqual("Cafe\u{301}".utf8) == true)
+        #expect(entry.way?.title == "Intro in 6 bytes")
+
+        let first = CommentaryModuleRevision(size: 10, modified: Date(timeIntervalSince1970: 1), fileNumber: 7)
+        let second = CommentaryModuleRevision(size: 10, modified: Date(timeIntervalSince1970: 2), fileNumber: 8)
+        await entry.show(moduleID: "NIC", bookNumber: 45, revision: first, read: read)
+        await entry.show(moduleID: "NIC", bookNumber: 45, revision: first, read: read)
+        #expect(entry.reads == 3)
+        await entry.show(moduleID: "NIC", bookNumber: 45, revision: second, read: read)
+        #expect(entry.reads == 4, "installed again: read again")
+    }
+
+    /// A load stands in, live, while another place is read only in its own
+    /// commentary and book, by bytes.
+    @Test func aDocumentStandsInOnlyForItsOwnCommentaryAndBook() {
+        let load = CommentaryFrontMatterLoad.missing(
+            CommentaryFrontMatterPlace(moduleID: "Caf\u{E9}", bookNumber: 45, sectionID: "intro"),
+            LampCommentaryFrontMatterContents(sections: [])
+        )
+        #expect(load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "Caf\u{E9}", bookNumber: 45, sectionID: "themes")))
+        #expect(load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "Caf\u{E9}", bookNumber: 45)))
+        #expect(!load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "Caf\u{E9}", bookNumber: 46, sectionID: "intro")))
+        #expect(!load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "Cafe\u{301}", bookNumber: 45, sectionID: "intro")))
+        #expect(!load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "intro")))
+    }
+}
+
+extension CommentaryFrontMatterEntry {
+    /// `show` of a commentary and book, at `revision`.
+    func show(moduleID: String, bookNumber: Int?, revision: CommentaryModuleRevision? = nil, read: Read) async {
+        await show(bookNumber.map {
+            CommentaryFrontMatterReadKey(place: CommentaryFrontMatterPlace(moduleID: moduleID, bookNumber: $0), revision: revision)
+        }, read: read)
     }
 }
