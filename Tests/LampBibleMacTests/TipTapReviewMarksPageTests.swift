@@ -8,7 +8,7 @@ import WebKit
 /// The writing page's review marks across an undo, driven in the bundled page
 /// itself: a real WebKit view, the real coordinator, a real ⌘Z.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct TipTapReviewMarksPageTests {
     let text = "Alpha beta gamma.\n\nDelta epsilon zeta."
 
@@ -36,16 +36,67 @@ struct TipTapReviewMarksPageTests {
         }
     }
 
-    func waitUntil(
-        _ what: String, seconds: Double = 30, _ condition: @MainActor () async -> Bool
-    ) async throws {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(25))
+    /// Waits until `condition` holds, however long a loaded machine takes
+    /// to get there: what is tested is what the page and the coordinator do,
+    /// not how soon. A 30-second deadline here was a ceiling full-suite runs
+    /// reached, failing tests whose answer had not changed. The suite's time
+    /// limit is the only bound, against a page that never answers at all,
+    /// and the wait it cut short is named.
+    func waitUntil(_ what: String, _ condition: @MainActor () async -> Bool) async throws {
+        while !(await condition()) {
+            do {
+                try await Task.sleep(for: .milliseconds(25))
+            } catch {
+                Issue.record("Gave up waiting until \(what)")
+                throw error
+            }
         }
-        Issue.record("Timed out waiting until \(what)")
-        throw CancellationError()
+    }
+
+    /// Holds the page's timers (`setTimeout` with a delay) until
+    /// `runHeldTimers`, so its debounced report goes out when the test says,
+    /// not after 300 ms of a clock a loaded machine stretches. A check that
+    /// nothing is delivered then fires the timer before it looks, rather
+    /// than sleeping and hoping the timer has run. Pages are pooled: every
+    /// hold is ended by `runHeldTimers`, which puts the page's own timers
+    /// back.
+    func holdTimers(_ webView: WKWebView) async {
+        _ = await evaluate(webView, """
+            (() => {
+              const set = window.setTimeout, clear = window.clearTimeout;
+              const held = new Map();
+              let next = -1;
+              window.setTimeout = function (fn, ms, ...args) {
+                if (!(ms > 0) || typeof fn !== 'function') return set.call(window, fn, ms, ...args);
+                const id = next--;
+                held.set(id, () => fn(...args));
+                return id;
+              };
+              window.clearTimeout = function (id) {
+                if (held.has(id)) { held.delete(id); } else { clear.call(window, id); }
+              };
+              window.__lampRunHeldTimers = () => {
+                window.setTimeout = set;
+                window.clearTimeout = clear;
+                delete window.__lampRunHeldTimers;
+                const due = [...held.values()];
+                held.clear();
+                due.forEach(run => run());
+                return due.length;
+              };
+              return true;
+            })()
+            """)
+    }
+
+    /// Fires every timer `holdTimers` held, puts the page's timers back, and
+    /// returns once whatever they posted has reached the host: a page's
+    /// messages arrive before a later script's answer. The count fired.
+    @discardableResult
+    func runHeldTimers(_ webView: WKWebView) async -> Int {
+        let fired = await evaluate(webView, "window.__lampRunHeldTimers ? window.__lampRunHeldTimers() : -1") as? Int ?? -1
+        await pageHasAnswered(webView)
+        return fired
     }
 
     private func marksShown(_ webView: WKWebView) async -> Int {
@@ -86,7 +137,7 @@ struct TipTapReviewMarksPageTests {
         // The same text written back as a whole-document replace — what the
         // host's binding write did after a restore — then undone.
         coordinator.setContent(text)
-        try await Task.sleep(for: .milliseconds(100))
+        await pageHasAnswered(webView)
         #expect(await press(webView), "the page took the undo")
         try await waitUntil("the mark is drawn again") { await marksShown(webView) > 0 }
 
@@ -117,7 +168,7 @@ struct TipTapReviewMarksPageTests {
         // The host writes it back, as its binding does, by the rule
         // `updateNSView` keeps; then one ⌘Z takes the restore back.
         if held != coordinator.lastKnownMarkdown { coordinator.setContent(held) }
-        try await Task.sleep(for: .milliseconds(100))
+        await pageHasAnswered(webView)
         #expect(await press(webView))
         try await waitUntil("one undo takes the restore back") {
             await evaluate(webView, "window.editorAPI.getContent()") as? String == text
@@ -139,14 +190,14 @@ extension TipTapReviewMarksPageTests {
         coordinator.attach(page)
         defer { coordinator.detach() }
         page.webView.frame = NSRect(x: 0, y: 0, width: 1400, height: 900)
-        let deadline = Date().addingTimeInterval(30)
-        while !page.isReady, Date() < deadline { try await Task.sleep(for: .milliseconds(25)) }
-        try #require(page.isReady)
+        try await waitUntil("the page is ready") { page.isReady }
         coordinator.setContent("Alpha beta gamma.")
 
         func columnWidth(at size: Double) async throws -> Double {
             coordinator.setFontSize(size)
-            try await Task.sleep(for: .milliseconds(150))
+            // The size's script runs before this read's: a page answers in
+            // order, and the read lays the page out.
+            await pageHasAnswered(page.webView)
             return try #require(await withCheckedContinuation { continuation in
                 page.webView.evaluateJavaScript(
                     "document.getElementById('tiptap-editor').getBoundingClientRect().width"
@@ -175,16 +226,17 @@ extension TipTapReviewMarksPageTests {
         coordinator.attach(page)
         defer { coordinator.detach() }
         page.webView.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
-        let deadline = Date().addingTimeInterval(30)
-        while !page.isReady, Date() < deadline { try await Task.sleep(for: .milliseconds(25)) }
-        try #require(page.isReady)
+        try await waitUntil("the page is ready") { page.isReady }
         let text = "Alpha beta gamma delta.\n\nEpsilon zeta eta theta."
         coordinator.setContent(text)
-        try await Task.sleep(for: .milliseconds(200))
+        // Marks are drawn on text the coordinator has read back.
+        try await waitUntil("the text is on the page") { coordinator.hasLoadedContent }
         // A point: a mark with nothing in it, after "gamma ".
         let marked = "Alpha beta gamma \(LampWritingReview.markStart)\(LampWritingReview.markEnd)delta.\n\nEpsilon zeta eta theta."
         coordinator.setReviewMarks(marked)
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitUntil("the bar is drawn") {
+            await evaluate(page.webView, "!!document.querySelector('.review-point')") as? Bool == true
+        }
 
         let probe = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
             page.webView.evaluateJavaScript("""

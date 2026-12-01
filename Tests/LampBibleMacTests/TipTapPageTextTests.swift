@@ -319,12 +319,14 @@ extension TipTapReviewMarksPageTests {
             return onPage?.contains("---") == true
         }
         let shown = await evaluate(page.webView, "window.editorAPI.getContent()") as? String
+        await holdTimers(page.webView)
         _ = await evaluate(page.webView, """
             (() => { const target = document.querySelector('.ProseMirror'); target.focus();
               target.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', keyCode: 90, metaKey: true, bubbles: true, cancelable: true }));
               return true; })()
             """)
-        try await Task.sleep(for: .milliseconds(100))
+        // Any report the Undo set going is out before the count is read.
+        await runHeldTimers(page.webView)
         #expect(await evaluate(page.webView, "window.editorAPI.getContent()") as? String == shown,
                 "nothing to undo: the text was loaded once")
         #expect(nextDeliveries == 0)
@@ -350,7 +352,8 @@ extension TipTapReviewMarksPageTests {
         coordinator.setContent(text)
         coordinator.attach(page)
         try await waitUntil("the editor reports ready") { !loadedWhenReady.isEmpty }
-        try await Task.sleep(for: .milliseconds(200))
+        // Whatever the page had posted is in before the count is read.
+        await pageHasAnswered(page.webView)
         #expect(loadedWhenReady == [true], "\(loadedWhenReady)")
     }
 
@@ -376,8 +379,8 @@ extension TipTapReviewMarksPageTests {
         }
         coordinator.setContent(markdown)
         coordinator.attach(page)
-        try await waitUntil("the host learns the selection", seconds: 5) { !selections.isEmpty }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntil("the host learns the selection") { !selections.isEmpty }
+        await pageHasAnswered(page.webView)
         #expect(selections.map(\.heading) == [1], "\(selections)")
     }
 
@@ -427,7 +430,8 @@ extension TipTapReviewMarksPageTests {
         try await waitUntil("the host's text is on the page") {
             await self.evaluate(webView, "window.editorAPI.getContent()") as? String == fromHost
         }
-        try await Task.sleep(for: .milliseconds(100))
+        // The stale report was posted before that read's answer, so it is
+        // in: a page's messages arrive before a later script's answer.
         #expect(box.held == fromHost)
         #expect(box.deliveries == 0)
         #expect(coordinator.lastKnownMarkdown == fromHost)
@@ -474,7 +478,7 @@ extension TipTapReviewMarksPageTests {
         _ = await evaluate(webView, """
             window.webkit.messageHandlers.tiptapBridge.postMessage({ type: 'contentChanged', markdown: 'An older report.' }); true
             """)
-        try await Task.sleep(for: .milliseconds(100))
+        // The report was posted before that script's answer, so it is in.
         #expect(box.held == typedInMarkdown)
         #expect(box.deliveries == 0)
     }
@@ -502,9 +506,12 @@ extension TipTapReviewMarksPageTests {
     /// page, whose binding may already be another document's.
     @Test func aKeylessEditorIsLetGoAsBefore() async throws {
         let (coordinator, webView, box) = try await keyedEditor(nil)
+        await holdTimers(webView)
         await typeInPage(webView)
         coordinator.detach()
-        try await Task.sleep(for: .milliseconds(500))
+        // The typing's report goes out now, after the editor let go of the
+        // page, not after a pause a loaded machine might not have reached.
+        #expect(await runHeldTimers(webView) >= 0, "the timers were held")
         #expect(box.deliveries == 0)
     }
 }
