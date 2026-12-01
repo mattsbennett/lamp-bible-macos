@@ -1,0 +1,227 @@
+/* Lamp's design kit script (the slide design layer plan's item 7), served at
+   /lamp/kit/kit.js: a classic script that sets window.lampKit. It names no
+   colour: every colour is read from the theme's tokens on :root, or mixed
+   from them by kit.css. What it draws on a canvas is drawn at the slide's
+   own pixels, one canvas pixel to one of the slide's, and any grain comes
+   from the kit's own seeded sequence, never Math.random, so a design draws
+   the same picture however often it is drawn. */
+(() => {
+  "use strict";
+
+  const W = () => innerWidth;
+  const H = () => innerHeight;
+
+  // A colour read from a token, by the browser: a probe element takes the
+  // token as a relative colour, and a canvas pen gives it back in a form a
+  // canvas reads. Nothing here writes a colour of its own.
+  let probe = null;
+  const pen = document.createElement("canvas").getContext("2d");
+  function color(name, alpha = 1) {
+    if (!probe) {
+      probe = document.createElement("span");
+      probe.hidden = true;
+      document.documentElement.appendChild(probe);
+    }
+    // A token's name after --lamp-: ground, ink, accent, surface, hairline,
+    // quiet, shade, or highlight-<name>.
+    const token = String(name);
+    if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,60}$/.test(token)) throw new Error("lampKit.color: no token named " + token);
+    const a = Number.isFinite(Number(alpha)) ? Math.max(0, Math.min(1, Number(alpha))) : 1;
+    probe.style.color = "";
+    probe.style.color = `oklch(from var(--lamp-${token}) l c h / calc(alpha * ${a}))`;
+    const resolved = getComputedStyle(probe).color;
+    pen.fillStyle = resolved;
+    return pen.fillStyle;
+  }
+
+  // The colour's channels, 0 to 255, and its alpha, 0 to 1, as a canvas
+  // draws it.
+  const swatch = document.createElement("canvas");
+  swatch.width = swatch.height = 1;
+  const swatchPen = swatch.getContext("2d", { willReadFrequently: true });
+  function channels(name, alpha = 1) {
+    swatchPen.clearRect(0, 0, 1, 1);
+    swatchPen.fillStyle = color(name, alpha);
+    swatchPen.fillRect(0, 0, 1, 1);
+    const d = swatchPen.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3] / 255];
+  }
+
+  // The kit's own sequence, seeded: the same numbers every drawing, however
+  // many the page itself has asked of Math.random.
+  function sequence(seed) {
+    let s = seed | 0;
+    return () => {
+      s = (s + 0x6D2B79F5) | 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const clamp01 = value => Math.max(0, Math.min(1, value));
+  const number = (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
+
+  // The slide's own element: .lamp-slide where the page has one.
+  const slide = () => document.querySelector(".lamp-slide") || document.body;
+
+  // A canvas over the whole slide, at its pixels, first in the slide so the
+  // page's structure stands on it.
+  function canvasOver(given) {
+    const canvas = given || document.createElement("canvas");
+    canvas.width = W();
+    canvas.height = H();
+    if (!given) {
+      canvas.className = "lamp-canvas";
+      canvas.style.cssText = "position: absolute; inset: 0; width: 100%; height: 100%; display: block;";
+      const host = slide();
+      host.insertBefore(canvas, host.firstChild);
+    }
+    return canvas;
+  }
+
+  /* The lit ground: the ground token, lit by a glow of the accent from a
+     light above the slide, edged by a vignette in shade, with grain.
+     Options, each 0 to 1 unless said: glow (1), light [x, y] as fractions
+     of the slide ([0.12, -0.15]), vignette (0.45), grain (1), seed, canvas.
+     The glow, the vignette and the grain are summed in each pixel before it
+     is stored, so the grain dithers the gradients rather than lying on
+     banded ones. Returns the canvas. */
+  function ground(options = {}) {
+    const canvas = canvasOver(options.canvas);
+    const width = canvas.width, height = canvas.height;
+    const glow = clamp01(number(options.glow, 1));
+    const light = Array.isArray(options.light) ? options.light : [0.12, -0.15];
+    const lx = number(light[0], 0.12) * width, ly = number(light[1], -0.15) * height;
+    const vignette = clamp01(number(options.vignette, 0.45));
+    const grain = clamp01(number(options.grain, 1));
+    const random = sequence(number(options.seed, 0x6c616d70));
+    const [gr, gg, gb] = channels("ground");
+    const [ar, ag, ab] = channels("accent");
+    const [sr, sg, sb] = channels("shade");
+    const context = canvas.getContext("2d");
+    const image = context.createImageData(width, height);
+    const data = image.data;
+    const reach = width * 0.95;
+    const cx = width / 2, cy = height / 2, inner = height * 0.35, outer = width * 0.75;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        let r = gr, g = gg, b = gb;
+        if (glow > 0) {
+          // The golden deck's light: 20% of the accent at its centre, 6%
+          // at 0.45 of its reach, none at its edge.
+          const dx = x + 0.5 - lx, dy = y + 0.5 - ly;
+          const t = Math.sqrt(dx * dx + dy * dy) / reach;
+          const lit = glow * (t < 0.45 ? 0.2 + (0.06 - 0.2) * (t / 0.45) : t < 1 ? 0.06 * (1 - (t - 0.45) / 0.55) : 0);
+          r += (ar - r) * lit; g += (ag - g) * lit; b += (ab - b) * lit;
+        }
+        if (vignette > 0) {
+          const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+          const d = Math.sqrt(dx * dx + dy * dy);
+          const edge = vignette * clamp01((d - inner) / (outer - inner));
+          r += (sr - r) * edge; g += (sg - g) * edge; b += (sb - b) * edge;
+        }
+        const k = grain > 0 ? (random() - 0.5) * 7 * grain : 0;
+        const at = (y * width + x) * 4;
+        data[at] = r + k; data[at + 1] = g + k; data[at + 2] = b + k; data[at + 3] = 255;
+      }
+    }
+    context.putImageData(image, 0, 0);
+    return canvas;
+  }
+
+  function load(source) {
+    if (typeof source !== "string") return Promise.resolve(source);
+    return new Promise((done, failed) => {
+      const image = new Image();
+      image.onload = () => done(image);
+      image.onerror = () => failed(new Error("lampKit.tone could not load " + source));
+      image.src = source;
+    });
+  }
+
+  /* A picture toned to the theme. Options: mode, "duotone" (each pixel's
+     luminance mapped from the ground to the ink, or to the accent with
+     to: "accent"), or "wash" (the picture mixed toward the ground by
+     amount, 0 to 1, 0.5 unless given); fit as cover, at fx and fy (0 to 1,
+     0.5 unless given) and scale (1); alpha (1); into, a canvas to draw it
+     on at that alpha, such as the ground's, for a ghost of the picture; and
+     mask [x, y, radius] as fractions, a radial fade toward the ground over
+     what was drawn. Resolves to the canvas drawn on. */
+  async function tone(picture, options = {}) {
+    const image = await load(picture);
+    const width = W(), height = H();
+    const work = document.createElement("canvas");
+    work.width = width;
+    work.height = height;
+    const pen = work.getContext("2d", { willReadFrequently: true });
+    const across = image.naturalWidth || image.videoWidth || image.width;
+    const down = image.naturalHeight || image.videoHeight || image.height;
+    if (across > 0 && down > 0) {
+      const s = Math.max(width / across, height / down) * number(options.scale, 1);
+      const iw = across * s, ih = down * s;
+      pen.drawImage(image, (width - iw) * clamp01(number(options.fx, 0.5)), (height - ih) * clamp01(number(options.fy, 0.5)), iw, ih);
+    }
+    const pixels = pen.getImageData(0, 0, width, height);
+    const d = pixels.data;
+    const [gr, gg, gb] = channels("ground");
+    if (options.mode === "wash") {
+      const amount = clamp01(number(options.amount, 0.5));
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] += (gr - d[i]) * amount; d[i + 1] += (gg - d[i + 1]) * amount; d[i + 2] += (gb - d[i + 2]) * amount;
+      }
+    } else {
+      const [tr, tg, tb] = channels(options.to === "accent" ? "accent" : "ink");
+      for (let i = 0; i < d.length; i += 4) {
+        const l = (0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]) / 255;
+        d[i] = gr + (tr - gr) * l; d[i + 1] = gg + (tg - gg) * l; d[i + 2] = gb + (tb - gb) * l;
+      }
+    }
+    pen.putImageData(pixels, 0, 0);
+    const target = options.into ? canvasOver(options.into === true ? null : options.into) : work;
+    if (target !== work) {
+      const context = target.getContext("2d");
+      context.save();
+      context.globalAlpha = clamp01(number(options.alpha, 1));
+      context.drawImage(work, 0, 0);
+      context.restore();
+      if (Array.isArray(options.mask)) {
+        const [mx, my, mr] = options.mask.map(Number);
+        const fade = context.createRadialGradient(mx * width, my * height, 0, mx * width, my * height, mr * width);
+        fade.addColorStop(0, color("ground", 0.92));
+        fade.addColorStop(0.6, color("ground", 0.55));
+        fade.addColorStop(1, color("ground", 0));
+        context.fillStyle = fade;
+        context.fillRect(0, 0, width, height);
+      }
+    }
+    return target;
+  }
+
+  /* A frame of Lamp's words at rect, [x, y, width, height] as fractions of
+     the slide, the rect a canvas page drew its surface at: the element's
+     border box is that rect, and its content box is inset by padding, in
+     design units (0 unless given). Options also give the frame's align,
+     anchor, size, scale, ink, rule and takes, as data-lamp-frame-*.
+     Returns the element. */
+  function frame(name, rect, options = {}) {
+    const [x, y, w, h] = rect.map(Number);
+    const element = document.createElement("div");
+    element.dataset.lampFrame = name;
+    for (const key of ["align", "anchor", "size", "scale", "ink", "rule", "takes"]) {
+      if (options[key] !== undefined && options[key] !== null) {
+        element.setAttribute("data-lamp-frame-" + key, String(options[key]));
+      }
+    }
+    const padding = number(options.padding, 0);
+    element.style.cssText = [
+      "position: absolute", "box-sizing: border-box", "margin: 0",
+      `left: ${x * W()}px`, `top: ${y * H()}px`, `width: ${w * W()}px`, `height: ${h * H()}px`,
+      `padding: calc(${padding} * var(--lamp-unit))`,
+    ].join("; ");
+    slide().appendChild(element);
+    return element;
+  }
+
+  window.lampKit = Object.freeze({ color, ground, tone, frame });
+})();

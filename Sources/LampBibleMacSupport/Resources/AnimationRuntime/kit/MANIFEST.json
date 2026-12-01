@@ -1,6 +1,7 @@
 {
  "files": {
-  "kit.css": "a41e9da57e88c5cc4aceb900684959c4dfcfcdced718e2b261888799168bcfd3"
+  "kit.css": "a41e9da57e88c5cc4aceb900684959c4dfcfcdced718e2b261888799168bcfd3",
+  "kit.js": "b49e07d5cad655a6fe2a5345675434a3f7671787772972d64254fe4b0307a2c3"
  },
  "package": "lamp-kit",
  "version": "1"

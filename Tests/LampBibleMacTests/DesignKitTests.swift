@@ -381,9 +381,11 @@ struct DesignKitTests {
 
     /// What in `text`, a kit file's, names a colour of its own rather than
     /// a token's: a `#hex`; a colour function, unless it is a relative
-    /// colour from a Lamp token (`oklch(from var(--lamp-…) …)`); a six-digit
-    /// `0x` number; and a colour's name, as a CSS word in a stylesheet or
-    /// inside a string in a script. Comments are left out first.
+    /// colour from a Lamp token (`oklch(from var(--lamp-…) …)`); and a
+    /// colour's name, in a stylesheet anywhere, and in a script inside its
+    /// strings, where a script's colours are (its own names, such as
+    /// `lampKit.color`, aren't colours); and a six-digit `0x` number in a
+    /// script's code. Comments are left out first.
     static func colours(in text: String, script: Bool) -> [String] {
         var code = text.replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: " ", options: .regularExpression)
         if script {
@@ -396,11 +398,13 @@ struct DesignKitTests {
                 String(text[Range($0.range, in: text)!])
             }
         }
-        found += matches(#"#[0-9A-Fa-f]{3,8}\b"#, in: code)
-        found += matches(#"\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(\s*(?!from\s+var\(--lamp-)"#, in: code, options: .caseInsensitive)
         found += matches(#"\b0x[0-9A-Fa-f]{6}\b"#, in: code)
         let places = script ? matches(#""[^"\n]*"|'[^'\n]*'|`[^`]*`"#, in: code) : [code]
         for place in places {
+            found += matches(#"#[0-9A-Fa-f]{3,8}\b"#, in: place)
+            found += matches(
+                #"\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(\s*(?!from\s+var\(--lamp-)"#, in: place, options: .caseInsensitive
+            )
             for word in matches(#"[A-Za-z][A-Za-z0-9-]*"#, in: place) where colourNames.contains(word.lowercased()) {
                 found.append(word)
             }
@@ -418,6 +422,7 @@ struct DesignKitTests {
             ("a { background: color-mix(in srgb, red 5%, var(--lamp-ink)); }", false),
             ("a { color: transparent; }", false), ("g.fillStyle = 'gold';", true), ("const c = \"#E39B5C\";", true),
             ("const ground = 0x211117;", true), ("ctx.fillStyle = `rgba(0, 0, 0, ${a})`;", true),
+            ("pen.fillStyle = 'color(srgb 1 0 0)';", true), ("probe.style.color = `oklch(0.5 0.1 ${hue})`;", true),
         ] {
             #expect(!Self.colours(in: sample, script: script).isEmpty, "the lint missed \(sample)")
         }
@@ -425,6 +430,7 @@ struct DesignKitTests {
             ("a { color: oklch(from var(--lamp-accent) l c h / 0.2); white-space: nowrap; }", false),
             ("/* red, #fff */ a { background: color-mix(in srgb, var(--lamp-ink) 6%, var(--lamp-ground)); }", false),
             ("const seed = 0x6D2B79F5; // gold, #fff\nconst tan = Math.tan(1);", true),
+            ("function color(name) { return probe(`oklch(from var(--lamp-${name}) l c h)`); } color('surface');", true),
         ] {
             #expect(Self.colours(in: sample, script: script).isEmpty, "the lint flagged \(sample): \(Self.colours(in: sample, script: script))")
         }
@@ -531,6 +537,241 @@ struct DesignKitTests {
                     #expect(near(read, inside), "\(theme.id) \(frame) inside its \(side): \(read), not \(inside)")
                     #expect(near(beyond, ground), "\(theme.id) \(frame) outside its \(side): \(beyond), not \(ground)")
                 }
+            }
+        }
+    }
+
+    // MARK: - The lit ground and tone
+
+    /// A picture of four coloured stripes, red, green, blue and yellow, at
+    /// `url`, for toning.
+    private static func writeStripes(to url: URL) throws {
+        let context = try #require(CGContext(
+            data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        for (index, color) in [(1.0, 0.1, 0.1), (0.1, 0.9, 0.2), (0.1, 0.2, 1.0), (1.0, 0.9, 0.1)].enumerated() {
+            context.setFillColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
+            context.fill(CGRect(x: index * 16, y: 0, width: 16, height: 32))
+        }
+        let image = try #require(context.makeImage())
+        try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: url)
+    }
+
+    /// A page of the kit's script: `body` run as the page gets ready, with
+    /// `lampKit` loaded and a `.lamp-slide` to draw in.
+    private static func kitPage(_ body: String) -> String {
+        """
+        <!doctype html><html><head><link rel="stylesheet" href="/lamp/kit/kit.css">
+        <script src="/lamp/kit/kit.js"></script></head><body><div class="lamp-slide"></div>
+        <script>window.lamp = { ready: (async () => { \(body) })() };</script></body></html>
+        """
+    }
+
+    private func pixels(_ image: CGImage) async throws -> [UInt8] {
+        try await Task.detached { try DesignGateTests.pixels(of: image) }.value
+    }
+
+    private func cells(_ image: CGImage) async throws -> [Double] {
+        try await Task.detached { try DesignGateTests.means(of: image, columns: 48, rows: 27) }.value
+    }
+
+    /// The lit ground at its defaults, with a picture ghosted into it and a
+    /// frame placed by the kit, drawn five times in each shape, in fresh
+    /// sessions and a kept one: the frames, the fingerprint and every cell
+    /// agree, to 1/255.
+    @Test func theLitGroundDrawsAlikeEachTime() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Self.writeStripes(to: assets.appendingPathComponent("stripes.png"))
+        let page = assets.appendingPathComponent("lit.html")
+        try Self.kitPage("""
+        const canvas = lampKit.ground();
+        await lampKit.tone("stripes.png", { into: canvas, alpha: 0.3, mask: [0.7, 0.5, 0.5] });
+        lampKit.frame("t", [0.1, 0.3, 0.5, 0.3], { padding: 20 });
+        """).write(to: page, atomically: true, encoding: .utf8)
+        let kept = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { kept.close() }
+        for size in [LampDesignRenderer.Size.widescreen, .standard] {
+            var draws: [LampDesignRenderer.Drawn] = []
+            for index in 0..<5 {
+                if index.isMultiple(of: 2) {
+                    draws.append(try await kept.render(file: page, size: size, theme: .vespers))
+                } else {
+                    let fresh = LampDesignRenderer(three: three, options: .waitingOut)
+                    draws.append(try await fresh.render(file: page, size: size, theme: .vespers))
+                    fresh.close()
+                }
+            }
+            let first = try await cells(draws[0].still)
+            #expect(draws[0].frames.map(\.name) == ["t"], "\(size)")
+            for (index, design) in draws.enumerated().dropFirst() {
+                #expect(design.frames == draws[0].frames, "\(size) draw \(index)")
+                #expect(design.fingerprint == draws[0].fingerprint, "\(size) draw \(index)")
+                let now = try await cells(design.still)
+                let difference = zip(first, now).map { abs($0 - $1) }.max() ?? 1
+                #expect(difference <= 1.0 / 255 + 1e-9, "\(size) draw \(index): cells differ by \(difference * 255)/255")
+            }
+        }
+    }
+
+    /// The lit ground is lit from the tokens: without grain, each pixel is
+    /// the ground with the accent's glow from a light above the top left,
+    /// then the vignette's shade toward the edges, as computed here from
+    /// the theme, to 2/255. Shade is the ground moved away from the ink, so
+    /// Vespers' edges darken and Parchment's lighten.
+    @Test func theLitGroundIsLitFromTheTokens() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/lit.html")
+        try Self.kitPage("lampKit.ground({ grain: 0 });").write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        for (theme, size, away) in [
+            (LampPresentationTheme.vespers, LampDesignRenderer.Size.widescreen, 0.0), (.parchment, .standard, 1.0),
+        ] {
+            func bytes(_ color: LampPresentationColor) -> [Double] {
+                [color.red, color.green, color.blue].map { ($0 * 255).rounded() }
+            }
+            let groundColor = try #require(LampPresentationColor(hex: theme.backgroundColor))
+            let ground = bytes(groundColor)
+            let accent = bytes(try #require(LampPresentationColor(hex: theme.accentColor)))
+            let shade = bytes(groundColor.under(LampPresentationColor(red: away, green: away, blue: away), opacity: 0.7))
+            let width = Double(size.width), height = Double(size.height)
+            func expected(_ x: Int, _ y: Int) -> [Double] {
+                let px = Double(x) + 0.5, py = Double(y) + 0.5
+                let t = hypot(px - 0.12 * width, py + 0.15 * height) / (width * 0.95)
+                let lit = t < 0.45 ? 0.2 + (0.06 - 0.2) * (t / 0.45) : t < 1 ? 0.06 * (1 - (t - 0.45) / 0.55) : 0
+                let d = hypot(px - width / 2, py - height / 2)
+                let edge = 0.45 * min(max((d - 0.35 * height) / (0.75 * width - 0.35 * height), 0), 1)
+                return (0..<3).map { channel in
+                    var value = ground[channel] + (accent[channel] - ground[channel]) * lit
+                    value += (shade[channel] - value) * edge
+                    return value
+                }
+            }
+            let design = try await session.render(file: page, size: size, theme: theme)
+            let read = try await pixels(design.still)
+            let points = [(10, 10), (size.width / 2, size.height / 2), (size.width - 10, size.height - 10),
+                          (Int(0.12 * width), 10), (Int(0.8 * width), Int(0.2 * height)), (Int(0.3 * width), Int(0.7 * height))]
+            for (x, y) in points {
+                let at = (y * size.width + x) * 4
+                let drawn = (0..<3).map { Double(read[at + $0]) }
+                let want = expected(x, y)
+                let difference = zip(drawn, want).map { abs($0 - $1) }.max() ?? 255
+                #expect(difference <= 2, "\(theme.id) at \(x), \(y): drew \(drawn), lit \(want)")
+            }
+        }
+    }
+
+    /// The ground's grain is the kit's own sequence, never `Math.random`: a
+    /// page that asks `Math.random` a thousand times before drawing it
+    /// draws every pixel as one that asks none, to 1/255. The grain is
+    /// there to be moved: the same ground without it differs.
+    @Test func mathRandomBeforehandChangesNoPixel() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Self.kitPage("lampKit.ground();").write(to: assets.appendingPathComponent("ground.html"), atomically: true, encoding: .utf8)
+        try Self.kitPage("for (let i = 0; i < 1000; i++) Math.random(); lampKit.ground();")
+            .write(to: assets.appendingPathComponent("asked.html"), atomically: true, encoding: .utf8)
+        try Self.kitPage("lampKit.ground({ grain: 0 });")
+            .write(to: assets.appendingPathComponent("smooth.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        for size in [LampDesignRenderer.Size.widescreen, .standard] {
+            let plain = try await pixels(session.render(file: assets.appendingPathComponent("ground.html"), size: size, theme: .vespers).still)
+            let asked = try await pixels(session.render(file: assets.appendingPathComponent("asked.html"), size: size, theme: .vespers).still)
+            let smooth = try await pixels(session.render(file: assets.appendingPathComponent("smooth.html"), size: size, theme: .vespers).still)
+            let moved = zip(plain, asked).map { abs(Int($0) - Int($1)) }.max() ?? 255
+            #expect(moved <= 1, "\(size): a thousand Math.random calls moved a pixel by \(moved)/255")
+            let grain = zip(plain, smooth).map { abs(Int($0) - Int($1)) }.max() ?? 0
+            #expect(grain >= 2, "\(size): the ground has no grain to move (\(grain)/255)")
+        }
+    }
+
+    /// A coloured picture toned to the theme comes out in the theme's
+    /// colours: in a grey theme, grey, whether mapped onto the ink or the
+    /// accent, or ghosted into the lit ground. The picture is there: its
+    /// stripes make cells of more than a few greys.
+    @Test func aColouredPictureTonedInAGreyThemeComesOutGrey() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Self.writeStripes(to: assets.appendingPathComponent("stripes.png"))
+        let pages = [
+            "ink": "const c = lampKit.ground(); await lampKit.tone('stripes.png', { into: c });",
+            "accent": "const c = lampKit.ground(); await lampKit.tone('stripes.png', { into: c, to: 'accent' });",
+            "ghost": "const c = lampKit.ground(); await lampKit.tone('stripes.png', { into: c, alpha: 0.4, mask: [0.5, 0.5, 0.4] });",
+        ]
+        for (name, body) in pages {
+            try Self.kitPage(body).write(to: assets.appendingPathComponent("\(name).html"), atomically: true, encoding: .utf8)
+        }
+        let grey = LampPresentationTheme(id: "grey", backgroundColor: "#3A3A3A", foregroundColor: "#E6E6E6", accentColor: "#A8A8A8")
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        for name in pages.keys.sorted() {
+            let design = try await session.render(file: assets.appendingPathComponent("\(name).html"), theme: grey)
+            let read = try await cells(design.still)
+            var worst = 0.0
+            for cell in stride(from: 0, to: read.count, by: 3) {
+                let channels = read[cell..<(cell + 3)]
+                worst = max(worst, (channels.max() ?? 0) - (channels.min() ?? 0))
+            }
+            #expect(worst <= 3.0 / 255 + 1e-9, "\(name): a cell's channels differ by \(worst * 255)/255")
+            #expect(Set(read.map { ($0 * 255).rounded() }).count > 6, "\(name): the picture wasn't drawn")
+        }
+    }
+
+    /// A canvas page that draws a card at a rect and places a frame there
+    /// with `lampKit.frame` reads that frame's surface where the card's edge
+    /// is drawn, to a pixel: two pixels inside each edge is the card's
+    /// surface, from `lampKit.color`, and two outside is the ground. Its
+    /// padding is in design units, and its ink is read as a frame's.
+    @Test func aKitFrameLiesOnItsCanvasCard() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/card.html")
+        try Self.kitPage("""
+        const canvas = lampKit.ground({ glow: 0, vignette: 0, grain: 0 });
+        const pen = canvas.getContext("2d");
+        const rect = [0.2, 0.25, 0.4, 0.35];
+        pen.fillStyle = lampKit.color("surface");
+        pen.fillRect(rect[0] * canvas.width, rect[1] * canvas.height, rect[2] * canvas.width, rect[3] * canvas.height);
+        lampKit.frame("card", rect, { padding: 24, ink: "accent", scale: 2 });
+        """).write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        for (theme, size) in [(LampPresentationTheme.vespers, LampDesignRenderer.Size.widescreen), (.parchment, .standard)] {
+            let ground = try #require(LampPresentationColor(hex: theme.backgroundColor))
+            let ink = try #require(LampPresentationColor(hex: theme.foregroundColor))
+            let surface = ground.under(ink, opacity: 0.06)
+            let design = try await session.render(file: page, size: size, theme: theme)
+            let frame = try #require(design.frames.first { $0.name == "card" }, "\(theme.id): \(design.frames)")
+            #expect(frame.ink == "accent" && frame.scale == 2)
+            let width = Double(size.width), height = Double(size.height)
+            let unit = height / 900
+            #expect(abs(frame.surface.x * width - 0.2 * width) <= 1 && abs(frame.surface.y * height - 0.25 * height) <= 1)
+            #expect(abs(frame.surface.width * width - 0.4 * width) <= 1 && abs(frame.surface.height * height - 0.35 * height) <= 1)
+            #expect(abs((frame.content.x - frame.surface.x) * width - 24 * unit) <= 1, "\(frame)")
+            let bytes = try await pixels(design.still)
+            func at(_ x: Double, _ y: Double) -> LampPresentationColor {
+                let index = (Int(y.rounded(.down)) * size.width + Int(x.rounded(.down))) * 4
+                return .init(red: Double(bytes[index]) / 255, green: Double(bytes[index + 1]) / 255, blue: Double(bytes[index + 2]) / 255)
+            }
+            func near(_ color: LampPresentationColor, _ want: LampPresentationColor) -> Bool {
+                max(abs(color.red - want.red), abs(color.green - want.green), abs(color.blue - want.blue)) <= 3.0 / 255 + 1e-9
+            }
+            let left = frame.surface.x * width, right = (frame.surface.x + frame.surface.width) * width
+            let top = frame.surface.y * height, bottom = (frame.surface.y + frame.surface.height) * height
+            let middleX = (left + right) / 2, middleY = (top + bottom) / 2
+            for (side, inside, outside) in [
+                ("top", (middleX, top + 2), (middleX, top - 2)), ("bottom", (middleX, bottom - 2), (middleX, bottom + 2)),
+                ("left", (left + 2, middleY), (left - 2, middleY)), ("right", (right - 2, middleY), (right + 2, middleY)),
+            ] {
+                #expect(near(at(inside.0, inside.1), surface), "\(theme.id) inside the card's \(side): \(at(inside.0, inside.1))")
+                #expect(near(at(outside.0, outside.1), ground), "\(theme.id) outside the card's \(side): \(at(outside.0, outside.1))")
             }
         }
     }
