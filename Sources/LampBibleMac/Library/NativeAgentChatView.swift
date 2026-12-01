@@ -239,9 +239,12 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// Nothing a turn starts is meant to outlive it; what is (OpenCode's
     /// background server) leaves the group on its own.
     private func endWhatTheRunLeft(_ process: AgentSpawnedProcess) {
-        process.killGroup()
-        // And what left the group: see `AgentRunMembers`.
+        process.signalGroup(SIGKILL)
+        // And what left the group (see `AgentRunMembers`), before the group
+        // is killed again for whatever the first kill missed, which can take
+        // a moment longer.
         members(of: process, clearing: true)?.endAll()
+        process.killGroup()
     }
 
     /// Every process the running run has started, including those that
@@ -377,8 +380,10 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             // the ask and holds the output open would otherwise keep the run
             // from ever ending. Once the run has released the process, this
             // does nothing; the recorded members are checked by identity.
-            process.killGroup()
+            process.signalGroup(SIGKILL)
             members?.endAll()
+            // Again, for whatever the first kill missed: see `killGroups`.
+            process.killGroup()
         }
     }
 

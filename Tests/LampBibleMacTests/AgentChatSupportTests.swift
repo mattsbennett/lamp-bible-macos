@@ -1163,12 +1163,14 @@ struct AgentSpawnedProcessTests {
     @Test func groupsAreKilledTogether() async throws {
         let first = AgentSpawnedProcess()
         let second = AgentSpawnedProcess()
+        // Whichever started, and only those: a process never started has no
+        // group to send to.
+        defer { [first, second].forEach { $0.signalGroup(SIGKILL) } }
         for process in [first, second] {
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", "exec sleep 600"]
             try process.run()
         }
-        defer { [first, second].forEach { killpg($0.processIdentifier, SIGKILL) } }
         let groups = [first.processIdentifier, second.processIdentifier]
         let reachedOnFirstPass = Flag()
         AgentSpawnedProcess.$afterAGroupKill.withValue({ passes, _ in
