@@ -1065,6 +1065,51 @@ struct AgentSpawnedProcessTests {
         #expect(killpg(group, 0) != 0)
     }
 
+    /// A kill of the group reaches a member that joined it after the first
+    /// kill, as a process forked as that kill landed is one the kill missed.
+    /// The member joins between two kills, by the test's hook, so a single
+    /// kill leaves it alive every time, not by chance.
+    @Test func aGroupKillReachesAMemberTheFirstKillMissed() async throws {
+        let run = AgentSpawnedProcess()
+        run.executableURL = URL(fileURLWithPath: "/bin/sh")
+        run.arguments = ["-c", "exec sleep 600"]
+        try run.run()
+        let group = run.processIdentifier
+        // A process in a group of its own, not its group's leader (a leader
+        // can't change group), that joins the run's group when asked.
+        let joiner = AgentSpawnedProcess()
+        let pipe = Pipe()
+        joiner.executableURL = URL(fileURLWithPath: "/bin/sh")
+        joiner.environment = ["PATH": "/usr/bin:/bin", "LAMP_GROUP": "\(group)"]
+        joiner.arguments = ["-c", #"""
+            /usr/bin/perl -e 'alarm 600; $| = 1; $SIG{USR1} = sub { print(setpgrp(0, $ENV{LAMP_GROUP}) ? "joined\n" : "failed $!\n") }; print "ready $$\n"; sleep 1 while 1' & wait
+            """#]
+        joiner.standardOutput = pipe
+        try joiner.run()
+        let output = Output(pipe)
+        var released = false
+        defer {
+            if !released { killpg(group, SIGKILL) }
+            joiner.killGroup()
+        }
+        try await waitUntil { output.text.hasPrefix("ready ") && output.text.hasSuffix("\n") || output.hasEnded }
+        let member = try #require(pid_t(output.text.dropFirst(6).dropLast()), "the joiner did not start: \(output.text)")
+
+        AgentSpawnedProcess.$afterAGroupKill.withValue({ kills in
+            guard kills == 1 else { return }
+            kill(member, SIGUSR1)
+            while !output.text.hasSuffix("joined\n"), !output.text.contains("failed"), !output.hasEnded { usleep(1_000) }
+        }) {
+            #expect(run.killGroup())
+        }
+        #expect(output.text.hasSuffix("joined\n"), "the member joined between the kills: \(output.text)")
+        // Every member gone, the late one too: the group reaches no one.
+        try #require(killpg(group, 0) != 0, "a member outlived the kill")
+        try await waitUntil { output.hasEnded }
+        run.release()
+        released = true
+    }
+
     @Test func aStopReachesTheWholeGroupEvenAnOrphan() async throws {
         let process = AgentSpawnedProcess()
         let pipe = Pipe()

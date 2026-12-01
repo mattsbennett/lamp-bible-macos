@@ -1958,6 +1958,40 @@ public final class AgentSpawnedProcess: @unchecked Sendable {
     /// Asks the whole group to stop, as `Process.terminate` asked the one.
     @discardableResult
     public func terminate() -> Bool { signalGroup(SIGTERM) }
+
+    /// Kills every process in the run's group, again until none is left.
+    /// One SIGKILL is not enough: a process being forked as its group is
+    /// signalled can miss the signal (22 of 300 sleeps forked as the kill
+    /// landed survived it, on this Mac), and a survivor holding the run's
+    /// output keeps the run from ever ending. A killed process leaves the
+    /// group as it exits, so the group is empty once `killpg` reaches no
+    /// one: it then fails, with EPERM while the unreaped process holds the
+    /// group's number and ESRCH after. Gives up after `limit` kills, about a
+    /// second, having done at least what one kill did. As `signalGroup`, it
+    /// sends nothing once the process is released. Returns whether there was
+    /// a group to kill.
+    @discardableResult
+    public func killGroup(limit: Int = 200) -> Bool {
+        var kills = 0
+        while kills < limit {
+            lock.lock()
+            guard pid > 0, !released else {
+                lock.unlock()
+                return kills > 0
+            }
+            let reached = killpg(pid, SIGKILL) == 0
+            lock.unlock()
+            guard reached else { return true }
+            kills += 1
+            Self.afterAGroupKill?(kills)
+            usleep(5_000)
+        }
+        return true
+    }
+
+    /// Tests only: runs after each kill `killGroup` sends, with how many it
+    /// has sent, so a test can add a member between two.
+    @TaskLocal public static var afterAGroupKill: (@Sendable (_ kills: Int) -> Void)?
 }
 
 /// Where an account stands against its plan's limits, as lines fit to show.

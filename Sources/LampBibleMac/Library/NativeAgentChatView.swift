@@ -105,7 +105,7 @@ enum AgentHelperProcesses {
         processes.forEach { $0.terminate() }
         let deadline = Date().addingTimeInterval(1)
         while processes.contains(where: \.isRunning), Date() < deadline { usleep(20_000) }
-        processes.forEach { $0.signalGroup(SIGKILL) }
+        processes.forEach { $0.killGroup() }
     }
 }
 
@@ -239,7 +239,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
     /// Nothing a turn starts is meant to outlive it; what is (OpenCode's
     /// background server) leaves the group on its own.
     private func endWhatTheRunLeft(_ process: AgentSpawnedProcess) {
-        process.signalGroup(SIGKILL)
+        process.killGroup()
         // And what left the group: see `AgentRunMembers`.
         members(of: process, clearing: true)?.endAll()
     }
@@ -377,7 +377,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             // the ask and holds the output open would otherwise keep the run
             // from ever ending. Once the run has released the process, this
             // does nothing; the recorded members are checked by identity.
-            process.signalGroup(SIGKILL)
+            process.killGroup()
             members?.endAll()
         }
     }
