@@ -518,7 +518,7 @@ each block the `frame` it is drawn in.
   most cover words in that ink anywhere in each cell need (`cover`, 0 to 1)
   and up to three rects where they need none (`clear`, fractions of the slide
   like a frame's). It reads the picture as a render does: its crop, tint,
-  drift, the slide's theme, and a video's greys. Write a frame inside one
+  wash, drift, the slide's theme, and a video's greys. Write a frame inside one
   ink's `clear` rect, give it that `ink`, and confirm with `render_deck`.
   Outside `clear`, cover is a guide, not a bound: one cover laid across
   several cells can need more than any of them alone, so `render_deck` says
@@ -552,7 +552,7 @@ each block the `frame` it is drawn in.
 
 ## Content block
 
-Every block has `id`, `kind`, and `text`. It may also contain `assetPath`, `altText`, `placement`, `listStyle`, `scriptureReference`, `chart`, `emphasis`, or `frame` (see "Arranging a slide yourself"). Supported kinds are:
+Every block has `id`, `kind`, and `text`. It may also contain `assetPath`, `altText`, `placement`, `listStyle`, `scriptureReference`, `chart`, `emphasis`, `wash` (see "Quieting a picture: `wash`"), or `frame` (see "Arranging a slide yourself"). Supported kinds are:
 
 - `title`
 - `subtitle`
@@ -865,11 +865,12 @@ whole slide behind everything else, on any layout:
 - A slide reads best where that cover is none. Survey the picture first with
   `survey_backdrop` (see "Arranging a slide yourself") and put the words where
   it says they need no cover. Where the picture is too bright behind the words
-  for that, darken or tone the picture itself rather than leaning on the
-  cover: a `tint` (below), a darkening of your own drawn over the picture on a
-  canvas page and made a still with `render_animation`, or, for a video, its
-  frames darkened with a tool you have before `prepare_video` brings it in.
-  Keep a plate for a busy photograph that no darkening quiets.
+  for that, wash or tone the picture itself rather than leaning on the
+  cover: a `wash` (below), still or video; a `tint`; or a darkening of a
+  shape of your own, such as a fall
+  to dark where the words go, drawn over the picture on a canvas page and
+  made a still with `render_animation`. Keep a plate for a busy photograph
+  that no wash quiets.
 
 ### Where the subject is: `focus`
 
@@ -907,7 +908,34 @@ coloured for it as tinted. Prefer one tint across a deck to a different one on
 each slide. A tint is also the simplest way to quiet a picture too bright
 behind its words. Not for a video, though: a tint sets aside the range its file
 was measured to show (see `videoRange`), so its words are set over every grey;
-darken the video's frames before `prepare_video` brings it in instead.
+use `wash` instead, which keeps it.
+
+### Quieting a picture: `wash`
+
+Set `wash` on the picture behind the slide, a number from 0 to 1, and Lamp lays
+the theme's ground over the whole picture at that amount: on a dark theme it
+darkens the picture, on a light one it lightens it. It is drawn after the
+`tint` and under any cover, on a still, a looping `video` and a `clip` from a
+file alike; a clip from YouTube or Vimeo plays over the washed still
+unwashed.
+
+```json
+{ "id": "…", "kind": "image", "text": "", "assetPath": "Assets/window.jpg",
+  "altText": "Evening light through a window", "placement": "background",
+  "video": "Assets/window-loop.mp4", "videoRange": { "low": 0.02, "high": 0.81, "bytes": 2653368 },
+  "wash": 0.4 }
+```
+
+- Check it with `render_deck` after any change: more wash can bring words
+  back under a cover, as dark words over a pale part of the picture darken
+  with it.
+- A video keeps its `videoRange` under a wash: Lamp judges the words over what
+  the range's colours wash to.
+- Only the picture behind the slide is washed. A wash elsewhere, outside 0 to
+  1, or not a number is warned of and drawn as none.
+- A phone with a version of Lamp that doesn't know `wash` draws the picture
+  unwashed, under its own cover where the words need one. To make a picture
+  look the same there, darken the file itself.
 
 ### A picture that drifts: `motion`
 

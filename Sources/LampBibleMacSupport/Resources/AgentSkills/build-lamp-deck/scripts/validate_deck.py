@@ -1797,6 +1797,22 @@ def video_range_issue(block: dict):
     return None
 
 
+def wash_issue(block: dict):
+    """Mirrors core's `washIssue` (record 0111): a wash that isn't a number,
+    a true or false included, one outside 0 to 1, or one on a block that
+    isn't the picture behind the slide."""
+    if "wash" not in block or block.get("wash") is None:
+        return None
+    wash = type_number(block.get("wash"))
+    if wash is None:
+        return "a wash is a number from 0 to 1; this one isn't, so the picture is drawn unwashed"
+    if not 0 <= wash <= 1:
+        return "a wash runs from 0, none, to 1, the theme's ground alone; this one doesn't, so the picture is drawn unwashed"
+    if not is_background(block):
+        return "only the picture behind the slide is washed, and this block isn't one, so its wash is unused. Remove it"
+    return None
+
+
 def open_size(deck_directory: Path, relative: str):
     """The size of `relative` in the deck's folder, reached following no
     link, as Lamp reads it; None where it isn't a file there."""
@@ -3123,6 +3139,11 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             range_issue = video_range_issue(block)
             if range_issue is not None:
                 warnings.append(f"{block_path}.videoRange: {range_issue}")
+            # A wash (record 0111): never an error, since a wash Lamp can't
+            # use is drawn as none.
+            wash_problem = wash_issue(block)
+            if wash_problem is not None:
+                warnings.append(f"{block_path}.wash: {wash_problem}")
             list_style = block.get("listStyle")
             if list_style is not None:
                 if list_style not in {"unordered", "ordered"}:

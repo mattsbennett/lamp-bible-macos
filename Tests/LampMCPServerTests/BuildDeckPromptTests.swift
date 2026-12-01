@@ -13,7 +13,7 @@ struct BuildDeckPromptTests {
         #expect(!text.contains("Do not add a darkening layer"))
         for taught in [
             "`ink`", "`backing`", "`rule`", "its own `theme`", "`type`", "`plain: true`",
-            "`survey_backdrop`", "`muted`", "## Design review",
+            "`survey_backdrop`", "`muted`", "`wash`", "## Design review",
         ] {
             #expect(text.contains(taught), "\(taught)")
         }

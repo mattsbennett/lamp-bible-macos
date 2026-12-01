@@ -280,14 +280,13 @@ public enum LampMCPPromptCatalog {
       frame by frame, by covering the picture behind them as far as reading \
       needs; a slide reads best where that cover is none. Survey the picture \
       first with `survey_backdrop` and put the words in its `clear` areas. \
-      Where a picture is too bright behind the words for that, darken or tone \
-      the picture itself rather than leaning on Lamp's cover: a `tint` of \
-      `muted` washes it toward the theme's ground and `duotone` draws it in \
-      the theme's two colours; in a session opened on a writing's workspace, \
-      a darkening of your own can be drawn over it on a canvas page made a \
-      still with `render_animation`, and a video's frames darkened before \
-      `prepare_video` brings it in, since a tint sets a video's measured \
-      range aside. Keep a plate for a busy photograph. A composed slide's \
+      Where a picture is too bright behind the words for that, wash or tone \
+      the picture itself rather than leaning on Lamp's cover: a `wash` lays \
+      the theme's ground over the whole picture, a still or a video, keeping a video's measured \
+      range; a `tint` of `muted` or `duotone` tones a still. In a session \
+      opened on a writing's workspace, a darkening of a shape of your own can \
+      be drawn over it on a canvas page made a still with `render_animation`. \
+      Keep a plate for a busy photograph. A composed slide's \
       frame may ask for an `ink`, a `backing` and a `rule`, which Lamp \
       checks and overrules where they wouldn't read; `render_deck` says when it \
       does. Credit the picture in a `caption` block.

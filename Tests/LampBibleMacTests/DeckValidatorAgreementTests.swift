@@ -256,6 +256,62 @@ struct DeckValidatorAgreementTests {
             .contains { $0.path.hasSuffix("videoRange") && $0.severity == .error })
     }
 
+    /// A picture's wash (record 0111): both validators warn at the same
+    /// places, in the same words, of one that isn't a number (a true
+    /// included), one outside 0 to 1, and one on a block that isn't the
+    /// picture behind; and of none that fits, a null among them.
+    @Test func bothValidatorsWarnAlikeOfAWash() throws {
+        func slide(_ index: Int, _ fields: String, kind: String = "image") -> String {
+            let block = kind == "image"
+                ? #""kind":"image","text":"","assetPath":"Assets/a.jpg","altText":"A""#
+                : #""kind":"\#(kind)","text":"Words""#
+            return #"{"id":"3b184129-31c5-48c8-962e-fe79e2862d\#(String(format: "%02x", index))","layout":"title","isHidden":false,"speakerNotes":"","blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949be\#(String(format: "%02x", index))",\#(block)\#(fields)}]}"#
+        }
+        let behind = #","placement":"background""#
+        let slides = [
+            slide(0, behind + #","wash":0.4"#),
+            slide(1, behind + #","wash":1.5"#),
+            slide(2, behind + #","wash":-0.1"#),
+            slide(3, behind + #","wash":true"#),
+            slide(4, behind + #","wash":"dark""#),
+            slide(5, behind + #","wash":null"#),
+            slide(6, #","wash":0.4"#),
+            slide(7, #","wash":0.4"#, kind: "title"),
+            slide(8, behind + #","wash":0"#),
+            slide(9, behind + #","wash":1"#),
+            slide(10, #","wash":2"#),
+            slide(11, behind + #","wash":[0.4]"#),
+        ]
+        let json = ##"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"slides":["##
+            + slides.joined(separator: ",") + "]}"
+        let files: [String: Data] = ["Assets/a.jpg": Data("jpeg".utf8)]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (path, data) in files {
+            let url = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        // Each said as `path: message`, the first letter and a closing stop
+        // set aside, as the script writes its own.
+        func said(_ path: String, _ message: String) -> String {
+            var message = message
+            if message.hasSuffix(".") { message.removeLast() }
+            return "\(path): " + message.prefix(1).lowercased() + message.dropFirst()
+        }
+        let fromSwift = Set(LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
+            .filter { $0.path.hasSuffix(".wash") }
+            .map { said($0.path, $0.message) })
+        let fromPython = Set(try pythonWarnings(forJSON: Data(json.utf8), files: files)
+            .filter { $0.split(separator: ":").first?.hasSuffix(".wash") == true })
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        let paths = Set(fromSwift.compactMap { $0.split(separator: ":").first.map(String.init) })
+        #expect(paths == Set([1, 2, 3, 4, 6, 7, 10, 11].map { "slides[\($0)].blocks[0].wash" }))
+        // None stops the deck opening.
+        #expect(!LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
+            .contains { $0.path.hasSuffix(".wash") && $0.severity == .error })
+    }
+
     /// A way of starting a clip this app does not know, which only a deck's
     /// text can carry: both validators say how it is read.
     @Test func bothValidatorsSayAnUnknownStartIsReadAsAClick() throws {
