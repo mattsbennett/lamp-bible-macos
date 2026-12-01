@@ -828,4 +828,91 @@ struct AgentChatSteerTurnTests {
         #expect(end.sessionID == "theirs")
         #expect(end.sessionInstallID == "another-mac")
     }
+
+    /// Another Mac's newer conversation wins the turn's first save: the turn
+    /// runs on in the conversation it was sent in, which the chat no longer
+    /// shows. A message waiting in the conversation shown was never written
+    /// to that turn's, so it isn't steered into it.
+    @Test func noSteerIntoATurnOfAConversationNoLongerShown() async throws {
+        let fake = try fake()
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let url = AgentChatTranscriptStore.url(providerID: providerID, in: fake.workspace)
+        let start = Date().addingTimeInterval(-600)
+        try AgentChatTranscriptStore.save(AgentChatTranscript(
+            conversationID: UUID(), startedAt: start, messages: [.init(role: .user, text: "Outline it", date: start)]
+        ), providerID: providerID, in: fake.workspace)
+        // A whole second, so the date put back below is the very one known.
+        let known = Date(timeIntervalSince1970: 1_800_000_000)
+        try FileManager.default.setAttributes([.modificationDate: known], ofItemAtPath: url.path)
+        let model = chat(fake)
+        let sentIn = try #require(model.conversationID)
+        // Another Mac's replacement, newer, landing unseen before the save:
+        // the file's date left as the chat knows it.
+        let replacement = UUID(), later = Date().addingTimeInterval(3_600)
+        try AgentChatTranscriptStore.save(AgentChatTranscript(
+            conversationID: replacement, startedAt: later, messages: [.init(role: .user, text: "A new chat", date: later)]
+        ), providerID: providerID, in: fake.workspace)
+        try FileManager.default.setAttributes([.modificationDate: known], ofItemAtPath: url.path)
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: sentIn) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working", "\(model.errorMessage ?? "-")")
+        try #require(model.conversationID == replacement)
+        let waiting = try #require(model.enqueue("Use the blue theme"))
+        let message = try #require(model.queued.first { $0.id == waiting })
+        #expect(model.steerWay(for: message) == .stopAndSend)
+        #expect(model.beginSteer(waiting) == nil)
+        #expect(model.queued.map(\.id) == [waiting])
+        model.cancel()
+        _ = await sending.value
+        #expect(!fake.sent.contains("turn/steer"))
+    }
+
+    /// A turn's end judged its session lost (another Mac's turn merged in),
+    /// and its save failed. The copy on disk still names that session; a
+    /// reload of it doesn't bring it back, so the next message carries on
+    /// from a recap.
+    @Test func aLostSessionStaysLostAcrossAReload() async throws {
+        let fake = try fake(holdsAfterTheSteer: true)
+        defer { try? FileManager.default.removeItem(at: fake.root) }
+        let providerID = AIProviderCLI.codex.rawValue
+        let lamp = AgentChatTranscriptStore.directory(in: fake.workspace)
+        let conversation = UUID(), earlier = UUID(), answer = UUID()
+        let start = Date().addingTimeInterval(-600)
+        try AgentChatTranscriptStore.save(AgentChatTranscript(
+            conversationID: conversation, startedAt: start, sessionID: "t1",
+            messages: [
+                .init(id: earlier, role: .user, text: "Outline it", date: start),
+                .init(id: answer, role: .assistant, text: "Here is an outline.", date: start.addingTimeInterval(1)),
+            ],
+            events: [
+                .init(id: earlier, turn: earlier, date: start, kind: AgentChatTranscript.Event.said, role: .user, text: "Outline it"),
+                .init(id: answer, turn: earlier, date: start.addingTimeInterval(1), kind: AgentChatTranscript.Event.said, role: .assistant, text: "Here is an outline."),
+            ]
+        ), providerID: providerID, in: fake.workspace)
+        let model = chat(fake)
+        #expect(model.sessionIDForTesting == "t1")
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        let sending = Task { await model.send("Build the deck", contextualPrompt: "Build the deck", inConversation: model.conversationID) }
+        for _ in 0..<200 where model.arrivingReply.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(model.arrivingReply == "Working")
+        #expect(fake.sent.contains(#""method":"thread/resume""#))
+        var onDisk = saved(fake)
+        let theirs = UUID(), at = Date()
+        onDisk.messages.append(.init(id: theirs, role: .user, text: "Add a map", date: at))
+        onDisk.events = (onDisk.events ?? []) + [.init(id: theirs, turn: theirs, date: at, kind: AgentChatTranscript.Event.said, role: .user, text: "Add a map")]
+        try AgentChatTranscriptStore.save(onDisk, providerID: providerID, in: fake.workspace)
+        #expect(saved(fake).sessionID == "t1")
+        let (reserved, token) = try #require(model.beginSteer(chosen))
+        #expect(await model.steer(reserved, token: token, contextualPrompt: reserved.text))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lamp.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
+        FileManager.default.createFile(atPath: fake.root.appendingPathComponent("go").path, contents: nil)
+        _ = await sending.value
+        #expect(model.sessionIDForTesting == nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path)
+        model.reloadIfChangedOnDisk()
+        #expect(model.messages.contains { $0.id == theirs })
+        #expect(model.sessionIDForTesting == nil)
+    }
 }

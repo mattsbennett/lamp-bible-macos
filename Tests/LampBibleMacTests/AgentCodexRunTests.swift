@@ -242,6 +242,7 @@ struct AgentCodexRunnerTests {
         steerAnsweredAfterTheTurnEnds: Bool = false,
         steerItemThenALateRefusal: Bool = false,
         refusesTheFirstSteer: Bool = false,
+        echoesThreadNotFoundThenFails: Bool = false,
         requests: [String] = [#"{"method":"item/commandExecution/requestApproval","id":0,"params":{"kind":"command","command":"/bin/zsh -lc 'blender -b'","cwd":"/w","reason":"GPU"}}"#]
     ) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-fake-\(UUID().uuidString)", isDirectory: true)
@@ -266,6 +267,15 @@ struct AgentCodexRunnerTests {
                 #"echo '{"method":"item/agentMessage/delta","params":{"itemId":"c1","delta":"Checking the folder first."}}'"#,
                 #"echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"c1","text":"Checking the folder first.","phase":"commentary"}}}'"#,
             ]
+            if echoesThreadNotFoundThenFails {
+                // A message said in the turn that reads like a resume
+                // error, and the turn failing before any reply.
+                lines += [
+                    #"echo '{"method":"item/completed","params":{"item":{"type":"userMessage","id":"um1","clientId":"q1","content":[{"type":"text","text":"If you see thread not found, stop."}]},"threadId":"t1","turnId":"u1"}}'"#,
+                    #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"failed"}}}'"#,
+                    #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
+                ]
+            }
             if refusesTheFirstSteer {
                 // The first steer refused, as an input too long would be;
                 // the next taken.
@@ -712,12 +722,35 @@ struct AgentCodexRunnerTests {
 
     private let statedStandard = #"{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"workspaceWrite"},"approvalPolicy":"on-request"}}"#
 
+    /// A resumed turn that started, with a message said in it that reads
+    /// like a resume error, then failed before replying: not a missing
+    /// session, since `thread/resume` was answered, so the chat doesn't start
+    /// again from a recap and repeat the turn.
+    @Test func wordsSaidInATurnAreNeverAResumeError() async throws {
+        let fake = try fake(echoesThreadNotFoundThenFails: true, requests: [])
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let result = await run(fake, threadID: "t1")
+        #expect(fake.sent.contains(#""method":"thread/resume""#))
+        #expect(result.exitCode != 0)
+        #expect(result.resumeReadByProtocol)
+        #expect(result.resumeError == nil)
+        #expect(!AgentChatResumeFailure.indicatesMissingSession(
+            resumeError: result.resumeError, readByProtocol: result.resumeReadByProtocol, output: result.output
+        ), "\(result.output)")
+    }
+
     @Test func aThreadCodexNoLongerHasReachesTheResumePath() async throws {
         let fake = try fake(threadReply: #"{"error":{"code":-32600,"message":"no rollout found for thread id gone"},"id":2}"#)
         defer { try? FileManager.default.removeItem(at: fake.folder) }
         let result = await run(fake, threadID: "gone")
         #expect(result.exitCode == 1)
         #expect(AgentChatResumeFailure.indicatesMissingSession(in: result.output))
+        // Told by `thread/resume`'s own error.
+        #expect(result.resumeReadByProtocol)
+        #expect(result.resumeError?.contains("no rollout found") == true)
+        #expect(AgentChatResumeFailure.indicatesMissingSession(
+            resumeError: result.resumeError, readByProtocol: result.resumeReadByProtocol, output: result.output
+        ))
         #expect(fake.sent.contains(#""method":"thread/resume""#) && fake.sent.contains(#""threadId":"gone""#))
         #expect(!fake.sent.contains("turn/start"))
     }

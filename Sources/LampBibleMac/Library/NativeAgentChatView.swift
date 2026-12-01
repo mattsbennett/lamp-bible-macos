@@ -120,6 +120,10 @@ struct AgentCLIProcessResult: Sendable {
     /// The waiting messages steered into the turn that the provider took,
     /// by their ids; see `AgentSteeringHandle`.
     var acceptedSteers: [String] = []
+    /// Whether how resuming went is told by the protocol (a Codex app
+    /// server's answer to `thread/resume`), and the error it gave, if any.
+    var resumeReadByProtocol = false
+    var resumeError: String?
 
     /// Stopped in the moment before the provider was launched, so it never
     /// ran at all. Read as a stop rather than a failure: nothing went
@@ -1345,6 +1349,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
             var explained = false
             // Why Lamp ended the run itself, before the turn.
             var refusal: String?
+            // Codex's answer to `thread/resume`, where it refused it.
+            var resumeError: String?
             var commentary = AgentCodexRun.Commentary()
             /// Settles a steer from Codex's answer to it; false for anything
             /// else.
@@ -1489,6 +1495,9 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     }
                     guard let id = message["id"] as? Int, let method = pending.removeValue(forKey: id) else { continue }
                     if message["error"] != nil {
+                        if method == "thread/resume" {
+                            resumeError = ((message["error"] as? [String: Any])?["message"] as? String) ?? "thread/resume failed"
+                        }
                         failed = true
                         explained = true
                         break reading
@@ -1559,7 +1568,9 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 output: String(decoding: collected, as: UTF8.self),
                 launchError: refusal ?? (unexplained && !printed.isEmpty ? "Codex stopped before answering: \(printed)" : nil),
                 stalled: wasStalled,
-                acceptedSteers: acceptedSteers
+                acceptedSteers: acceptedSteers,
+                resumeReadByProtocol: true,
+                resumeError: resumeError
             )
         } catch {
             return AgentCLIProcessResult(exitCode: -1, output: "", launchError: error.localizedDescription)
@@ -3373,6 +3384,10 @@ final class NativeAgentChatModel: ObservableObject {
     /// messages the turn has added since: whether its session survives is
     /// judged from these at its end (`AgentChatSessionContinuity`).
     private var runLaunch: AgentChatSessionContinuity.Launch?
+    /// A session a turn's end judged lost, in the conversation it was lost
+    /// in: never taken back from a copy on disk that still names it, though
+    /// the save that dropped it failed.
+    private var invalidatedSession: (conversation: UUID?, session: String)?
     private var addedThisRun: Set<UUID> = []
     /// The identity each turn's steps row is drawn under, kept so it is the
     /// same row across redraws.
@@ -3711,6 +3726,9 @@ final class NativeAgentChatModel: ObservableObject {
         // it never saw — can't be resumed here. The next message carries the
         // conversation on from a recap instead.
         sessionID = transcript.resumableSessionID(forInstall: installID)
+        if let lost = invalidatedSession, lost.conversation == transcript.conversationID, lost.session == sessionID {
+            sessionID = nil
+        }
         let loading = messages.filter { $0.id == loadingMessageID }
         messages = rows(of: transcript) + loading
         continuityNotice = transcript.sessionID != nil && sessionID == nil
@@ -3844,6 +3862,7 @@ final class NativeAgentChatModel: ObservableObject {
         // The conversation the turn is decided in, which the first save
         // must leave in place for it to launch with full access.
         let decidedIn = conversationID
+        runningTurnConversation = decidedIn
         // This conversation's allowed commands, whoever started the turn.
         runner.useChatGrants(chatGrantKey)
 
@@ -3940,7 +3959,10 @@ final class NativeAgentChatModel: ObservableObject {
         if outcome.resumedSessionID != nil,
            !cancelRequested,
            outcome.failedBeforeResponding(provider: provider.wireProvider),
-           AgentChatResumeFailure.indicatesMissingSession(in: outcome.result.output) {
+           AgentChatResumeFailure.indicatesMissingSession(
+               resumeError: outcome.result.resumeError, readByProtocol: outcome.result.resumeReadByProtocol,
+               output: outcome.result.output
+           ) {
             // The provider no longer has this session: pruned, or kept on a Mac
             // this transcript has since left. Retrying it would fail on every
             // message from here on, so carry the conversation on from a recap.
@@ -4073,6 +4095,9 @@ final class NativeAgentChatModel: ObservableObject {
     @Published private(set) var runningTurnAccess = AgentChatAccess.standard
     /// Who started the running turn: a device's is not steered from the Mac.
     @Published private(set) var runningTurnOrigin = AgentChatTurnOrigin.mac
+    /// The conversation the running turn was sent in, which the chat may no
+    /// longer show if another Mac's replacement won its first save.
+    private var runningTurnConversation: UUID?
     /// Whether the running turn can take a steer now: Codex has named its
     /// thread and turn, and neither Stop nor the turn's end has come. Told by
     /// the runner (`onSteeringReady`).
@@ -5175,7 +5200,8 @@ final class NativeAgentChatModel: ObservableObject {
         guard offersStopAndSend(for: message, paneCanSend: paneCanSend, reserved: reserved) else { return nil }
         return AgentChatSteering.way(
             provider: provider.wireProvider, mode: mode, origin: runningTurnOrigin,
-            fullAccessLapsed: runningTurnAccess == .full && !isFullAccessOn
+            fullAccessLapsed: runningTurnAccess == .full && !isFullAccessOn,
+            turnInAnotherConversation: runningTurnConversation != conversationID
         )
     }
 
@@ -5398,7 +5424,8 @@ final class NativeAgentChatModel: ObservableObject {
         // takes no session with it.
         let held = knownTranscript.flatMap { known -> AgentChatTranscript? in
             guard sessionID == nil, known.sessionID != nil,
-                  known.conversationID == conversationID
+                  known.conversationID == conversationID,
+                  !(invalidatedSession?.conversation == known.conversationID && invalidatedSession?.session == known.sessionID)
             else { return nil }
             return known
         }
@@ -5435,7 +5462,9 @@ final class NativeAgentChatModel: ObservableObject {
             transcript.sessionID = nil
             transcript.sessionInstallID = nil
             // And the live one, whether or not the write succeeds: the next
-            // message carries on from a recap either way.
+            // message carries on from a recap either way, and a reload of a
+            // copy still naming it doesn't bring it back.
+            if let lost = sessionID { invalidatedSession = (transcript.conversationID, lost) }
             sessionID = nil
         }
         do {

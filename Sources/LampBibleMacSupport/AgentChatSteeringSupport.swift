@@ -38,10 +38,16 @@ public enum AgentChatSteering {
     /// turn sent with full access whose grant has ended since (its chat's
     /// conversation replaced): the turn runs on as it was decided, but nothing
     /// more goes into it without asking.
+    ///
+    /// Nor is a turn sent in a conversation the chat no longer shows (another
+    /// Mac's replacement won the turn's first save): a message waiting in the
+    /// conversation shown was never written to that turn's.
     public static func way(
-        provider: AgentChatWireProvider, mode: AgentChatMode, origin: AgentChatTurnOrigin, fullAccessLapsed: Bool = false
+        provider: AgentChatWireProvider, mode: AgentChatMode, origin: AgentChatTurnOrigin, fullAccessLapsed: Bool = false,
+        turnInAnotherConversation: Bool = false
     ) -> Way {
-        provider == .codex && mode == .writing && origin == .mac && !fullAccessLapsed ? .steer : .stopAndSend
+        provider == .codex && mode == .writing && origin == .mac && !fullAccessLapsed && !turnInAnotherConversation
+            ? .steer : .stopAndSend
     }
 
     /// What has to hold for the button to be offered.

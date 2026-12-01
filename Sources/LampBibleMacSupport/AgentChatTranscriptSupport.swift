@@ -892,6 +892,14 @@ public enum AgentChatResumeFailure {
     /// matters: an authentication or network failure leaves the session intact,
     /// and starting over from a recap would throw away the provider's fuller
     /// record of it for nothing.
+    /// Whether a run failed for want of its session. A run whose protocol
+    /// says how resuming went (a Codex app server's `thread/resume`) is judged
+    /// by that error alone, never by its output, where the words could be a
+    /// message said in the turn, a steer among them.
+    public static func indicatesMissingSession(resumeError: String?, readByProtocol: Bool, output: String) -> Bool {
+        readByProtocol ? resumeError.map { indicatesMissingSession(in: $0) } ?? false : indicatesMissingSession(in: output)
+    }
+
     public static func indicatesMissingSession(in output: String) -> Bool {
         let text = output.lowercased()
         let explicit = [
