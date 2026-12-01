@@ -2428,3 +2428,88 @@ public enum LampVerseOffsetUnits {
         }
     }
 }
+
+/// What a translation prints beside the verses on screen: each verse's
+/// footnotes, where their markers stand, and its cross-references, read a
+/// chapter at a time (`LampLibrary.chapterApparatus`).
+///
+/// One read a chapter, not one a verse: a chapter of Genesis asked the
+/// library once per footnoted verse, and a verse with only
+/// cross-references, which advertises no footnotes, was never asked at all.
+/// Core gives a note no mark names a mark at the verse's end; that mark is
+/// kept as given.
+public enum ReaderApparatusLoader {
+    /// A chapter by book and number.
+    public struct Chapter: Hashable, Sendable {
+        public let book: Int
+        public let number: Int
+
+        public init(book: Int, number: Int) {
+            self.book = book
+            self.number = number
+        }
+    }
+
+    /// The apparatus of every verse in `chapters` that has any, by verse
+    /// reference, each chapter read once by `read` however often it is
+    /// named. A chapter that fails to read has none, as a verse that failed
+    /// to read had none before; cancellation is thrown.
+    public static func apparatus(
+        in chapters: [Chapter],
+        read: (Chapter) async throws -> [LampVerseApparatus]
+    ) async throws -> [Int: LampVerseApparatus] {
+        var seen: Set<Chapter> = []
+        var result: [Int: LampVerseApparatus] = [:]
+        for chapter in chapters where seen.insert(chapter).inserted {
+            try Task.checkCancellation()
+            let read = try? await read(chapter)
+            try Task.checkCancellation()
+            for verse in read ?? [] where !verse.isEmpty {
+                result[verse.reference] = verse
+            }
+        }
+        return result
+    }
+
+    /// The same, from `library`, in `translationID`.
+    public static func apparatus(
+        in chapters: [Chapter], translationID: String, library: LampLibrary
+    ) async throws -> [Int: LampVerseApparatus] {
+        try await apparatus(in: chapters) { chapter in
+            try await library.chapterApparatus(
+                moduleID: translationID, bookNumber: chapter.book, chapterNumber: chapter.number
+            )
+        }
+    }
+}
+
+/// A verse's footnote marks as the reader numbers them.
+public enum ReaderFootnoteNumbering {
+    /// One mark: which of the apparatus's `footnoteReferences` it is, the
+    /// note it names, and where it is drawn, in code points.
+    public struct Mark: Equatable, Sendable {
+        public let index: Int
+        public let footnoteID: String
+        public let offset: Int
+    }
+
+    /// `apparatus`'s marks in the order they are numbered: each moved into
+    /// code points from a Bible imported while core still counted
+    /// Characters, as the verse's tags show (`LampVerseOffsetUnits`), then
+    /// ordered by where it is drawn, then as stored (0090). A mark naming
+    /// no note the verse has opens nothing: neither drawn nor numbered, as
+    /// on the phone; the others keep their stored indices.
+    public static func marks(
+        of apparatus: LampVerseApparatus?,
+        taggedBy annotations: [LampVerseAnnotation],
+        in offsets: LampVerseOffsets
+    ) -> [Mark] {
+        guard let apparatus, !apparatus.footnoteReferences.isEmpty else { return [] }
+        let stored = apparatus.footnoteReferences
+        let drawn = LampVerseOffsetUnits.footnoteOffsets(stored.map(\.offset), taggedBy: annotations, in: offsets)
+        let named = Set(apparatus.footnotes.map(\.id))
+        return LampReaderFootnoteMarks.numberingOrder(drawn, in: offsets)
+            .filter { named.contains(stored[$0].footnoteID) }
+            .map { Mark(index: $0, footnoteID: stored[$0].footnoteID, offset: drawn[$0]) }
+    }
+}

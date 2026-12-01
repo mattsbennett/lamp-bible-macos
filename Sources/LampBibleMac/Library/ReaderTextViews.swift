@@ -88,8 +88,8 @@ struct ReaderCompanionColumn {
     /// it converts to.
     var chapters: [String: [LampVerse]] = [:]
     var highlights: [Int: [LampVerseHighlight]] = [:]
-    /// Its own translator's notes, by verse.
-    var footnotes: [Int: LampVerseStudyData] = [:]
+    /// What it prints beside its own verses, by verse.
+    var apparatus: [Int: LampVerseApparatus] = [:]
 }
 
 /// A translator's note the reader has opened: which verse, and which of that

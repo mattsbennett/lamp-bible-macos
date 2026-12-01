@@ -73,10 +73,11 @@ struct TranslationReaderView: View, Equatable {
             if newValue, aiFeaturesEnabled { readerSidebar = .chat } else if readerSidebar == .chat { readerSidebar = nil }
         }
     }
-    /// The translator's notes for the passage on screen: what each says, and
-    /// where in its verse it belongs. Fetched after the text is drawn, since
-    /// most reading never opens one.
-    @State private var chapterFootnotes: [Int: LampVerseStudyData] = [:]
+    /// What the translation prints beside the passage on screen, by verse:
+    /// its notes, where each belongs, and its cross-references. Read a
+    /// chapter at a time after the text is drawn, since most reading never
+    /// opens one.
+    @State private var chapterApparatus: [Int: LampVerseApparatus] = [:]
     /// The note the reader has opened, by verse and by its place in that verse.
     @State private var revealedFootnote: ReaderFootnoteKey?
     private var showingReaderLocationPicker: Bool {
@@ -402,8 +403,8 @@ struct TranslationReaderView: View, Equatable {
             if loadedPlanReadingRequest == request, !planReadingChapters.isEmpty {
                 passageView(planReadingChapters)
                     .id("plan:\(request.translationID):\(request.readingID)")
-                    .task(id: footnoteLoadKey(for: planReadingChapters)) {
-                        await loadFootnotes(for: planReadingChapters)
+                    .task(id: apparatusLoadKey(for: planReadingChapters)) {
+                        await loadApparatus(for: planReadingChapters)
                     }
             } else if let planReadingError, !isLoadingPlanReading {
                 ContentUnavailableView(
@@ -419,8 +420,8 @@ struct TranslationReaderView: View, Equatable {
         } else if let chapter = workspace.chapter {
             passageView([chapter])
                 .id("\(chapter.book.id):\(chapter.number)")
-                .task(id: footnoteLoadKey(for: [chapter])) {
-                    await loadFootnotes(for: [chapter])
+                .task(id: apparatusLoadKey(for: [chapter])) {
+                    await loadApparatus(for: [chapter])
                 }
         } else if workspace.isLoadingChapter {
             ProgressView("Loading Chapter…")
@@ -1052,25 +1053,24 @@ struct TranslationReaderView: View, Equatable {
         guard !Task.isCancelled else { return }
         companionText = loaded
 
-        // Their translator's notes after their text, as the reading's come
-        // after the reading's: the rows needn't wait for them. All at once,
-        // so the rows are drawn again once rather than once a companion.
-        var footnotes: [String: [Int: LampVerseStudyData]] = [:]
+        // What they print beside their text after it, as the reading's
+        // comes after the reading's: the rows needn't wait for it. Each
+        // companion chapter read once, and all at once, so the rows are
+        // drawn again once rather than once a companion.
+        var apparatus: [String: [Int: LampVerseApparatus]] = [:]
         for companion in companions {
-            for verse in fetched[companion.id]?.values.flatMap(\.verses) ?? [] where verse.hasFootnotes {
-                guard let data = try? await model.library.verseStudyData(
-                    moduleID: companion.id,
-                    reference: verse.id
-                ) else { continue }
-                guard !Task.isCancelled else { return }
-                guard !data.footnotes.isEmpty, !data.footnoteReferences.isEmpty else { continue }
-                footnotes[companion.id, default: [:]][verse.id] = data
-            }
+            let places = (fetched[companion.id]?.keys ?? [:].keys)
+                .sorted { ($0[0], $0[1]) < ($1[0], $1[1]) }
+                .map { ReaderApparatusLoader.Chapter(book: $0[0], number: $0[1]) }
+            guard let read = try? await ReaderApparatusLoader.apparatus(
+                in: places, translationID: companion.id, library: model.library
+            ) else { return }
+            if !read.isEmpty { apparatus[companion.id] = read }
         }
-        guard !Task.isCancelled, !footnotes.isEmpty,
+        guard !Task.isCancelled, !apparatus.isEmpty,
               companionText.translationIDs == loaded.translationIDs else { return }
-        for (id, notes) in footnotes {
-            companionText.columns[id]?.footnotes = notes
+        for (id, verses) in apparatus {
+            companionText.columns[id]?.apparatus = verses
         }
     }
 
@@ -1662,10 +1662,10 @@ struct TranslationReaderView: View, Equatable {
         if let key = revealedFootnote,
            key.companionID == companionID,
            let verse = verses.first(where: { $0.id == key.verse }),
-           let data = footnoteData(for: key.verse, companionID: companionID),
+           let data = apparatus(for: key.verse, companionID: companionID),
            case let marks = footnoteMarks(for: verse, companionID: companionID),
            marks.indices.contains(key.index),
-           let note = data.footnotes.first(where: { $0.id == marks[key.index].reference.footnoteID }) {
+           let note = data.footnotes.first(where: { $0.id == marks[key.index].footnoteID }) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(footnoteLabel(key.index))
                     .font(.footnote.weight(.semibold))
@@ -2231,68 +2231,52 @@ struct TranslationReaderView: View, Equatable {
         openVerseStudy(verse)
     }
 
-    /// What the notes on screen were fetched for. A translation's notes are
+    /// What the apparatus on screen was read for. A translation's notes are
     /// its own, so a change of translation is a change of notes.
-    private func footnoteLoadKey(for chapters: [LampChapter]) -> String {
+    private func apparatusLoadKey(for chapters: [LampChapter]) -> String {
         let passage = chapters
             .map { "\($0.book.id).\($0.number)" }
             .joined(separator: ",")
         return "\(workspace.selectedTranslationID ?? "-"):\(passage)"
     }
 
-    /// Reads the translator's notes for the verses that advertise having any.
+    /// Reads what the translation prints beside the passage, one read a
+    /// chapter (`ReaderApparatusLoader`).
     ///
     /// After the passage is on screen rather than before it: the text is what
-    /// the reader came for, and a chapter of Genesis asks the library once per
-    /// footnoted verse. The markers appear as the answers arrive.
-    private func loadFootnotes(for chapters: [LampChapter]) async {
+    /// the reader came for. The markers appear once the read is in.
+    private func loadApparatus(for chapters: [LampChapter]) async {
         guard let translationID = workspace.selectedTranslationID else {
-            chapterFootnotes = [:]
+            chapterApparatus = [:]
             return
         }
-        let references = chapters.flatMap(\.verses).filter(\.hasFootnotes).map(\.id)
-        guard !references.isEmpty else {
-            chapterFootnotes = [:]
-            return
-        }
-        var loaded: [Int: LampVerseStudyData] = [:]
-        for reference in references {
-            if Task.isCancelled { return }
-            guard let data = try? await model.library.verseStudyData(
-                moduleID: translationID,
-                reference: reference
-            ) else { continue }
-            guard !data.footnotes.isEmpty, !data.footnoteReferences.isEmpty else { continue }
-            loaded[reference] = data
-        }
-        guard !Task.isCancelled else { return }
-        chapterFootnotes = loaded
+        let places = chapters.map { ReaderApparatusLoader.Chapter(book: $0.book.id, number: $0.number) }
+        guard let loaded = try? await ReaderApparatusLoader.apparatus(
+            in: places, translationID: translationID, library: model.library
+        ), !Task.isCancelled else { return }
+        chapterApparatus = loaded
         revealedFootnote = nil
     }
 
-    /// A verse's notes in the order they are marked in its text.
-    /// A verse's translator's notes, the reading's or a companion's.
-    private func footnoteData(for verse: Int, companionID: String?) -> LampVerseStudyData? {
-        guard let companionID else { return chapterFootnotes[verse] }
-        return companionText.columns[companionID]?.footnotes[verse]
+    /// What a verse's translation prints beside it, the reading's or a
+    /// companion's.
+    private func apparatus(for verse: Int, companionID: String?) -> LampVerseApparatus? {
+        guard let companionID else { return chapterApparatus[verse] }
+        return companionText.columns[companionID]?.apparatus[verse]
     }
 
-    /// A verse's note marks in the order they are numbered, each with where
-    /// it is drawn in code points: moved there from a Bible imported while
-    /// core still counted Characters, as the verse's tags show, and ordered
-    /// by where it is drawn, then as stored (0090).
+    /// A verse's note marks in the order they are numbered
+    /// (`ReaderFootnoteNumbering`).
     private func footnoteMarks(
         for verse: LampVerse,
         companionID: String? = nil,
         offsets known: LampVerseOffsets? = nil
-    ) -> [(reference: LampVerseFootnoteReference, offset: Int)] {
-        let stored = footnoteData(for: verse.id, companionID: companionID)?.footnoteReferences ?? []
-        guard !stored.isEmpty else { return [] }
-        let offsets = known ?? LampVerseOffsets(verse.text)
-        let drawn = LampVerseOffsetUnits.footnoteOffsets(
-            stored.map(\.offset), taggedBy: verse.annotations, in: offsets
+    ) -> [ReaderFootnoteNumbering.Mark] {
+        ReaderFootnoteNumbering.marks(
+            of: apparatus(for: verse.id, companionID: companionID),
+            taggedBy: verse.annotations,
+            in: known ?? LampVerseOffsets(verse.text)
         )
-        return LampReaderFootnoteMarks.numberingOrder(drawn, in: offsets).map { (stored[$0], drawn[$0]) }
     }
 
     /// 1, 2, 3 — a verse's notes numbered in the order their marks stand in
