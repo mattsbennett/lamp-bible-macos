@@ -118,10 +118,28 @@ final class CommentaryBlockAttachment: NSTextAttachment, @unchecked Sendable {
     /// not another's. Keyed by the pane's text layout manager, held weakly.
     private let liveHeights = NSMapTable<NSTextLayoutManager, NSMutableDictionary>.weakToStrongObjects()
     /// Where each of a figure's children stands within its view, by child
-    /// index, as last drawn: what a link to a child scrolls on to, past the
-    /// figure's top (`LampBlockAnchor.child`). Read and written on the main
-    /// thread.
-    var childTops: [Int: CGFloat] = [:]
+    /// index, as last drawn in each pane: what a link to a child scrolls on
+    /// to, past the figure's top (`LampBlockAnchor.child`). Keyed by the
+    /// pane's text layout manager, held weakly, as live heights are: two
+    /// panes at two widths draw the figure apart (Codex, round 5). Read and
+    /// written on the main thread.
+    private let childTops = NSMapTable<NSTextLayoutManager, NSMutableDictionary>.weakToStrongObjects()
+
+    /// Notes where `child` stands in `layoutManager`'s pane; whether that
+    /// moved it.
+    @discardableResult
+    func setChildTop(_ top: CGFloat, of child: Int, in layoutManager: NSTextLayoutManager) -> Bool {
+        let tops = childTops.object(forKey: layoutManager) ?? NSMutableDictionary()
+        if (tops[NSNumber(value: child)] as? NSNumber)?.doubleValue == Double(top) { return false }
+        tops[NSNumber(value: child)] = NSNumber(value: Double(top))
+        childTops.setObject(tops, forKey: layoutManager)
+        return true
+    }
+
+    /// Where `child` stands in `layoutManager`'s pane, if it has said.
+    func childTop(of child: Int, in layoutManager: NSTextLayoutManager) -> CGFloat? {
+        (childTops.object(forKey: layoutManager)?[NSNumber(value: child)] as? NSNumber).map { CGFloat($0.doubleValue) }
+    }
 
     /// The height of the view `layoutManager`'s pane draws at `width`, which
     /// it has changed to.
@@ -308,9 +326,8 @@ final class CommentaryBlockViewProvider: NSTextAttachmentViewProvider {
                     coordinator.openPlace(link, cited: cited, otherwise: otherwise)
                 },
                 followed: { [weak coordinator] in coordinator?.followed?() },
-                childTopDidChange: { [weak coordinator] child, top in
-                    guard attachment.childTops[child] != top else { return }
-                    attachment.childTops[child] = top
+                childTopDidChange: { [weak coordinator, weak textLayoutManager = self.textLayoutManager] child, top in
+                    guard let textLayoutManager, attachment.setChildTop(top, of: child, in: textLayoutManager) else { return }
                     coordinator?.pinNeedsPlacing()
                 },
                 sizeDidChange: { [weak self] size in

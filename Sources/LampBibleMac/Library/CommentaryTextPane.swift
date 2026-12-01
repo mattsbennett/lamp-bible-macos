@@ -1703,7 +1703,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             var y = baseline - (font?.ascender.rounded() ?? 0) - 6 + textView.textContainerOrigin.y
             if let child,
                let attachment = document.text.attribute(.attachment, at: offset, effectiveRange: nil) as? CommentaryBlockAttachment,
-               let top = attachment.childTops[child] {
+               let top = attachment.childTop(of: child, in: layoutManager) {
                 y = fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y + top - 6
             }
             moveItself {

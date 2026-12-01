@@ -144,6 +144,8 @@ struct LibraryRootView: View {
     @State private var isReaderSidebarContentReady = false
     @State private var isReaderSidebarTransitioning = false
     @State private var planReadingMode: PlanReadingMode?
+    /// The order this window's commentary links arrived in.
+    @State private var commentaryLinkArrivals = CommentaryLinkArrivals()
     // Keep hover mutations out of this view's observation graph. Only the small
     // readout observes the store, so moving between words cannot rebuild the
     // reader's selectable text hierarchy underneath the pointer.
@@ -2189,7 +2191,9 @@ extension LibraryRootView {
                     readerSidebar = .study
                 }
                 selection = .section(.reader)
-            }
+            },
+            defaultTranslation: { model.selectedTranslationID ?? model.translations.first?.id },
+            arrivals: commentaryLinkArrivals
         )
     }
 

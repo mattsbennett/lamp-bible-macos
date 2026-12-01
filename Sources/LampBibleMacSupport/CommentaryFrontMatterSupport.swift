@@ -97,7 +97,7 @@ public enum CommentaryPaneContent: Equatable, Sendable {
             case .frontMatter(let section, _):
                 return .frontMatter(section)
             case .note(let note):
-                if !isHome(note, homeModuleID: homeModuleID, shown: shown, drawn: drawn) { return .away(note) }
+                if !isHome(note, homeModuleID: homeModuleID, shown: shown, drawn: drawn, confirmed: true) { return .away(note) }
             }
         }
         return hasChapter ? .chapter : .noChapter
@@ -110,12 +110,17 @@ public enum CommentaryPaneContent: Equatable, Sendable {
     /// start, so the Russian Romans 14, showing the English 14 and 16, can
     /// draw a note filed under 15 (Codex, round 2). Where no home document
     /// for the reader's chapter is up yet (`drawn` nil), the note's filed
-    /// chapter among those `shown` stands in, until one is.
+    /// chapter among those `shown` stands in, until one is; but a place
+    /// already away (`confirmed`) stays away until the home document says
+    /// it draws the note: a chapter cached before a commentary was
+    /// installed again may not (Codex, round 5).
     public static func isHome(
-        _ note: CommentaryNotePlace, homeModuleID: String?, shown: [LampVersification.Chapter], drawn: Bool? = nil
+        _ note: CommentaryNotePlace, homeModuleID: String?, shown: [LampVersification.Chapter], drawn: Bool? = nil,
+        confirmed: Bool = false
     ) -> Bool {
         guard let homeModuleID, LampExactID(homeModuleID) == LampExactID(note.moduleID) else { return false }
         if let drawn { return drawn }
+        if confirmed { return false }
         guard let chapter = note.chapterNumber else { return false }
         return shown.contains(LampVersification.Chapter(book: note.bookNumber, chapter: chapter))
     }

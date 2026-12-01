@@ -317,6 +317,28 @@ public enum CommentaryPreview {
         return target(passage.start, through: passage.end, in: numbering, translationID: translationID)
     }
 
+    /// What a link does where no note opens (`fallback`): a preview; the
+    /// link's own way (its web address) where the resolver's passage has no
+    /// verse in the reader's numbering; nothing for a citation whose own
+    /// passage has none, as the Septuagint's Genesis 35:21: a citation
+    /// opens no raw English reference in another numbering (Codex,
+    /// round 5).
+    public enum FallbackAction: Equatable, Sendable {
+        case preview(CommentaryPreviewTarget)
+        case linkOwnWay
+        case nothing
+    }
+
+    public static func fallbackAction(
+        cited: (start: Int, end: Int?)?, resolved: (start: Int, end: Int?)?,
+        in numbering: CommentaryReaderNumbering?, translationID: String?
+    ) -> FallbackAction {
+        if let shown = fallback(cited: cited, resolved: resolved, in: numbering, translationID: translationID) {
+            return .preview(shown)
+        }
+        return cited == nil ? .linkOwnWay : .nothing
+    }
+
     /// `passage(_:through:in:)` with the translation it is mapped into, the
     /// reader's, `translationID`.
     public static func target(

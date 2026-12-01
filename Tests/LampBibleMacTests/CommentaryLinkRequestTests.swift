@@ -39,6 +39,9 @@ struct CommentaryLinkRequestTests {
         var planReadings: [ClosedRange<Int>]?
         var leftPlan = false
         var shown: [Bool] = []
+        var released = true
+        var defaultTranslation: String?
+        let arrivals = CommentaryLinkArrivals()
 
         init() {
             let workspace = ReaderWorkspace()
@@ -50,7 +53,10 @@ struct CommentaryLinkRequestTests {
 
         var window: CommentaryLinkRoute.Window {
             CommentaryLinkRoute.Window(
-                ready: { self.loaded = true },
+                ready: {
+                    while !self.released { await Task.yield() }
+                    self.loaded = true
+                },
                 currentTab: { self.tab },
                 isCurrent: { $0 === self.current },
                 installed: { self.loaded ? self.installed : [] },
@@ -62,7 +68,9 @@ struct CommentaryLinkRequestTests {
                 chapterCounts: { _ in self.chapterCounts },
                 planReadings: { self.planReadings },
                 leavePlan: { self.leftPlan = true },
-                show: { self.shown.append($0) }
+                show: { self.shown.append($0) },
+                defaultTranslation: { self.defaultTranslation },
+                arrivals: arrivals
             )
         }
     }
@@ -113,7 +121,7 @@ struct CommentaryLinkRequestTests {
         let pane = StudyPaneState()
         let lookup = pane.beginLink()
         pane.showCommentary(.note(Self.note), homeModuleID: "NIC", shown: [])
-        pane.readerShows([LampVersification.Chapter(book: 1, chapter: 1)], homeModuleID: "NIC", installedCommentaryIDs: ["NIC"])
+        pane.readerShows([LampVersification.Chapter(book: 1, chapter: 1)], homeModuleID: "NIC", installedCommentaryIDs: ["NIC"], drawn: { _ in true })
         #expect(pane.isLatestLink(lookup), "the reader arriving overtakes nothing")
         pane.returnToReader(because: .back, installedCommentaryIDs: ["NIC"])
         #expect(!pane.isLatestLink(lookup))
@@ -326,7 +334,7 @@ struct CommentaryLinkRequestTests {
         }
         #expect(resolve(false) == .away(note))
         #expect(resolve(true) == .chapter)
-        #expect(resolve(nil) == .chapter, "no document up: its chapter stands in")
+        #expect(resolve(nil) == .away(note), "no document up: away until one draws it (Codex, round 5)")
         let pane = StudyPaneState()
         pane.showCommentary(.note(note), homeModuleID: "NIC", shown: shown, drawn: { _ in false })
         #expect(pane.commentaryPlace == .note(note))
@@ -412,16 +420,92 @@ struct CommentaryLinkRequestTests {
         layoutManager.ensureLayout(for: NSTextRange(location: location))
         let figureTop = try #require(layoutManager.textLayoutFragment(for: location)).layoutFragmentFrame.minY + textView.textContainerOrigin.y
 
-        attachment.childTops[2] = 400
+        attachment.setChildTop(400, of: 2, in: layoutManager)
         pane.state.showCommentary(holy, homeModuleID: "NIC", shown: [LampVersification.Chapter(book: 26, chapter: 40)])
         pane.coordinator.land(try #require(pane.state.placeLanding))
         #expect(abs(pane.scrollView.contentView.bounds.minY - (figureTop + 400 - 6)) < 1, "the child's top, not the figure's")
 
         // The child's top reported later, as a view reports it once drawn:
         // the pin moves to it.
-        attachment.childTops[2] = 520
+        attachment.setChildTop(520, of: 2, in: layoutManager)
         pane.coordinator.pinNeedsPlacing()
         #expect(abs(pane.scrollView.contentView.bounds.minY - (figureTop + 520 - 6)) < 1)
+    }
+
+    // MARK: Codex, round 5
+
+    /// A blank tab has no translation: the passage opens in the one a
+    /// passage opens in by default, as the ordinary passage route takes it.
+    @Test func aBlankTabOpensThePassageInTheDefaultTranslation() async {
+        let fake = Fake()
+        fake.tab = CommentaryLinkRoute.Tab(workspace: ReaderWorkspace(), pane: fake.current)
+        fake.defaultTranslation = "KJV"
+        #expect(fake.tab.workspace.selectedTranslationID == nil)
+        #expect(await CommentaryLinkRoute.follow(.link(Self.link), in: fake.window))
+        #expect(fake.tab.workspace.selectedTranslationID == "KJV")
+        #expect(fake.tab.workspace.selectedVerseReference == 1_001_001)
+        #expect(fake.tab.pane.commentaryPlace == .note(Self.note))
+    }
+
+    /// Away at a note whose chapter the reader arrived at, the pane stays
+    /// away until the home document says it draws the note: a chapter cached
+    /// before the commentary was installed again may not.
+    @Test func anAwayNoteWaitsForTheHomeDocument() {
+        let note = CommentaryNotePlace(moduleID: "NIC", bookNumber: 39, chapterNumber: 4, unitID: "new")
+        let shown = [LampVersification.Chapter(book: 39, chapter: 4)]
+        let pane = StudyPaneState()
+        pane.showCommentary(.note(note), homeModuleID: "NIC", shown: [])
+        #expect(!pane.readerShows(shown, homeModuleID: "NIC", installedCommentaryIDs: ["NIC"], drawn: { _ in nil }))
+        #expect(pane.commentaryPlace == .note(note), "not yet adopted: away")
+        #expect(!pane.readerShows(shown, homeModuleID: "NIC", installedCommentaryIDs: ["NIC"], drawn: { _ in false }))
+        #expect(pane.commentaryPlace == .note(note), "the cached chapter lacks it: away")
+        #expect(pane.readerShows(shown, homeModuleID: "NIC", installedCommentaryIDs: ["NIC"], drawn: { _ in true }))
+        #expect(pane.commentaryPlace == nil)
+    }
+
+    /// A citation the reader's numbering has no verse for previews nothing:
+    /// the Septuagint omits Genesis 35:21. A passage the resolver gave goes
+    /// the link's own way.
+    @Test func anUnmappableCitationPreviewsNothing() {
+        let septuagint = CommentaryReaderNumbering(versification: .standard(.septuagint), titleVerses: [])
+        #expect(CommentaryPreview.fallbackAction(cited: (1_035_021, nil), resolved: nil, in: septuagint, translationID: "LXX") == .nothing)
+        #expect(CommentaryPreview.fallbackAction(cited: nil, resolved: (1_035_021, nil), in: septuagint, translationID: "LXX") == .linkOwnWay)
+        #expect(CommentaryPreview.fallbackAction(cited: (19_051_001, nil), resolved: nil, in: septuagint, translationID: "LXX")
+                == .preview(CommentaryPreviewTarget(start: 19_050_003, end: nil, translationID: "LXX")))
+    }
+
+    /// Two panes at two widths keep their own figure children's tops.
+    @Test func childTopsArePerPane() throws {
+        let document = CommentaryDocument.build(title: "Ezekiel 40", pages: [LampCommentaryPage(units: [LampCommentaryUnit(
+            unitID: "u", moduleID: "NIC", moduleName: "NIC", bookNumber: 26, chapterNumber: 40,
+            startReference: 26_040_001, endReference: nil, unitType: "verse", level: 2, commentary: "Figure.", orderIndex: 1,
+            blocksJSON: #"[{"type":"figure","title":{"text":"The Temple"},"children":[{"type":"paragraph","content":{"text":"Court."}}]}]"#
+        )])], style: CommentaryTextStyle(fontSize: 15, lineSpacing: 4, typeface: .serif))
+        var found: CommentaryBlockAttachment?
+        document.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: document.text.length)) { value, _, _ in
+            if let attachment = value as? CommentaryBlockAttachment { found = attachment }
+        }
+        let attachment = try #require(found)
+        let narrow = NSTextLayoutManager(), wide = NSTextLayoutManager()
+        #expect(attachment.setChildTop(400, of: 0, in: narrow))
+        #expect(attachment.setChildTop(250, of: 0, in: wide))
+        #expect(!attachment.setChildTop(250, of: 0, in: wide), "unchanged")
+        #expect(attachment.childTop(of: 0, in: narrow) == 400)
+        #expect(attachment.childTop(of: 0, in: wide) == 250)
+    }
+
+    /// A launch link waiting for the window is overtaken by one that arrived
+    /// after it, which lands; the first takes no token when it wakes.
+    @Test func linksLandInTheOrderTheyArrived() async {
+        let fake = Fake()
+        fake.released = false
+        let later = CommentaryNotePlace(moduleID: "NIC", bookNumber: 43, chapterNumber: 3, unitID: "love", startReference: 43_003_016)
+        let first = Task { await CommentaryLinkRoute.follow(.destination(.place(.note(Self.note))), in: fake.window) }
+        await Task.yield()
+        fake.released = true
+        #expect(await CommentaryLinkRoute.follow(.destination(.place(.note(later))), in: fake.window))
+        #expect(!(await first.value), "the launch link arrived first")
+        #expect(fake.tab.pane.commentaryPlace == .note(later))
     }
 
     /// The pane in a window never put on screen.

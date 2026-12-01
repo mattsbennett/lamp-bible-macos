@@ -258,7 +258,8 @@ final class StudyPaneState {
         drawn: (CommentaryNotePlace) -> Bool? = { _ in nil }
     ) -> Bool {
         guard case .note(let note)? = commentaryPlace,
-              CommentaryPaneContent.isHome(note, homeModuleID: homeModuleID, shown: shown, drawn: drawn(note)) else { return false }
+              CommentaryPaneContent.isHome(note, homeModuleID: homeModuleID, shown: shown, drawn: drawn(note), confirmed: true)
+        else { return false }
         return returnToReader(because: .readerArrived, installedCommentaryIDs: installedCommentaryIDs)
     }
 
@@ -3856,12 +3857,21 @@ private struct CommentaryInspectorView: View {
             /// citation's own, else the one the resolver gives, in the
             /// reader's numbering and translation (Codex, rounds 2 to 4).
             @MainActor func previewFallback(_ resolved: (start: Int, end: Int?)?) {
-                guard let shown = CommentaryPreview.fallback(
+                switch CommentaryPreview.fallbackAction(
                     cited: cited.map { ($0.startReference, $0.endReference) }, resolved: resolved,
                     in: readerNumbering, translationID: reader.chapter?.translationID
-                ) else { return otherwise() }
-                previewAnchor = rect
-                preview = CommentaryShownPreview(target: shown)
+                ) {
+                case .preview(let shown):
+                    previewAnchor = rect
+                    preview = CommentaryShownPreview(target: shown)
+                case .linkOwnWay:
+                    otherwise()
+                case .nothing:
+                    // A citation the reader's translation has no verse for:
+                    // no preview, never the raw English reference in another
+                    // numbering (Codex, round 5).
+                    break
+                }
             }
             switch destination {
             case .place(let place)?:

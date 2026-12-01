@@ -70,8 +70,14 @@ struct CommentaryAwayTests {
     /// the English 51, so 51's note is at home and 50's is away. Another
     /// commentary, or a note filed under no chapter, is away.
     @Test func homeAgainstAway() {
+        // The chapter rule a link is first judged by, before a document
+        // is up (`isHome`), as the content resolves once the home document
+        // agrees (Codex, round 5: a place away waits for the document).
         func resolve(_ note: CommentaryNotePlace, shown: [LampVersification.Chapter], home: String = "NIC") -> CommentaryPaneContent {
-            .resolve(place: .note(note), homeModuleID: home, installedModuleIDs: ["NIC", "ESVSB"], hasChapter: true, shown: shown)
+            .resolve(
+                place: .note(note), homeModuleID: home, installedModuleIDs: ["NIC", "ESVSB"], hasChapter: true, shown: shown,
+                drawn: CommentaryPaneContent.isHome(note, homeModuleID: home, shown: shown)
+            )
         }
         let malachi = CommentaryReaderNumbering(versification: .standard(.original), titleVerses: []).chaptersShown(book: 39, chapter: 3)
         #expect(resolve(Self.note(book: 39, chapter: 4), shown: malachi) == .chapter)
@@ -118,7 +124,9 @@ struct CommentaryAwayTests {
         // Another commentary at home: the note is still away.
         #expect(!pane.readerShows(Self.chapters([(39, 4)]), homeModuleID: "ESVSB", installedCommentaryIDs: ["NIC", "ESVSB"]))
         // The original's Malachi 3, which shows 4: home, landed on the note.
-        #expect(pane.readerShows(Self.chapters([(39, 3), (39, 4)]), homeModuleID: "NIC", installedCommentaryIDs: ["NIC"]))
+        // No home document up yet: still away (Codex, round 5).
+        #expect(!pane.readerShows(Self.chapters([(39, 3), (39, 4)]), homeModuleID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(pane.readerShows(Self.chapters([(39, 3), (39, 4)]), homeModuleID: "NIC", installedCommentaryIDs: ["NIC"], drawn: { _ in true }))
         #expect(pane.commentaryPlace == nil)
         #expect(pane.placeLanding?.place == malachi4)
         #expect(pane.commentaryLanding == nil)

@@ -51,6 +51,13 @@ enum CommentaryLinkRoute {
         var leavePlan: () -> Void
         /// Shows the reader, with the commentary pane open.
         var show: (_ pane: Bool) -> Void
+        /// The translation a passage opens in where the tab has none (a
+        /// blank tab), as the ordinary passage route takes it: the library's
+        /// selected one, else the first (Codex, round 5).
+        var defaultTranslation: () -> String? = { nil }
+        /// The order the window's links arrived in, taken as each arrives,
+        /// before it waits for the window to be ready (Codex, round 5).
+        var arrivals = CommentaryLinkArrivals()
     }
 
     /// A request begun where its link was clicked, before the link is read:
@@ -59,12 +66,17 @@ enum CommentaryLinkRoute {
     struct Pending {
         let tab: Tab
         let lookup: BookPlaceLookups.Lookup
+        let arrival: Int
     }
 
     /// Begins a request in the tab on screen now.
     static func begin(in window: Window) -> Pending {
+        begin(in: window, arrival: window.arrivals.arrive())
+    }
+
+    private static func begin(in window: Window, arrival: Int) -> Pending {
         let tab = window.currentTab()
-        return Pending(tab: tab, lookup: tab.pane.beginLink())
+        return Pending(tab: tab, lookup: tab.pane.beginLink(), arrival: arrival)
     }
 
     /// Follows `target`: waits for the window to be ready, binds itself to
@@ -78,19 +90,29 @@ enum CommentaryLinkRoute {
     /// comes here (`.destination`) and whose lookup stays the request's
     /// token through to the reader moving (Codex, round 3). A link followed
     /// in Books then lands nowhere once another is, or Books is left.
-    @discardableResult
     ///
     /// `pending` is a request begun at the click, where the place clicked
     /// read the link first (Books): its tab and token, carried through, so
     /// no new token is taken after the read.
+    ///
+    /// Each link's place in the window's order is taken as it arrives, so a
+    /// launch link still waiting for the window is overtaken by one that
+    /// arrived after it, and takes no token once it wakes (Codex, round 5).
+    @discardableResult
     static func follow(
         _ target: Target, in window: Window, origin: @escaping () -> Bool = { true }, pending: Pending? = nil
     ) async -> Bool {
-        if pending == nil { await window.ready() }
-        let begun = pending ?? begin(in: window)
+        let arrival = pending?.arrival ?? window.arrivals.arrive()
+        if pending == nil {
+            await window.ready()
+            guard window.arrivals.isLatest(arrival) else { return false }
+        }
+        let begun = pending ?? begin(in: window, arrival: arrival)
         let tab = begun.tab
         let lookup = begun.lookup
-        func stillWanted() -> Bool { origin() && tab.pane.isLatestLink(lookup) && window.isCurrent(tab.pane) }
+        func stillWanted() -> Bool {
+            origin() && window.arrivals.isLatest(arrival) && tab.pane.isLatestLink(lookup) && window.isCurrent(tab.pane)
+        }
 
         let destination: CommentaryLinkDestination?
         switch target {
@@ -101,7 +123,10 @@ enum CommentaryLinkRoute {
         }
         guard let destination, stillWanted() else { return false }
 
-        let translationID = tab.workspace.selectedTranslationID
+        // The tab's translation, or for a blank tab the one a passage opens
+        // in by default (Codex, round 5).
+        let tabTranslation = tab.workspace.selectedTranslationID
+        let translationID = tabTranslation ?? window.defaultTranslation()
         var numbering = CommentaryReaderNumbering(versification: .standard(.english), titleVerses: [])
         var chapters: [Int: Int] = [:]
         if let translationID {
@@ -115,7 +140,7 @@ enum CommentaryLinkRoute {
         // The translation the coverage was read for must still be the one
         // read: a switch while it was read is the person's, and the link
         // does not undo it (Codex, round 3). The pane still goes there.
-        let sameTranslation = tab.workspace.selectedTranslationID.map { LampExactID($0) } == translationID.map { LampExactID($0) }
+        let sameTranslation = tab.workspace.selectedTranslationID.map { LampExactID($0) } == tabTranslation.map { LampExactID($0) }
         if sameTranslation {
             if case .leavePlanAndOpen = opening.move { window.leavePlan() }
             if let verse = opening.move.verse { tab.workspace.openReference(verse, translationID: translationID) }
@@ -129,6 +154,24 @@ enum CommentaryLinkRoute {
         return true
     }
 
+}
+
+/// The order a window's commentary links arrived in: each takes its place
+/// as it arrives, and only the latest may land.
+@MainActor
+final class CommentaryLinkArrivals {
+    private var latest = 0
+
+    nonisolated init() {}
+
+    func arrive() -> Int {
+        latest += 1
+        return latest
+    }
+
+    func isLatest(_ arrival: Int) -> Bool {
+        arrival == latest
+    }
 }
 
 /// A link to a book's section followed from a commentary: opened in Books
