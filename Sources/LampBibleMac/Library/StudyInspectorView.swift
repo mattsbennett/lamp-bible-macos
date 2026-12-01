@@ -116,21 +116,40 @@ final class StudyPaneState {
 
     /// The verse the commentary pane's chapter lands on when it comes back
     /// from front matter, where the reason it came back named one; taken
-    /// once, by the pane, as it shows the chapter.
+    /// once, by the pane, as it shows that verse's chapter.
     @ObservationIgnored private(set) var commentaryLanding: Int?
 
     /// Takes the commentary pane back from front matter to the reader's
     /// chapter, for `reason`: the one way it ends "away", called by each
     /// thing that is a reason (`CommentaryReturnReason`) and by nothing
-    /// else. Returns whether the pane was away. A verse chosen again, which
-    /// changes no verse number, is a reason as much as a new one (found by
-    /// Codex); Read Aloud's focus moving verse by verse is none.
+    /// else. A verse chosen again, which changes no verse number, is a
+    /// reason as much as a new one (found by Codex); Read Aloud's focus
+    /// moving verse by verse is none.
+    ///
+    /// Returns whether the pane was showing front matter, for the commentary
+    /// `preferredCommentaryID` names among `installedCommentaryIDs`
+    /// (`CommentaryPaneContent.showsFrontMatter`). A place another tab's
+    /// choice of commentary had already put out of sight is cleared, but
+    /// was not showing, so nothing lands and nothing reports a return
+    /// (found by Codex).
     @discardableResult
-    func returnToReader(because reason: CommentaryReturnReason) -> Bool {
+    func returnToReader(
+        because reason: CommentaryReturnReason, preferredCommentaryID: String, installedCommentaryIDs: [String]
+    ) -> Bool {
         guard commentaryPlace != nil else { return false }
+        let showing = CommentaryPaneContent.showsFrontMatter(
+            commentaryPlace, preferred: preferredCommentaryID, installed: installedCommentaryIDs
+        )
         commentaryPlace = nil
-        commentaryLanding = reason.landingVerse
-        return true
+        commentaryLanding = showing ? reason.landingVerse : nil
+        return showing
+    }
+
+    /// Whether the commentary pane shows front matter now.
+    func showsFrontMatter(preferredCommentaryID: String, installedCommentaryIDs: [String]) -> Bool {
+        CommentaryPaneContent.showsFrontMatter(
+            commentaryPlace, preferred: preferredCommentaryID, installed: installedCommentaryIDs
+        )
     }
 
     /// Sends the commentary pane to `place`.
@@ -139,10 +158,18 @@ final class StudyPaneState {
         commentaryLanding = nil
     }
 
-    /// The verse to land on, once.
-    func takeCommentaryLanding() -> Int? {
-        defer { commentaryLanding = nil }
-        return commentaryLanding
+    /// The verse to land on, once, by a chapter document whose verses are
+    /// in the chapter of `reference`; nil, the landing kept, for any other.
+    /// A chapter changed while away left the last chapter's document up
+    /// while the new one was read, and that document took the landing
+    /// (found by Codex).
+    func takeCommentaryLanding(inChapterOf reference: Int?) -> Int? {
+        guard let landing = commentaryLanding, let reference,
+              LampBibleReferenceFormatter.components(of: landing).book == LampBibleReferenceFormatter.components(of: reference).book,
+              LampBibleReferenceFormatter.components(of: landing).chapter == LampBibleReferenceFormatter.components(of: reference).chapter
+        else { return nil }
+        commentaryLanding = nil
+        return landing
     }
 
     /// Takes up a tab's pane. A tab that has never chosen a tool starts on
@@ -381,6 +408,9 @@ private enum NoteEditorField: Hashable {
 }
 
 private struct NotesInspectorView: View {
+    /// The commentary pane's commentary, which says whether a verse chosen
+    /// here takes that pane back from front matter.
+    @AppStorage("studyInspector.commentaryModuleID") private var preferredCommentaryID = ""
     @EnvironmentObject private var model: LibraryModel
     /// The tab's own reader, for its chapter and its verse: kept out of
     /// sight, a pane must go on showing its tab's, not follow the library to
@@ -483,7 +513,7 @@ private struct NotesInspectorView: View {
         if isReadingNotes {
             NoteReadingCard(group: group, reloadToken: reloadToken) {
                 reader.focusVerse(group.id)
-                studyPane.returnToReader(because: .verseChosen(group.id))
+                studyPane.returnToReader(because: .verseChosen(group.id), preferredCommentaryID: preferredCommentaryID, installedCommentaryIDs: model.commentaries.map(\.id))
                 isReadingNotes = false
             }
         } else if group.id == reader.selectedVerseReference, !group.hasPersonalNote,
@@ -516,7 +546,7 @@ private struct NotesInspectorView: View {
         } else {
             Button {
                 reader.focusVerse(group.id)
-                studyPane.returnToReader(because: .verseChosen(group.id))
+                studyPane.returnToReader(because: .verseChosen(group.id), preferredCommentaryID: preferredCommentaryID, installedCommentaryIDs: model.commentaries.map(\.id))
             } label: {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 8) {
@@ -631,7 +661,7 @@ private struct NotesInspectorView: View {
         let color = Color(lampHex: row.highlight.color ?? "FFCC00") ?? .yellow
         return Button {
             reader.focusVerse(row.verse.id)
-            studyPane.returnToReader(because: .verseChosen(row.verse.id))
+            studyPane.returnToReader(because: .verseChosen(row.verse.id), preferredCommentaryID: preferredCommentaryID, installedCommentaryIDs: model.commentaries.map(\.id))
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 RoundedRectangle(cornerRadius: 2)
@@ -3091,10 +3121,7 @@ private struct CommentaryInspectorView: View {
     /// competing voices, and with the panel grouped by verse there is no running
     /// order that keeps any one commentary readable.
     private var activeModuleID: String? {
-        if model.commentaries.contains(where: { $0.id == preferredModuleID }) {
-            return preferredModuleID
-        }
-        return model.commentaries.first?.id
+        CommentaryPaneContent.activeCommentaryID(preferred: preferredModuleID, installed: model.commentaries.map(\.id))
     }
 
     /// The whole chapter loads at once, deliberately: a panel that only held the
@@ -3117,7 +3144,7 @@ private struct CommentaryInspectorView: View {
                         set: { chosen in
                             guard chosen != activeModuleID else { return }
                             preferredModuleID = chosen
-                            studyPane.returnToReader(because: .commentaryPicked)
+                            studyPane.returnToReader(because: .commentaryPicked, preferredCommentaryID: preferredModuleID, installedCommentaryIDs: model.commentaries.map(\.id))
                         }
                     )) {
                         ForEach(model.commentaries) { commentary in
@@ -3392,7 +3419,7 @@ private struct CommentaryInspectorView: View {
         let shownID = navigation?.shownSectionID
         return HStack(spacing: 6) {
             Button {
-                studyPane.returnToReader(because: .back)
+                studyPane.returnToReader(because: .back, preferredCommentaryID: preferredModuleID, installedCommentaryIDs: model.commentaries.map(\.id))
             } label: {
                 Label(reader.chapter.map { "Back to \($0.book.name) \($0.number)" } ?? "Back", systemImage: "chevron.backward")
                     .lineLimit(1)

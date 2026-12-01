@@ -82,6 +82,29 @@ public enum CommentaryPaneContent: Equatable, Sendable {
         }
         return hasChapter ? .chapter : .noChapter
     }
+
+    /// The commentary the pane reads, in its installed spelling: the one
+    /// `preferred` names, by its bytes; else one Swift takes for the same
+    /// (a preference saved in another Unicode form); else the first
+    /// installed. Front matter is read by the installed id's bytes, so the
+    /// saved spelling, kept, found none (found by Codex).
+    public static func activeCommentaryID(preferred: String, installed: [String]) -> String? {
+        installed.first { LampExactID($0) == LampExactID(preferred) }
+            ?? installed.first { $0 == preferred }
+            ?? installed.first
+    }
+
+    /// Whether `place` is what the pane shows, for the commentary
+    /// `preferred` names among `installed`.
+    public static func showsFrontMatter(
+        _ place: CommentaryFrontMatterPlace?, preferred: String, installed: [String]
+    ) -> Bool {
+        guard let place else { return false }
+        return resolve(
+            place: place, activeModuleID: activeCommentaryID(preferred: preferred, installed: installed),
+            installedModuleIDs: installed, hasChapter: true
+        ) == .frontMatter(place)
+    }
 }
 
 /// Why the commentary pane goes back from front matter to the reader's

@@ -35,6 +35,9 @@ struct TranslationReaderView: View, Equatable {
     @AppStorage("reader.companionTranslationID") private var singleCompanionTranslationID = ""
     @State private var companionText = ReaderCompanionText()
     @AppStorage("reader.readAloud.followAlong") private var followReadAloud = true
+    /// The commentary pane's commentary, which says whether the pane shows
+    /// front matter for a verse chosen here to take it back from.
+    @AppStorage("studyInspector.commentaryModuleID") private var preferredCommentaryID = ""
     /// Set, never read here, so typing in the dictionary does not redraw
     /// the reader.
     @Environment(StudyPaneState.self) private var studyPane
@@ -236,6 +239,18 @@ struct TranslationReaderView: View, Equatable {
         // The tab's own: a chat reads the selection of the tab it belongs to.
         .environment(\.readerTextSelection, workspace.textSelection)
         .environment(\.readerHighlighter, highlighter)
+        // A plain click on a verse's words chooses it only while the
+        // commentary pane shows front matter, as clicking a verse brings the
+        // pane back; otherwise a click in the words selects nothing, as it
+        // always has.
+        .environment(\.readerVerseTextClick) { reference in
+            guard showingStudyInspector, studyPane.tool == "commentary",
+                  studyPane.showsFrontMatter(
+                    preferredCommentaryID: preferredCommentaryID,
+                    installedCommentaryIDs: model.commentaries.map(\.id)
+                  ) else { return }
+            selectVerseFromReader(reference)
+        }
         .onAppear { highlighter.actions = highlighterActions }
         // The named marks of the set new highlights go to, read again when
         // the options sheet, where they are named, closes.
@@ -2201,7 +2216,10 @@ struct TranslationReaderView: View, Equatable {
             // whichever translation holds it.
             prepareChapterForStudy(reference: reference)
             workspace.focusVerse(reference)
-            let endedAway = studyPane.returnToReader(because: .verseChosen(reference))
+            let endedAway = studyPane.returnToReader(
+                because: .verseChosen(reference), preferredCommentaryID: preferredCommentaryID,
+                installedCommentaryIDs: model.commentaries.map(\.id)
+            )
             if !Self.keepsVerseTool(studyPane.tool), !(endedAway && studyPane.tool == "commentary") {
                 studyPane.tool = model.hasPersonalNote(for: reference) || model.hasInstalledNote(for: reference)
                     ? "notes"
@@ -2557,7 +2575,10 @@ struct TranslationReaderView: View, Equatable {
         isSelectingVerseFromReader = reference != workspace.selectedVerseReference
         workspace.focusVerse(reference)
         // The verse chosen again too, which changes no verse number.
-        return studyPane.returnToReader(because: .verseChosen(reference))
+        return studyPane.returnToReader(
+            because: .verseChosen(reference), preferredCommentaryID: preferredCommentaryID,
+            installedCommentaryIDs: model.commentaries.map(\.id)
+        )
     }
 
     private func openLexicon(_ lookup: LexiconLookupLink) {

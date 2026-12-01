@@ -1303,7 +1303,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// (found by Codex).
         private func adoptReaderPosition() {
             guard isOnScreen, followsReader, let scrollLink, let document else { return }
-            let landing = pane?.takeCommentaryLanding()
+            let landing = pane?.takeCommentaryLanding(inChapterOf: document.anchors.first?.reference)
             scrollLink.prepareForStudyPaneChange()
             guard let reference = landing ?? scrollLink.currentReaderAnchor ?? focusedReference,
                   let target = document.target(for: reference) else { return }
@@ -1486,7 +1486,11 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// reached the text.
         private func updateTail() {
             guard let scrollView, let storage = textView?.textStorage else { return }
-            let tail = max(ReaderScrollTail.height(for: scrollView.contentView.bounds.height), 1)
+            // Only a chapter's: it lets the last passage reach the top for
+            // the reader's verse to be followed to it. Front matter follows
+            // no verse, and a short section scrolled until the pane was
+            // nearly blank (found by Codex).
+            let tail = followsReader ? max(ReaderScrollTail.height(for: scrollView.contentView.bounds.height), 1) : 1
             var range = NSRange(location: NSNotFound, length: 0)
             let hasTail = storage.length > 0
                 && storage.attribute(.lampCommentaryTail, at: storage.length - 1, effectiveRange: &range) != nil

@@ -50,22 +50,22 @@ struct CommentaryFrontMatterPaneTests {
         let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
         for reason in [CommentaryReturnReason.back, .commentaryPicked, .verseChosen(45_008_020)] {
             let pane = StudyPaneState()
-            #expect(!pane.returnToReader(because: reason), "not away")
-            #expect(pane.takeCommentaryLanding() == nil)
+            #expect(!pane.returnToReader(because: reason, preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]), "not away")
+            #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil)
             pane.showCommentary(place)
-            #expect(pane.returnToReader(because: reason))
+            #expect(pane.returnToReader(because: reason, preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
             #expect(pane.commentaryPlace == nil)
-            #expect(pane.takeCommentaryLanding() == reason.landingVerse)
-            #expect(pane.takeCommentaryLanding() == nil, "taken once")
+            #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == reason.landingVerse)
+            #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil, "taken once")
         }
         #expect(CommentaryReturnReason.verseChosen(45_008_020).landingVerse == 45_008_020)
         #expect(CommentaryReturnReason.back.landingVerse == nil)
         // Sent away again, the landing of a return before is gone.
         let pane = StudyPaneState()
         pane.showCommentary(place)
-        pane.returnToReader(because: .verseChosen(45_008_001))
+        pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
         pane.showCommentary(place)
-        #expect(pane.takeCommentaryLanding() == nil)
+        #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil)
     }
 
     /// A verse's number that takes the pane back from front matter keeps
@@ -90,7 +90,20 @@ struct CommentaryFrontMatterPaneTests {
         )
     }
 
-    private func chapter() -> CommentaryDocument {
+    private func chapter(_ number: Int = 8) -> CommentaryDocument {
+        guard number == 8 else {
+            return CommentaryDocument.build(title: "Romans \(number)", pages: [LampCommentaryPage(units: [1, 5, 15].enumerated().map { index, verse in
+                LampCommentaryUnit(
+                    unitID: "r\(number)-\(verse)", moduleID: "NIC", moduleName: "NIC", bookNumber: 45, chapterNumber: number,
+                    startReference: 45_000_000 + number * 1_000 + verse, endReference: nil, unitType: "block", level: 2,
+                    commentary: Self.long, orderIndex: index + 1
+                )
+            })], style: style)
+        }
+        return chapter8()
+    }
+
+    private func chapter8() -> CommentaryDocument {
         CommentaryDocument.build(title: "Romans 8", pages: [LampCommentaryPage(units: [
             unit("a", start: 45_008_001, order: 1),
             unit("b", start: 45_008_010, order: 2),
@@ -240,7 +253,7 @@ struct CommentaryFrontMatterPaneTests {
         pane.coordinator.follow(45_008_020)
         #expect(pane.state.commentaryPlace == place)
         #expect(try pane.topOffset() == 0)
-        pane.state.returnToReader(because: .back)
+        pane.state.returnToReader(because: .back, preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
         pane.show(chapter)
         #expect(try pane.topOffset() == atTen)
 
@@ -250,7 +263,7 @@ struct CommentaryFrontMatterPaneTests {
         pane.state.showCommentary(place)
         pane.show(try frontMatter())
         pane.coordinator.follow(45_008_020)
-        #expect(pane.state.returnToReader(because: .verseChosen(45_008_020)))
+        #expect(pane.state.returnToReader(because: .verseChosen(45_008_020), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
         pane.show(chapter)
         #expect(try pane.topOffset() == atTwenty)
     }
@@ -316,13 +329,13 @@ struct CommentaryFrontMatterPaneTests {
         let pane = StudyPaneState()
         let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
         pane.showCommentary(place)
-        pane.returnToReader(because: .verseChosen(45_008_001))
+        pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
         #expect(pane.commentaryPlace == nil)
         // Again, on the same verse.
         pane.showCommentary(place)
-        pane.returnToReader(because: .verseChosen(45_008_001))
+        pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
         #expect(pane.commentaryPlace == nil)
-        #expect(pane.takeCommentaryLanding() == 45_008_001)
+        #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == 45_008_001)
     }
 
     /// A read held until released.
@@ -453,6 +466,146 @@ struct CommentaryFrontMatterPaneTests {
         #expect(!load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "Caf\u{E9}", bookNumber: 46, sectionID: "intro")))
         #expect(!load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "Cafe\u{301}", bookNumber: 45, sectionID: "intro")))
         #expect(!load.standsIn(for: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "intro")))
+    }
+
+    // MARK: Review round 4
+
+    /// A landing is its chapter's: a chapter changed while away, then a
+    /// verse chosen while the last chapter's document is still up, lands on
+    /// that verse when its own chapter is shown, not on the old one.
+    @Test func aLandingWaitsForItsChapter() throws {
+        let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
+        let nine = chapter(9)
+        let atFifteen = try #require(nine.target(for: 45_009_015).flatMap(nine.location(of:)))
+        let pane = try Pane()
+        defer { pane.close() }
+        pane.coordinator.follow(nil)
+        pane.show(chapter(8))
+        pane.state.showCommentary(place)
+        pane.show(try frontMatter())
+        // The reader moves to Romans 9 and 9:15 is chosen; Romans 8's
+        // document is still the one up.
+        pane.scrollLink.readerDidScroll(to: 45_009_001)
+        #expect(pane.state.returnToReader(because: .verseChosen(45_009_015), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        pane.show(chapter(8))
+        #expect(pane.state.commentaryLanding == 45_009_015, "kept for its own chapter")
+        pane.show(nine)
+        #expect(try pane.topOffset() == atFifteen)
+        #expect(pane.state.commentaryLanding == nil)
+    }
+
+    /// Front matter put out of sight by another tab's choice of commentary
+    /// is not showing: a verse chosen clears it, but nothing lands and no
+    /// return is reported, so a verse's number opens Notes or Verse as it
+    /// would.
+    @Test func aPlaceAnotherCommentaryHidIsNoReturn() {
+        let pane = StudyPaneState()
+        pane.showCommentary(CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes"))
+        #expect(!pane.showsFrontMatter(preferredCommentaryID: "ESVSB", installedCommentaryIDs: ["NIC", "ESVSB"]))
+        let ended = pane.returnToReader(
+            because: .verseChosen(45_008_001), preferredCommentaryID: "ESVSB", installedCommentaryIDs: ["NIC", "ESVSB"]
+        )
+        #expect(!ended)
+        #expect(pane.commentaryPlace == nil)
+        #expect(pane.commentaryLanding == nil)
+        #expect(TranslationReaderView.verseStudyTool(current: "commentary", endedCommentaryAway: ended, hasNotes: true, hasVerseDetail: false) == "notes")
+    }
+
+    /// The pane's commentary is the installed one its preference names by
+    /// bytes, else one Swift takes for it, in the installed spelling.
+    @Test func thePreferredCommentaryIsTheInstalledSpelling() {
+        let composed = "Caf\u{E9}"
+        let decomposed = "Cafe\u{301}"
+        func active(_ preferred: String, _ installed: [String]) -> [UInt8]? {
+            CommentaryPaneContent.activeCommentaryID(preferred: preferred, installed: installed).map { Array($0.utf8) }
+        }
+        #expect(active(composed, ["NIC", decomposed]) == Array(decomposed.utf8))
+        #expect(active(composed, [decomposed, composed]) == Array(composed.utf8))
+        #expect(active(decomposed, [composed, decomposed]) == Array(decomposed.utf8))
+        #expect(active("gone", ["NIC", decomposed]) == Array("NIC".utf8))
+        #expect(active("NIC", []) == nil)
+        // The place shows by the installed spelling.
+        let place = CommentaryFrontMatterPlace(moduleID: decomposed, bookNumber: 45)
+        #expect(CommentaryPaneContent.showsFrontMatter(place, preferred: composed, installed: ["NIC", decomposed]))
+    }
+
+    /// A short section does not scroll: front matter has no room left
+    /// under it for a last verse to reach the top.
+    @Test func aShortSectionDoesNotScroll() throws {
+        let section = LampCommentaryFrontMatterSection(moduleID: "NIC", bookNumber: 45, sectionID: "intro", parentSectionID: nil,
+                                                       title: "Introduction", depth: 0, orderIndex: 0)
+        let json = #"[{"type":"paragraph","content":{"text":"A short word."}}]"#
+        let root = URL(fileURLWithPath: "/nonexistent-library")
+        let document = try #require(CommentaryDocument.build(frontMatter: .page(CommentaryFrontMatterPage(
+            place: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "intro"),
+            contents: LampCommentaryFrontMatterContents(sections: [section]),
+            page: LampCommentaryFrontMatterPage(section: section, blocks: LampPortableBookJSON.decodeArray(json, as: LampBookContentBlock.self).items, blocksJSON: json),
+            media: CommentaryModuleMedia(
+                items: [],
+                folders: LampBookMediaFiles.libraryFolders(libraryRootURL: root, moduleID: "NIC", kind: .commentary, otherModulesOfKind: ["NIC"]),
+                libraryRootURL: root
+            )
+        )), style: style))
+        let pane = try Pane()
+        defer { pane.close() }
+        pane.show(document)
+        let textView = try #require(pane.scrollView.documentView as? NSTextView)
+        let layoutManager = try #require(textView.textLayoutManager)
+        layoutManager.ensureLayout(for: layoutManager.documentRange)
+        textView.sizeToFit()
+        #expect(textView.frame.height <= pane.scrollView.contentView.bounds.height, "nothing to scroll")
+        // Nor after a resize.
+        pane.window.setContentSize(NSSize(width: 360, height: 700))
+        pane.scrollView.frame = try #require(pane.window.contentView).bounds
+        pane.window.contentView?.layoutSubtreeIfNeeded()
+        layoutManager.ensureLayout(for: layoutManager.documentRange)
+        textView.sizeToFit()
+        #expect(textView.frame.height <= pane.scrollView.contentView.bounds.height)
+        // A chapter keeps its room.
+        pane.show(chapter(9))
+        layoutManager.ensureLayout(for: layoutManager.documentRange)
+        textView.sizeToFit()
+        #expect(textView.frame.height > pane.scrollView.contentView.bounds.height)
+    }
+
+    /// A single click on a verse's own words chooses it; a click on its
+    /// number (a link) or on a companion translation's line does not.
+    @Test func aClickOnAVersesWordsIsThatVerse() {
+        let text = NSMutableAttributedString()
+        func run(_ string: String, verse: Int?, link: Bool = false, companion: Bool = false, offset: Int? = nil) {
+            var attributes: [NSAttributedString.Key: Any] = [:]
+            if let verse { attributes[ReaderTextMarks.verse] = NSNumber(value: verse) }
+            if link {
+                attributes[ReaderTextMarks.apparatus] = true
+                attributes[.link] = URL(string: "lampbible://verse")!
+            }
+            if companion { attributes[ReaderTextMarks.translation] = "KJV" }
+            if let offset { attributes[ReaderHighlightMarks.offset] = NSNumber(value: offset) }
+            text.append(NSAttributedString(string: string, attributes: attributes))
+        }
+        run("16", verse: 43_003_016, link: true)
+        run(" ", verse: 43_003_016)
+        // One body with a note's letter inside it, as the reader draws one.
+        let bodyStart = text.length
+        run("For God s", verse: 43_003_016)
+        run("\u{1D43}", verse: 43_003_016, link: true)
+        run("o loved", verse: 43_003_016)
+        text.addAttribute(ReaderHighlightMarks.offset, value: NSNumber(value: 0),
+                          range: NSRange(location: bodyStart, length: text.length - bodyStart))
+        run(" ", verse: nil)
+        run("\nFor God so loved", verse: 43_003_016, companion: true, offset: 0)
+        let view = ReaderTextView(usingTextLayoutManager: false)
+        view.textStorage?.setAttributedString(text)
+        var chosen: [Int] = []
+        view.verseTextClicked = { chosen.append($0) }
+        let string = text.string as NSString
+        view.didClickPlainly(at: string.range(of: "God").location)
+        #expect(chosen == [43_003_016])
+        view.didClickPlainly(at: 0)
+        view.didClickPlainly(at: string.range(of: "\u{1D43}").location)
+        view.didClickPlainly(at: string.range(of: "\nFor").location + 3)
+        view.didClickPlainly(at: NSNotFound)
+        #expect(chosen == [43_003_016], "a number, a note's letter, a companion's line or nothing chooses no verse")
     }
 }
 

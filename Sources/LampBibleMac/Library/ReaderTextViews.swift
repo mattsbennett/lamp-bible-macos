@@ -457,6 +457,7 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
         textView.textStorage?.setAttributedString(attributedText)
         textView.marks = marks
         textView.openNote = openNote
+        textView.verseTextClicked = context.environment.readerVerseTextClick
         textView.selectionStore = context.environment.readerTextSelection
         textView.highlighter = context.environment.readerHighlighter
         return textView
@@ -465,6 +466,7 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
     func updateNSView(_ textView: ReaderTextView, context: Context) {
         context.coordinator.openLink = openLink
         textView.openNote = openNote
+        textView.verseTextClicked = context.environment.readerVerseTextClick
         textView.selectionStore = context.environment.readerTextSelection
         textView.highlighter = context.environment.readerHighlighter
         textView.textLeading = textLeading
@@ -525,7 +527,7 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
 /// Placed from the view's own layout, so a mark always sits on the line it
 /// belongs to, at whatever width the text has wrapped to, and a change of
 /// marks costs a redraw of the margin rather than a layout of the text.
-private final class ReaderTextView: LampTextView {
+final class ReaderTextView: LampTextView {
     var marks = ReaderMarginMarks.none {
         didSet {
             guard marks != oldValue else { return }
@@ -541,6 +543,10 @@ private final class ReaderTextView: LampTextView {
         }
     }
     var openNote: ((Int) -> Void)?
+    /// A single click on a verse's own words, not a link, a note's icon, a
+    /// highlight or a drag: the verse. The reader decides what it does
+    /// (`readerVerseTextClick`).
+    var verseTextClicked: ((Int) -> Void)?
     /// Told what the reader selects here, for the reader chat.
     weak var selectionStore: ReaderTextSelectionStore?
     /// Shows the highlight controls by what the reader selects or clicks.
@@ -597,10 +603,20 @@ private final class ReaderTextView: LampTextView {
             return
         }
         super.mouseDown(with: event)
-        // A click that selected nothing: on a highlight, its controls.
+        // A click that selected nothing: on a highlight, its controls; on a
+        // verse's words, the verse.
         if event.clickCount == 1, selectedRange().length == 0 {
-            highlighter?.didClick(in: self, at: character(under: convert(event.locationInWindow, from: nil)))
+            didClickPlainly(at: character(under: convert(event.locationInWindow, from: nil)))
         }
+    }
+
+    /// A single click at character `index` that selected nothing: a
+    /// highlight's controls where there is one, else the verse whose own
+    /// words were clicked (`ReaderHighlightMarks.verseClicked`).
+    func didClickPlainly(at index: Int) {
+        if highlighter?.didClick(in: self, at: index) == true { return }
+        guard let textStorage, let reference = ReaderHighlightMarks.verseClicked(in: textStorage, at: index) else { return }
+        verseTextClicked?(reference)
     }
 
     /// What a text view offers for editing, which scripture is not: cut and
@@ -1569,6 +1585,15 @@ enum ReaderHighlightMarks {
     }
 
     /// The verse and the `Character` in it at a character of the drawn text.
+    /// The verse whose own words are at `index`: not a link (a verse
+    /// number, a note's letter), not a companion translation's line, and
+    /// not past the text.
+    static func verseClicked(in text: NSAttributedString, at index: Int) -> Int? {
+        guard index >= 0, index < text.length,
+              text.attribute(.link, at: index, effectiveRange: nil) == nil else { return nil }
+        return position(in: text, at: index)?.reference
+    }
+
     static func position(in text: NSAttributedString, at index: Int) -> (reference: Int, offset: Int)? {
         var found: (Int, Int)?
         forEachBody(in: text) { reference, base, body in
@@ -1732,16 +1757,20 @@ final class ReaderHighlighter: NSObject {
 
     /// A click that selected nothing: on a highlight, it opens that
     /// highlight's controls.
-    func didClick(in textView: NSTextView, at index: Int) {
+    /// Shows a highlight's controls for a click at `index` on one, and
+    /// returns whether there was one.
+    @discardableResult
+    func didClick(in textView: NSTextView, at index: Int) -> Bool {
         guard let storage = textView.textStorage, index >= 0, index < storage.length,
               // A link's click is the link's: a verse number, a note's letter.
               storage.attribute(.link, at: index, effectiveRange: nil) == nil,
-              let (reference, offset) = ReaderHighlightMarks.position(in: storage, at: index) else { return }
+              let (reference, offset) = ReaderHighlightMarks.position(in: storage, at: index) else { return false }
         let here = (actions?.highlights(reference) ?? []).filter { $0.startOffset <= offset && offset < $0.endOffset }
-        guard !here.isEmpty else { close(); return }
+        guard !here.isEmpty else { close(); return false }
         let span = ReaderHighlightMarks.Span(reference: reference, start: here[0].startOffset, end: here[0].endOffset)
         let range = ReaderHighlightMarks.drawnRange(of: span, in: storage) ?? NSRange(location: index, length: 1)
         show(.existing(here), in: textView, at: range)
+        return true
     }
 
     /// The highlight items for a right-click at `index`: the words selected
@@ -2160,6 +2189,10 @@ extension EnvironmentValues {
         get { self[ReaderHighlighterKey.self] }
         set { self[ReaderHighlighterKey.self] = newValue }
     }
+
+    /// What a single click on a verse's own words does: the reader's, which
+    /// chooses the verse only while the commentary pane shows front matter.
+    @Entry var readerVerseTextClick: ((Int) -> Void)? = nil
 }
 
 /// The palette: its colours, the one in use ticked, and the four ways a
