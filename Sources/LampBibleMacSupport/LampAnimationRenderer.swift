@@ -36,8 +36,16 @@ public enum LampAnimationRenderer {
         /// files as before would keep the old video.
         public var fingerprintsNames: Bool
         /// How long the page has to draw a frame before it is given up on.
-        /// `frameTimeout` unless a test needs one it needn't wait out.
+        /// `frameTimeout` unless a test needs one it needn't wait out, or
+        /// `.infinity` for a test that waits however long a loaded machine
+        /// takes: no ceiling of Lamp's then, for the frame or for anything
+        /// the page is asked about its frames, the test's own time limit
+        /// the only bound.
         public var frameTimeout: Double
+        /// How long the page has to load, set up its scene and settle
+        /// `window.lamp.ready`. `readyTimeout` unless a test chooses another,
+        /// `.infinity` among them, as `frameTimeout` is chosen.
+        public var readyTimeout: Double
 
         public init(
             width: Int = 1_920,
@@ -45,10 +53,12 @@ public enum LampAnimationRenderer {
             framesPerSecond: Int = 30,
             duration: Double? = nil,
             fingerprintsNames: Bool = false,
-            frameTimeout: Double = LampAnimationRenderer.frameTimeout
+            frameTimeout: Double = LampAnimationRenderer.frameTimeout,
+            readyTimeout: Double = LampAnimationRenderer.readyTimeout
         ) {
             self.fingerprintsNames = fingerprintsNames
             self.frameTimeout = frameTimeout
+            self.readyTimeout = readyTimeout
             self.width = width
             self.height = height
             self.framesPerSecond = framesPerSecond
@@ -134,9 +144,21 @@ public enum LampAnimationRenderer {
     /// frames are read back for its range.
     @TaskLocal static var measuring: (@Sendable (_ encoderGivenBack: Bool) -> Void)?
 
+    /// Told, for tests, each wait on the page as it starts: its step, and
+    /// its ceiling in seconds, nil for none.
+    @TaskLocal static var waiting: (@Sendable (_ step: String, _ ceiling: Double?) -> Void)?
+
     nonisolated public static let longestDuration = 20.0
     nonisolated public static let frameTimeout = 10.0
-    nonisolated static let readyTimeout = 15.0
+    nonisolated public static let readyTimeout = 15.0
+
+    /// The ceiling a wait takes from an option: none for `.infinity`, which
+    /// a test chooses to wait out a loaded machine under its own time limit;
+    /// the option where a `Duration` holds it; the usual one otherwise.
+    nonisolated static func ceiling(_ asked: Double, usual: Double) -> Double? {
+        if asked == .infinity { return nil }
+        return asked.isFinite && asked > 0 && asked <= 3_600 ? asked : usual
+    }
     /// The largest file a page may read from its folder: a model or texture,
     /// not anything that would fill the helper's memory.
     nonisolated static let largestPageFile = 64 * 1_024 * 1_024
@@ -213,11 +235,16 @@ public enum LampAnimationRenderer {
               options.width % 2 == 0, options.height % 2 == 0
         else { throw RenderError.badSize(options.width, options.height) }
         let framesPerSecond = min(max(options.framesPerSecond, 12), 60)
-        // The option shortens only the wait for the page to draw a frame;
-        // setting up, showing and saying what it drew keep the usual time.
-        // A wait Duration can't hold, or none at all, is the usual one.
-        let drawTimeout = options.frameTimeout.isFinite && options.frameTimeout > 0 && options.frameTimeout <= 3_600
-            ? options.frameTimeout : frameTimeout
+        // The frame option sets the wait for the page to draw a frame;
+        // saying its length, showing a frame and saying what it drew keep
+        // the usual time unless it is `.infinity`, which lifts every ceiling
+        // on the frames for a test. The ready option sets the waits for the
+        // page to load and set up. A wait a Duration can't hold, or none at
+        // all, is the usual one. Lamp itself passes neither, and keeps its
+        // own times (`frameTimeout`, `readyTimeout`).
+        let drawTimeout = ceiling(options.frameTimeout, usual: frameTimeout)
+        let pageTimeout: Double? = options.frameTimeout == .infinity ? nil : frameTimeout
+        let readyWait = ceiling(options.readyTimeout, usual: readyTimeout)
 
         let key = videoURL.standardizedFileURL.path
         guard rendering.insert(key).inserted else { throw RenderError.busy(page.lastPathComponent) }
@@ -375,21 +402,21 @@ public enum LampAnimationRenderer {
             configuration.userContentController.removeAllUserScripts()
             configuration.userContentController.removeScriptMessageHandler(forName: "lampError")
         }
-        try await within(readyTimeout, "to load") {
+        try await within(readyWait, "to load") {
             try await navigation.load(URL(string: "\(scheme)://scene/\(relative)")!, in: view)
         }
 
         // The page's modules load after the document does.
-        let deadline = Date().addingTimeInterval(readyTimeout)
-        while try await within(readyTimeout, "to set up its scene", {
+        let deadline = readyWait.map { Date().addingTimeInterval($0) }
+        while try await within(readyWait, "to set up its scene", {
             (try? await view.evaluateJavaScript("typeof window.lamp?.render === 'function'")) as? Bool
         }) != true {
             if let error = server.pageErrors.first { throw RenderError.script(error) }
-            guard Date() < deadline else { throw RenderError.noScene(server.pageErrors.first ?? "") }
+            guard deadline.map({ Date() < $0 }) ?? true else { throw RenderError.noScene(server.pageErrors.first ?? "") }
             try await Task.sleep(for: .milliseconds(50))
         }
         // Textures and models load before the first frame.
-        _ = try await within(readyTimeout, "for window.lamp.ready") {
+        _ = try await within(readyWait, "for window.lamp.ready") {
             try await script(view, "await (window.lamp.ready ?? null); return true;", server: server)
         }
         // An error the page threw anywhere, even after setting up its scene,
@@ -398,7 +425,7 @@ public enum LampAnimationRenderer {
 
         // The page's own length wins: its motion is timed to it, and a loop
         // cut to another length would jump where it closes.
-        let pageDuration = try await within(frameTimeout, "to say its duration") {
+        let pageDuration = try await within(pageTimeout, "to say its duration") {
             (try? await view.evaluateJavaScript(
                 "typeof window.lamp.duration === 'number' ? window.lamp.duration : null"
             )) as? Double
@@ -416,7 +443,7 @@ public enum LampAnimationRenderer {
             }
             // A WebGPU page shows nothing until its first draw has built its
             // shaders, as below: drawn once first and not kept.
-            let warmsUp = (try? await within(frameTimeout, "to set up its scene") {
+            let warmsUp = (try? await within(pageTimeout, "to set up its scene") {
                 (try? await view.evaluateJavaScript(
                     "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
                 )) as? Bool
@@ -433,7 +460,7 @@ public enum LampAnimationRenderer {
             }
             let snapshot = WKSnapshotConfiguration()
             snapshot.afterScreenUpdates = true
-            let picture = try await within(frameTimeout, "to show a frame") {
+            let picture = try await within(pageTimeout, "to show a frame") {
                 try await view.takeSnapshot(configuration: snapshot)
             }
             guard let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -441,7 +468,7 @@ public enum LampAnimationRenderer {
             }
             try jpeg(image, width: options.width, height: options.height, quality: 0.9).write(to: stillURL, options: .atomic)
             let sample = try jpeg(image, width: 640, height: 640 * options.height / options.width, quality: 0.8)
-            let kinds = try? await within(frameTimeout, "to say what it drew with") {
+            let kinds = try? await within(pageTimeout, "to say what it drew with") {
                 (try? await view.evaluateJavaScript(
                     "(() => { try { return [...(window.__lampWebGPUKeep?.drew ?? [])].sort().join('+'); } catch { return ''; } })()"
                 )) as? String
@@ -513,7 +540,7 @@ public enum LampAnimationRenderer {
         // was black, frame 1 right). Only there: a 2D or WebGL page is drawn
         // once a frame, as it always was, since one painting over its last
         // frame would show the first one twice.
-        let drawsWithWebGPU = (try? await within(frameTimeout, "to set up its scene") {
+        let drawsWithWebGPU = (try? await within(pageTimeout, "to set up its scene") {
             (try? await view.evaluateJavaScript(
                 "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
             )) as? Bool
@@ -549,7 +576,7 @@ public enum LampAnimationRenderer {
                 if let error = server.pageErrors.first { throw RenderError.script(error) }
                 let snapshot = WKSnapshotConfiguration()
                 snapshot.afterScreenUpdates = true
-                let picture = try await within(frameTimeout, "to show a frame") {
+                let picture = try await within(pageTimeout, "to show a frame") {
                     try await view.takeSnapshot(configuration: snapshot)
                 }
                 guard let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -559,7 +586,7 @@ public enum LampAnimationRenderer {
                 // only through its status.
                 let waitedSince = Date()
                 while !input.isReadyForMoreMediaData {
-                    if writer.status == .failed || Date().timeIntervalSince(waitedSince) > frameTimeout {
+                    if writer.status == .failed || pageTimeout.map({ Date().timeIntervalSince(waitedSince) > $0 }) == true {
                         throw RenderError.writer(writer.error?.localizedDescription ?? "the encoder stopped taking frames")
                     }
                     try await Task.sleep(for: .milliseconds(2))
@@ -579,7 +606,7 @@ public enum LampAnimationRenderer {
             // What the page's canvases drew with, as the keep script saw them.
             // Bounded, as every call into the page is: it is only what is said
             // about the video, and must not hold the encoder.
-            let kinds = try? await within(frameTimeout, "to say what it drew with") {
+            let kinds = try? await within(pageTimeout, "to say what it drew with") {
                 (try? await view.evaluateJavaScript(
                     "(() => { try { return [...(window.__lampWebGPUKeep?.drew ?? [])].sort().join('+'); } catch { return ''; } })()"
                 )) as? String
@@ -728,10 +755,11 @@ public enum LampAnimationRenderer {
     /// waiting on it further: a promise the page never settles leaves its
     /// call pending for good, and a task group would wait for it.
     private static func within<Value: Sendable>(
-        _ seconds: Double,
+        _ seconds: Double?,
         _ step: String,
         _ work: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
+        waiting?(step, seconds)
         var tasks: [Task<Void, Never>] = []
         defer { tasks.forEach { $0.cancel() } }
         let box = ResumeOnceBox<Value>()
@@ -748,6 +776,9 @@ public enum LampAnimationRenderer {
                 tasks.append(Task { @MainActor in
                     do { once.finish(.success(try await work())) } catch { once.finish(.failure(error)) }
                 })
+                // No ceiling, for a test: the work is waited for until it
+                // answers or the caller gives up.
+                guard let seconds else { return }
                 tasks.append(Task {
                     try? await Task.sleep(for: .seconds(seconds))
                     once.finish(.failure(RenderError.timedOut(step)))

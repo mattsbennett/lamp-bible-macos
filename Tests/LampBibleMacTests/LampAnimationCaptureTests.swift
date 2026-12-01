@@ -7,8 +7,12 @@ import Testing
 /// Every frame of a page kept as drawn, whatever it draws with
 /// (`decisions/0025`). Each page clears to a colour named by its frame, so
 /// a frame kept late, or one before it, reads as the wrong colour.
+///
+/// Each render waits as long as the machine takes (`waitingOut`), under the
+/// suite's time limit: the renderer's own ceilings, 15 seconds to load and
+/// set up, were reached under load, failing a page that was only slow.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct LampAnimationCaptureTests {
     private let three = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -35,7 +39,7 @@ struct LampAnimationCaptureTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/frames.mp4"),
             stillURL: root.appendingPathComponent("Assets/frames.jpg"),
-            options: .init(width: 256, height: 256, framesPerSecond: 12)
+            options: .waitingOut(width: 256, height: 256, framesPerSecond: 12)
         )
         let asset = AVURLAsset(url: result.videoURL)
         let generator = AVAssetImageGenerator(asset: asset)
@@ -286,7 +290,7 @@ struct LampAnimationCaptureTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/frames.mp4"),
             stillURL: root.appendingPathComponent("Assets/frames.jpg"),
-            options: .init(width: 256, height: 256, framesPerSecond: 12)
+            options: .waitingOut(width: 256, height: 256, framesPerSecond: 12)
         )
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: result.videoURL))
         generator.requestedTimeToleranceBefore = .zero
@@ -305,5 +309,21 @@ struct LampAnimationCaptureTests {
     nonisolated static var hasWebGPU: Bool {
         if #available(macOS 26, *) { return true }
         return false
+    }
+}
+
+extension LampAnimationRenderer.Options {
+    /// Options for a test that judges what a page draws, not how soon: the
+    /// renderer's ceilings lifted (`.infinity`), so a page on a loaded
+    /// machine is waited for, and only the suite's time limit bounds it.
+    /// A test of a timeout itself sets its own.
+    static func waitingOut(
+        width: Int = 1_920, height: Int = 1_080, framesPerSecond: Int = 30,
+        duration: Double? = nil, fingerprintsNames: Bool = false
+    ) -> Self {
+        .init(
+            width: width, height: height, framesPerSecond: framesPerSecond, duration: duration,
+            fingerprintsNames: fingerprintsNames, frameTimeout: .infinity, readyTimeout: .infinity
+        )
     }
 }

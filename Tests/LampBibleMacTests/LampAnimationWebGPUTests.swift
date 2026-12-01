@@ -7,8 +7,10 @@ import Testing
 /// three.js's WebGPU renderer and its shading language on an animation page
 /// (item 4 of the animation plan), every frame kept as drawn, and which
 /// backend drew it said. Small pages: 256 pixels, a second at 12 frames.
+/// Waited for as long as the machine takes, under the suite's time limit,
+/// as `LampAnimationCaptureTests` are.
 @MainActor
-@Suite(.serialized, .enabled(if: LampAnimationCaptureTests.hasWebGPU))
+@Suite(.serialized, .enabled(if: LampAnimationCaptureTests.hasWebGPU), .timeLimit(.minutes(5)))
 struct LampAnimationWebGPUTests {
     private let three = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -23,7 +25,7 @@ struct LampAnimationWebGPUTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/gpu.mp4"),
             stillURL: root.appendingPathComponent("Assets/gpu.jpg"),
-            options: .init(width: 256, height: 256, framesPerSecond: 12)
+            options: .waitingOut(width: 256, height: 256, framesPerSecond: 12)
         )
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: result.videoURL))
         generator.requestedTimeToleranceBefore = .zero

@@ -7,7 +7,7 @@ import Testing
 /// Lamp's copy of three.js and its addons, as an animation page imports them
 /// (`decisions/0027`). Every page here is small: a few frames at 256 pixels.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct LampAnimationThreeTests {
     private static let sources = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -27,7 +27,7 @@ struct LampAnimationThreeTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/\(name).mp4"),
             stillURL: root.appendingPathComponent("Assets/\(name).jpg"),
-            options: .init(width: 256, height: 256, framesPerSecond: 12)
+            options: .waitingOut(width: 256, height: 256, framesPerSecond: 12)
         )
     }
 

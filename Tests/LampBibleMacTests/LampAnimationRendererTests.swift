@@ -6,8 +6,11 @@ import Testing
 @testable import LampBibleMacSupport
 
 /// An agent's animation page drawn to a looping video, a frame at a time,
-/// with Lamp's three.js and nothing from outside its own folder.
+/// with Lamp's three.js and nothing from outside its own folder. Pages are
+/// waited for as long as the machine takes (`waitingOut`), under the
+/// suite's time limit, but by the tests of a timeout itself.
 @MainActor
+@Suite(.timeLimit(.minutes(5)))
 struct LampAnimationRendererTests {
     private let three = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -72,7 +75,7 @@ struct LampAnimationRendererTests {
         await #expect(throws: LampAnimationRenderer.RenderError.script("late")) {
             try await LampAnimationRenderer.renderStill(
                 page: page, three: three, stillURL: root.appendingPathComponent("Assets/grey.jpg"), at: 1,
-                options: .init(width: 320, height: 180)
+                options: .waitingOut(width: 320, height: 180)
             )
         }
         let names = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path)
@@ -87,7 +90,7 @@ struct LampAnimationRendererTests {
         let page = try greyPage(in: root)
         let drawn = try await LampAnimationRenderer.renderStill(
             page: page, three: three, stillURL: root.appendingPathComponent("Assets/grey.jpg"), at: 1,
-            options: .init(width: 320, height: 180, fingerprintsNames: true)
+            options: .waitingOut(width: 320, height: 180, fingerprintsNames: true)
         )
         let names = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path)
         #expect(!names.contains { $0.hasSuffix(".mp4") }, "\(names)")
@@ -99,7 +102,7 @@ struct LampAnimationRendererTests {
         // machine's display profile.
         let early = try await LampAnimationRenderer.renderStill(
             page: page, three: three, stillURL: root.appendingPathComponent("Assets/early.jpg"), at: 0,
-            options: .init(width: 320, height: 180)
+            options: .waitingOut(width: 320, height: 180)
         )
         let late = try middle(of: drawn.stillURL)
         let first = try middle(of: early.stillURL)
@@ -107,7 +110,7 @@ struct LampAnimationRendererTests {
         await #expect(throws: LampAnimationRenderer.RenderError.badStillTime(5, 2)) {
             try await LampAnimationRenderer.renderStill(
                 page: page, three: three, stillURL: root.appendingPathComponent("Assets/grey.jpg"), at: 5,
-                options: .init(width: 320, height: 180)
+                options: .waitingOut(width: 320, height: 180)
             )
         }
     }
@@ -124,7 +127,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/grey.mp4"),
                 stillURL: root.appendingPathComponent("Assets/grey.jpg"),
-                options: .init(width: 320, height: 180, framesPerSecond: 12)
+                options: .waitingOut(width: 320, height: 180, framesPerSecond: 12)
             )
         }
         let range = try #require(result.videoRange)
@@ -180,7 +183,7 @@ struct LampAnimationRendererTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/cube.mp4"),
             stillURL: root.appendingPathComponent("Assets/cube.jpg"),
-            options: .init(width: 320, height: 180, framesPerSecond: 12)
+            options: .waitingOut(width: 320, height: 180, framesPerSecond: 12)
         )
         #expect(result.duration == 2)
         #expect(result.frameCount == 24)
@@ -240,7 +243,7 @@ struct LampAnimationRendererTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/probe.mp4"),
             stillURL: root.appendingPathComponent("Assets/probe.jpg"),
-            options: .init(width: 256, height: 256, framesPerSecond: 12)
+            options: .waitingOut(width: 256, height: 256, framesPerSecond: 12)
         )
         let centre = try middle(of: result.stillURL)
         #expect(centre.green > 0.8 && centre.red < 0.2, "the page opened a peer connection")
@@ -257,7 +260,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/empty.mp4"),
                 stillURL: root.appendingPathComponent("Assets/empty.jpg"),
-                options: .init(width: 256, height: 256)
+                options: .waitingOut(width: 256, height: 256)
             )
         }
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/empty.mp4").path))
@@ -286,7 +289,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/stuck.mp4"),
                 stillURL: root.appendingPathComponent("Assets/stuck.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12, frameTimeout: timeout)
+                options: .init(width: 128, height: 128, framesPerSecond: 12, frameTimeout: timeout, readyTimeout: .infinity)
             )
         }
         // It waited the frame out, and didn't give up early; however long
@@ -294,6 +297,103 @@ struct LampAnimationRendererTests {
         #expect(ContinuousClock.now - started >= .seconds(timeout))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.mp4").path))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.jpg").path))
+    }
+
+    /// A test may lift a wait's ceiling with `.infinity`, set one a
+    /// `Duration` holds, or fall back on Lamp's own.
+    @Test func aWaitTakesItsCeilingFromTheOption() {
+        #expect(LampAnimationRenderer.ceiling(.infinity, usual: 15) == nil)
+        #expect(LampAnimationRenderer.ceiling(0.5, usual: 15) == 0.5)
+        #expect(LampAnimationRenderer.ceiling(3_600, usual: 15) == 3_600)
+        for unusable in [0, -1, .nan, 3_601, -Double.infinity] {
+            #expect(LampAnimationRenderer.ceiling(unusable, usual: 15) == 15, "\(unusable)")
+        }
+        // Lamp's own renders keep its own times.
+        let usual = LampAnimationRenderer.Options()
+        #expect(usual.readyTimeout == LampAnimationRenderer.readyTimeout && usual.readyTimeout == 15)
+        #expect(usual.frameTimeout == LampAnimationRenderer.frameTimeout && usual.frameTimeout == 10)
+    }
+
+    /// Each wait on the page as `LampAnimationRenderer.waiting` was told it.
+    private final class Waits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var said: [(step: String, ceiling: Double?)] = []
+        func add(_ step: String, _ ceiling: Double?) { lock.withLock { said.append((step, ceiling)) } }
+        var value: [(step: String, ceiling: Double?)] { lock.withLock { said } }
+    }
+
+    private static let readySteps: Set<String> = ["to load", "to set up its scene", "for window.lamp.ready"]
+
+    /// The ready option reaches the waits for the page to get ready: each
+    /// is given half a second, and a page that is never ready is given up
+    /// on. Judged by the ceilings the waits were given and what was thrown
+    /// and left, never by how long it took: its ready promise never settles
+    /// and stays reachable (`window.pending`), so no stall between the page
+    /// and Lamp can let it through, and a loaded machine can only time out
+    /// sooner, at loading, which is a timeout too (Codex, round 1 on 0101).
+    @Test(.timeLimit(.minutes(1)))
+    func aPageGivenLessTimeToGetReadyIsGivenUpOn() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/slow.html")
+        try """
+        <!doctype html><html><body><script>
+        // Held, so WebKit cannot see that it will never settle.
+        window.pending = new Promise(() => {});
+        window.lamp = { duration: 1, ready: window.pending, render() {} };
+        </script></body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let waits = Waits()
+        do {
+            _ = try await LampAnimationRenderer.$waiting.withValue({ waits.add($0, $1) }) {
+                try await LampAnimationRenderer.render(
+                    page: page, three: three,
+                    videoURL: root.appendingPathComponent("Assets/slow.mp4"),
+                    stillURL: root.appendingPathComponent("Assets/slow.jpg"),
+                    options: .init(width: 128, height: 128, framesPerSecond: 12, readyTimeout: 0.5)
+                )
+            }
+            Issue.record("A page never ready was drawn.")
+        } catch let LampAnimationRenderer.RenderError.timedOut(step) {
+            #expect(Self.readySteps.contains(step), "\(step)")
+        }
+        let ready = waits.value.filter { Self.readySteps.contains($0.step) }
+        #expect(ready.first?.step == "to load", "\(waits.value)")
+        #expect(ready.allSatisfy { $0.ceiling == 0.5 }, "\(waits.value)")
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/slow.mp4").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/slow.jpg").path))
+    }
+
+    /// With both options `.infinity`, no wait on the page has a ceiling:
+    /// not getting ready, drawing, showing a frame or saying what drew it.
+    /// (Lamp's own times are `aWaitTakesItsCeilingFromTheOption`'s: a render
+    /// with them here would hang this test on the machine's load.)
+    @Test(.timeLimit(.minutes(5)))
+    func waitingOutLiftsEveryCeiling() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/quick.html")
+        try """
+        <!doctype html><html><body><canvas id="c" width="128" height="128"></canvas><script>
+        const g = document.getElementById("c").getContext("2d");
+        window.lamp = { duration: 1, render(t) { g.fillStyle = "#336699"; g.fillRect(0, 0, 128, 128); } };
+        </script></body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        func waits(_ options: LampAnimationRenderer.Options, _ name: String) async throws -> [(step: String, ceiling: Double?)] {
+            let waits = Waits()
+            _ = try await LampAnimationRenderer.$waiting.withValue({ waits.add($0, $1) }) {
+                try await LampAnimationRenderer.render(
+                    page: page, three: three,
+                    videoURL: root.appendingPathComponent("Assets/\(name).mp4"),
+                    stillURL: root.appendingPathComponent("Assets/\(name).jpg"),
+                    options: options
+                )
+            }
+            return waits.value
+        }
+        let lifted = try await waits(.waitingOut(width: 128, height: 128, framesPerSecond: 12), "lifted")
+        #expect(Set(lifted.map(\.step)).isSuperset(of: Self.readySteps.union(["to draw a frame", "to show a frame"])), "\(lifted)")
+        #expect(lifted.allSatisfy { $0.ceiling == nil }, "\(lifted)")
     }
 
     @Test func thePagesOwnLengthWinsOverTheFallback() async throws {
@@ -310,7 +410,7 @@ struct LampAnimationRendererTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/length.mp4"),
             stillURL: root.appendingPathComponent("Assets/length.jpg"),
-            options: .init(width: 128, height: 128, framesPerSecond: 12, duration: 5)
+            options: .waitingOut(width: 128, height: 128, framesPerSecond: 12, duration: 5)
         )
         #expect(result.duration == 2)
         #expect(result.frameCount == 24)
@@ -320,7 +420,7 @@ struct LampAnimationRendererTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/length.mp4"),
             stillURL: root.appendingPathComponent("Assets/length.jpg"),
-            options: .init(width: 128, height: 128, framesPerSecond: 12)
+            options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
         )
         let files = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path)
         #expect(Set(files) == ["length.html", "length.mp4", "length.jpg"])
@@ -344,7 +444,7 @@ struct LampAnimationRendererTests {
             try await LampAnimationRenderer.render(
                 page: page, three: three, videoURL: video,
                 stillURL: root.appendingPathComponent("Assets/pair.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
         }
         #expect(try Data(contentsOf: video) == Data("old video".utf8))
@@ -369,7 +469,7 @@ struct LampAnimationRendererTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/mode.mp4"),
             stillURL: root.appendingPathComponent("Assets/mode.jpg"),
-            options: .init(width: 128, height: 128, framesPerSecond: 12)
+            options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
         )
         let centre = try middle(of: result.stillURL)
         #expect(centre.green > 0.8 && centre.red < 0.2)
@@ -391,7 +491,7 @@ struct LampAnimationRendererTests {
             page: page, three: three,
             videoURL: root.appendingPathComponent("Assets/halves.mp4"),
             stillURL: root.appendingPathComponent("Assets/halves.jpg"),
-            options: .init(width: 128, height: 128, framesPerSecond: 12)
+            options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
         )
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: result.videoURL))
         generator.requestedTimeToleranceBefore = .zero
@@ -452,7 +552,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/listener.mp4"),
                 stillURL: root.appendingPathComponent("Assets/listener.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
             Issue.record("the page's requests went unreported")
         } catch LampAnimationRenderer.RenderError.script(let message) {
@@ -477,7 +577,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/late.mp4"),
                 stillURL: root.appendingPathComponent("Assets/late.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
         }
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/late.mp4").path))
@@ -497,7 +597,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/missing.mp4"),
                 stillURL: root.appendingPathComponent("Assets/missing.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
             Issue.record("a page missing a script it loads was made into a video")
         } catch LampAnimationRenderer.RenderError.script(let message) {
@@ -539,7 +639,7 @@ struct LampAnimationRendererTests {
                     page: page, three: three,
                     videoURL: root.appendingPathComponent("Assets/\(name).mp4"),
                     stillURL: root.appendingPathComponent("Assets/\(name).jpg"),
-                    options: .init(width: 128, height: 128, framesPerSecond: 12)
+                    options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
                 )
                 Issue.record("\(name): a scene missing \(named) was made into a video")
             } catch LampAnimationRenderer.RenderError.script(let message) {
@@ -566,7 +666,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/remote.mp4"),
                 stillURL: root.appendingPathComponent("Assets/remote.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
             Issue.record("a scene missing its network texture was made into a video")
         } catch LampAnimationRenderer.RenderError.script(let message) {
@@ -595,7 +695,7 @@ struct LampAnimationRendererTests {
             page: credit, three: three,
             videoURL: root.appendingPathComponent("Assets/credit.mp4"),
             stillURL: root.appendingPathComponent("Assets/credit.jpg"),
-            options: .init(width: 128, height: 128, framesPerSecond: 12)
+            options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
         )
 
         let based = root.appendingPathComponent("Assets/based.html")
@@ -618,7 +718,7 @@ struct LampAnimationRendererTests {
                 page: sized, three: three,
                 videoURL: root.appendingPathComponent("Assets/sized.mp4"),
                 stillURL: root.appendingPathComponent("Assets/sized.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
             Issue.record("a srcset's online candidate went unreported")
         } catch LampAnimationRenderer.RenderError.script(let message) {
@@ -629,7 +729,7 @@ struct LampAnimationRendererTests {
                 page: based, three: three,
                 videoURL: root.appendingPathComponent("Assets/based.mp4"),
                 stillURL: root.appendingPathComponent("Assets/based.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
             Issue.record("a picture asked for online through the page's base went unreported")
         } catch LampAnimationRenderer.RenderError.script(let message) {
@@ -654,7 +754,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/markup.mp4"),
                 stillURL: root.appendingPathComponent("Assets/markup.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12)
             )
             Issue.record("a picture the markup asked for online went unreported")
         } catch LampAnimationRenderer.RenderError.script(let message) {
@@ -680,7 +780,7 @@ struct LampAnimationRendererTests {
                 page: page, three: three,
                 videoURL: root.appendingPathComponent("Assets/scene.mp4"),
                 stillURL: root.appendingPathComponent("Assets/scene.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12, fingerprintsNames: true)
+                options: .waitingOut(width: 128, height: 128, framesPerSecond: 12, fingerprintsNames: true)
             )
         }
         try draw("#ff0000")
