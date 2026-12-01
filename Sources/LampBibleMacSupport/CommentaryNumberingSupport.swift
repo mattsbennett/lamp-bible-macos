@@ -94,22 +94,44 @@ public struct CommentaryVerseMapping: Sendable {
 
 /// The commentary pane's verse sync at the reader's chapter: the mapping
 /// there (nil for the same verse ids both ways) and the verses the reader
-/// has laid out, which is its whole chapter (`ReaderWorkspace.chapter`).
-public struct CommentaryReaderSync: Sendable {
+/// shows (`ReaderWorkspace.displayedVerseIDs`: its chapter, or a plan
+/// reading's range of it).
+///
+/// Two are one where they were worked out for the same `source` (the
+/// translation, its file's revision and the chapter, as the pane names
+/// them) and the same verses shown: a sync that changes, as a translation's
+/// numbering read after its reader has reported its place, re-places the
+/// pane (Codex, M4 item 1).
+public struct CommentaryReaderSync: Equatable, Sendable {
     public let mapping: CommentaryVerseMapping?
     public let loaded: Set<Int>
+    /// What it was worked out for.
+    public let source: String
 
-    public init(mapping: CommentaryVerseMapping?, loaded: Set<Int>) {
+    public init(mapping: CommentaryVerseMapping?, loaded: Set<Int>, source: String = "") {
         self.mapping = mapping
         self.loaded = loaded
+        self.source = source
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source == rhs.source && lhs.loaded == rhs.loaded && (lhs.mapping == nil) == (rhs.mapping == nil)
     }
 
     /// The English verse the pane follows for the reader's `verse`: the
     /// first of its counterparts; nil, following nothing, where it has
     /// none. The verse itself where the numbering is English's.
     public func rowVerse(forReader verse: Int) -> Int? {
-        guard let mapping else { return verse }
-        return mapping.rowVerses(forReader: verse).first
+        rowVerses(forReader: verse).first
+    }
+
+    /// Every English verse the reader's `verse` is, in reading order: the
+    /// pane takes the first a row covers, then falls back to the rows before
+    /// (0097: the Vulgate's Isaiah 9:20 is the English 9:20 and 9:21, and a
+    /// note on 9:21 is the one to show where none covers 9:20; Codex).
+    public func rowVerses(forReader verse: Int) -> [Int] {
+        guard let mapping else { return [verse] }
+        return mapping.rowVerses(forReader: verse)
     }
 
     /// The reader's verse the pane reports for a row on `anchor`, an English
@@ -190,6 +212,15 @@ public struct CommentaryChapterRequest: Hashable, Sendable {
         var books: [Int] = []
         for page in pages where !books.contains(page.book) { books.append(page.book) }
         return books
+    }
+
+    /// The commentary book whose front matter the pane offers: the one book
+    /// the chapters shown are in, where another numbering maps the reader's
+    /// chapter to it (the Septuagint's Ezra 13 is Nehemiah's); nil, the
+    /// reader's own book, otherwise (Codex, M4 item 1).
+    public var entryBook: Int? {
+        guard covering != nil, books.count == 1 else { return nil }
+        return books.first
     }
 
     /// The reader's chapter as a chapter, for a document drawn from other

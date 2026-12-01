@@ -165,6 +165,9 @@ struct CommentaryDocument: @unchecked Sendable {
         /// row begins, or the row whose outline path it is folded into.
         private(set) var units: [LampExactID: Int] = [:]
         private(set) var blocks: [BlockKey: Int] = [:]
+        /// The front-matter section drawn, by its id's bytes; nil for a
+        /// chapter, or the list of a book's sections.
+        var section: LampExactID?
 
         /// Records `unit` at `location`, unless it is already recorded: a
         /// unit is drawn once, and folded into one path.
@@ -215,6 +218,15 @@ struct CommentaryDocument: @unchecked Sendable {
             guard let shown = key.frontMatter,
                   LampExactID(shown.moduleID) == LampExactID(section.moduleID),
                   shown.bookNumber == section.bookNumber else { return nil }
+            // Only the section drawn, by its id's bytes: another section of
+            // the same book, the one before it still up while it is read, is
+            // no landing (Codex, M4 item 1). No section id is the book's
+            // front matter from its top, as the document asked for it.
+            if let sectionID = section.sectionID {
+                guard places.section == LampExactID(sectionID) else { return nil }
+            } else {
+                guard shown.sectionID == nil else { return nil }
+            }
             guard let block, let sectionID = section.sectionID else { return 0 }
             return places.location(of: sectionID, block: block.block) ?? 0
         }
@@ -275,6 +287,16 @@ struct CommentaryDocument: @unchecked Sendable {
             }
         }
         return covering ?? preceding ?? first
+    }
+
+    /// Where the reader's verse, as the English `references` it is, is
+    /// followed to: the first a target covers, in their order; with none
+    /// covered, `target(for:)` of the first (Codex, M4 item 1).
+    func target(forAny references: [Int]) -> Target? {
+        for reference in references {
+            if let target = target(for: reference), target.anchor.covers(reference) { return target }
+        }
+        return references.first.flatMap(target(for:))
     }
 
     /// Each page's rows in the order the commentary prints them
@@ -1262,11 +1284,12 @@ struct CommentaryTextPane: NSViewRepresentable {
         coordinator.presentImage = presentImage
         coordinator.showNote = showNote
         coordinator.openSection = openSection
-        coordinator.readerSync = readerSync
+        let syncChanged = coordinator.update(readerSync: readerSync)
         // The selected verse first, so a chapter shown before the reader has
         // reported a position still opens at it.
         coordinator.follow(focusedReference)
         coordinator.show(document)
+        if syncChanged { coordinator.readerSyncDidChange() }
     }
 
     static func dismantleNSView(_ scrollView: CommentaryScrollView, coordinator: Coordinator) {
@@ -1464,16 +1487,38 @@ struct CommentaryTextPane: NSViewRepresentable {
             let readerChapter = document.key.reader.map { $0.book * 1_000_000 + $0.chapter * 1_000 + 1 }
             let landing = pane?.takeCommentaryLanding(inChapterOf: readerChapter ?? document.anchors.first?.reference)
             scrollLink.prepareForStudyPaneChange()
-            guard let reference = (landing ?? scrollLink.currentReaderAnchor ?? focusedReference).flatMap(rowVerse(forReader:)),
-                  let target = document.target(for: reference) else { return }
+            guard let reference = landing ?? scrollLink.currentReaderAnchor ?? focusedReference,
+                  let target = target(forReader: reference) else { return }
             scroll(to: target)
             adopt(target)
         }
 
-        /// The English verse followed for the reader's `verse`
-        /// (`CommentaryReaderSync.rowVerse(forReader:)`).
-        private func rowVerse(forReader verse: Int) -> Int? {
-            readerSync.map { $0.rowVerse(forReader: verse) } ?? verse
+        /// Takes `sync` up, and whether it is another than the one before.
+        func update(readerSync sync: CommentaryReaderSync?) -> Bool {
+            guard sync != readerSync else { return false }
+            readerSync = sync
+            return true
+        }
+
+        /// The sync changed for the document up, as a translation's
+        /// numbering read once its reader had reported its place: the pane is
+        /// placed again where the reader is, by the new map (Codex, M4
+        /// item 1). Not while a person scrolls the pane.
+        func readerSyncDidChange() {
+            guard isOnScreen, followsReader, !isUserScrolling, let scrollLink,
+                  let reference = scrollLink.currentReaderAnchor ?? focusedReference,
+                  let target = target(forReader: reference) else { return }
+            scroll(to: target)
+            adopt(target)
+        }
+
+        /// Where the reader's `verse` is followed to in the document up: the
+        /// first of its English counterparts a row covers, else the row
+        /// before the first (`CommentaryDocument.target(forAny:)`); nil for
+        /// a verse with none.
+        private func target(forReader verse: Int) -> CommentaryDocument.Target? {
+            let rows = readerSync.map { $0.rowVerses(forReader: verse) } ?? [verse]
+            return document?.target(forAny: rows)
         }
 
         /// The reader's verse reported for a row on `anchor`
@@ -1497,9 +1542,8 @@ struct CommentaryTextPane: NSViewRepresentable {
             }
             guard reference != focusedReference else { return }
             focusedReference = reference
-            guard isOnScreen, followsReader, let reference, let document,
-                  let row = rowVerse(forReader: reference),
-                  let target = document.target(for: row) else { return }
+            guard isOnScreen, followsReader, let reference,
+                  let target = target(forReader: reference) else { return }
             scrollLink?.reset()
             scroll(to: target)
         }
@@ -1507,9 +1551,8 @@ struct CommentaryTextPane: NSViewRepresentable {
         private func followReader(to reference: Int) {
             // Not while a person is scrolling the pane: it is the one leading,
             // and following the reader then pulled it back mid-gesture.
-            guard isOnScreen, followsReader, !isUserScrolling, let document,
-                  let row = rowVerse(forReader: reference),
-                  let target = document.target(for: row) else { return }
+            guard isOnScreen, followsReader, !isUserScrolling,
+                  let target = target(forReader: reference) else { return }
             scroll(to: target)
             adopt(target)
         }

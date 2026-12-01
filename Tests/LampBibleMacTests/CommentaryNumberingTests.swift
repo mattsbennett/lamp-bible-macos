@@ -308,6 +308,105 @@ struct CommentaryNumberingTests {
         #expect(pane.state.takeCommentaryLanding(inChapterOf: 19_050_001) == nil, "taken")
     }
 
+    // MARK: Codex, round 1
+
+    private func document(_ title: String, book: Int, chapter: Int, rows: [Int], reader: LampVersification.Chapter? = nil) -> CommentaryDocument {
+        CommentaryDocument.build(
+            title: title,
+            pages: [LampCommentaryPage(units: rows.enumerated().map { index, verse in
+                unit("r\(verse % 1_000)", book: book, chapter: chapter, start: verse, order: index + 1)
+            })],
+            style: style, reader: reader
+        )
+    }
+
+    /// An English reader switched to the Septuagint at Exodus 8, the same
+    /// commentary document up: the reader's place, reported before the
+    /// numbering was read, is placed again by the map once it is.
+    @Test func aSyncArrivingForTheSameDocumentPlacesThePaneAgain() throws {
+        let septuagint = LampVersification.standard(.septuagint)
+        let sync = CommentaryReaderSync(
+            mapping: Self.numbering(.septuagint).verseMapping(book: 2, chapter: 8),
+            loaded: Set(septuagint.verses(from: 2_008_000, through: 2_008_999)), source: "LXX|2|8"
+        )
+        #expect(sync.rowVerses(forReader: 2_008_001).contains(2_008_005), "the Septuagint's 8:1 is the English 8:5")
+        let document = document("Exodus 8", book: 2, chapter: 8, rows: [2_008_001, 2_008_005, 2_008_015])
+        let atOne = try #require(document.target(for: 2_008_001).flatMap(document.location(of:)))
+        let atFive = try #require(document.target(for: 2_008_005).flatMap(document.location(of:)))
+
+        let pane = try Pane()
+        defer { pane.close() }
+        pane.scrollLink.readerDidScroll(to: 2_008_001)
+        pane.coordinator.follow(nil)
+        pane.show(document)
+        #expect(try pane.topOffset() == atOne, "by raw ids before the map")
+        #expect(pane.coordinator.update(readerSync: sync))
+        pane.coordinator.readerSyncDidChange()
+        #expect(try pane.topOffset() == atFive, "placed again by the map")
+        #expect(!pane.coordinator.update(readerSync: sync), "the same sync is no change")
+    }
+
+    /// A plan reading of the Septuagint's Psalm 50:10–15 shows only those
+    /// verses: a note on the English 51:5–12 goes to 50:10, the first
+    /// counterpart shown, not 50:7, which the reading leaves out.
+    @Test func aPlanReadingsVersesAreTheOnesLoaded() throws {
+        let workspace = ReaderWorkspace()
+        workspace.selectPassage(translationID: "LXX", bookNumber: 19, chapterNumber: 50)
+        let verses = (10...15).map { LampVerse(id: 19_050_000 + $0, number: $0, text: "", beginsParagraph: false) }
+        workspace.planReadingChapters = [LampChapter(
+            translationID: "LXX",
+            book: LampTranslationBook(id: 19, osisID: "Ps", name: "Psalms", testament: "OT", chapterCount: 151),
+            number: 50, verses: verses, headings: []
+        )]
+        workspace.loadedPlanReadingRequest = PlanReadingChapterRequest(
+            translationID: "LXX", readingID: 1, startReference: 19_050_010, endReference: 19_050_015
+        )
+        #expect(workspace.displayedVerseIDs == verses.map(\.id))
+        let sync = CommentaryReaderSync(
+            mapping: Self.numbering(.septuagint).verseMapping(book: 19, chapter: 50), loaded: Set(workspace.displayedVerseIDs)
+        )
+        #expect(sync.readerVerse(for: VerseAnchor(reference: 19_051_005, endReference: 19_051_012)) == 19_050_010)
+        // Another translation's reading is not this reader's.
+        workspace.loadedPlanReadingRequest = PlanReadingChapterRequest(
+            translationID: "KJV", readingID: 1, startReference: 19_050_010, endReference: 19_050_015
+        )
+        #expect(workspace.displayedVerseIDs.isEmpty)
+    }
+
+    /// The Vulgate's Isaiah 9:20 is the English 9:20 and 9:21: with notes on
+    /// 9:19 and 9:21 and none covering 9:20, the pane shows 9:21's.
+    @Test func everyCounterpartIsTriedBeforeTheRowBefore() throws {
+        let vulgate = LampVersification.standard(.vulgate)
+        let sync = CommentaryReaderSync(
+            mapping: Self.numbering(.vulgate).verseMapping(book: 23, chapter: 9),
+            loaded: Set(vulgate.verses(from: 23_009_000, through: 23_009_999))
+        )
+        #expect(sync.rowVerses(forReader: 23_009_020) == [23_009_020, 23_009_021])
+        let document = document("Isaiah 9", book: 23, chapter: 9, rows: [23_009_001, 23_009_019, 23_009_021])
+        let atTwentyOne = try #require(document.target(for: 23_009_021).flatMap(document.location(of:)))
+        #expect(document.target(forAny: [23_009_020, 23_009_021]) == document.target(for: 23_009_021))
+
+        let pane = try Pane()
+        defer { pane.close() }
+        _ = pane.coordinator.update(readerSync: sync)
+        pane.coordinator.follow(nil)
+        pane.show(document)
+        pane.scrollLink.readerAnchors.send(23_009_020)
+        #expect(try pane.topOffset() == atTwentyOne)
+    }
+
+    /// The front-matter entry is the mapped book's where the chapters shown
+    /// are in one book: the Septuagint's Ezra 13 offers Nehemiah's.
+    @Test func theEntryIsTheMappedBooks() {
+        func entry(_ scheme: LampVersification.Scheme, _ book: Int, _ chapter: Int) -> Int? {
+            CommentaryChapterRequest.beside(book: book, chapter: chapter, moduleID: "NIC", numbering: Self.numbering(scheme)).entryBook
+        }
+        #expect(entry(.septuagint, 15, 13) == 16)
+        #expect(entry(.septuagint, 19, 50) == 19)
+        #expect(entry(.english, 15, 10) == nil, "the reader's own book")
+        #expect(entry(.septuagint, 19, 151) == nil, "no chapter shown")
+    }
+
     // MARK: Reading
 
     /// The pane's read on a scratch library: an English reader's chapter is

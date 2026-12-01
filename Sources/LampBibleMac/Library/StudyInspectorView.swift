@@ -3256,7 +3256,7 @@ private struct CommentaryInspectorView: View {
         ReaderSyncKey(
             numbering: numberingKey, read: readerNumbering != nil,
             book: reader.chapter?.book.id, chapter: reader.chapter?.number,
-            verses: reader.chapter?.verses.map(\.id) ?? []
+            verses: reader.displayedVerseIDs
         )
     }
 
@@ -3336,7 +3336,10 @@ private struct CommentaryInspectorView: View {
                 return
             }
             readerSync = CommentaryReaderSync(
-                mapping: numbering.verseMapping(book: book, chapter: chapter), loaded: Set(key.verses)
+                mapping: numbering.verseMapping(book: book, chapter: chapter), loaded: Set(key.verses),
+                // The translation, by its id's bytes and revision, and the chapter.
+                source: (key.numbering.map { "\(Array($0.translation.string.utf8))|\(String(describing: $0.revision))" } ?? "")
+                    + "|\(book)|\(chapter)"
             )
         }
         // A tab chosen again shows its chapter's commentary in this update,
@@ -3454,8 +3457,8 @@ private struct CommentaryInspectorView: View {
 
     /// The entry's read: the reader's book in the pane's commentary.
     private var entryKey: CommentaryFrontMatterReadKey? {
-        guard let activeModuleID, let readerBookNumber else { return nil }
-        return readKey(CommentaryFrontMatterPlace(moduleID: activeModuleID, bookNumber: readerBookNumber))
+        guard let activeModuleID, let book = request.entryBook ?? readerBookNumber else { return nil }
+        return readKey(CommentaryFrontMatterPlace(moduleID: activeModuleID, bookNumber: book))
     }
 
     private var frontMatterRequest: CommentaryFrontMatterRequest? {

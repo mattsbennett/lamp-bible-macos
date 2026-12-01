@@ -105,6 +105,18 @@ final class ReaderWorkspace: ObservableObject {
     private var history = ReaderNavigationHistory()
 
     var chapter: LampChapter? { contents.chapter }
+
+    /// The verses the reader shows: a plan reading's, where one in this
+    /// translation is loaded (its range, which may leave out the start of a
+    /// chapter), else its chapter's. What the commentary pane may move the
+    /// reader to (0097's `loaded`; Codex, M4 item 1).
+    var displayedVerseIDs: [Int] {
+        if let request = loadedPlanReadingRequest, !planReadingChapters.isEmpty,
+           request.translationID == (chapter?.translationID ?? selectedTranslationID) {
+            return planReadingChapters.flatMap { $0.verses.map(\.id) }
+        }
+        return chapter?.verses.map(\.id) ?? []
+    }
     var selectedBook: LampTranslationBook? {
         books.first { $0.id == selectedBookNumber }
     }

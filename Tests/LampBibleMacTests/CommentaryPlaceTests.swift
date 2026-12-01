@@ -263,6 +263,12 @@ struct CommentaryPlaceTests {
         #expect(introDocument.location(of: .frontMatter(intro, block: LampBlockAnchor(block: 0)))
                 == string.range(of: "Author").location)
         #expect(introDocument.location(of: .frontMatter(intro, block: nil)) == 0)
+        // Another section of the same book, the one before still up while it
+        // is read, is no landing (Codex, M4 item 1); nor the book's top.
+        #expect(introDocument.location(of: .frontMatter(outline, block: LampBlockAnchor(block: 0))) == nil)
+        #expect(introDocument.location(of: .frontMatter(outline, block: nil)) == nil)
+        #expect(introDocument.location(of: .frontMatter(intro.at(nil), block: nil)) == nil)
+        #expect(outlineDocument.location(of: .frontMatter(intro, block: LampBlockAnchor(block: 1))) == nil)
         // Another book's front matter, or a note, is not in it.
         #expect(introDocument.location(of: .frontMatter(CommentaryFrontMatterPlace(moduleID: Self.module, bookNumber: 44, sectionID: "intro"), block: nil)) == nil)
         #expect(introDocument.location(of: .note(CommentaryNotePlace(moduleID: Self.module, bookNumber: 43, chapterNumber: 1, unitID: "x"))) == nil)

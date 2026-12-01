@@ -259,6 +259,7 @@ extension CommentaryDocument {
                 }
             }
             places.record(blocks: blockStarts, of: LampExactID(section.sectionID), row: 0)
+            places.section = LampExactID(section.sectionID)
             if !pieces.isEmpty { spacing = 18 }
             listed = contents.below(section.sectionID)
         } else {
