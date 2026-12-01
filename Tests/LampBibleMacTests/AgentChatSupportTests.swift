@@ -951,6 +951,30 @@ struct AgentSpawnedProcessTests {
         while !condition() { try await Task.sleep(for: .milliseconds(20)) }
     }
 
+    /// A process's output, read on a thread of its own as it comes, so a
+    /// test waits for it with `waitUntil`, which its time limit can end, and
+    /// never in a read it can't.
+    final class Output: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytes = Data()
+        private var ended = false
+        init(_ pipe: Pipe) {
+            let handle = pipe.fileHandleForReading
+            DispatchQueue.global().async {
+                while true {
+                    let chunk = handle.availableData
+                    self.lock.withLock {
+                        if chunk.isEmpty { self.ended = true } else { self.bytes.append(chunk) }
+                    }
+                    if chunk.isEmpty { return }
+                }
+            }
+        }
+        var text: String { lock.withLock { String(decoding: bytes, as: UTF8.self) } }
+        /// Whether every writer has closed it: everything holding it is gone.
+        var hasEnded: Bool { lock.withLock { ended } }
+    }
+
     private func run(_ script: String, in directory: URL? = nil, environment: [String: String]? = nil,
                      input: String? = nil) throws -> (status: Int32, output: String) {
         let process = AgentSpawnedProcess()
@@ -995,39 +1019,43 @@ struct AgentSpawnedProcessTests {
 
     @Test func aChildThatIgnoresStopIsStillKilledAfterItsParentHasGone() async throws {
         let process = AgentSpawnedProcess()
-        let output = Pipe()
+        let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // The parent exits at once; its child ignores SIGTERM and holds the
-        // output open, so the output never ends on its own: it sleeps longer
-        // than the suite may run. The child says it is ready only once it
-        // will fork no more, by exec, so the kill cannot land mid-fork: a
+        // The parent exits at once. Its child ignores SIGTERM, answers
+        // SIGUSR1 with "alive", and holds the output open for longer than the
+        // suite may run. It is one process, started by exec, and says it is
+        // ready only once its signals are set: it forks no more, since a
         // process being forked as its group is signalled can miss the signal
-        // (22 of 300 escaped a kill sent the moment "ready" came, when the
-        // sleep was forked after it), and the escaped sleep held the output
-        // open past the suite's time limit.
-        process.arguments = ["-c", #"(trap "" TERM; exec /bin/sh -c "echo ready; exec sleep 600") & exit 0"#]
-        process.standardOutput = output
+        // (22 of 300 sleeps forked after "ready" escaped a kill sent as it
+        // came, and held the output open past the time limit).
+        process.arguments = ["-c", #"""
+            (exec /usr/bin/perl -e '$SIG{TERM} = "IGNORE"; $SIG{USR1} = sub { print "alive\n" }; $| = 1; print "ready\n"; sleep 1 while 1') & exit 0
+            """#]
+        process.standardOutput = pipe
         try process.run()
-        // Only once the child is ignoring the ask: stopped any sooner, on a
-        // busy machine, it dies before the trap is set.
-        #expect(output.fileHandleForReading.readData(ofLength: 6) == Data("ready\n".utf8))
-        process.waitUntilExit()
-        #expect(!process.isRunning)
+        let output = Output(pipe)
         let group = process.processIdentifier
+        var released = false
+        // Whatever the test finds, nothing it started outlives it: by the
+        // group's number, not by the signalling tested here, and only while
+        // the number is still the group's.
+        defer { if !released { killpg(group, SIGKILL) } }
+        try await waitUntil { output.text == "ready\n" }
+        try await waitUntil { !process.isRunning }
+
         process.terminate()
-        let ended = Flag()
-        DispatchQueue.global().async {
-            _ = output.fileHandleForReading.readDataToEndOfFile()
-            ended.raise()
-        }
-        // The ask was ignored: the child is still in the group. A signal is
-        // delivered before kill returns, and the child ignores this one.
-        #expect(killpg(group, 0) == 0, "the child ignoring the stop is still there")
-        #expect(!ended.isRaised)
+        // The ask was ignored: the child still answers. Had the stop killed
+        // it, the output ends without an answer.
+        killpg(group, SIGUSR1)
+        try await waitUntil { output.text != "ready\n" || output.hasEnded }
+        #expect(output.text == "ready\nalive\n", "the child ignoring the stop is still there")
+        #expect(!output.hasEnded)
+
         // Its number is still the group's until release, so this is safe.
         process.signalGroup(SIGKILL)
-        try await waitUntil { ended.isRaised }
+        try await waitUntil { output.hasEnded }
         process.release()
+        released = true
         // Released, the number may be anyone's: nothing more is sent.
         process.signalGroup(SIGKILL)
         #expect(killpg(group, 0) != 0)
@@ -1035,21 +1063,26 @@ struct AgentSpawnedProcessTests {
 
     @Test func aStopReachesTheWholeGroupEvenAnOrphan() async throws {
         let process = AgentSpawnedProcess()
-        let output = Pipe()
+        let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         // A child left behind by a parent that has exited, and one still
         // under the shell, each started before it is announced: the stop
         // comes only once both are there, not after a pause they may not
         // have been started in.
         process.arguments = ["-c", "(sleep 600 & echo orphan); sleep 600 & echo child; wait"]
-        process.standardOutput = output
+        process.standardOutput = pipe
         try process.run()
+        let output = Output(pipe)
         let group = process.processIdentifier
-        #expect(output.fileHandleForReading.readData(ofLength: 13) == Data("orphan\nchild\n".utf8))
+        // As above: nothing outlives the test, whatever it finds. The process
+        // is never released here, so its number stays the group's.
+        defer { killpg(group, SIGKILL) }
+        try await waitUntil { output.text == "orphan\nchild\n" }
         #expect(killpg(group, 0) == 0)
         process.terminate()
         try await waitUntil { !process.isRunning }
-        try await waitUntil { killpg(group, 0) != 0 }
+        // Every member gone: the output's last holders were the two sleeps.
+        try await waitUntil { output.hasEnded }
     }
 }
 
