@@ -1153,6 +1153,26 @@ struct SlideStudioView: View {
                                             offers: SlideStudioPictureChoices.offers(for: block.id, on: slideBinding.wrappedValue),
                                             undrawnReason: SlideStudioPictureChoices.reason(for: block.id, on: slideBinding.wrappedValue),
                                             isArranged: slideBinding.wrappedValue.composedPlan != nil,
+                                            // Solved by drawing the slide (record 0111).
+                                            washes: SlideStudioWash.offered(block, on: slideBinding.wrappedValue),
+                                            leastWash: {
+                                                // What it was solved for, and the deck as it is
+                                                // once solved, found again by IDs: never through
+                                                // the row's binding, which may be gone by then
+                                                // (Codex, round 3 on item 5).
+                                                let slide = slideBinding.wrappedValue
+                                                let deck = deckBinding.wrappedValue
+                                                let blockID = block.id
+                                                let solved = await LampWashSolve.solve(
+                                                    slide: slide, deck: deck, assetURL: { store.assetURL(for: $0) }
+                                                )
+                                                guard let edited = SlideStudioWash.applying(
+                                                    solved, toBlock: blockID, onSlide: slide.id, solvedFrom: slide, style: deck,
+                                                    in: deckBinding.wrappedValue
+                                                ) else { return false }
+                                                SlideStudioUndo.write(edited, to: deckBinding, as: .choice, history: history)
+                                                return true
+                                            },
                                             remove: { removeBlock(block.id) }
                                         )
                                         .slideStudioFramedBlock(block.id, on: slideBinding.wrappedValue, in: deckBinding.wrappedValue)
@@ -2912,7 +2932,19 @@ private struct LampSlideBlockEditor: View {
     /// Whether the slide is arranged in frames, where a picture or chart is
     /// added by Add Content, which places it where the slide draws it.
     var isArranged = false
+    /// Whether this block is the picture the slide draws behind it, the
+    /// only one washed.
+    var washes = false
+    /// Solves and sets the least wash at which the slide's words need no
+    /// cover: two drawings on the main actor, the judging off it. False
+    /// where nothing was set.
+    var leastWash: @MainActor () async -> Bool = { false }
+    /// Whether Least is solving, shown on the button.
+    @State private var solvingWash = false
     let remove: () -> Void
+    @Environment(\.slideStudioEditHistory) private var history
+    /// The slider's drag under way, one step of undo however long.
+    @State private var washDrag: String?
     /// Whether the picture's file could not be read.
     @State private var isPictureMissing = false
 
@@ -3095,7 +3127,12 @@ private struct LampSlideBlockEditor: View {
                         // Only the places that keep what the slide draws, and
                         // where it is now (record 0084).
                         StudioChoiceTiles(
-                            selection: $block.placement,
+                            // A picture moved from behind the slide loses its
+                            // wash, through its one writer (record 0111).
+                            selection: Binding(
+                                get: { block.placement },
+                                set: { LampStudioWash.place($0, on: &block) }
+                            ),
                             choices: (offers.offers(.beside)
                                 ? [.init(value: nil, title: "Beside the text", systemImage: "rectangle.split.2x1")]
                                 : [])
@@ -3130,6 +3167,53 @@ private struct LampSlideBlockEditor: View {
                     .controlSize(.small)
                 }
                 .help("Duotone draws the picture in the theme’s accent and ground; Muted quiets it toward the ground")
+                // The theme's ground over the whole picture, after its tint
+                // and under any cover (record 0111): only behind the slide.
+                if washes {
+                    StudioStackedField("Wash") {
+                        HStack(spacing: 8) {
+                            Slider(
+                                value: Binding(
+                                    get: { SlideStudioWash.shown(block) },
+                                    set: {
+                                        SlideStudioWash.set(
+                                            $0, on: $block,
+                                            as: washDrag.map { LampDeckEditHistory.Interaction.gesture($0) } ?? .choice,
+                                            history: history
+                                        )
+                                    }
+                                ),
+                                in: 0...1,
+                                onEditingChanged: { washDrag = $0 ? UUID().uuidString : nil }
+                            )
+                            .controlSize(.small)
+                            Text("\(Int((SlideStudioWash.shown(block) * 100).rounded()))%")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(Color.lampSecondaryText)
+                                .frame(width: 38, alignment: .trailing)
+                            Button {
+                                solvingWash = true
+                                Task { @MainActor in
+                                    // Set by the inspector, by IDs, only where a wash
+                                    // was found for the slide as it still is.
+                                    let applied = await leastWash()
+                                    solvingWash = false
+                                    if !applied { NSSound.beep() }
+                                }
+                            } label: {
+                                if solvingWash {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Text("Least")
+                                }
+                            }
+                            .disabled(solvingWash)
+                            .controlSize(.small)
+                            .help("The least wash at which this slide’s words need no cover, found by drawing the slide")
+                        }
+                    }
+                    .help("Lays the theme’s ground over the whole picture, darkening or lightening it, so the words need less cover")
+                }
                 // Off unless asked for, and only while presenting: Studio
                 // and thumbnails keep the picture still.
                 StudioStackedField("Motion") {
@@ -3267,7 +3351,7 @@ private struct LampSlideBlockEditor: View {
                 block.scriptureReference = nil
             }
             if kind != .image {
-                block.placement = nil
+                LampStudioWash.place(nil, on: &block)
             }
         }
     }
