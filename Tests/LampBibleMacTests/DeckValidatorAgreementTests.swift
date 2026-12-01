@@ -1356,8 +1356,11 @@ struct DeckValidatorAgreementTests {
         theme.type = .init(
             heading: .init(weight: "black", textCase: "title", tracking: 0.4, leading: 0.2),
             body: .init(weight: "bold", textCase: "uppercase", tracking: 0.1, leading: 0.8),
+            // A label takes a case, spacing and leading, within their
+            // ranges, and no bold (record 0104).
+            label: .init(weight: "bold", textCase: "small-caps", tracking: 0.4, leading: 0.9),
             citation: .init(weight: "semibold", textCase: "small-caps", tracking: -0.5),
-            scale: 3
+            scale: 4
         )
         return LampPresentationDeck(title: "Theme and type", theme: theme, slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -1399,8 +1402,9 @@ struct DeckValidatorAgreementTests {
                 .init(name: "f", x: 0.1, y: 0.1, width: 0.6, height: 0.6, type: .init(
                     heading: .init(weight: "semibold", textCase: "uppercase", tracking: 0.1),
                     body: .init(leading: 0.6),
+                    label: .init(weight: "medium", textCase: "uppercase", tracking: 0.05, leading: 0.2),
                     citation: .init(weight: "heavy", textCase: "none", leading: 0.1),
-                    scale: 2.6
+                    scale: 3.6
                 )),
             ])),
         ])
@@ -1472,7 +1476,7 @@ struct DeckValidatorAgreementTests {
                     "backgroundColor":"#000000","later":{"x":1}},
            "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd65","kind":"title","text":"Heading"}]},
           {"id":"3b184129-31c5-48c8-962e-fe79e2862cca","layout":"title-and-body","isHidden":false,"speakerNotes":"",
-           "theme":{"highlights":"blue","headingTypeface":true,"type":{"heading":{"weight":"bold","case":"uppercase"},"later":1}},
+           "theme":{"highlights":"blue","headingTypeface":true,"type":{"heading":{"weight":"bold","case":"uppercase"},"label":"small","later":1}},
            "composition":{"frames":[{"name":"f","x":0,"y":0,"width":1,"height":1,"type":[1]},
                                     {"name":"g","x":0,"y":0,"width":0.5,"height":0.5,"type":{"heading":{"tracking":false}}}]},
            "blocks":[{"id":"3921b8a7-335a-4424-945b-bcb9d949bd66","kind":"title","text":"Heading","frame":"f"},
@@ -1488,7 +1492,7 @@ struct DeckValidatorAgreementTests {
             "slides[0].theme",
             "slides[1].theme.foregroundColor", "slides[1].theme.typeface", "slides[1].theme.highlights.a",
             "slides[1].theme.type", "slides[1].theme.backgroundColor",
-            "slides[2].theme.highlights", "slides[2].theme.headingTypeface",
+            "slides[2].theme.highlights", "slides[2].theme.headingTypeface", "slides[2].theme.type.label",
             "slides[2].composition.frames[0].type", "slides[2].composition.frames[1].type.heading.tracking",
         ]))
         #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })

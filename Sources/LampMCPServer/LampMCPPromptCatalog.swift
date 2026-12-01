@@ -297,7 +297,9 @@ public enum LampMCPPromptCatalog {
       on such a slide, on a ground the deck's colours read on too, or to set a \
       quotation in the serif (below). The theme's \
       `type` sets weight, case and spacing by role; never put `case` on body \
-      text, and leave out what Lamp's type does well.
+      text (a subtitle's or caption's goes under `label`, though the \
+      `two-column` layout sets its column subtitles as headings, by `heading`), \
+      and leave out what Lamp's type does well.
     - An epigraph belongs on the title slide, not on a slide of its own that the \
       talk opens by reading: a `title` slide draws `scripture` and `quotation` \
       blocks, each with its citation, in small type under the heading.
@@ -334,7 +336,7 @@ public enum LampMCPPromptCatalog {
     - **Type for a room.** Give a frame of prose a `size` of at least 34 design \
       units (of the slide's 900 rows), and a label in a frame of its own at \
       least 28. A title is set at its frame's `size` times the theme's `type` \
-      `scale` (1.6 unless given, up to 2.5); a citation at about three-fifths \
+      `scale` (1.6 unless given, up to 3.5); a citation at about three-fifths \
       of its passage, never over 30; a caption at 0.6 of its frame's `size` \
       and never under 14, so a credit alone in a frame of 14 to 23 is set at 14.
     - **One accent, for meaning**: key words, a number, a citation, never \

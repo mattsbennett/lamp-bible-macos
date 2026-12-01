@@ -17,9 +17,9 @@ import SwiftUI
 enum StudioTypeEdit {
     /// The numbers a role's type is given by.
     enum Number: CaseIterable {
-        /// Letter spacing, in em; headings and citations.
+        /// Letter spacing, in em; headings, labels and citations.
         case tracking
-        /// Line spacing, as a fraction of the size; body only.
+        /// Line spacing, as a fraction of the size; body and labels.
         case leading
         /// A frame's title size over its prose; not a role's.
         case scale
@@ -87,6 +87,47 @@ enum StudioTypeEdit {
         case .tracking: role.flatMap { tokens?[$0]?.drawnTracking(as: $0) }
         case .leading: role.flatMap { tokens?[$0]?.drawnLeading(as: $0) }
         case .scale: tokens?.scale.flatMap { $0.isFinite ? number.snapped($0) : nil }
+        }
+    }
+
+    /// The value `role`'s number is drawn at with this layer's own taken
+    /// away, resolved as the canvas resolves type: the layers `beneath`, and
+    /// this layer's other values, so a label's leading falls back to the
+    /// body's in this layer too (core record 0104). What a stepper shows
+    /// where the layer gives none, and what its reset goes back to.
+    static func underneath(
+        _ number: Number, of role: LampPresentationTypeRole?, in tokens: LampPresentationTypeTokens?,
+        beneath: [LampPresentationTypeTokens?]
+    ) -> Double {
+        inherited(number, of: role, in: LampPresentationResolvedType(layers: beneath + [setting(number, to: nil, of: role, in: tokens)]))
+    }
+
+    /// The weight `role` is drawn in with this layer's own taken away; nil
+    /// where the layout chooses.
+    static func weightUnderneath(
+        of role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?, beneath: [LampPresentationTypeTokens?]
+    ) -> LampPresentationTypeWeight? {
+        LampPresentationResolvedType(layers: beneath + [setting(weight: nil, of: role, in: tokens)])[role].weight
+    }
+
+    /// The case `role` is drawn in with this layer's own taken away.
+    static func caseUnderneath(
+        of role: LampPresentationTypeRole, in tokens: LampPresentationTypeTokens?, beneath: [LampPresentationTypeTokens?]
+    ) -> LampPresentationTypeCase {
+        LampPresentationResolvedType(layers: beneath + [setting(textCase: nil, of: role, in: tokens)])[role].textCase
+    }
+
+    /// Whether `role`'s weight or leading, where this layer gives none, is
+    /// the body's: a label's, where no layer beneath gives the label one.
+    static func takesTheBodys(
+        _ field: String, of role: LampPresentationTypeRole?, beneath: [LampPresentationTypeTokens?]
+    ) -> Bool {
+        guard role == .label else { return false }
+        let label = beneath.reduce(LampPresentationTypeTokens()) { $0.overlaid(by: $1) }.label
+        switch field {
+        case "weight": return label?.drawnWeight(as: .label) == nil
+        case "leading": return label?.drawnLeading(as: .label) == nil
+        default: return false
         }
     }
 
@@ -158,7 +199,7 @@ enum StudioTypeEdit {
                 tokens[role] = nil
             }
         }
-        let empty = tokens.heading == nil && tokens.body == nil && tokens.citation == nil && tokens.scale == nil
+        let empty = LampPresentationTypeRole.allCases.allSatisfy { tokens[$0] == nil } && tokens.scale == nil
         return empty ? nil : tokens
     }
 
@@ -182,14 +223,17 @@ enum StudioTypeEdit {
         )
     }
 
-    /// The number as drawn, the inherited value where none is given; set,
+    /// The number as drawn, the value underneath where none is given; set,
     /// it is written.
     static func number(
         _ number: Number, of role: LampPresentationTypeRole?, in tokens: Binding<LampPresentationTypeTokens?>,
-        inherited: LampPresentationResolvedType
+        beneath: [LampPresentationTypeTokens?]
     ) -> Binding<Double> {
         Binding(
-            get: { drawn(number, of: role, in: tokens.wrappedValue) ?? StudioTypeEdit.inherited(number, of: role, in: inherited) },
+            get: {
+                drawn(number, of: role, in: tokens.wrappedValue)
+                    ?? underneath(number, of: role, in: tokens.wrappedValue, beneath: beneath)
+            },
             set: { tokens.wrappedValue = setting(number, to: $0, of: role, in: tokens.wrappedValue) }
         )
     }
@@ -242,11 +286,11 @@ extension StudioTypeControls {
     /// colour well's run is (`.control`), since a stepper reports no gesture.
     static func number(
         _ number: StudioTypeEdit.Number, of role: LampPresentationTypeRole?,
-        in tokens: Binding<LampPresentationTypeTokens?>, inherited: LampPresentationResolvedType,
+        in tokens: Binding<LampPresentationTypeTokens?>, beneath: [LampPresentationTypeTokens?],
         scope: String, history: LampDeckEditHistory?
     ) -> Binding<Double> {
         SlideStudioUndo.binding(
-            StudioTypeEdit.number(number, of: role, in: tokens, inherited: inherited),
+            StudioTypeEdit.number(number, of: role, in: tokens, beneath: beneath),
             as: .control("\(scope)/\(role?.rawValue ?? "frame")/\(number)"), history: history
         )
     }
@@ -268,6 +312,7 @@ extension LampPresentationTypeRole {
         switch self {
         case .heading: "Headings"
         case .body: "Body"
+        case .label: "Subtitles and Captions"
         case .citation: "Citations"
         }
     }
@@ -288,16 +333,19 @@ extension LampPresentationTypeCase {
 }
 
 /// Type by role: a heading's weight, case and tracking, the body's weight and
-/// leading, a citation's weight, case and tracking, and a frame's title
-/// scale. Offers only what each role takes.
+/// leading, a label's weight, case, tracking and leading (core record 0104),
+/// a citation's weight, case and tracking, and a frame's title scale. Offers
+/// only what each role takes.
 ///
-/// Edits one layer, `tokens`. What that layer leaves unset is `inherited`,
-/// the type of the layers beneath, shown under `inheritedName` ("Lamp's" for
-/// the deck, "Deck's" for a slide, a slide's for a frame), and every control
-/// can go back to it.
+/// Edits one layer, `tokens`. What that layer leaves unset is drawn from the
+/// layers `beneath`, the deck's under a slide's, and for a label from this
+/// layer's body too, resolved as the canvas resolves it; shown under
+/// `inheritedName` ("Lamp's" for the deck, "Deck's" for a slide, a slide's
+/// for a frame), or "Body's" for a label's weight or leading that is the
+/// body's, and every control can go back to it.
 struct StudioTypeControls: View {
     @Binding var tokens: LampPresentationTypeTokens?
-    var inherited: LampPresentationResolvedType
+    var beneath: [LampPresentationTypeTokens?]
     var inheritedName: String
     var roles: [LampPresentationTypeRole]
     var showsScale: Bool
@@ -308,14 +356,14 @@ struct StudioTypeControls: View {
 
     init(
         tokens: Binding<LampPresentationTypeTokens?>,
-        inherited: LampPresentationResolvedType = .standard,
+        beneath: [LampPresentationTypeTokens?] = [],
         inheritedName: String = "Lamp’s",
         roles: [LampPresentationTypeRole] = LampPresentationTypeRole.allCases,
         showsScale: Bool = true,
         undoScope: String = "deck/type"
     ) {
         _tokens = tokens
-        self.inherited = inherited
+        self.beneath = beneath
         self.inheritedName = inheritedName
         self.roles = roles
         self.showsScale = showsScale
@@ -350,10 +398,11 @@ struct StudioTypeControls: View {
 
     private func weightMenu(_ role: LampPresentationTypeRole) -> some View {
         let selection = Self.weight(of: role, in: $tokens, history: history)
-        let underneath = inherited[role].weight?.studioName ?? "By Layout"
+        let underneath = StudioTypeEdit.weightUnderneath(of: role, in: tokens, beneath: beneath)?.studioName ?? "By Layout"
+        let name = StudioTypeEdit.takesTheBodys("weight", of: role, beneath: beneath) ? "Body’s" : inheritedName
         return choiceMenu(
-            selection.wrappedValue?.studioName ?? "\(inheritedName): \(underneath)",
-            unset: "\(inheritedName): \(underneath)",
+            selection.wrappedValue?.studioName ?? "\(name): \(underneath)",
+            unset: "\(name): \(underneath)",
             selection: selection,
             options: StudioTypeEdit.weights(for: role).map { ($0, $0.studioName) }
         )
@@ -364,7 +413,7 @@ struct StudioTypeControls: View {
 
     private func caseMenu(_ role: LampPresentationTypeRole) -> some View {
         let selection = Self.textCase(of: role, in: $tokens, history: history)
-        let underneath = "\(inheritedName): \(inherited[role].textCase.studioName)"
+        let underneath = "\(inheritedName): \(StudioTypeEdit.caseUnderneath(of: role, in: tokens, beneath: beneath).studioName)"
         return choiceMenu(
             selection.wrappedValue?.studioName ?? underneath,
             unset: underneath,
@@ -395,8 +444,10 @@ struct StudioTypeControls: View {
     }
 
     private func numberRow(_ number: StudioTypeEdit.Number, of role: LampPresentationTypeRole?) -> some View {
-        let value = Self.number(number, of: role, in: $tokens, inherited: inherited, scope: undoScope, history: history)
+        let value = Self.number(number, of: role, in: $tokens, beneath: beneath, scope: undoScope, history: history)
         let isSet = StudioTypeEdit.drawn(number, of: role, in: tokens) != nil
+        let name = StudioTypeEdit.takesTheBodys(number == .leading ? "leading" : "", of: role, beneath: beneath)
+            ? "Body’s" : inheritedName
         return HStack(spacing: 6) {
             Text(number.shown(value.wrappedValue))
                 .monospacedDigit()
@@ -405,15 +456,15 @@ struct StudioTypeControls: View {
             Stepper(number.label, value: value, in: number.range, step: number.step)
                 .labelsHidden()
             if isSet {
-                Button("Use \(inheritedName)", systemImage: "arrow.counterclockwise") {
+                Button("Use \(name)", systemImage: "arrow.counterclockwise") {
                     Self.reset(number, of: role, in: $tokens, history: history)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.lampSecondaryText)
-                .help("Back to \(inheritedName.lowercased()) \(number.shown(StudioTypeEdit.inherited(number, of: role, in: inherited)))")
+                .help("Back to \(name.lowercased()) \(number.shown(StudioTypeEdit.underneath(number, of: role, in: tokens, beneath: beneath)))")
             } else {
-                Text(inheritedName)
+                Text(name)
                     .font(.caption)
                     .foregroundStyle(Color.lampSecondaryText)
             }
@@ -579,7 +630,7 @@ struct StudioSlideLook: View {
         Divider().padding(.vertical, 6)
         StudioTypeControls(
             tokens: Self.type(of: $slide),
-            inherited: LampPresentationResolvedType(deck.type),
+            beneath: [deck.type],
             inheritedName: "Deck’s",
             undoScope: "slide/\(slide.id)/type"
         )

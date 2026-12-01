@@ -1208,18 +1208,20 @@ def readability_issues(
     return warnings
 
 
-# Type tokens (record 0066): each role's weights, and the ranges Lamp
-# clamps to. A passage and a citation go no heavier than semibold, so their
-# emphasis, drawn bold, is always heavier than the words around it.
+# Type tokens (records 0066 and 0104): each role's weights, and the ranges
+# Lamp clamps to. A passage, a label and a citation go no heavier than
+# semibold, so their emphasis, drawn bold, is always heavier than the words
+# around it.
 TYPE_WEIGHTS = {
     "heading": ["regular", "medium", "semibold", "bold", "heavy"],
     "body": ["regular", "medium", "semibold"],
+    "label": ["regular", "medium", "semibold"],
     "citation": ["regular", "medium", "semibold"],
 }
 TYPE_CASES = {"none", "uppercase", "small-caps"}
 TYPE_TRACKING = (-0.02, 0.25)
 TYPE_LEADING = (0.0, 0.5)
-TYPE_SCALE = (1.0, 2.5)
+TYPE_SCALE = (1.0, 3.5)
 
 
 def type_number(value: object):
@@ -1237,7 +1239,7 @@ def type_issues(tokens: dict, path: str) -> list[str]:
     read as absent, so the layer before gives it; a number out of range is
     clamped. Every one is a warning."""
     warnings: list[str] = []
-    for role in ("heading", "body", "citation"):
+    for role in ("heading", "body", "label", "citation"):
         style = tokens.get(role)
         if style is None:
             continue
@@ -1267,7 +1269,8 @@ def type_issues(tokens: dict, path: str) -> list[str]:
             if role == "body":
                 warnings.append(
                     f"{at}.case: body text is never set in capitals or small capitals: uppercase would "
-                    "erase the difference between LORD and Lord. This case is read as if absent"
+                    "erase the difference between LORD and Lord. A subtitle or caption takes one under label. "
+                    "This case is read as if absent"
                 )
             elif not isinstance(case, str) or case not in TYPE_CASES:
                 warnings.append(f"{at}.case: a case is none, uppercase or small-caps; this one is read as if absent")
@@ -1275,7 +1278,7 @@ def type_issues(tokens: dict, path: str) -> list[str]:
         if tracking is not None:
             if role == "body":
                 warnings.append(
-                    f"{at}.tracking: tracking is drawn on headings and citations; body text keeps its "
+                    f"{at}.tracking: tracking is drawn on headings, labels and citations; body text keeps its "
                     "spacing, and this is read as if absent"
                 )
             elif type_number(tracking) is None:
@@ -1289,9 +1292,10 @@ def type_issues(tokens: dict, path: str) -> list[str]:
                 )
         leading = style.get("leading")
         if leading is not None:
-            if role != "body":
+            if role not in ("body", "label"):
                 warnings.append(
-                    f"{at}.leading: leading is set on body text; a {role} keeps Lamp's, and this is read as if absent"
+                    f"{at}.leading: leading is set on body text and labels; a {role} keeps Lamp's, and this is "
+                    "read as if absent"
                 )
             elif type_number(leading) is None:
                 warnings.append(
@@ -1305,11 +1309,14 @@ def type_issues(tokens: dict, path: str) -> list[str]:
     scale = tokens.get("scale")
     if scale is not None:
         if type_number(scale) is None:
-            warnings.append(f"{path}.scale: a heading's scale is a number from 1 to 2.5; this one is read as if absent")
+            warnings.append(
+                f"{path}.scale: a heading's scale is a number from {TYPE_SCALE[0]:g} to {TYPE_SCALE[1]:g}; "
+                "this one is read as if absent"
+            )
         elif not TYPE_SCALE[0] <= scale <= TYPE_SCALE[1]:
             warnings.append(
-                f"{path}.scale: a heading's scale, its size over the frame's prose, runs from 1 to 2.5; "
-                f"this is set at {clamped(scale, TYPE_SCALE):g}"
+                f"{path}.scale: a heading's scale, its size over the frame's prose, runs from {TYPE_SCALE[0]:g} "
+                f"to {TYPE_SCALE[1]:g}; this is set at {clamped(scale, TYPE_SCALE):g}"
             )
     return warnings
 
@@ -1320,7 +1327,7 @@ def type_value_issues(value: object, path: str) -> list[str]:
         return []
     if not isinstance(value, dict):
         return [
-            f"{path}: type is an object of heading, body and citation, and a scale; "
+            f"{path}: type is an object of heading, body, label and citation, and a scale; "
             "this one isn't, so it is read as if absent"
         ]
     return type_issues(value, path)

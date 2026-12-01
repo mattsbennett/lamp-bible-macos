@@ -41,6 +41,7 @@ with emphasis bold. To set the deck's words otherwise, give the theme a
 ```json
 "type": { "heading":  { "weight": "semibold", "case": "uppercase", "tracking": 0.08 },
           "body":     { "weight": "regular", "leading": 0.18 },
+          "label":    { "case": "small-caps", "tracking": 0.08 },
           "citation": { "weight": "medium", "case": "small-caps", "tracking": 0.04 },
           "scale": 1.8 }
 ```
@@ -50,17 +51,24 @@ with emphasis bold. To set the deck's words otherwise, give the theme a
   bold and a statement slide's heavy. Its `case` is `none`, `uppercase` or
   `small-caps`, and its `tracking` the letter spacing in em, from -0.02 to
   0.25. A capitalised heading wants some tracking, about 0.05 to 0.1.
-- **`body`** is every passage: body, scripture, quotation, subtitle and
-  caption. Its `weight` is `regular`, `medium` or `semibold`, and its
-  `leading` the line spacing as a fraction of the size, from 0 to 0.5 (0.12
-  if left out). Body text takes no `case` or `tracking`: uppercase scripture
-  would erase the difference between LORD and Lord.
+- **`body`** is every passage: body, scripture and quotation. Its `weight`
+  is `regular`, `medium` or `semibold`, and its `leading` the line spacing
+  as a fraction of the size, from 0 to 0.5 (0.12 if left out). Body text
+  takes no `case` or `tracking`: uppercase scripture would erase the
+  difference between LORD and Lord.
+- **`label`** is subtitles and captions: the line under a title, a label in
+  a frame of its own, a word slide's transliteration, a credit. (A
+  `two-column` slide's column headings are headings.) It takes what the
+  body takes, and a `case` and a `tracking` as a heading does, so a
+  small-caps, tracked label sets a column or a section apart in a frame.
+  What it leaves out is the body's. Keep a passage of scripture out of a
+  subtitle you set in capitals.
 - **`citation`** takes a `weight` of `regular`, `medium` or `semibold`, a
   `case` and a `tracking`, as a heading does.
 - **Emphasis is drawn bold,** always heavier than the passage around it,
   which is why a passage goes no heavier than semibold.
 - **`scale`** is how much larger than a frame's prose its title is set, from 1
-  to 2.5 (1.6 if left out). It sets frames only (see "Arranging a slide
+  to 3.5 (1.6 if left out). It sets frames only (see "Arranging a slide
   yourself"); a layout keeps its own sizes.
 - **Case is drawn, not stored.** The words stay as written, so VoiceOver and
   the manuscript check read them as they are. A word slide's word, Hebrew or

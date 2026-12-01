@@ -305,7 +305,7 @@ struct SlideStudioLookTests {
         let (editing, start, _) = Self.quickEditing()
         let tokens = StudioSlideLook.type(of: editing.slide(0))
         func stepper(_ number: StudioTypeEdit.Number, _ role: LampPresentationTypeRole?) -> Binding<Double> {
-            StudioTypeControls.number(number, of: role, in: tokens, inherited: .standard, scope: "slide/s/type", history: editing.history)
+            StudioTypeControls.number(number, of: role, in: tokens, beneath: [], scope: "slide/s/type", history: editing.history)
         }
         let tracking = stepper(.tracking, .heading)
         for _ in 0..<5 { tracking.wrappedValue += StudioTypeEdit.Number.tracking.step }
@@ -315,8 +315,8 @@ struct SlideStudioLookTests {
 
         let (other, otherStart, _) = Self.quickEditing()
         let otherTokens = StudioSlideLook.type(of: other.slide(0))
-        let heading = StudioTypeControls.number(.tracking, of: .heading, in: otherTokens, inherited: .standard, scope: "slide/s/type", history: other.history)
-        let citation = StudioTypeControls.number(.tracking, of: .citation, in: otherTokens, inherited: .standard, scope: "slide/s/type", history: other.history)
+        let heading = StudioTypeControls.number(.tracking, of: .heading, in: otherTokens, beneath: [], scope: "slide/s/type", history: other.history)
+        let citation = StudioTypeControls.number(.tracking, of: .citation, in: otherTokens, beneath: [], scope: "slide/s/type", history: other.history)
         heading.wrappedValue += 0.01
         heading.wrappedValue += 0.01
         citation.wrappedValue += 0.01
@@ -378,7 +378,7 @@ struct SlideStudioLookTests {
     /// a role takes, and a stepper walked from where it rests to each end of
     /// core's range and pressed once more there.
     private static func everyEdit(
-        from start: LampPresentationTypeTokens?, inherited: LampPresentationResolvedType
+        from start: LampPresentationTypeTokens?, beneath: [LampPresentationTypeTokens?]
     ) -> [(String, LampPresentationTypeTokens?, (LampPresentationTypeTokens?) -> Bool)] {
         var edits: [(String, LampPresentationTypeTokens?, (LampPresentationTypeTokens?) -> Bool)] = []
         for role in LampPresentationTypeRole.allCases {
@@ -401,7 +401,7 @@ struct SlideStudioLookTests {
                 // the range, until the end and once past it.
                 for _ in 0..<400 {
                     let shown = StudioTypeEdit.drawn(number, of: role, in: tokens)
-                        ?? StudioTypeEdit.inherited(number, of: role, in: inherited)
+                        ?? StudioTypeEdit.underneath(number, of: role, in: tokens, beneath: beneath)
                     let next = min(max(shown + direction * number.step, number.range.lowerBound), number.range.upperBound)
                     tokens = StudioTypeEdit.setting(number, to: next, of: role, in: tokens)
                     let written: Double? = switch number {
@@ -429,13 +429,13 @@ struct SlideStudioLookTests {
 
     @Test func theTypeControlsWriteOnlyWhatCoreDrawsAsWritten() throws {
         let deckType = LampPresentationTypeTokens(heading: .init(weight: "bold"), body: .init(leading: 0.2), scale: 2)
-        let layers: [(LampPresentationTypeTokens?, LampPresentationResolvedType)] = [
-            (nil, .standard),
-            (deckType, .standard),
-            (nil, LampPresentationResolvedType(deckType)),
+        let layers: [(LampPresentationTypeTokens?, [LampPresentationTypeTokens?])] = [
+            (nil, []),
+            (deckType, []),
+            (nil, [deckType]),
         ]
-        for (start, inherited) in layers {
-            let edits = Self.everyEdit(from: start, inherited: inherited)
+        for (start, beneath) in layers {
+            let edits = Self.everyEdit(from: start, beneath: beneath)
             func deckTheme(_ type: LampPresentationTypeTokens?) -> LampPresentationTheme {
                 var theme = Self.themes[0]
                 theme.type = type
@@ -474,6 +474,36 @@ struct SlideStudioLookTests {
         }
     }
 
+    /// A label's controls show, step from and reset to what the canvas draws:
+    /// where the label gives no weight or leading, the body's, from this layer
+    /// as well as those beneath (core record 0104; Codex, round 1 on item 3).
+    @Test func aLabelsControlsShowAndResetToWhatTheCanvasDraws() {
+        let deck = LampPresentationTypeTokens(body: .init(weight: "medium", leading: 0.3))
+        var tokens: LampPresentationTypeTokens? = deck
+        let binding = Binding(get: { tokens }, set: { tokens = $0 })
+        // On the deck's own layer the label draws its body's 0.30.
+        #expect(LampPresentationResolvedType(tokens).label.leading == 0.3)
+        let leading = StudioTypeEdit.number(.leading, of: .label, in: binding, beneath: [])
+        #expect(leading.wrappedValue == 0.3)
+        leading.wrappedValue += StudioTypeEdit.Number.leading.step
+        #expect(tokens?.label?.leading == 0.31)
+        // Its reset goes back to the body's, and so does its weight's.
+        #expect(StudioTypeEdit.underneath(.leading, of: .label, in: tokens, beneath: []) == 0.3)
+        #expect(StudioTypeEdit.weightUnderneath(of: .label, in: tokens, beneath: []) == .medium)
+        #expect(StudioTypeEdit.takesTheBodys("leading", of: .label, beneath: []))
+        // A slide over that deck reads the deck's body.
+        #expect(StudioTypeEdit.underneath(.leading, of: .label, in: nil, beneath: [deck]) == 0.3)
+        // A label the deck gives stands over the slide's body, as drawn.
+        let labelled = LampPresentationTypeTokens(label: .init(leading: 0.2))
+        let slide = LampPresentationTypeTokens(body: .init(leading: 0.4))
+        #expect(LampPresentationResolvedType(labelled, slide).label.leading == 0.2)
+        #expect(StudioTypeEdit.underneath(.leading, of: .label, in: slide, beneath: [labelled]) == 0.2)
+        #expect(!StudioTypeEdit.takesTheBodys("leading", of: .label, beneath: [labelled]))
+        // Another role reads only the layers beneath, as before.
+        #expect(StudioTypeEdit.underneath(.leading, of: .body, in: slide, beneath: [deck]) == 0.3)
+        #expect(StudioTypeEdit.underneath(.tracking, of: .heading, in: nil, beneath: [.init(heading: .init(tracking: 0.1))]) == 0.1)
+    }
+
     /// Each control is one write, and taking every value back leaves no
     /// `type` at all.
     @Test func eachTypeControlIsOneWriteAndClearingLeavesNoType() throws {
@@ -481,9 +511,9 @@ struct SlideStudioLookTests {
         let tokens = editing.deckType
         StudioTypeEdit.weight(of: .citation, in: tokens).wrappedValue = .semibold
         StudioTypeEdit.textCase(of: .heading, in: tokens).wrappedValue = .smallCaps
-        let tracking = StudioTypeEdit.number(.tracking, of: .heading, in: tokens, inherited: .standard)
+        let tracking = StudioTypeEdit.number(.tracking, of: .heading, in: tokens, beneath: [])
         tracking.wrappedValue = tracking.wrappedValue + StudioTypeEdit.Number.tracking.step
-        StudioTypeEdit.number(.scale, of: nil, in: tokens, inherited: .standard).wrappedValue = 2.04
+        StudioTypeEdit.number(.scale, of: nil, in: tokens, beneath: []).wrappedValue = 2.04
         #expect(editing.writes == 4)
         #expect(editing.deck.theme.type == .init(
             heading: .init(textCase: "small-caps", tracking: 0.01), citation: .init(weight: "semibold"), scale: 2.04
