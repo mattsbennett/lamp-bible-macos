@@ -542,6 +542,9 @@ public enum LampDeckTools {
         /// beside the words, where one holds it (records 0080 and 0094):
         /// word frames keep clear of it. The survey itself doesn't change.
         public var held: Held?
+        /// The picture's wash, and the least that lets the slide's words go
+        /// uncovered (record 0111).
+        public var wash: LampWashSolve
         public var note: String
 
         public struct Held: Codable, Sendable, Equatable {
@@ -564,7 +567,7 @@ public enum LampDeckTools {
         slideNumber: Int,
         libraryRoot: URL?,
         workspace: URL? = nil
-    ) throws -> BackdropSurveyReport {
+    ) async throws -> BackdropSurveyReport {
         let deck: LampPresentationDeck
         do { deck = try LampPresentationDeckStore.decodeUnvalidated(deckJSON) } catch {
             throw ToolError.undecodableDeck(error.localizedDescription)
@@ -574,7 +577,7 @@ public enum LampDeckTools {
             throw ToolError.noSuchSlide(slideNumber, deck.slides.count)
         }
         let slide = deck.slides[slideNumber - 1]
-        return try inScratchDirectory { scratch in
+        return try await inScratchDirectory { scratch in
             let deckFolder = scratch.appendingPathComponent("deck", isDirectory: true)
             try FileManager.default.createDirectory(at: deckFolder, withIntermediateDirectories: true)
             if let workspace {
@@ -591,6 +594,7 @@ public enum LampDeckTools {
                 return inLibrary
             }
             let surveyed = try LampPresentationSlideCanvas(slide: slide, style: .init(deck: deck), assetURL: resolve).survey()
+            let wash = await LampWashSolve.solve(slide: slide, deck: deck, assetURL: resolve)
             let survey = surveyed.survey
             let moving: String? = {
                 let parts = [surveyed.drifts ? "a drift, judged at each step" : nil, Self.movingNote(survey)].compactMap { $0 }
@@ -612,6 +616,7 @@ public enum LampDeckTools {
                     )
                 },
                 held: Self.heldFrame(on: slide),
+                wash: wash,
                 note: """
                 The slide is cut into \(survey.columns) by \(survey.rows) cells. For each ink, cover is what \
                 words in it in a cell need laid behind them, from 0 to 1, a row at a time from the top; clear \
@@ -666,11 +671,11 @@ public enum LampDeckTools {
         ((units / whole * 1_000) + 0.5).rounded(.up) / 1_000
     }
 
-    /// The files a survey of `slide` reads: the picture behind it, and the
-    /// file it plays, which a survey judges by its size; no other slide's.
+    /// The files a survey of `slide` reads: every picture and movie it
+    /// names, since its wash is solved by drawing it whole, a picture a
+    /// frame holds among them (Codex, round 1 on item 5); no other slide's.
     static func surveyedFiles(of slide: LampPresentationSlide) -> (pictures: [String], movies: [String]) {
-        guard let background = slide.plan.background else { return ([], []) }
-        return ([background.assetPath].compactMap { $0 }, [background.movingFile].compactMap { $0 })
+        LampWorkspaceFiles.paths(in: LampPresentationDeck(title: "", slides: [slide]))
     }
 
     /// How a survey judged a video's greys, as core reports it per ink.
@@ -687,11 +692,18 @@ public enum LampDeckTools {
             return "a video, judged against every grey\(tint): a tint sets its videoRange aside"
         case .range(let greys):
             let cells = judged.map { "\($0.1.everyGreyCells) for \($0.0)" }.joined(separator: ", ")
-            return "a video, judged against the greys of its videoRange, \(greys.lowerBound) to \(greys.upperBound), "
+            // Under a wash, what the range's colours wash to (record 0111).
+            let washed = first.washedGreys.map { washed in
+                " which the picture's wash takes to \(Self.rounded(washed.lowerBound)) to \(Self.rounded(washed.upperBound)),"
+            } ?? ""
+            return "a video, judged against the greys of its videoRange, \(greys.lowerBound) to \(greys.upperBound),\(washed) "
                 + "where no cover is laid, and against every grey in the cells where cover is (\(cells)), "
                 + "since a range holds only with nothing laid over the picture"
         }
     }
+
+    /// A grey to three places, as the survey prints one.
+    static func rounded(_ value: Double) -> Double { (value * 1_000).rounded() / 1_000 }
 
     // MARK: - Places
 

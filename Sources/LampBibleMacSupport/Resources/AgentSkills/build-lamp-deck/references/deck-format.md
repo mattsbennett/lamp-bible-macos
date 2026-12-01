@@ -518,7 +518,10 @@ each block the `frame` it is drawn in.
   most cover words in that ink anywhere in each cell need (`cover`, 0 to 1)
   and up to three rects where they need none (`clear`, fractions of the slide
   like a frame's). It reads the picture as a render does: its crop, tint,
-  wash, drift, the slide's theme, and a video's greys. Write a frame inside one
+  wash, drift, the slide's theme, and a video's greys. It also solves the
+  `wash`: `least` is the least at which every `auto` frame without a floor
+  needs no cover in its own ink or the theme's foreground (see "Quieting a
+  picture: `wash`"). Write a frame inside one
   ink's `clear` rect, give it that `ink`, and confirm with `render_deck`.
   Outside `clear`, cover is a guide, not a bound: one cover laid across
   several cells can need more than any of them alone, so `render_deck` says
@@ -866,8 +869,8 @@ whole slide behind everything else, on any layout:
   `survey_backdrop` (see "Arranging a slide yourself") and put the words where
   it says they need no cover. Where the picture is too bright behind the words
   for that, wash or tone the picture itself rather than leaning on the
-  cover: a `wash` (below), still or video; a `tint`; or a darkening of a
-  shape of your own, such as a fall
+  cover: a `wash` (below), still or video, at the least `survey_backdrop`
+  solves for; a `tint`; or a darkening of a shape of your own, such as a fall
   to dark where the words go, drawn over the picture on a canvas page and
   made a still with `render_animation`. Keep a plate for a busy photograph
   that no wash quiets.
@@ -926,9 +929,19 @@ unwashed.
   "wash": 0.4 }
 ```
 
-- Check it with `render_deck` after any change: more wash can bring words
-  back under a cover, as dark words over a pale part of the picture darken
-  with it.
+- Ask `survey_backdrop` for the amount: its `wash` gives the slide's wash
+  `now`; `windows`, the runs of washes, in hundredths, at each of which every
+  `auto` frame without a floor needs no cover in its own ink or the theme's
+  foreground, judged at every hundredth; the `least` of them, confirmed by
+  drawing the slide; and `stillCovered`, the frames still drawing a cover
+  there, a shade, a plate or a floor among them, which no wash lifts.
+  `result` is `none` where no wash from 0 to 1 does it, and `unreadable`
+  where the picture couldn't be read.
+- Set the solved `least`, and stay inside its window: more wash can bring
+  words back under a cover, as dark words over a pale part of the picture
+  darken with it. A window marked `narrow` is one a phone, judging the words
+  for itself, may fall outside: prefer a wide one, or move the words. Confirm
+  with `render_deck` after any change.
 - A video keeps its `videoRange` under a wash: Lamp judges the words over what
   the range's colours wash to.
 - Only the picture behind the slide is washed. A wash elsewhere, outside 0 to

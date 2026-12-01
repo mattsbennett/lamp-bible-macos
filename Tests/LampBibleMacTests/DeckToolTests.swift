@@ -918,6 +918,7 @@ struct DeckToolTests {
             #expect(heavy.hasSuffix(LampDeckPreview.surveyPointer), "\(heavy)")
             #expect(heavy.contains("survey_backdrop shows where on this picture words in each of the theme's two inks "
                 + "need no cover"), "\(heavy)")
+            #expect(heavy.contains("the least wash it solves for (its wash.least)"), "\(heavy)")
         }
     }
 
@@ -1215,7 +1216,7 @@ struct DeckToolTests {
     /// `survey_backdrop` reports what the canvas that draws the slide
     /// surveys, whatever its focus, tint, slide theme and drift.
     @MainActor
-    @Test func surveyBackdropReportsTheCanvassOwnSurvey() throws {
+    @Test func surveyBackdropReportsTheCanvassOwnSurvey() async throws {
         let workspace = try surveyWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let decks = [
@@ -1227,7 +1228,7 @@ struct DeckToolTests {
         ]
         var seen: [[LampDeckTools.BackdropSurveyReport.Ink]] = []
         for deck in decks {
-            let report = try LampDeckTools.surveyBackdrop(
+            let report = try await LampDeckTools.surveyBackdrop(
                 deckJSON: try JSONEncoder().encode(deck), slideNumber: 2, libraryRoot: nil, workspace: workspace
             )
             let canvas = try LampPresentationSlideCanvas(
@@ -1253,15 +1254,15 @@ struct DeckToolTests {
     /// A tint changes the survey of a loop for certain: the greys it may
     /// show are drawn in the tint, whatever the sampler reads of the poster.
     @MainActor
-    @Test func surveyBackdropReadsALoopsGreysInItsTint() throws {
+    @Test func surveyBackdropReadsALoopsGreysInItsTint() async throws {
         let workspace = try surveyWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }
         try Data(repeating: 0, count: 64).write(to: workspace.appendingPathComponent("Assets/loop.mp4"))
-        func report(_ deck: LampPresentationDeck) throws -> LampDeckTools.BackdropSurveyReport {
-            try LampDeckTools.surveyBackdrop(deckJSON: try JSONEncoder().encode(deck), slideNumber: 2, libraryRoot: nil, workspace: workspace)
+        func report(_ deck: LampPresentationDeck) async throws -> LampDeckTools.BackdropSurveyReport {
+            try await LampDeckTools.surveyBackdrop(deckJSON: try JSONEncoder().encode(deck), slideNumber: 2, libraryRoot: nil, workspace: workspace)
         }
-        let plain = try report(surveyDeck(video: true))
-        let tinted = try report(surveyDeck(tint: .duotone, video: true))
+        let plain = try await report(surveyDeck(video: true))
+        let tinted = try await report(surveyDeck(tint: .duotone, video: true))
         #expect(plain.inks != tinted.inks)
         // The tint said apart from the range: every grey either way, but
         // drawn in the tint.
@@ -1272,24 +1273,32 @@ struct DeckToolTests {
         // A range the file still matches: read where no cover is laid, and
         // set aside under a tint.
         let range = LampPresentationVideoRange(low: 0, high: 0.2, bytes: 64)
-        let ranged = try report(surveyDeck(video: true, range: range))
+        let ranged = try await report(surveyDeck(video: true, range: range))
         #expect(ranged.moving?.contains("greys of its videoRange, 0.0 to 0.2, where no cover is laid") == true, "\(ranged.moving ?? "")")
-        let rangedTinted = try report(surveyDeck(tint: .duotone, video: true, range: range))
+        // Under a wash, what its colours wash to, as well (record 0111).
+        var washedDeck = surveyDeck(video: true, range: range)
+        washedDeck.slides[1].blocks[0].wash = 0.5
+        let washed = try await report(washedDeck)
+        #expect(washed.moving?.contains("greys of its videoRange, 0.0 to 0.2, which the picture's wash takes to ") == true,
+                "\(washed.moving ?? "")")
+        #expect(ranged.moving?.contains("wash") == false)
+        #expect(washed.wash.now == 0.5)
+        let rangedTinted = try await report(surveyDeck(tint: .duotone, video: true, range: range))
         #expect(rangedTinted.moving?.contains("a tint sets its videoRange aside") == true, "\(rangedTinted.moving ?? "")")
     }
 
     /// Only the slide's own picture behind and the file it plays are
     /// brought in; any number of slides is checked before it is used.
     @MainActor
-    @Test func surveyBackdropBringsOnlyItsSlidesFilesAndChecksTheNumber() throws {
+    @Test func surveyBackdropBringsOnlyItsSlidesFilesAndChecksTheNumber() async throws {
         var deck = surveyDeck(video: true)
         deck.slides[0].blocks.append(.init(kind: .image, assetPath: "Assets/other.png", altText: "Other", video: "Assets/other.mp4"))
         let files = LampDeckTools.surveyedFiles(of: deck.slides[1])
         #expect(files.pictures == ["Assets/picture.png"] && files.movies == ["Assets/loop.mp4"])
         let json = try JSONEncoder().encode(deck)
         for number in [Int.min, -1, 0, 3, Int.max] {
-            #expect(throws: LampDeckTools.ToolError.noSuchSlide(number, 2)) {
-                try LampDeckTools.surveyBackdrop(deckJSON: json, slideNumber: number, libraryRoot: nil, workspace: nil)
+            await #expect(throws: LampDeckTools.ToolError.noSuchSlide(number, 2)) {
+                try await LampDeckTools.surveyBackdrop(deckJSON: json, slideNumber: number, libraryRoot: nil, workspace: nil)
             }
         }
     }
@@ -1337,7 +1346,7 @@ struct DeckToolTests {
         let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
         let frame = try #require(((report["slides"] as? [[String: Any]])?.first?["frames"] as? [[String: Any]])?.first)
         #expect(frame["cover"] as? Double == 0, "\(frame)")
-        let surveyed = try LampDeckTools.surveyBackdrop(
+        let surveyed = try await LampDeckTools.surveyBackdrop(
             deckJSON: try JSONEncoder().encode(deck), slideNumber: 1, libraryRoot: nil, workspace: workspace
         )
         let canvas = try LampPresentationSlideCanvas(
@@ -1347,20 +1356,378 @@ struct DeckToolTests {
         #expect(surveyed.inks.map { $0.cover.flatMap { $0 } } == canvas.survey.inks.map(\.cover))
     }
 
+    /// A workspace holding a light grey picture, `grey` of white.
+    private func greyWorkspace(_ grey: Double) throws -> URL {
+        try patchWorkspace([grey])
+    }
+
+    /// A workspace holding a picture of upright bands, one of each grey in
+    /// `greys`, from the left.
+    private func patchWorkspace(_ greys: [Double]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        let image = NSImage(size: NSSize(width: 1_600, height: 900), flipped: false) { rect in
+            let width = rect.width / CGFloat(greys.count)
+            for (index, grey) in greys.enumerated() {
+                NSColor(srgbRed: grey, green: grey, blue: grey, alpha: 1).setFill()
+                NSRect(x: CGFloat(index) * width, y: 0, width: width, height: rect.height).fill()
+            }
+            return true
+        }
+        let rep = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        try #require(rep.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("Assets/grey.png"))
+        return root
+    }
+
+    /// A slide over the grey picture: an `auto` frame of words, and frames
+    /// `others` beside it.
+    private func washDeck(
+        ink: String? = nil, others: [LampPresentationFrame] = [], wash: Double? = nil, laidOut: Bool = false,
+        theme: LampPresentationTheme = .lampDark
+    ) -> LampPresentationDeck {
+        let picture = LampPresentationBlock(
+            id: "picture", kind: .image, assetPath: "Assets/grey.png", altText: "Grey", placement: .background, wash: wash
+        )
+        if laidOut {
+            return LampPresentationDeck(
+                title: "D", theme: theme, slides: [.init(layout: .title, blocks: [picture, .init(kind: .title, text: "Grace")])]
+            )
+        }
+        let words = [LampPresentationBlock(kind: .title, text: "Grace", frame: "f")]
+            + others.map { LampPresentationBlock(kind: .body, text: "Through faith", frame: $0.name) }
+        return LampPresentationDeck(title: "D", theme: theme, slides: [
+            .init(layout: .titleAndBody, blocks: [picture] + words, composition: .init(frames: [
+                .init(name: "f", x: 0.1, y: 0.1, width: 0.4, height: 0.3, size: 44, ink: ink),
+            ] + others)),
+        ])
+    }
+
+    /// Two frames side by side over a picture of two bands: one in the
+    /// theme's foreground over the left, one in its ground over the right.
+    private func twoInkDeck(theme: LampPresentationTheme) -> LampPresentationDeck {
+        LampPresentationDeck(title: "D", theme: theme, slides: [
+            .init(layout: .titleAndBody, blocks: [
+                .init(id: "picture", kind: .image, assetPath: "Assets/grey.png", altText: "Grey", placement: .background),
+                .init(kind: .title, text: "Grace", frame: "light"),
+                .init(kind: .body, text: "Through faith", frame: "dark"),
+            ], composition: .init(frames: [
+                .init(name: "light", x: 0.05, y: 0.2, width: 0.4, height: 0.4, size: 44, ink: "foreground"),
+                .init(name: "dark", x: 0.55, y: 0.2, width: 0.4, height: 0.4, size: 44, ink: "background"),
+            ])),
+        ])
+    }
+
+    private func survey(_ deck: LampPresentationDeck, in workspace: URL) async throws -> LampDeckTools.BackdropSurveyReport {
+        try await LampDeckTools.surveyBackdrop(
+            deckJSON: try JSONEncoder().encode(deck), slideNumber: 1, libraryRoot: nil, workspace: workspace
+        )
+    }
+
+    /// The survey solves the least wash at which an `auto` frame's words go
+    /// uncovered in the theme's own ink, and it is a render's answer: drawn
+    /// at it, the frame has no cover, and a hundredth less, one, or Lamp's
+    /// other ink (record 0111).
     @MainActor
-    @Test func surveyBackdropRefusesASlideWithoutAPictureOrItsFile() throws {
+    @Test func surveyBackdropSolvesTheLeastWash() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { workspace.appendingPathComponent($0) } }
+        for laidOut in [false, true] {
+            let deck = washDeck(laidOut: laidOut)
+            let report = try await survey(deck, in: workspace)
+            #expect(report.wash.now == 0 && report.wash.result == .found)
+            let least = try #require(report.wash.least, "\(report.wash)")
+            #expect(least > 0 && least < 1, "\(least)")
+            #expect(report.wash.windows.first?.from == least && report.wash.windows.first?.to == 1, "\(report.wash.windows)")
+            #expect(report.wash.stillCovered.isEmpty, "\(report.wash.stillCovered)")
+            #expect(report.wash.renders == 2, "\(report.wash.renders)")
+            func probe(_ wash: Double) -> LampWashSolve.Probe {
+                LampWashSolve.probe(slide: deck.slides[0], wash: wash, deck: deck, assetURL: resolve)
+            }
+            #expect(probe(least).passes)
+            #expect(!probe(least - 0.01).passes, "\(laidOut) at \(least - 0.01)")
+            // Already washed so: the survey says so, and needs no more.
+            let again = try await survey(washDeck(wash: least, laidOut: laidOut), in: workspace)
+            #expect(again.wash.now == least && again.wash.least == least)
+        }
+    }
+
+    /// A shade, a plate and a floor always lay a cover, so they are listed
+    /// as still covered, and leave the least to the frames a wash can clear;
+    /// an ink that never reads leaves none, said as null.
+    @MainActor
+    @Test func aWashSolveListsWhatNoWashClears() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let others: [LampPresentationFrame] = [
+            .init(name: "shade", x: 0.1, y: 0.5, width: 0.25, height: 0.3, backing: .init(form: "shade")),
+            .init(name: "plate", x: 0.4, y: 0.5, width: 0.25, height: 0.3, backing: .init(form: "plate")),
+            .init(name: "floor", x: 0.7, y: 0.5, width: 0.25, height: 0.3, backing: .init(opacity: 0.4)),
+        ]
+        let report = try await survey(washDeck(others: others), in: workspace)
+        let alone = try await survey(washDeck(), in: workspace)
+        #expect(report.wash.least != nil && report.wash.least == alone.wash.least, "\(report.wash) \(alone.wash)")
+        #expect(report.wash.stillCovered.map(\.frame).sorted() == ["floor", "plate", "shade"], "\(report.wash.stillCovered)")
+        #expect(report.wash.stillCovered.allSatisfy { $0.cover > 0 && $0.note.contains("whatever the wash") })
+        // A mid grey reads on neither of the theme's grounds, so Lamp never
+        // draws it, at any wash.
+        let never = try await survey(washDeck(ink: "#7A7A7A"), in: workspace)
+        #expect(never.wash.least == nil && never.wash.result == .none && never.wash.windows.isEmpty, "\(never.wash)")
+        // Said as null, not left out (Codex, round 1).
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        #expect(String(decoding: try encoder.encode(never.wash), as: UTF8.self).contains(#""least":null"#))
+    }
+
+    /// Codex's narrow windows, found as drawn: light and dark words over two
+    /// greys pass only from 0.21 to 0.23 (round 2), which a scan of
+    /// twentieths missed; black and white words over near-white and white
+    /// under a black wash only at 0.53 and 0.54. Each is flagged narrow.
+    @MainActor
+    @Test func aWashSolveFindsANarrowWindowBetweenTwoFails() async throws {
+        let greys = try patchWorkspace([139.0 / 255, 160.0 / 255])
+        defer { try? FileManager.default.removeItem(at: greys) }
+        let mixed = try await survey(twoInkDeck(theme: .lampDark), in: greys)
+        #expect(mixed.wash.least == 0.21 && mixed.wash.windows == [.init(from: 0.21, to: 0.23, narrow: true)], "\(mixed.wash)")
+        let pale = try patchWorkspace([251.0 / 255, 1])
+        defer { try? FileManager.default.removeItem(at: pale) }
+        let black = LampPresentationTheme(id: "black", backgroundColor: "#000000", foregroundColor: "#FFFFFF", accentColor: "#F59E0B")
+        let deck = twoInkDeck(theme: black)
+        let solved = try await survey(deck, in: pale)
+        #expect(solved.wash.least == 0.53 && solved.wash.windows == [.init(from: 0.53, to: 0.54, narrow: true)], "\(solved.wash)")
+        // At the edges, as drawn.
+        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { pale.appendingPathComponent($0) } }
+        for (wash, passes) in [(0.52, false), (0.53, true), (0.54, true), (0.55, false)] {
+            #expect(LampWashSolve.probe(slide: deck.slides[0], wash: wash, deck: deck, assetURL: resolve).passes == passes, "\(wash)")
+        }
+        // As stored, not as the writer would round it: 0.525 fails there,
+        // its hundredth 0.53 passes (Codex, round 2).
+        var stored = deck
+        stored.slides[0].blocks[0].wash = 0.525
+        #expect(!LampWashSolve.probe(slide: stored.slides[0], wash: nil, deck: stored, assetURL: resolve).passes)
+        #expect(LampWashSolve.probe(slide: stored.slides[0], wash: 0.525, deck: stored, assetURL: resolve).passes)
+    }
+
+    /// The judge scanned at a wash and the slide drawn at it agree, frame
+    /// by frame, over slides of each kind: a frame, two inks, a layout, a
+    /// drift, a dark loop with its range, an ink Lamp can't read and a slide
+    /// colour that doesn't read (record 0111).
+    @MainActor
+    @Test func theScanAgreesWithTheSlideDrawn() async throws {
+        let greys = try patchWorkspace([0.2, 139.0 / 255, 160.0 / 255, 0.9])
+        defer { try? FileManager.default.removeItem(at: greys) }
+        try Data(repeating: 7, count: 64).write(to: greys.appendingPathComponent("Assets/loop.mp4"))
+        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { greys.appendingPathComponent($0) } }
+        var drifting = washDeck()
+        drifting.slides[0].blocks[0].motion = .drift
+        var looping = washDeck()
+        looping.slides[0].blocks[0].video = "Assets/loop.mp4"
+        looping.slides[0].blocks[0].videoRange = .init(low: 0, high: 0.4, bytes: 64)
+        var inherited = washDeck()
+        inherited.slides[0].theme = .init(foregroundColor: "#7A7A7A")
+        let decks = [
+            washDeck(), twoInkDeck(theme: .lampDark), washDeck(laidOut: true), washDeck(theme: .parchment),
+            drifting, looping, washDeck(ink: "accnet"), inherited,
+        ]
+        for deck in decks {
+            let first = LampWashSolve.probe(slide: deck.slides[0], wash: nil, deck: deck, assetURL: resolve)
+            let reading = try #require(first.reading)
+            let asks = first.asks.filter(\.washable).compactMap(\.ask)
+            #expect(!asks.isEmpty)
+            for hundredths in stride(from: 0, through: 100, by: 4) {
+                let wash = Double(hundredths) / 100
+                let drawn = LampWashSolve.probe(slide: deck.slides[0], wash: wash, deck: deck, assetURL: resolve)
+                let picture = reading.backdrop(washed: wash)
+                let scanned = asks.map { picture.judge($0, theme: first.theme).uncovered }
+                let rendered = asks.map { ask in drawn.asks.first { $0.name == ask.name }?.uncovered }
+                #expect(scanned == rendered, "\(deck.slides[0].blocks.map(\.frame)) at \(wash): scanned \(scanned), drawn \(rendered)")
+            }
+        }
+    }
+
+    /// A picture whose still can't be read is no answer: nothing is judged,
+    /// and Studio leaves the wash as it is (Codex, round 2 on item 5).
+    @MainActor
+    @Test func aWashSolveOverAnUnreadablePictureSaysSo() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let deck = washDeck(wash: 0.4)
+        let solved = await LampWashSolve.solve(
+            slide: deck.slides[0], deck: deck, assetURL: { $0.isBackground ? workspace.appendingPathComponent("Assets/none.png") : nil }
+        )
+        #expect(solved.result == .unreadable && solved.least == nil && solved.now == 0.4, "\(solved)")
+    }
+
+    /// A frame a wash could clear but that wasn't judged over the picture
+    /// makes the slide unreadable, even where the picture was read, and a
+    /// drawing that said nothing is unreadable too: never a pass (Codex,
+    /// round 3 on item 5).
+    @Test func aFrameNotJudgedOverThePictureIsUnreadable() {
+        let reading = LampPresentationWashReading(
+            picture: .uniform(.init(red: 0.5, green: 0.5, blue: 0.5)), ground: .init(red: 0, green: 0, blue: 0),
+            washesCells: true, washesGreys: true
+        )
+        func probe(_ asks: [LampPresentationJudgedAsk]) -> LampWashSolve.Probe {
+            .init(judged: .judged(asks), reading: reading, theme: .lampDark)
+        }
+        let silent = LampWashSolve.Probe(reading: reading, theme: .lampDark)
+        #expect(!silent.readable && !silent.passes && silent.failing == nil)
+        let unread = LampWashSolve.Probe(judged: .unreadable, reading: reading, theme: .lampDark)
+        #expect(!unread.readable && !unread.passes)
+        #expect(probe([]).readable && probe([]).passes)
+        let judged = LampPresentationJudgedAsk(
+            name: "f", ask: .init(name: "f", regions: [], moments: 1, tones: nil, asked: nil, own: nil, laidOut: false),
+            washable: true, uncovered: true
+        )
+        #expect(probe([judged]).readable)
+        #expect(!probe([judged, .init(name: "g", ask: nil, washable: true, uncovered: false)]).readable)
+        #expect(probe([judged, .init(name: "plate", ask: nil, washable: false, uncovered: false)]).readable)
+    }
+
+    /// The picture gone between the scan and the drawing that would confirm
+    /// it: unreadable, never a wash found (Codex, round 3 on item 5).
+    @MainActor
+    @Test func aWashSolveWhosePictureGoesBeforeItsConfirmationIsUnreadable() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let deck = washDeck()
+        let still = workspace.appendingPathComponent("Assets/grey.png")
+        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { workspace.appendingPathComponent($0) } }
+        let solved = await LampWashSolve.$afterScanning.withValue({ try? FileManager.default.removeItem(at: still) }) {
+            await LampWashSolve.solve(slide: deck.slides[0], deck: deck, assetURL: resolve)
+        }
+        #expect(solved.result == .unreadable && solved.least == nil, "\(solved)")
+    }
+
+    /// The picture replaced at its place while the solve ran: solved again,
+    /// once, over the new picture, as a fresh solve finds it; replaced
+    /// every time, unreadable. Never the old picture's answer tested on the
+    /// new (Codex, round 4 on item 5).
+    @MainActor
+    @Test func aWashSolveWhosePictureIsReplacedSolvesTheNewOne() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let darker = try greyWorkspace(0.8)
+        defer { try? FileManager.default.removeItem(at: darker) }
+        let lighter = try greyWorkspace(0.7)
+        defer { try? FileManager.default.removeItem(at: lighter) }
+        let still = workspace.appendingPathComponent("Assets/grey.png")
+        let deck = washDeck()
+        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { workspace.appendingPathComponent($0) } }
+        let replace: @Sendable (URL) -> Void = { folder in
+            try? FileManager.default.removeItem(at: still)
+            try? FileManager.default.copyItem(at: folder.appendingPathComponent("Assets/grey.png"), to: still)
+        }
+        final class Times: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        }
+        let once = Times()
+        let solved = await LampWashSolve.$afterScanning.withValue({ if once.next() == 1 { replace(darker) } }) {
+            await LampWashSolve.solve(slide: deck.slides[0], deck: deck, assetURL: resolve)
+        }
+        let fresh = await LampWashSolve.solve(slide: deck.slides[0], deck: deck, assetURL: resolve)
+        #expect(solved.result == .found && solved.least == fresh.least && solved.windows == fresh.windows, "\(solved) \(fresh)")
+        let every = Times()
+        let unsettled = await LampWashSolve.$afterScanning.withValue({ replace(every.next() % 2 == 1 ? lighter : darker) }) {
+            await LampWashSolve.solve(slide: deck.slides[0], deck: deck, assetURL: resolve)
+        }
+        #expect(unsettled.result == .unreadable && unsettled.least == nil, "\(unsettled)")
+    }
+
+    /// In a draft whose title shares the picture's ID, the wash is laid on
+    /// the picture the slide draws behind it, as its plan finds it (Codex,
+    /// round 4 on item 5).
+    @MainActor
+    @Test func aWashSolveWashesThePictureItsPlanFinds() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        var shared = washDeck()
+        shared.slides[0].blocks[1].id = "picture"
+        shared.slides[0].blocks.swapAt(0, 1)
+        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { workspace.appendingPathComponent($0) } }
+        let solved = await LampWashSolve.solve(slide: shared.slides[0], deck: shared, assetURL: resolve)
+        let plain = try await survey(washDeck(), in: workspace)
+        #expect(solved.result == .found && solved.least == plain.wash.least, "\(solved) \(plain.wash)")
+    }
+
+    /// A slide with nothing a wash could clear, its words all on a plate,
+    /// passes every wash, unjudged; a slide its layout draws over a clip
+    /// streamed unwashed over its picture says what it still covers
+    /// (Codex, round 3 on item 5).
+    @MainActor
+    @Test func aWashSolveSaysWhatItCantClear() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        var plated = washDeck()
+        plated.slides[0].composition?.frames[0].backing = .init(form: "plate")
+        let all = try await survey(plated, in: workspace)
+        #expect(all.wash.least == 0 && all.wash.windows == [.init(from: 0, to: 1, narrow: false)], "\(all.wash)")
+        #expect(all.wash.stillCovered.map(\.frame) == ["f"])
+        var streamed = washDeck(laidOut: true)
+        streamed.slides[0].blocks[0].clip = .init(source: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        let clip = try await survey(streamed, in: workspace)
+        #expect(clip.wash.result == .none, "\(clip.wash)")
+        let covered = try #require(clip.wash.stillCovered.first { $0.frame == "-" }, "\(clip.wash.stillCovered)")
+        #expect(covered.cover > 0)
+    }
+
+    /// An ink name Lamp can't read names nothing, so a frame drawn in
+    /// Lamp's other ink under it isn't in its own (Codex, round 1).
+    @MainActor
+    @Test func anUnreadInkIsNotTheFramesOwn() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let named = try await survey(washDeck(ink: "accnet"), in: workspace)
+        let plain = try await survey(washDeck(), in: workspace)
+        #expect(named.wash.least != 0 && named.wash.least == plain.wash.least, "\(named.wash) \(plain.wash)")
+    }
+
+    /// A slide colour that doesn't read over the picture gives way to the
+    /// deck's foreground, which is the frame's own where it names no ink:
+    /// the wash that clears it is the plain frame's (Codex, round 2).
+    @MainActor
+    @Test func theDecksForegroundIsAFramesOwnInkWhereItNamesNone() async throws {
+        let workspace = try greyWorkspace(0.6)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        var inherited = washDeck()
+        inherited.slides[0].theme = .init(foregroundColor: "#7A7A7A")
+        let solved = try await survey(inherited, in: workspace)
+        let plain = try await survey(washDeck(), in: workspace)
+        #expect(solved.wash.least != nil && solved.wash.least == plain.wash.least, "\(solved.wash) \(plain.wash)")
+    }
+
+    /// The survey brings every file its slide names, a picture a frame
+    /// holds among them, since the wash is solved by drawing the slide
+    /// whole (Codex, round 1 on item 5).
+    @Test func aSurveyBringsThePicturesItsSlideDraws() {
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(kind: .image, assetPath: "Assets/behind.png", altText: "Behind", placement: .background, video: "Assets/loop.mp4"),
+            .init(kind: .title, text: "Grace", frame: "words"),
+            .init(kind: .image, assetPath: "Assets/held.png", altText: "Held", frame: "held"),
+        ], composition: .init(frames: [
+            .init(name: "words", x: 0.05, y: 0.1, width: 0.4, height: 0.4),
+            .init(name: "held", x: 0.55, y: 0.1, width: 0.4, height: 0.6),
+        ]))
+        let files = LampDeckTools.surveyedFiles(of: slide)
+        #expect(Set(files.pictures) == ["Assets/behind.png", "Assets/held.png"] && files.movies == ["Assets/loop.mp4"])
+    }
+
+    @MainActor
+    @Test func surveyBackdropRefusesASlideWithoutAPictureOrItsFile() async throws {
         let workspace = try surveyWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let words = try JSONEncoder().encode(surveyDeck(picture: false))
-        #expect(throws: LampPresentationBackdropSurveyError.noPictureBehind) {
-            try LampDeckTools.surveyBackdrop(deckJSON: words, slideNumber: 2, libraryRoot: nil, workspace: workspace)
+        await #expect(throws: LampPresentationBackdropSurveyError.noPictureBehind) {
+            try await LampDeckTools.surveyBackdrop(deckJSON: words, slideNumber: 2, libraryRoot: nil, workspace: workspace)
         }
         let picture = try JSONEncoder().encode(surveyDeck())
-        #expect(throws: LampPresentationBackdropSurveyError.noFile("Assets/picture.png")) {
-            try LampDeckTools.surveyBackdrop(deckJSON: picture, slideNumber: 2, libraryRoot: nil, workspace: nil)
+        await #expect(throws: LampPresentationBackdropSurveyError.noFile("Assets/picture.png")) {
+            try await LampDeckTools.surveyBackdrop(deckJSON: picture, slideNumber: 2, libraryRoot: nil, workspace: nil)
         }
-        #expect(throws: LampDeckTools.ToolError.noSuchSlide(3, 2)) {
-            try LampDeckTools.surveyBackdrop(deckJSON: picture, slideNumber: 3, libraryRoot: nil, workspace: workspace)
+        await #expect(throws: LampDeckTools.ToolError.noSuchSlide(3, 2)) {
+            try await LampDeckTools.surveyBackdrop(deckJSON: picture, slideNumber: 3, libraryRoot: nil, workspace: workspace)
         }
     }
 
@@ -1370,10 +1737,10 @@ struct DeckToolTests {
     /// itself is core's, the same either way (composition plan, item 8,
     /// step 4).
     @MainActor
-    @Test func surveyBackdropEchoesTheFrameHoldingThePictureBeside() throws {
+    @Test func surveyBackdropEchoesTheFrameHoldingThePictureBeside() async throws {
         let workspace = try surveyWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }
-        func survey(_ beside: LampPresentationBlock, sideX: Double = 0.55) throws -> LampDeckTools.BackdropSurveyReport {
+        func survey(_ beside: LampPresentationBlock, sideX: Double = 0.55) async throws -> LampDeckTools.BackdropSurveyReport {
             let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
                 .init(id: "picture", kind: .image, assetPath: "Assets/picture.png", altText: "A picture", placement: .background),
                 .init(kind: .title, text: "Grace", frame: "words"),
@@ -1383,12 +1750,12 @@ struct DeckToolTests {
                 .init(name: "side", x: sideX, y: 0.1, width: 0.4, height: 0.7),
             ]))
             let deck = LampPresentationDeck(title: "D", slides: [slide])
-            return try LampDeckTools.surveyBackdrop(
+            return try await LampDeckTools.surveyBackdrop(
                 deckJSON: try JSONEncoder().encode(deck), slideNumber: 1, libraryRoot: nil, workspace: workspace
             )
         }
         let photo = LampPresentationBlock(id: "photo", kind: .image, assetPath: "Assets/side.png", altText: "Side", frame: "side")
-        let report = try survey(photo)
+        let report = try await survey(photo)
         let held = try #require(report.held)
         #expect(held.frame == "side" && held.kind == "image")
         #expect(held.rect == .init(x: 0.55, y: 0.1, width: 0.4, height: 0.7))
@@ -1404,11 +1771,12 @@ struct DeckToolTests {
         let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
         #expect((json["held"] as? [String: Any])?["frame"] as? String == "side")
         // A chart there stands on its plate over the picture (record 0094).
-        let chart = try #require(try survey(.init(id: "chart", kind: .chart, text: "Love by book", frame: "side")).held)
+        let charted = try await survey(.init(id: "chart", kind: .chart, text: "Love by book", frame: "side"))
+        let chart = try #require(charted.held)
         #expect(chart.frame == "side" && chart.kind == "chart" && chart.note.contains("solid plate"))
         // Overlapping the words' frame, it isn't held, and nothing is said:
         // the slide's own warnings say why. The survey is the same.
-        let refused = try survey(photo, sideX: 0.4)
+        let refused = try await survey(photo, sideX: 0.4)
         #expect(refused.held == nil)
         #expect(refused.inks == report.inks)
         let plain = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(refused)) as? [String: Any])

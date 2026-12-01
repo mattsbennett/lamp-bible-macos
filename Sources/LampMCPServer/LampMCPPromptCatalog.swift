@@ -281,8 +281,9 @@ public enum LampMCPPromptCatalog {
       needs; a slide reads best where that cover is none. Survey the picture \
       first with `survey_backdrop` and put the words in its `clear` areas. \
       Where a picture is too bright behind the words for that, wash or tone \
-      the picture itself rather than leaning on Lamp's cover: a `wash` lays \
-      the theme's ground over the whole picture, a still or a video, keeping a video's measured \
+      the picture itself rather than leaning on Lamp's cover: the `wash` \
+      `survey_backdrop` solves for (its `wash.least`, inside its window) lays the theme's ground \
+      over the whole picture, a still or a video, keeping a video's measured \
       range; a `tint` of `muted` or `duotone` tones a still. In a session \
       opened on a writing's workspace, a darkening of a shape of your own can \
       be drawn over it on a canvas page made a still with `render_animation`. \

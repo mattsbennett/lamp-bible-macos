@@ -36,6 +36,10 @@
 		CA4A3BAF86F90F5148D28D66 /* CommandPaletteSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30AC894589423F21CEA81555 /* CommandPaletteSupport.swift */; };
 		DD01993131DEB3AB88826ECE /* AIFeaturesSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13BCA834B6B3C5988A93FD73 /* AIFeaturesSupport.swift */; };
 		A10000000000000000000227 /* LampMCPPromptCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000021B /* LampMCPPromptCatalog.swift */; };
+		A1000000000000000000DA01 /* DeckWashSolveSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DA01 /* DeckWashSolveSupport.swift */; };
+		A1000000000000000000DA02 /* DeckWashSolveSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DA01 /* DeckWashSolveSupport.swift */; };
+		A1000000000000000000DA03 /* StudioWashSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DA03 /* StudioWashSupport.swift */; };
+		A1000000000000000000DA04 /* StudioWashSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DA03 /* StudioWashSupport.swift */; };
 		A10000000000000000000226 /* DeckToolSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000021A /* DeckToolSupport.swift */; };
 		A10000000000000000000222 /* AgentDescriptorSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000218 /* AgentDescriptorSupport.swift */; };
 		A10000000000000000000210 /* FootnoteFieldSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000211 /* FootnoteFieldSupport.swift */; };
@@ -394,6 +398,8 @@
 		30AC894589423F21CEA81555 /* CommandPaletteSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/CommandPaletteSupport.swift; sourceTree = SOURCE_ROOT; };
 		13BCA834B6B3C5988A93FD73 /* AIFeaturesSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AIFeaturesSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000021B /* LampMCPPromptCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampMCPServer/LampMCPPromptCatalog.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000DA01 /* DeckWashSolveSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/DeckWashSolveSupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000DA03 /* StudioWashSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/StudioWashSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000021A /* DeckToolSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/DeckToolSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000218 /* AgentDescriptorSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentDescriptorSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000211 /* FootnoteFieldSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/FootnoteFieldSupport.swift; sourceTree = SOURCE_ROOT; };
@@ -627,6 +633,8 @@
 				13BCA834B6B3C5988A93FD73 /* AIFeaturesSupport.swift */,
 				B1000000000000000000021B /* LampMCPPromptCatalog.swift */,
 				B1000000000000000000021A /* DeckToolSupport.swift */,
+				B1000000000000000000DA01 /* DeckWashSolveSupport.swift */,
+				B1000000000000000000DA03 /* StudioWashSupport.swift */,
 				B10000000000000000000218 /* AgentDescriptorSupport.swift */,
 				B10000000000000000000211 /* FootnoteFieldSupport.swift */,
 				B10000000000000000000212 /* PendingWritesSupport.swift */,
@@ -981,6 +989,8 @@
 				A10000000000000000000215 /* SlideStudioDraftSupport.swift in Sources */,
 				A10000000000000000000224 /* ExternalAppSetupSupport.swift in Sources */,
 				A10000000000000000000217 /* DeckEditHistorySupport.swift in Sources */,
+				A1000000000000000000DA01 /* DeckWashSolveSupport.swift in Sources */,
+				A1000000000000000000DA03 /* StudioWashSupport.swift in Sources */,
 				A1000000000000000000FA74 /* ContrastTextSupport.swift in Sources */,
 				A10000000000000000000219 /* ReaderChapterContentsSupport.swift in Sources */,
 				A1000000000000000000021B /* LibraryAdditionSupport.swift in Sources */,
@@ -1063,6 +1073,8 @@
 				A10000000000000000000903 /* LampVisuallyLosslessVideo.swift in Sources */,
 				A10000000000000000000905 /* LampVideoPreparation.swift in Sources */,
 				A10000000000000000000226 /* DeckToolSupport.swift in Sources */,
+				A1000000000000000000DA02 /* DeckWashSolveSupport.swift in Sources */,
+				A1000000000000000000DA04 /* StudioWashSupport.swift in Sources */,
 				A10000000000000000000222 /* AgentDescriptorSupport.swift in Sources */,
 				A10000000000000000000210 /* FootnoteFieldSupport.swift in Sources */,
 				A10000000000000000000212 /* PendingWritesSupport.swift in Sources */,

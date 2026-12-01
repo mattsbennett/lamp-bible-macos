@@ -352,7 +352,7 @@ public enum LampMCPToolCatalog {
             "survey_backdrop",
             """
             Survey the picture behind one slide for words, as Lamp reads it \
-            when it draws the slide: its crop, tint, theme, drift and a \
+            when it draws the slide: its crop, tint, wash, theme, drift and a \
             video's greys. The slide is cut into cells; for each of the \
             theme's two inks, cover is what words in it in a cell need laid \
             behind them, from 0 to 1, and clear lists up to three rects, as \
@@ -360,9 +360,14 @@ public enum LampMCPToolCatalog {
             outside it cover is a guide that render_deck confirms. Where a \
             frame holds the picture or chart beside the words, held gives \
             that frame and its rect: no other frame may overlap it, and a \
-            ruled frame of words keeps clear by the rule's reach. Put the \
-            picture behind first, survey, write frames inside one ink's \
-            clear rect in that ink, then confirm with render_deck.
+            ruled frame of words keeps clear by the rule's reach. wash gives \
+            the picture's wash now, the windows of washes (0 to 1, judged at \
+            every hundredth, a narrow one flagged) at which every auto frame \
+            without a floor needs no cover in its own ink, the least of \
+            them, confirmed by drawing the slide, and the frames still \
+            covered there. Put the picture behind first, survey, write frames \
+            inside one ink's clear rect in that ink, or set the least wash \
+            and stay inside its window, then confirm with render_deck.
             """,
             properties: [
                 "slide": integer("The slide's number, from 1."),

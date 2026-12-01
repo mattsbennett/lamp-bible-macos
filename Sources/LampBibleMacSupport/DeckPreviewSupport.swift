@@ -15,9 +15,11 @@ import SwiftUI
 enum LampDeckPreview {
     /// What the heavy-cover note points to: the tool that says, before a
     /// frame is placed, where on the picture words need no cover at all
-    /// (record 0078), which the agents building the golden deck never called.
+    /// (record 0078), which the agents building the golden deck never called,
+    /// and the least wash that lets them go uncovered (record 0111).
     static let surveyPointer = "survey_backdrop shows where on this picture words in each of the theme's two "
-        + "inks need no cover at all: put them there, or darken or tone the picture itself."
+        + "inks need no cover at all: put them there, or give the picture the least wash it solves for "
+        + "(its wash.least)."
 
     /// A frame's prose below this, in design units, is set as small as a
     /// layout's text is when `render_deck` calls it shrunk: under about 20 of
