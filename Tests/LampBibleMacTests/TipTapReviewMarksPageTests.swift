@@ -30,9 +30,34 @@ struct TipTapReviewMarksPageTests {
         return (coordinator, page.webView)
     }
 
+    /// The page's answer to `script`, or nil once the test is cancelled: a
+    /// page that never answers holds the suite only until its time limit,
+    /// which cancels the test, and not past it.
     func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
-        await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript(script) { result, _ in continuation.resume(returning: result) }
+        let answer = Answer()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                answer.wait(continuation)
+                webView.evaluateJavaScript(script) { result, _ in answer.give(result) }
+            }
+        } onCancel: {
+            Task { @MainActor in answer.give(nil) }
+        }
+    }
+
+    /// One answer, given once: by the page, or by cancellation, whichever
+    /// comes first. On the main actor, as WebKit's answers are.
+    @MainActor final class Answer {
+        private var continuation: CheckedContinuation<Any?, Never>?
+        private var given = false
+        func wait(_ continuation: CheckedContinuation<Any?, Never>) {
+            if given { continuation.resume(returning: nil) } else { self.continuation = continuation }
+        }
+        func give(_ result: Any?) {
+            guard !given else { return }
+            given = true
+            continuation?.resume(returning: result)
+            continuation = nil
         }
     }
 

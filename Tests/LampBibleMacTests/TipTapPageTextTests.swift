@@ -506,12 +506,16 @@ extension TipTapReviewMarksPageTests {
     /// page, whose binding may already be another document's.
     @Test func aKeylessEditorIsLetGoAsBefore() async throws {
         let (coordinator, webView, box) = try await keyedEditor(nil)
-        await holdTimers(webView)
         await typeInPage(webView)
+        let typed = try #require(await evaluate(webView, "window.editorAPI.getContent()") as? String)
         coordinator.detach()
-        // The typing's report goes out now, after the editor let go of the
-        // page, not after a pause a loaded machine might not have reached.
-        #expect(await runHeldTimers(webView) >= 0, "the timers were held")
+        // The typing's report, arriving after the editor let go of the page,
+        // as a report already posted can. The page's own would not come: the
+        // pool empties the page it is given back, which ends the pause the
+        // report waits out.
+        _ = await evaluate(webView, """
+            window.webkit.messageHandlers.tiptapBridge.postMessage({ type: 'contentChanged', markdown: \(String(reflecting: typed)) }); true
+            """)
         #expect(box.deliveries == 0)
     }
 }
