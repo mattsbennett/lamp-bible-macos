@@ -698,6 +698,25 @@ public enum LampAnimationRenderer {
     /// Whether the page has drawn with WebGPU, as the keep script saw: a
     /// page that has shows nothing until its first draw has built its
     /// shaders, so its first frame is drawn twice.
+    /// The failure the keep script recorded, its code alone, or null: read
+    /// from the page's own world, where the script keeps it.
+    nonisolated static let webGPUFailure =
+        "(() => { try { const code = window.__lampWebGPUKeep?.failure; return typeof code === 'string' ? code : null; } catch { return null; } })()"
+
+    /// Lamp's own words for a failure the keep script records, by its code:
+    /// only the code comes from the page.
+    nonisolated static func webGPUFailureText(_ code: String) -> String {
+        switch code {
+        case "offscreen":
+            "Lamp keeps no WebGPU frame drawn on an OffscreenCanvas: draw on a canvas in the page."
+        case "storage":
+            "Lamp keeps no WebGPU frame a compute shader writes into the canvas: write to a texture of your own and "
+                + "draw it onto the canvas with a render pass."
+        default:
+            "Lamp could not keep the page's WebGPU frame, so its picture would be blank or stale."
+        }
+    }
+
     nonisolated static let drewWithWebGPU =
         "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
 
@@ -930,7 +949,8 @@ public enum LampAnimationRenderer {
         /// pictures, fonts and media only from Lamp's own address (and
         /// inline, since every page and Lamp's import map are), pictures,
         /// fonts and media from `data:` and `blob:` too, connections only to
-        /// Lamp's address, and no worker, base address or form; no `eval`
+        /// Lamp's address and the page's own `data:` and `blob:` ones, which
+        /// reach no network, and no worker, base address or form; no `eval`
         /// and no WebAssembly, since nothing asks for them. An egress wall,
         /// not an isolation of the page's own script.
         static let contentSecurityPolicy = [
@@ -940,7 +960,10 @@ public enum LampAnimationRenderer {
             "img-src \(LampAnimationRenderer.scheme): data: blob:",
             "font-src \(LampAnimationRenderer.scheme): data: blob:",
             "media-src \(LampAnimationRenderer.scheme): data: blob:",
-            "connect-src \(LampAnimationRenderer.scheme):",
+            // A page's own `data:` and `blob:` addresses are in memory and
+            // reach no network; three's GLTFLoader reads embedded buffers
+            // and pictures through them (Codex, round 3 on item 6).
+            "connect-src \(LampAnimationRenderer.scheme): data: blob:",
             // Else a worker falls back to the scripts' sources, and its
             // own script is served with no policy.
             "worker-src 'none'",

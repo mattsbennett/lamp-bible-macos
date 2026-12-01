@@ -1263,7 +1263,9 @@ and copy the `videoRange` it returns onto the same block, beside `video`.
 - **The page runs under a content security policy.** Scripts and styles
   come from its folder, Lamp's three.js or the page itself (inline);
   pictures, fonts and media from those or `data:` and `blob:`; `fetch` reaches
-  only the page's own files. `eval` and `new Function`, workers and
+  only the page's own files and its own `data:` and `blob:` addresses, so a
+  model with its buffers or pictures embedded loads. `eval` and `new
+  Function`, workers and
   WebAssembly are refused, and fail the render.
 - **Time comes only from `t`.** Never `Date.now()`, `performance.now()` or
   `requestAnimationFrame`; Lamp calls `render(t)` for each frame. Seed any

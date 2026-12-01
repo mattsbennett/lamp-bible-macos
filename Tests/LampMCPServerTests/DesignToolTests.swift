@@ -255,6 +255,46 @@ struct DesignToolTests {
         }
     }
 
+    /// A slide given that isn't a whole number is refused, not read as no
+    /// slide, which would draw the deck's own theme (Codex, round 3 on
+    /// item 6).
+    @Test func aSlideThatIsntANumberIsRefused() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        for slide in [Value.double(2.5), .string("2"), .bool(true)] {
+            await #expect(throws: LampMCPToolError.self) {
+                try await fixture.handler.call(name: "render_design", arguments: [
+                    "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"), "slide": slide,
+                ])
+            }
+        }
+        let assets = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+        #expect(assets == ["cards.html"], "\(assets)")
+    }
+
+    /// A picture given as a setting in a data URL, which the MCP SDK reads
+    /// as data, reaches the page as the text it was, within the same bound
+    /// as other text (Codex, round 3 on item 6).
+    @Test func aDataURLSettingIsKeptAsText() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let picture = Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4])
+        let theme: Value = .object([
+            "backgroundColor": .string("#000000"), "foregroundColor": .string("#FFFFFF"), "accentColor": .string("#FF0000"),
+        ])
+        let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/cards.html"), "theme": theme,
+            "settings": .object(["photo": .data(mimeType: "image/png", picture)]),
+        ]))
+        #expect((drawn["applied"] as? [String: Any])?["photo"] as? String == "data:image/png;base64,\(picture.base64EncodedString())")
+        await #expect(throws: LampDesignTool.ToolError.self) {
+            try await fixture.handler.call(name: "render_design", arguments: [
+                "page": .string("Assets/cards.html"), "theme": theme,
+                "settings": .object(["photo": .data(mimeType: "image/png", Data(count: 300))]),
+            ])
+        }
+    }
+
     /// A slide number far out of range is refused, not a trap: `Int.min`
     /// can't be made an index (Codex, round 2 on item 6).
     @Test func aSlideFarOutOfRangeIsRefused() async throws {

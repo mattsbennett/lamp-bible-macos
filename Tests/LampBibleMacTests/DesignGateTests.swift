@@ -375,6 +375,115 @@ struct DesignGateTests {
         #expect(corner[0] > 0.8 && corner[1] < 0.2 && corner[2] < 0.2, "the first cell: \(corner.prefix(3))")
     }
 
+    /// Each path is answered once a drawing: a file rewritten between the
+    /// page's two requests for it is served as it first was both times,
+    /// and the fingerprint is that of a drawing of those bytes alone
+    /// (Codex, round 3 on item 6). Rewritten as Lamp starts waiting on
+    /// `lamp.ready`, which asks for the file a second time: told so by the
+    /// renderer, not by a clock.
+    @Test func eachPathIsAnsweredOnceADrawing() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        let css = assets.appendingPathComponent("kit.css")
+        let first = "#box { height: 300px !important; }"
+        try first.write(to: css, atomically: true, encoding: .utf8)
+        try """
+        <!doctype html><html><head><link rel="stylesheet" href="kit.css"></head><body style="margin: 0">
+        <div id="box" data-lamp-frame="box" style="height: 100px"></div>
+        <script>
+        window.lamp = { get ready() {
+          return fetch("kit.css").then(r => r.text()).then(text => {
+            const style = document.createElement("style");
+            style.textContent = text;
+            document.head.appendChild(style);
+          });
+        } };
+        </script></body></html>
+        """.write(to: assets.appendingPathComponent("twice.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let rewritten = try await LampAnimationRenderer.$waiting.withValue({ step, _ in
+            if step == "for window.lamp.ready" {
+                try? "#box { height: 150px !important; }".write(to: css, atomically: true, encoding: .utf8)
+            }
+        }) {
+            try await session.render(file: assets.appendingPathComponent("twice.html"), theme: Self.vespers)
+        }
+        #expect(rewritten.frames.first?.surface.height == 0.2778, "\(rewritten.frames)")
+        try first.write(to: css, atomically: true, encoding: .utf8)
+        let alone = try await session.render(file: assets.appendingPathComponent("twice.html"), theme: Self.vespers)
+        #expect(rewritten.fingerprint == alone.fingerprint)
+    }
+
+    /// Lamp's three.js is served only as its manifest has it: a file
+    /// changed on disk is refused, not served under the manifest's hash
+    /// (Codex, round 3 on item 6).
+    @Test func aThreeFileChangedOnDiskIsRefused() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let copy = root.appendingPathComponent("Runtime", isDirectory: true)
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: three, to: copy.appendingPathComponent("three"))
+        try FileManager.default.copyItem(
+            at: three.deletingLastPathComponent().appendingPathComponent("webgpu-keep.js"),
+            to: copy.appendingPathComponent("webgpu-keep.js")
+        )
+        let changed = copy.appendingPathComponent("three/build/three.module.js")
+        let handle = try FileHandle(forWritingTo: changed)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("\n// changed\n".utf8))
+        try handle.close()
+        let page = root.appendingPathComponent("Assets/three.html")
+        try """
+        <!doctype html><html><body style="margin: 0"><div data-lamp-frame="box" style="height: 100px"></div>
+        <script type="module">import * as THREE from "three"; window.made = new THREE.Vector3();</script></body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: copy.appendingPathComponent("three"), options: .waitingOut)
+        defer { session.close() }
+        do {
+            let drawn = try await session.render(file: page, theme: Self.vespers)
+            Issue.record("drew with a changed three.js: \(drawn.served)")
+        } catch LampDesignRenderer.RenderError.script(let message) {
+            #expect(message.contains("/lamp/three/build/three.module.js") && message.contains("differs from its manifest"), "\(message)")
+        }
+    }
+
+    /// A WebGPU page whose frame Lamp can't keep, its `drawImage` throwing,
+    /// is refused, in Lamp's own words, and no still is written: the keep
+    /// script records the failure on its registry, and Lamp reads it back
+    /// from the page's world (Codex, round 3 on item 6).
+    @Test(.enabled(if: LampAnimationCaptureTests.hasWebGPU))
+    func aWebGPUFrameLampCantKeepIsRefused() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try """
+        <!doctype html><html><head></head><body style="margin: 0">
+        <div data-lamp-frame="box" style="position: absolute; top: 0; width: 200px; height: 100px"></div>
+        <script type="module">
+        import * as THREE from "three/webgpu";
+        CanvasRenderingContext2D.prototype.drawImage = function () { throw new Error("no copies"); };
+        const renderer = new THREE.WebGPURenderer();
+        renderer.setSize(innerWidth, innerHeight);
+        document.body.appendChild(renderer.domElement);
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xff0000);
+        const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        camera.position.z = 5;
+        window.lamp = { ready: renderer.init(), render() { renderer.render(scene, camera); } };
+        </script></body></html>
+        """.write(to: root.appendingPathComponent("Assets/gpu.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        await #expect(throws: LampDesignRenderer.RenderError.webGPUFrameNotKept(LampAnimationRenderer.webGPUFailureText("keep"))) {
+            _ = try await LampDesignTool.render(
+                .init(page: "Assets/gpu.html", source: .theme(Self.vespers)), in: root, session: session
+            )
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path)
+        #expect(!names.contains { $0.hasSuffix(".jpg") }, "\(names)")
+    }
+
     /// Five draws of each fixture in one session, and five each in a fresh
     /// one, give the same frames and the same picture, cell by cell, to
     /// 1/255: the canvas's grain included, from the seeded `Math.random`.

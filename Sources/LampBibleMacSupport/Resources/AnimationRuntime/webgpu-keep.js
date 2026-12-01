@@ -19,7 +19,14 @@
   } catch {
     registry = fresh();
   }
-  const report = (message) => { try { webkit.messageHandlers.lampError.postMessage(message); } catch {} };
+  // A failure is said twice: posted, for an animation's handler, and kept as
+  // a code on the registry, for a renderer to read back from the page's own
+  // world when it has no handler there (Codex, round 3 on item 6). The first
+  // code stands.
+  const report = (code, message) => {
+    try { if (!registry.failure) registry.failure = code; } catch {}
+    try { webkit.messageHandlers.lampError.postMessage(message); } catch {}
+  };
   const original = HTMLCanvasElement.prototype.getContext;
   const webGL = /^(webgl|webgl2|experimental-webgl)$/;
 
@@ -79,7 +86,7 @@
       entry.flat.clearRect(0, 0, width, height);
       entry.flat.drawImage(entry.twin, 0, 0);
     } catch (error) {
-      report("Lamp could not keep a WebGPU frame: " + (error && error.message || error));
+      report("keep", "Lamp could not keep a WebGPU frame: " + (error && error.message || error));
     }
   };
   const keepTexture = (texture) => {
@@ -139,7 +146,7 @@
       if (kind === "webgpu") {
         const message = "Lamp keeps no WebGPU frame drawn on an OffscreenCanvas: draw on a canvas in the page, "
           + "or make the video another way and bring it in with prepare_video.";
-        report(message);
+        report("offscreen", message);
         throw new DOMException(message, "NotSupportedError");
       }
       const context = offscreenContext.call(this, kind, options);
@@ -179,7 +186,7 @@
     if (entry && descriptor && (descriptor.usage & GPUTextureUsage.STORAGE_BINDING)) {
       const message = "Lamp keeps no WebGPU frame a compute shader writes into the canvas: write to a texture of "
         + "your own and draw it onto the canvas with a render pass.";
-      report(message);
+      report("storage", message);
       throw new DOMException(message, "NotSupportedError");
     }
     if (entry) { endFrame(entry); follow(entry); }

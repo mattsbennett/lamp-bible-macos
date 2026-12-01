@@ -145,9 +145,8 @@ struct SceneWallTests {
     // MARK: - The policy
 
     /// Every page is served under the policy: `eval` and a worker are
-    /// refused, as is a connection anywhere but Lamp's address (a `data:`
-    /// one included, which the content rules let through), while a file of
-    /// its own is fetched.
+    /// refused, while a file of its own, and a `data:` address of its own,
+    /// are fetched.
     @Test func aDesignIsServedUnderThePolicy() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -176,9 +175,13 @@ struct SceneWallTests {
           worker.onerror = done;
         }) };
         """)
-        // Each either fails, or draws without what it was refused: the
-        // 300 pixels it would have set.
-        for name in ["evals.html", "data.html", "works.html"] {
+        // A `data:` address of the page's own is in memory and reaches no
+        // network, so it is fetched (Codex, round 3 on item 6).
+        let data = try await draw("data.html", in: root)
+        #expect(data.frames.first?.surface.height == 0.2778, "\(data.frames)")
+        // Each refused either fails, or draws without what it was refused:
+        // the 300 pixels it would have set.
+        for name in ["evals.html", "works.html"] {
             do {
                 let drawn = try await draw(name, in: root)
                 #expect(drawn.frames.first?.surface.height == 0.0926, "\(name) drew: \(drawn.frames)")
@@ -214,6 +217,22 @@ struct SceneWallTests {
         #expect(LampAnimationRenderer.SceneFiles.headers(type: "image/svg+xml", bytes: 3)["Content-Security-Policy"] == policy)
         #expect(LampAnimationRenderer.SceneFiles.headers(type: "text/html; charset=utf-8", bytes: 3)["Content-Security-Policy"] == policy)
         #expect(LampAnimationRenderer.SceneFiles.headers(type: "image/png", bytes: 3)["Content-Security-Policy"] == nil)
+    }
+
+    /// Every source the policy names is Lamp's address, the page's own
+    /// in-memory ones, inline, or none: nothing that reaches a network
+    /// (Codex, round 3 on item 6).
+    @Test func thePolicyNamesNoSourceOnANetwork() {
+        let allowed: Set<String> = ["'none'", "'unsafe-inline'", "lamp-scene:", "data:", "blob:"]
+        let directives = LampAnimationRenderer.SceneFiles.contentSecurityPolicy.split(separator: ";")
+        #expect(directives.count == 10)
+        for directive in directives {
+            let words = directive.split(separator: " ").map(String.init)
+            #expect(words.count >= 2, "\(directive)")
+            for source in words.dropFirst() {
+                #expect(allowed.contains(source), "\(words[0]) names \(source)")
+            }
+        }
     }
 
     // MARK: - Problems the page reports

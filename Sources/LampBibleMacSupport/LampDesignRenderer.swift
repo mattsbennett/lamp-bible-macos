@@ -278,6 +278,8 @@ public final class LampDesignRenderer {
         case unreadable(String)
         /// The frames read differently after the snapshot than before it.
         case moving
+        /// Lamp's WebGPU capture failed; its own words, by the code read back.
+        case webGPUFrameNotKept(String)
 
         public var errorDescription: String? {
             switch self {
@@ -290,6 +292,7 @@ public final class LampDesignRenderer {
             case .offlineRulesUnavailable:
                 "Lamp could not set up the rules that keep the page offline, so it was not drawn."
             case .unreadable(let what): "Lamp could not read the page's \(what)."
+            case .webGPUFrameNotKept(let text): text
             case .moving:
                 "The page's frames moved while it was drawn, so its picture and its frames may not agree: something "
                     + "on it still moves, a timer or a script's animation. Draw it still once window.lamp.render(0) returns."
@@ -308,7 +311,7 @@ public final class LampDesignRenderer {
     /// a kept view kept its address, its history, its timers and its late
     /// errors (Codex, round 2 on item 6).
     private var rules: WKContentRuleList?
-    private var threeFiles: [String: String]?
+    private var threeFiles: DesignThree?
     private var keepWebGPU: String?
     private var busy = false
     nonisolated static let readerWorld = "lamp-design-reader"
@@ -392,9 +395,7 @@ public final class LampDesignRenderer {
         where !Self.isInstalled(typeface) {
             notes.append("The typeface ‘\(typeface)’ isn't on this Mac; the page draws the system's in its place.")
         }
-        let files = DesignFiles(
-            three: three, threeFiles: threeFiles, assets: assets, head: Self.head(tokens: tokens, settings: settings)
-        )
+        let files = DesignFiles(three: threeFiles, assets: assets, head: Self.head(tokens: tokens, settings: settings))
         let (view, navigation) = Self.view(files: files, rules: rules, keepWebGPU: keepWebGPU, size: size)
         // However the drawing ends: the page unloaded, its handlers gone,
         // its files no longer served, and the view let go.
@@ -413,6 +414,16 @@ public final class LampDesignRenderer {
         }
         func checked() throws {
             if let error = files.pageErrors.first { throw RenderError.script(error) }
+        }
+        /// Whether Lamp's WebGPU capture failed, read back from the page's
+        /// world, where its keep script records a code: the page can't post
+        /// to Lamp's world, so the failure is pulled, never pushed, and only
+        /// the code crosses (Codex, round 3 on item 6).
+        func keptWebGPU() async throws {
+            let code = try await step("to say whether its frame was kept", frameWait) {
+                (try? await view.evaluateJavaScript(LampAnimationRenderer.webGPUFailure)) as? String
+            }
+            if let code { throw RenderError.webGPUFrameNotKept(LampAnimationRenderer.webGPUFailureText(code)) }
         }
 
         let relative = inAssets.split(separator: "/").map {
@@ -461,6 +472,7 @@ public final class LampDesignRenderer {
                 (try? await view.evaluateJavaScript(LampAnimationRenderer.drewWithWebGPU)) as? Bool
             }) == true else { break }
         }
+        try await keptWebGPU()
         stage("draw")
         // CSS motion the page kept past Lamp's rule against it, an
         // `!important` animation, cancelled, as that rule would have.
@@ -493,6 +505,7 @@ public final class LampDesignRenderer {
             try await view.takeSnapshot(configuration: configuration)
         }
         try checked()
+        try await keptWebGPU()
         stage("snapshot")
         await Self.afterSnapshot?(view)
         // Read again: frames moved between the read and the snapshot, by a
@@ -534,7 +547,7 @@ public final class LampDesignRenderer {
             throw RenderError.offlineRulesUnavailable
         }
         self.rules = rules
-        threeFiles = LampAnimationRuntime.manifest(in: three)?.files ?? [:]
+        threeFiles = DesignThree(folder: three, manifest: LampAnimationRuntime.manifest(in: three)?.files ?? [:])
         keepWebGPU = keep
     }
 
@@ -684,7 +697,7 @@ public final class LampDesignRenderer {
     /// page's text is bounded before Lamp reads it (record 0114).
     nonisolated static let mostFrames = 32
     nonisolated static let mostElements = 64
-    nonisolated static let longestAttribute = 200
+    nonisolated public static let longestAttribute = 200
     nonisolated static let longestSchema = 16_384
     nonisolated static let largestReport = 256 * 1_024
     nonisolated static let mostNotes = 20
@@ -1037,24 +1050,70 @@ private final class DesignNavigation: NSObject, WKNavigationDelegate {
     }
 }
 
+/// Lamp's three.js as a session serves it: each file read once, its bytes
+/// hashed and checked against the manifest's hash, and kept, so every later
+/// drawing serves those bytes, and a file changed on disk is refused rather
+/// than served under the manifest's name for it (Codex, round 3 on item 6).
+@MainActor
+final class DesignThree {
+    let folder: URL
+    /// Lamp's three.js files by npm's path, and the hash its manifest gives.
+    let manifest: [String: String]
+    private var checked: [String: Result<(data: Data, hash: String), DesignFiles.Refusal>] = [:]
+
+    init(folder: URL, manifest: [String: String]) {
+        self.folder = folder
+        self.manifest = manifest
+    }
+
+    func file(_ relative: String) -> Result<(data: Data, hash: String), DesignFiles.Refusal> {
+        if let known = checked[relative] { return known }
+        let answer: Result<(data: Data, hash: String), DesignFiles.Refusal>
+        if let expected = manifest[relative], let data = try? Data(contentsOf: folder.appendingPathComponent(relative)) {
+            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            answer = hash == expected
+                ? .success((data, hash))
+                : .failure(.init(code: .cannotDecodeContentData, why: "Lamp's copy differs from its manifest; reinstall Lamp"))
+        } else {
+            answer = .failure(.init(code: .fileDoesNotExist, why: "not one of the three.js files Lamp has"))
+        }
+        checked[relative] = answer
+        return answer
+    }
+}
+
 /// Serves one drawing's page, the files in the workspace's `Assets`, and
 /// Lamp's three.js, until the drawing ends; and keeps the hash of each file
 /// served, and what the page reports going wrong. One a drawing.
+///
+/// Each path is answered once a drawing, a refusal included, and every
+/// later request for it gets that answer: a file rewritten while the page
+/// draws is served as it first was, so what is fingerprinted is what was
+/// drawn (Codex, round 3 on item 6).
 @MainActor
 final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
-    let three: URL
-    /// Lamp's three.js files by npm's path, and the hash its manifest gives.
-    let threeFiles: [String: String]
+    /// Why a path was refused.
+    struct Refusal: Error {
+        var code: URLError.Code
+        var why: String
+    }
+
+    /// The most bytes of the page's files one drawing holds: past it, a file
+    /// is refused.
+    nonisolated static let largestDrawing = 2 * LampAnimationRenderer.largestPageFile
+
+    let three: DesignThree
     /// `Assets`, as opened when the drawing started; -1 once it has ended.
     private var assets: Int32
     private let head: String
+    private var answers: [String: Result<(data: Data, type: String), Refusal>] = [:]
+    private var held = 0
     private(set) var served: [String: String] = [:]
     private(set) var pageErrors: [String] = []
 
     /// Serves from `assets`, a folder held open, until `end`.
-    init(three: URL, threeFiles: [String: String], assets: Int32, head: String) {
+    init(three: DesignThree, assets: Int32, head: String) {
         self.three = three
-        self.threeFiles = threeFiles
         self.assets = dup(assets)
         self.head = head
     }
@@ -1063,6 +1122,7 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     func end() {
         if assets >= 0 { close(assets) }
         assets = -1
+        answers = [:]
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -1075,44 +1135,67 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
         pageErrors.append(String(problem.prefix(500)))
     }
 
-    private func refuse(_ task: any WKURLSchemeTask, _ path: String, _ code: URLError.Code, _ why: String) {
-        record("Could not load \(path): \(why)")
-        task.didFailWithError(URLError(code))
-    }
-
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url, assets >= 0, url.host == LampDesignRenderer.host else {
             // A file asked for by a drawing that has ended.
             return task.didFailWithError(URLError(.cancelled))
         }
         let path = url.path
+        let answer: Result<(data: Data, type: String), Refusal>
+        if let known = answers[path] {
+            answer = known
+        } else {
+            answer = first(path)
+            answers[path] = answer
+            if case .failure(let refusal) = answer { record("Could not load \(path): \(refusal.why)") }
+        }
+        switch answer {
+        case .success(let file):
+            let data = file.type.hasPrefix("text/html")
+                ? Data(LampAnimationRenderer.SceneFiles.withImportMap(String(decoding: file.data, as: UTF8.self), head).utf8)
+                : file.data
+            respond(task, url, data, file.type)
+        case .failure(let refusal):
+            task.didFailWithError(URLError(refusal.code))
+        }
+    }
+
+    /// The answer for `path`'s first request: its bytes, hashed for the
+    /// fingerprint, or why not.
+    private func first(_ path: String) -> Result<(data: Data, type: String), Refusal> {
+        func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
         if path == LampAnimationRenderer.threePath {
-            let line = "export * from \"\(LampAnimationRenderer.importMap["three"]!)\";\n"
-            served[path] = SHA256.hash(data: Data(line.utf8)).map { String(format: "%02x", $0) }.joined()
-            return respond(task, url, Data(line.utf8), "text/javascript; charset=utf-8")
+            let line = Data("export * from \"\(LampAnimationRenderer.importMap["three"]!)\";\n".utf8)
+            served[path] = hash(line)
+            return .success((line, "text/javascript; charset=utf-8"))
         }
         if path.hasPrefix(LampAnimationRenderer.threeFolderPath) {
             let relative = String(path.dropFirst(LampAnimationRenderer.threeFolderPath.count))
-            guard let hash = threeFiles[relative], let data = try? Data(contentsOf: three.appendingPathComponent(relative)) else {
-                return refuse(task, path, .fileDoesNotExist, "not one of the three.js files Lamp has")
+            switch three.file(relative) {
+            case .success(let file):
+                served[path] = file.hash
+                return .success((file.data, LampAnimationRenderer.SceneFiles.mimeType((relative as NSString).pathExtension)))
+            case .failure(let refusal):
+                return .failure(refusal)
             }
-            served[path] = hash
-            return respond(task, url, data, LampAnimationRenderer.SceneFiles.mimeType(url.pathExtension))
         }
         // From `Assets` as held, a plain file with one name, no step a link
         // (record 0114).
         let relative = String(path.drop { $0 == "/" })
-        var data: Data
         switch LampAnimationRenderer.SceneFiles.read(relative, in: assets) {
-        case .success(let read): data = read
-        case .failure(let refusal): return refuse(task, path, refusal.code, refusal.why)
+        case .success(let data):
+            guard held + data.count <= Self.largestDrawing else {
+                return .failure(.init(
+                    code: .dataLengthExceedsMaximum,
+                    why: "the page's files come to over \(Self.largestDrawing / 1_048_576) MB, more than Lamp holds for one drawing"
+                ))
+            }
+            held += data.count
+            served[path] = hash(data)
+            return .success((data, LampAnimationRenderer.SceneFiles.mimeType((relative as NSString).pathExtension)))
+        case .failure(let refusal):
+            return .failure(.init(code: refusal.code, why: refusal.why))
         }
-        served[path] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let type = LampAnimationRenderer.SceneFiles.mimeType((relative as NSString).pathExtension)
-        if type.hasPrefix("text/html") {
-            data = Data(LampAnimationRenderer.SceneFiles.withImportMap(String(decoding: data, as: UTF8.self), head).utf8)
-        }
-        respond(task, url, data, type)
     }
 
     private func respond(_ task: any WKURLSchemeTask, _ url: URL, _ data: Data, _ type: String) {

@@ -468,7 +468,17 @@ public actor LampMCPToolHandler {
         let source: LampDesignTool.Source
         switch (arguments["deck"]?.stringValue, arguments["theme"]) {
         case let (deck?, nil):
-            source = .deck(path: deck, slide: arguments["slide"]?.intValue)
+            // A slide given is a whole number, or refused; only one not
+            // given draws the deck's own theme (Codex, round 3 on item 6).
+            var slide: Int?
+            switch arguments["slide"] {
+            case nil, .null?: slide = nil
+            case .int(let number)?: slide = number
+            case .double(let number)? where number.rounded() == number && abs(number) < 1e15: slide = Int(number)
+            default:
+                throw LampMCPToolError.invalidArgument("slide", "A slide is its number in the deck, a whole number from 1.")
+            }
+            source = .deck(path: deck, slide: slide)
         case let (nil, theme?):
             guard arguments["slide"] == nil else {
                 throw LampMCPToolError.invalidArgument("slide", "A slide is chosen from a deck; give deck with it, or no slide.")
@@ -493,6 +503,16 @@ public actor LampMCPToolHandler {
                 case .int(let number): settings[name] = .number(Double(number))
                 case .double(let number): settings[name] = .number(number)
                 case .string(let text): settings[name] = .text(text)
+                // The SDK reads a data URL as data: kept as the text it was,
+                // as the command line keeps it, within the same bounds
+                // (Codex, round 3 on item 6).
+                case .data(let mimeType, let data):
+                    guard data.count <= LampDesignRenderer.longestAttribute else {
+                        throw LampDesignTool.ToolError.badSetting(
+                            "‘\(name.prefix(40))’ is over \(LampDesignRenderer.longestAttribute) characters."
+                        )
+                    }
+                    settings[name] = .text(data.dataURLEncoded(mimeType: mimeType))
                 default:
                     throw LampMCPToolError.invalidArgument("settings", "‘\(name.prefix(40))’ is to be true or false, a number or text.")
                 }

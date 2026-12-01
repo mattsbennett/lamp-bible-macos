@@ -214,6 +214,88 @@ struct LampAnimationThreeTests {
         #expect(middle.greenComponent > 0.8 && middle.redComponent < 0.3, "\(middle)")
     }
 
+    /// A blue quad, unlit, its texture a picture embedded in the model:
+    /// positions, coordinates and a PNG in one buffer.
+    private func texturedQuad(dataURI: Bool) throws -> (json: String, buffer: Data) {
+        let image = try #require(CGContext(
+            data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        image.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        image.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        let made = try #require(image.makeImage())
+        let png = try #require(NSBitmapImageRep(cgImage: made).representation(using: .png, properties: [:]))
+        let points: [Float] = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0]
+        let corners: [Float] = [0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0]
+        var buffer = points.withUnsafeBufferPointer { Data(buffer: $0) } + corners.withUnsafeBufferPointer { Data(buffer: $0) }
+        buffer += png
+        while buffer.count % 4 != 0 { buffer.append(0) }
+        let uri = dataURI ? #""uri":"data:application/octet-stream;base64,\#(buffer.base64EncodedString())","# : ""
+        let json = """
+        {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+         "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0}]}],
+         "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"extensions":{"KHR_materials_unlit":{}}}],
+         "extensionsUsed":["KHR_materials_unlit"],
+         "textures":[{"source":0}],"images":[{"bufferView":2,"mimeType":"image/png"}],
+         "accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]},
+                      {"bufferView":1,"componentType":5126,"count":6,"type":"VEC2"}],
+         "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":72},{"buffer":0,"byteOffset":72,"byteLength":48},
+                        {"buffer":0,"byteOffset":120,"byteLength":\(png.count)}],
+         "buffers":[{\(uri)"byteLength":\(buffer.count)}]}
+        """
+        return (json, buffer)
+    }
+
+    /// A page drawing the model at `model`, and the middle of what it drew.
+    private func drawModel(_ model: String, in root: URL) async throws -> NSColor {
+        let result = try await render("""
+        <!doctype html><html><head></head><body style="margin:0">
+        <script type="module">
+        import * as THREE from "three";
+        import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+        const renderer = new THREE.WebGLRenderer({ preserveDrawingBuffer: true });
+        renderer.setSize(innerWidth, innerHeight);
+        document.body.appendChild(renderer.domElement);
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xff0000);
+        const camera = new THREE.OrthographicCamera(-1.2, 1.2, 1.2, -1.2, 0.1, 10);
+        camera.position.z = 5;
+        const ready = new GLTFLoader().loadAsync("\(model)").then((g) => scene.add(g.scene));
+        window.lamp = { duration: 1, ready, render() { renderer.render(scene, camera); } };
+        </script></body></html>
+        """, in: root)
+        return try colour(at: (128, 128), of: result.stillURL)
+    }
+
+    /// A GLB whose texture is embedded in it is drawn textured: GLTFLoader
+    /// reads the picture through a `blob:` address of the page's own, which
+    /// the policy lets it fetch (Codex, round 3 on item 6).
+    @Test func aGLBWithAnEmbeddedTextureIsDrawnTextured() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (json, buffer) = try texturedQuad(dataURI: false)
+        var text = Data(json.utf8)
+        while text.count % 4 != 0 { text.append(0x20) }
+        func word(_ value: Int) -> Data { withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) } }
+        var glb = word(0x4654_6C67) + word(2) + word(12 + 8 + text.count + 8 + buffer.count)
+        glb += word(text.count) + word(0x4E4F_534A) + text
+        glb += word(buffer.count) + word(0x004E_4942) + buffer
+        try glb.write(to: root.appendingPathComponent("Assets/quad.glb"))
+        let middle = try await drawModel("quad.glb", in: root)
+        #expect(middle.blueComponent > 0.8 && middle.redComponent < 0.3 && middle.greenComponent < 0.3, "\(middle)")
+    }
+
+    /// A glTF whose buffer is a `data:` address, its texture inside it, is
+    /// drawn textured: GLTFLoader fetches the buffer from that address
+    /// (Codex, round 3 on item 6).
+    @Test func aGLTFWithADataBufferIsDrawnTextured() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try texturedQuad(dataURI: true).json.write(to: root.appendingPathComponent("Assets/quad.gltf"), atomically: true, encoding: .utf8)
+        let middle = try await drawModel("quad.gltf", in: root)
+        #expect(middle.blueComponent > 0.8 && middle.redComponent < 0.3 && middle.greenComponent < 0.3, "\(middle)")
+    }
+
     /// The deck format's example page renders as written.
     @Test func theDeckFormatsExampleRenders() async throws {
         let root = try folder()
