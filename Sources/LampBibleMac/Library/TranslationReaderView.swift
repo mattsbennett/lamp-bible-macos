@@ -1678,11 +1678,17 @@ struct TranslationReaderView: View, Equatable {
                     Text(String(number))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color(nsColor: .lampLink))
-                    Text(footnote.content)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // Styled, as the phone draws it: its passages in the
+                    // note's own translation, a companion's with no Open
+                    // buttons.
+                    ReaderFootnoteText(
+                        footnote: footnote, translationID: data.translationID, opensInReader: companionID == nil
+                    )
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .environmentObject(model)
                 case .crossReference(let label, let entry):
                     Text(label)
                         .font(.footnote.italic())

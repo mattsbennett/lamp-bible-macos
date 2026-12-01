@@ -118,8 +118,72 @@ struct ReaderCrossReferenceEntry: View {
     }
 }
 
+/// A translator's note's words, styled (`ReaderFootnoteStyling`): its
+/// passages preview in the note's own translation, unmapped; its links open
+/// their places through the window's reader, and are drawn plain until
+/// read, and for good where their module is not installed.
+struct ReaderFootnoteText: View {
+    let footnote: LampVerseFootnote
+    /// The translation whose note it is: the one its passages are numbered in.
+    let translationID: String
+    /// False for a companion's note: its passages preview with no Open
+    /// buttons, as a companion's cross-references do.
+    var opensInReader = true
+    @EnvironmentObject private var model: LibraryModel
+    @Environment(\.readerReferenceActions) private var referenceActions
+    /// The places its links name that can be opened, once read.
+    @State private var opening: (footnote: String, links: [LampApplicationLink])?
+    @State private var preview: ReaderNotePassagePreview?
+
+    var body: some View {
+        let open = opening?.footnote == footnote.id ? opening?.links ?? [] : []
+        BookInlineText(
+            attributedText: ReaderFootnoteStyling.styled(footnote, translationID: translationID) { open.contains($0) },
+            footnotes: [],
+            selectFootnote: { _ in }
+        )
+        .environment(\.bookLinkActions, BookLinkActions(
+            open: { link, _ in referenceActions.openPlace(link) },
+            previewPassage: { scripture in
+                let shown = ReaderFootnoteStyling.preview(scripture, translationID: translationID)
+                preview = ReaderNotePassagePreview(link: shown.link, translationID: shown.translationID)
+            }
+        ))
+        .popover(item: $preview) { shown in
+            ScriptureReferencePopover(link: shown.link, contextAmount: .oneVerse, translationID: shown.translationID)
+                .environment(\.readerReferenceActions, opensInReader ? referenceActions : ReaderCrossReferencePassage.noActions)
+                .environmentObject(model)
+        }
+        .task(id: "\(translationID)|\(footnote.id)") {
+            let links = ReaderFootnoteStyling.links(in: footnote, translationID: translationID)
+            guard !links.isEmpty else { return }
+            let installed = Set(model.modules.filter { $0.kind == .book }.map(\.id))
+            var opens: [LampApplicationLink] = []
+            for link in links {
+                switch link {
+                case .book(let moduleID?, _, _):
+                    if installed.contains(moduleID) { opens.append(link) }
+                case .commentaryPassage, .commentaryFrontMatter:
+                    if (try? await model.library.resolveCommentaryLink(link)) != nil { opens.append(link) }
+                default:
+                    break
+                }
+            }
+            guard !Task.isCancelled else { return }
+            opening = (footnote.id, opens)
+        }
+    }
+}
+
+/// A passage a translator's note cites, previewed in its translation.
+struct ReaderNotePassagePreview: Identifiable {
+    let id = UUID()
+    let link: LampScriptureLink
+    let translationID: String
+}
+
 /// One passage a cross-reference names, previewed in its own translation.
-private struct ReaderCrossReferencePassage: View {
+struct ReaderCrossReferencePassage: View {
     let passage: LampTranslationPassage
     let opensInReader: Bool
     @State private var isShowingPreview = false
@@ -140,7 +204,7 @@ private struct ReaderCrossReferencePassage: View {
     }
 
     /// No owner: the preview offers no Open buttons.
-    private static let noActions = ReaderReferenceActions(owner: nil, openInCurrent: { _ in }, openInNewTab: { _ in })
+    static let noActions = ReaderReferenceActions(owner: nil, openInCurrent: { _ in }, openInNewTab: { _ in })
 }
 
 struct ReaderParagraph: Identifiable {

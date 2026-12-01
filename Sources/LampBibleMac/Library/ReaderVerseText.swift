@@ -395,3 +395,56 @@ struct ReaderVerseText {
         return NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
     }
 }
+
+/// A translator's note as the reader draws it: its words resolved as core
+/// resolves a book's (`LampVerseFootnote.resolvedContent`), italic, bold,
+/// small capitals, its passages and its links, styled as the book reader
+/// styles them, read as a translation's (`LampTranslationNoteText`).
+enum ReaderFootnoteStyling {
+    /// `footnote` styled, a link opening only where `opens` says its place
+    /// can be opened: elsewhere its words are kept, plain, as the phone draws
+    /// a link to a module not installed.
+    static func styled(
+        _ footnote: LampVerseFootnote, translationID: String, opens: (LampApplicationLink) -> Bool
+    ) -> AttributedString {
+        var resolved = footnote.resolvedContent
+        var closed: [Range<AttributedString.Index>] = []
+        for run in resolved.runs {
+            guard let target = run.bookLinkTarget else { continue }
+            guard let link = link(of: target, translationID: translationID), opens(link) else {
+                closed.append(run.range)
+                continue
+            }
+        }
+        for range in closed {
+            resolved[range].bookLinkTarget = nil
+            resolved[range].link = nil
+        }
+        return BookReaderTextStyling.styled(
+            resolved, moduleID: translationID, containingKind: LampTranslationNoteText.containingKind
+        )
+    }
+
+    /// The place a link in a translation's note names; nil for none.
+    static func link(of target: LampLinkTarget, translationID: String) -> LampApplicationLink? {
+        LampApplicationLink(
+            target: target, containingKind: LampTranslationNoteText.containingKind, containingModuleID: translationID
+        )
+    }
+
+    /// The places `footnote`'s links name.
+    static func links(in footnote: LampVerseFootnote, translationID: String) -> [LampApplicationLink] {
+        footnote.resolvedContent.runs.compactMap { run in
+            run.bookLinkTarget.flatMap { link(of: $0, translationID: translationID) }
+        }
+    }
+
+    /// A passage a note cites, previewed in the translation whose note it
+    /// is, unmapped: a companion's note names its passages in the
+    /// companion's numbering.
+    static func preview(
+        _ scripture: ScriptureAnnotationLink, translationID: String
+    ) -> (link: LampScriptureLink, translationID: String) {
+        (LampScriptureLink(startReference: scripture.startReference, endReference: scripture.endReference), translationID)
+    }
+}

@@ -2570,7 +2570,8 @@ private struct VerseInspectorView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            Text(footnote.content)
+                            // Styled, as the reader's panel draws it.
+                            ReaderFootnoteText(footnote: footnote, translationID: reader.chapter?.translationID ?? request.translationID ?? "")
                                 .textSelection(.enabled)
                         }
                     }
