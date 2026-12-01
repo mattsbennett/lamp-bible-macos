@@ -1088,8 +1088,9 @@ page marks, so the writer can still edit them in Slide Studio.
   stand on: give the element the padding you want around its words. A frame
   may be moved, as with `transform: translate(…)`, but never turned, flipped
   or resized: one under any other `transform`, a `rotate`, `scale`,
-  `offset-path` or `zoom`, on it or an ancestor, or inside an SVG, is left
-  out with a note. Lamp reads up to 32 frames, and keeps one only where it
+  `offset-path` or `zoom`, on it or an ancestor, inside an SVG, or cut by a
+  clip (an ancestor's `overflow` other than `visible` or `contain: paint`,
+  or a `clip-path` on it or an ancestor), is left out with a note. Lamp reads up to 32 frames, and keeps one only where it
   lies on the slide.
 - **Settings.** Offer controls in a
   `<script type="application/lamp-settings+json">`: a list of
@@ -1108,8 +1109,9 @@ page marks, so the writer can still edit them in Slide Studio.
   frames still move once `render(0)` returns, by a timer or an animation of
   its own, is refused. A three.js page, WebGPU included, draws as an
   animation's does.
-- **Give it the deck.** Pass `deck`, the deck's file, and the `slide` the
-  design goes on: Lamp draws in the deck's theme with that slide's own theme
+- **Give it the deck.** Pass `deck`, the deck's file at the workspace's top
+  (`presentation.lampdeck`; a deck in a subfolder is refused for now), and
+  the `slide` the design goes on: Lamp draws in the deck's theme with that slide's own theme
   and ground laid over it, at the deck's shape, 1920 by 1080 or 1440 by
   1080. A `theme` in place of the deck draws widescreen, for trying a page
   out.

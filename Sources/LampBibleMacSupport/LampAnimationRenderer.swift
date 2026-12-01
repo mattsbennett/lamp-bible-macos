@@ -698,10 +698,26 @@ public enum LampAnimationRenderer {
     /// Whether the page has drawn with WebGPU, as the keep script saw: a
     /// page that has shows nothing until its first draw has built its
     /// shaders, so its first frame is drawn twice.
-    /// The failure the keep script recorded, its code alone, or null: read
-    /// from the page's own world, where the script keeps it.
-    nonisolated static let webGPUFailure =
-        "(() => { try { const code = window.__lampWebGPUKeep?.failure; return typeof code === 'string' ? code : null; } catch { return null; } })()"
+    /// The codes the keep script records.
+    nonisolated static let webGPUFailureCodes = ["keep", "offscreen", "storage"]
+    /// What crosses when the registry holds anything else.
+    nonisolated static let unknownWebGPUFailure = "unknown"
+
+    /// The failure the keep script recorded, read from the page's own world,
+    /// where the script keeps it: null for none, one of Lamp's codes, or a
+    /// fixed fallback, so nothing of the page's but a known code crosses,
+    /// whatever it puts on the registry (Codex, round 4 on item 6).
+    nonisolated static let webGPUFailure = """
+    (() => {
+      try {
+        const code = window.__lampWebGPUKeep?.failure;
+        if (code === undefined || code === null || code === false || code === "") return null;
+        return \(webGPUFailureCodes.map { "code === \"\($0)\"" }.joined(separator: " || ")) ? code : "\(unknownWebGPUFailure)";
+      } catch {
+        return "\(unknownWebGPUFailure)";
+      }
+    })()
+    """
 
     /// Lamp's own words for a failure the keep script records, by its code:
     /// only the code comes from the page.

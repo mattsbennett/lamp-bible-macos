@@ -333,6 +333,33 @@ struct SceneWallTests {
         }
     }
 
+    /// A frame a clip cuts is drawn smaller than it is laid out, so it is
+    /// left out with a note: one an `overflow: hidden` parent cuts, one in a
+    /// `contain: paint` parent, and one under a clip path, which can cut
+    /// anywhere. Its twin the parent holds whole is kept (Codex, round 4 on
+    /// item 6).
+    @Test func aFrameAClipCutsIsLeftOut() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try """
+        <!doctype html><html><body style="margin: 0">
+        <div style="position: absolute; left: 100px; top: 100px; width: 300px; height: 200px; overflow: hidden">
+          <div data-lamp-frame="cut" style="width: 400px; height: 100px"></div></div>
+        <div style="position: absolute; left: 100px; top: 400px; width: 300px; height: 200px; overflow: hidden">
+          <div data-lamp-frame="whole" style="width: 300px; height: 100px"></div></div>
+        <div style="position: absolute; left: 600px; top: 100px; width: 300px; height: 200px; contain: paint">
+          <div data-lamp-frame="contained" style="width: 300px; height: 300px"></div></div>
+        <div style="position: absolute; left: 600px; top: 400px; width: 300px; height: 200px; clip-path: inset(10px)">
+          <div data-lamp-frame="pathed" style="height: 100px"></div></div>
+        </body></html>
+        """.write(to: root.appendingPathComponent("Assets/clipped.html"), atomically: true, encoding: .utf8)
+        let drawn = try await draw("clipped.html", in: root)
+        #expect(drawn.frames.map(\.name) == ["whole"], "\(drawn.frames.map(\.name)) \(drawn.notes)")
+        for name in ["cut", "contained", "pathed"] {
+            #expect(drawn.notes.contains { $0.contains("‘\(name)’ is left out: a clip") }, "\(name): \(drawn.notes)")
+        }
+    }
+
     // MARK: - One drawing, one page
 
     /// Each drawing has a web view of its own, at one address: a page that

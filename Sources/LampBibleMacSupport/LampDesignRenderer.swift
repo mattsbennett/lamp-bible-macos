@@ -735,6 +735,24 @@ public final class LampDesignRenderer {
       }
       const box = element.getBoundingClientRect();
       if (Math.abs(box.width - element.offsetWidth) >= 1 || Math.abs(box.height - element.offsetHeight) >= 1) return "size";
+      // Drawn smaller than laid out: cut by a clip on it or an ancestor,
+      // which the box on screen doesn't show (Codex, round 4 on item 6).
+      for (let at = element; at && at.nodeType === 1; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        const path = style.clipPath ?? style.getPropertyValue("clip-path");
+        // Where a clip path cuts can't be read, so any is taken to cut.
+        if (path && path !== "none") return "clipped";
+        if (at === element) continue;
+        const contained = /\\b(paint|strict|content)\\b/.test(style.contain || "");
+        const overflows = [style.overflowX, style.overflowY].some(value => value && value !== "visible");
+        if (!contained && !overflows) continue;
+        const edge = at.getBoundingClientRect();
+        const px = name => parseFloat(style.getPropertyValue(name)) || 0;
+        const left = edge.left + px("border-left-width"), right = edge.right - px("border-right-width");
+        const top = edge.top + px("border-top-width"), bottom = edge.bottom - px("border-bottom-width");
+        if (box.left < left - 1 + 1e-6 || box.right > right + 1 - 1e-6
+            || box.top < top - 1 + 1e-6 || box.bottom > bottom + 1 - 1e-6) return "clipped";
+      }
       return null;
     };
     const elements = document.querySelectorAll("[data-lamp-frame]");
@@ -822,6 +840,7 @@ public final class LampDesignRenderer {
                 let why = switch changed {
                 case "svg": "it is inside an SVG"
                 case "size": "it is drawn at another size than it is laid out"
+                case "clipped": "a clip on it or an ancestor cuts it, so it is drawn smaller than it is laid out"
                 case "transform": "a transform on it or an ancestor does more than move it"
                 default: "it or an ancestor has a \(changed.prefix(20))"
                 }
@@ -1066,10 +1085,19 @@ final class DesignThree {
         self.manifest = manifest
     }
 
+    /// The paths kept, for tests: only ever the manifest's.
+    var kept: Set<String> { Set(checked.keys) }
+
     func file(_ relative: String) -> Result<(data: Data, hash: String), DesignFiles.Refusal> {
+        // A path the manifest doesn't name is refused before anything is
+        // kept: the session keeps only Lamp's own files, whatever a page asks
+        // for (Codex, round 4 on item 6).
+        guard let expected = manifest[relative] else {
+            return .failure(.init(code: .fileDoesNotExist, why: "not one of the three.js files Lamp has"))
+        }
         if let known = checked[relative] { return known }
         let answer: Result<(data: Data, hash: String), DesignFiles.Refusal>
-        if let expected = manifest[relative], let data = try? Data(contentsOf: folder.appendingPathComponent(relative)) {
+        if let data = try? Data(contentsOf: folder.appendingPathComponent(relative)) {
             let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             answer = hash == expected
                 ? .success((data, hash))

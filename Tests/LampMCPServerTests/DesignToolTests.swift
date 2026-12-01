@@ -255,6 +255,33 @@ struct DesignToolTests {
         }
     }
 
+    /// A deck in a subfolder is refused before anything is read or written:
+    /// the deck tools and `--render-deck` look for its pictures in different
+    /// folders, so no path to the still would serve both (Codex, round 4 on
+    /// item 6).
+    @Test func aDeckInASubfolderIsRefusedAndNothingWritten() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let drafts = fixture.workspace.appendingPathComponent("drafts", isDirectory: true)
+        try FileManager.default.createDirectory(at: drafts, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: fixture.workspace.appendingPathComponent("presentation.lampdeck"), to: drafts.appendingPathComponent("talk.lampdeck")
+        )
+        await #expect(throws: LampDesignTool.ToolError.deckNotAtTop("drafts/talk.lampdeck")) {
+            try await fixture.handler.call(name: "render_design", arguments: [
+                "page": .string("Assets/cards.html"), "deck": .string("drafts/talk.lampdeck"), "slide": .int(1),
+            ])
+        }
+        let assets = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+        #expect(assets == ["cards.html"], "\(assets)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: drafts.path) == ["talk.lampdeck"])
+        // The same deck at the top draws.
+        let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
+        ]))
+        #expect(drawn["still"] is String)
+    }
+
     /// A slide given that isn't a whole number is refused, not read as no
     /// slide, which would draw the deck's own theme (Codex, round 3 on
     /// item 6).
@@ -294,6 +321,46 @@ struct DesignToolTests {
             ])
         }
     }
+
+    /// A data URL setting is one spelling whichever way it comes: through
+    /// MCP, which the SDK reads as data, and through the command line's
+    /// function, as its text. Both draw with the same fingerprint, and both
+    /// refuse one past the limit in its one spelling (Codex, round 4 on
+    /// item 6).
+    @Test func aDataURLSettingIsOneSettingEitherWay() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let theme = LampPresentationTheme(id: "t", backgroundColor: "#000000", foregroundColor: "#FFFFFF", accentColor: "#FF0000")
+        let themeValue: Value = .object([
+            "backgroundColor": .string("#000000"), "foregroundColor": .string("#FFFFFF"), "accentColor": .string("#FF0000"),
+        ])
+        func viaMCP(_ url: String) async throws -> [String: Any] {
+            // As the SDK decodes a call's arguments.
+            let settings = try JSONDecoder().decode(Value.self, from: JSONSerialization.data(withJSONObject: ["s": url]))
+            return try report(try await fixture.handler.call(name: "render_design", arguments: [
+                "page": .string("Assets/cards.html"), "theme": themeValue, "settings": settings,
+            ]))
+        }
+        func viaCommandLine(_ url: String) async throws -> LampDesignTool.Report {
+            let session = await LampDesignRenderer(three: Self.three)
+            return try await LampDesignTool.render(
+                .init(page: "Assets/cards.html", source: .theme(theme), settings: ["s": .text(url)]),
+                in: fixture.workspace, session: session
+            ).report
+        }
+        let url = "data:,Hello%20there"
+        let mcp = try await viaMCP(url)
+        let command = try await viaCommandLine(url)
+        #expect(mcp["with"] as? String == command.with)
+        #expect(command.applied["s"] == .text("data:text/plain;base64,SGVsbG8gdGhlcmU="))
+        let long = "data:," + String(repeating: "a", count: 150)
+        await #expect(throws: LampDesignTool.ToolError.badSetting("‘s’ is over 200 characters.")) { _ = try await viaMCP(long) }
+        await #expect(throws: LampDesignTool.ToolError.badSetting("‘s’ is over 200 characters.")) { _ = try await viaCommandLine(long) }
+    }
+
+    static let three = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AnimationRuntime/three")
 
     /// A slide number far out of range is refused, not a trap: `Int.min`
     /// can't be made an index (Codex, round 2 on item 6).

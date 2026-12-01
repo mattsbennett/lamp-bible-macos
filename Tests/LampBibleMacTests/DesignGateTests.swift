@@ -4,6 +4,7 @@ import Foundation
 import LampCore
 import LampPresentationUI
 import Testing
+import WebKit
 @testable import LampBibleMacSupport
 
 extension LampDesignRenderer {
@@ -414,6 +415,54 @@ struct DesignGateTests {
         try first.write(to: css, atomically: true, encoding: .utf8)
         let alone = try await session.render(file: assets.appendingPathComponent("twice.html"), theme: Self.vespers)
         #expect(rewritten.fingerprint == alone.fingerprint)
+    }
+
+    /// The session keeps only Lamp's own three.js files: a path the manifest
+    /// doesn't name is refused and nothing of it kept, however many a page
+    /// asks for (Codex, round 4 on item 6).
+    @Test func aPathThreeLacksLeavesTheSessionAsItWas() throws {
+        let manifest = try #require(LampAnimationRuntime.manifest(in: three)?.files)
+        let session = DesignThree(folder: three, manifest: manifest)
+        for path in ["build/nope.js", "examples/jsm/missing/\(UUID().uuidString).js"] {
+            guard case .failure = session.file(path) else {
+                Issue.record("\(path) was served")
+                continue
+            }
+        }
+        #expect(session.kept.isEmpty, "\(session.kept)")
+        guard case .success = session.file("build/three.module.js") else {
+            Issue.record("Lamp's three wasn't served")
+            return
+        }
+        #expect(session.kept == ["build/three.module.js"])
+    }
+
+    /// Only a known code crosses from the page's world for a WebGPU failure,
+    /// or a fixed fallback: a registry holding a megabyte of text sends
+    /// Swift the fallback, not the text (Codex, round 4 on item 6). Loaded
+    /// and asked in a web view of the test's own, and waited for by its
+    /// navigation, not a clock.
+    @Test func onlyAKnownWebGPUCodeCrosses() async throws {
+        final class Loaded: NSObject, WKNavigationDelegate {
+            var done: CheckedContinuation<Void, Never>?
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done?.resume(); done = nil }
+        }
+        let view = WKWebView(frame: .init(x: 0, y: 0, width: 64, height: 64))
+        let loaded = Loaded()
+        view.navigationDelegate = loaded
+        await withCheckedContinuation { continuation in
+            loaded.done = continuation
+            view.loadHTMLString("<!doctype html><body></body>", baseURL: nil)
+        }
+        func code(_ failure: String) async throws -> String? {
+            _ = try await view.evaluateJavaScript("window.__lampWebGPUKeep = { failure: \(failure) }; true")
+            return try await view.evaluateJavaScript(LampAnimationRenderer.webGPUFailure) as? String
+        }
+        #expect(try await code(#""x".repeat(1 << 20)"#) == LampAnimationRenderer.unknownWebGPUFailure)
+        #expect(try await code("({ toString() { return 'keep'; } })") == LampAnimationRenderer.unknownWebGPUFailure)
+        #expect(try await code(#""keep""#) == "keep")
+        #expect(try await code(#""storage""#) == "storage")
+        #expect(try await code("null") == nil)
     }
 
     /// Lamp's three.js is served only as its manifest has it: a file

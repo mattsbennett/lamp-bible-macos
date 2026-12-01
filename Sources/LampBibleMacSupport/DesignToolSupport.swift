@@ -38,6 +38,7 @@ public enum LampDesignTool {
     public enum ToolError: Error, LocalizedError, Equatable {
         case badSetting(String)
         case badTheme(String)
+        case deckNotAtTop(String)
         case stillNotWritten(String)
 
         public var errorDescription: String? {
@@ -47,6 +48,11 @@ public enum LampDesignTool {
                 "The theme isn't one Lamp can read: \(detail). Give backgroundColor, foregroundColor and accentColor as "
                     + "#RRGGBB, and optionally typeface, headingTypeface and highlights."
             case .stillNotWritten(let detail): "The still could not be written beside the page: \(detail)"
+            case .deckNotAtTop(let path):
+                "‘\(path.prefix(200))’ isn't at the workspace's top. render_design draws for a deck there, such as "
+                    + "presentation.lampdeck, for now: Lamp's deck tools find a subfolder deck's pictures from the "
+                    + "workspace's top and lamp-mcp --render-deck from the deck's own folder, so no one path to the "
+                    + "still serves both. Nothing was drawn or written."
             }
         }
     }
@@ -171,7 +177,19 @@ public enum LampDesignTool {
         guard settings.count <= LampDesignRenderer.mostSettings else {
             throw ToolError.badSetting("give at most \(LampDesignRenderer.mostSettings), not \(settings.count).")
         }
-        for (name, value) in settings {
+        var checked: [String: LampDesignRenderer.Value] = [:]
+        for (name, given) in settings {
+            var value = given
+            // Text five times the limit can't come within it in any
+            // spelling: refused before it is decoded.
+            if case .text(let text) = given, text.utf16.count > 5 * LampDesignRenderer.longestAttribute {
+                throw ToolError.badSetting("‘\(name.prefix(40))’ is over \(LampDesignRenderer.longestAttribute) characters.")
+            }
+            // A data URL in one spelling, whichever way it came: the MCP
+            // SDK reads one as data, the command line keeps its text
+            // (Codex, round 4 on item 6).
+            if case .text(let text) = given, let canonical = canonicalDataURL(text) { value = .text(canonical) }
+            checked[name] = value
             guard name.range(of: LampDesignRenderer.namePattern, options: .regularExpression) != nil else {
                 throw ToolError.badSetting("‘\(name.prefix(40))’ isn't a name of 1 to 40 letters, digits, dashes or underscores.")
             }
@@ -183,7 +201,35 @@ public enum LampDesignTool {
             default: continue
             }
         }
-        return settings
+        return checked
+    }
+
+    /// `text` as a data URL in one spelling, `data:<type>;base64,<data>`,
+    /// where it is one as the MCP SDK reads one (RFC 2397: a media type,
+    /// then optionally a charset, then optionally `base64`); nil otherwise.
+    static func canonicalDataURL(_ text: String) -> String? {
+        guard text.hasPrefix("data:"), let comma = text.firstIndex(of: ",") else { return nil }
+        let header = text[text.index(text.startIndex, offsetBy: 5)..<comma]
+        let encoded = String(text[text.index(after: comma)...])
+        var parts = header.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+        let media = parts.isEmpty ? "" : parts.removeFirst()
+        var charset: String?
+        if let first = parts.first, first.hasPrefix("charset="), first.count > "charset=".count {
+            charset = String(first.dropFirst("charset=".count))
+            parts.removeFirst()
+        }
+        if parts.first == "base64" { parts.removeFirst() }
+        guard parts.isEmpty, !media.contains(",") else { return nil }
+        var type = media.isEmpty ? "text/plain" : media
+        if let charset, type.hasPrefix("text/") { type += ";charset=\(charset)" }
+        let data: Data?
+        if text.contains(";base64,") {
+            data = Data(base64Encoded: encoded)
+        } else {
+            data = encoded.removingPercentEncoding?.data(using: .utf8)
+        }
+        guard let data else { return nil }
+        return "data:\(type);base64,\(data.base64EncodedString())"
     }
 
     /// The theme and size to draw in: a deck's, its slide's own theme laid
@@ -196,6 +242,11 @@ public enum LampDesignTool {
         case .theme(let theme):
             return (theme, .widescreen)
         case .deck(let path, let number):
+            // A deck at the workspace's top only, for now, before anything is
+            // read or written: in a subfolder, the deck tools and
+            // `--render-deck` would look for the still in different places
+            // (Codex, round 4 on item 6; the plan's follow-ups).
+            guard !path.contains("/") else { throw ToolError.deckNotAtTop(path) }
             let deck: LampPresentationDeck
             do {
                 deck = try LampPresentationDeckStore.decodeUnvalidated(try LampDeckTools.deckFile(path, in: workspace))
