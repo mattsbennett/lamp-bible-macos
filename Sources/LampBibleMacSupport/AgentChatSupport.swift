@@ -1959,39 +1959,69 @@ public final class AgentSpawnedProcess: @unchecked Sendable {
     @discardableResult
     public func terminate() -> Bool { signalGroup(SIGTERM) }
 
-    /// Kills every process in the run's group, again until none is left.
-    /// One SIGKILL is not enough: a process being forked as its group is
-    /// signalled can miss the signal (22 of 300 sleeps forked as the kill
-    /// landed survived it, on this Mac), and a survivor holding the run's
-    /// output keeps the run from ever ending. A killed process leaves the
-    /// group as it exits, so the group is empty once `killpg` reaches no
-    /// one: it then fails, with EPERM while the unreaped process holds the
-    /// group's number and ESRCH after. Gives up after `limit` kills, about a
-    /// second, having done at least what one kill did. As `signalGroup`, it
-    /// sends nothing once the process is released. Returns whether there was
-    /// a group to kill.
+    /// Kills every process in the run's group, again until none is left;
+    /// see `killGroups`. Returns whether there was a group to kill.
     @discardableResult
     public func killGroup(limit: Int = 200) -> Bool {
-        var kills = 0
-        while kills < limit {
-            lock.lock()
-            guard pid > 0, !released else {
-                lock.unlock()
-                return kills > 0
-            }
-            let reached = killpg(pid, SIGKILL) == 0
-            lock.unlock()
-            guard reached else { return true }
-            kills += 1
-            Self.afterAGroupKill?(kills)
-            usleep(5_000)
-        }
-        return true
+        let started = { lock.lock(); defer { lock.unlock() }; return pid > 0 && !released }()
+        Self.killGroups([self], limit: limit)
+        return started
     }
 
-    /// Tests only: runs after each kill `killGroup` sends, with how many it
-    /// has sent, so a test can add a member between two.
-    @TaskLocal public static var afterAGroupKill: (@Sendable (_ kills: Int) -> Void)?
+    /// Kills every process in each run's group, again until none is left in
+    /// any. One SIGKILL is not enough: a process being forked as its group
+    /// is signalled can miss the signal (22 of 300 sleeps forked as the kill
+    /// landed survived it, on this Mac), and a survivor holding a run's
+    /// output keeps the run from ever ending.
+    ///
+    /// - A killed process leaves its group as it exits, so a group is empty
+    ///   once `killpg` reaches no one: it fails, with EPERM while the
+    ///   unreaped process holds the group's number and ESRCH after.
+    /// - One miss is not proof. Darwin lists a group's members before it
+    ///   signals them, so a member forking and exiting during the list can
+    ///   leave a child the list missed. A group counts as empty after two
+    ///   misses in a row.
+    /// - Every group is killed on each pass, under one limit shared by all:
+    ///   5 ms apart, at most `limit` passes, about a second. A process that
+    ///   can't die (stuck in the kernel) is not waited out for ever, and at
+    ///   least what one kill did is done.
+    /// - As `signalGroup`, nothing is sent once a process is released, and
+    ///   the lock is held only for each kill.
+    public static func killGroups(_ processes: [AgentSpawnedProcess], limit: Int = 200) {
+        var left = processes.map { (process: $0, misses: 0) }
+        var passes = 0
+        while !left.isEmpty, passes < limit {
+            var reached = false
+            left = left.compactMap { entry -> (process: AgentSpawnedProcess, misses: Int)? in
+                switch entry.process.killOnce() {
+                case nil:
+                    return nil
+                case true?:
+                    reached = true
+                    return (entry.process, 0)
+                case false?:
+                    return entry.misses + 1 < 2 ? (entry.process, entry.misses + 1) : nil
+                }
+            }
+            passes += 1
+            afterAGroupKill?(passes, reached)
+            if !left.isEmpty { usleep(5_000) }
+        }
+    }
+
+    /// One SIGKILL to the group: whether it reached anyone, or nil once the
+    /// process is released (or before it starts), when nothing is sent.
+    private func killOnce() -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pid > 0, !released else { return nil }
+        return killpg(pid, SIGKILL) == 0
+    }
+
+    /// Tests only: runs after each pass `killGroups` makes, with how many it
+    /// has made and whether that one reached anyone, so a test can add a
+    /// member between two.
+    @TaskLocal public static var afterAGroupKill: (@Sendable (_ passes: Int, _ reached: Bool) -> Void)?
 }
 
 /// Where an account stands against its plan's limits, as lines fit to show.

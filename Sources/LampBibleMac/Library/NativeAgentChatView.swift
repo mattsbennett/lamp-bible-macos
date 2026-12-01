@@ -105,7 +105,7 @@ enum AgentHelperProcesses {
         processes.forEach { $0.terminate() }
         let deadline = Date().addingTimeInterval(1)
         while processes.contains(where: \.isRunning), Date() < deadline { usleep(20_000) }
-        processes.forEach { $0.killGroup() }
+        AgentSpawnedProcess.killGroups(processes)
     }
 }
 
