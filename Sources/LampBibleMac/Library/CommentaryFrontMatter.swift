@@ -221,7 +221,9 @@ extension CommentaryDocument {
         let contents = load.contents
         var writer = CommentaryTextWriter(style: style)
         var spacing: CGFloat = 0
-        func add(_ block: NSAttributedString, spacedBy space: CGFloat) {
+        var places = CommentaryDocument.Places()
+        @discardableResult
+        func add(_ block: NSAttributedString, spacedBy space: CGFloat) -> Int {
             writer.append(block, spacingBefore: space)
         }
         func mark(_ section: LampCommentaryFrontMatterSection) -> CommentarySectionMark {
@@ -243,14 +245,20 @@ extension CommentaryDocument {
             let (pieces, _) = writer.blockPieces(
                 page.page.blocks, sectionID: section.id, moduleID: place.moduleID, notes: [], numbers: [:]
             )
+            var blockStarts: [Int?] = Array(repeating: nil, count: page.page.blocks.count)
             for (index, piece) in pieces.enumerated() {
+                let location: Int
                 switch piece {
-                case .text(let text, let space):
-                    add(text, spacedBy: index == 0 ? spacing : space)
-                case .attachment(let attachment, let space, let indent):
-                    add(writer.attachmentParagraph(attachment, indent: indent), spacedBy: index == 0 ? spacing : space)
+                case .text(let text, let space, _):
+                    location = add(text, spacedBy: index == 0 ? spacing : space)
+                case .attachment(let attachment, let space, let indent, _):
+                    location = add(writer.attachmentParagraph(attachment, indent: indent), spacedBy: index == 0 ? spacing : space)
+                }
+                if blockStarts.indices.contains(piece.block), blockStarts[piece.block] == nil {
+                    blockStarts[piece.block] = location
                 }
             }
+            places.record(blocks: blockStarts, of: LampExactID(section.sectionID), row: 0)
             if !pieces.isEmpty { spacing = 18 }
             listed = contents.below(section.sectionID)
         } else {
@@ -272,7 +280,8 @@ extension CommentaryDocument {
             anchors: [],
             anchorLocations: [],
             targets: [],
-            targetLocations: []
+            targetLocations: [],
+            places: places
         )
     }
 }

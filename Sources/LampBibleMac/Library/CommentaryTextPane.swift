@@ -147,6 +147,78 @@ struct CommentaryDocument: @unchecked Sendable {
     let targets: [Target]
     /// Where each target is, in UTF-16 offsets into `text`.
     let targetLocations: [Int]
+    /// Where a link's place is in the text: each unit drawn, and each of a
+    /// unit's or a front-matter section's blocks.
+    var places = Places()
+
+    /// Where the places a link names are in a document: a unit at its row,
+    /// and a block where its first piece is drawn.
+    struct Places: Sendable {
+        /// A unit's or a section's block, by the owner's id's bytes and the
+        /// block's index among its blocks.
+        struct BlockKey: Hashable, Sendable {
+            let owner: LampExactID
+            let block: Int
+        }
+
+        /// Each unit, by its id's bytes (`LampCommentaryUnit.id`): where its
+        /// row begins, or the row whose outline path it is folded into.
+        private(set) var units: [LampExactID: Int] = [:]
+        private(set) var blocks: [BlockKey: Int] = [:]
+
+        /// Records `unit` at `location`, unless it is already recorded: a
+        /// unit is drawn once, and folded into one path.
+        mutating func record(unit: String, at location: Int) {
+            let key = LampExactID(unit)
+            if units[key] == nil { units[key] = location }
+        }
+
+        /// Records where each of `owner`'s blocks begins, `starts` by block
+        /// index. A block that draws nothing is at the next block drawn, or
+        /// with none after it, the last drawn before it, or with none drawn,
+        /// at `row`, where its unit or section begins.
+        mutating func record(blocks starts: [Int?], of owner: LampExactID, row: Int) {
+            var previous = Array<Int?>(repeating: nil, count: starts.count)
+            var last: Int?
+            for index in starts.indices {
+                last = starts[index] ?? last
+                previous[index] = last
+            }
+            var next: Int?
+            for index in starts.indices.reversed() {
+                next = starts[index] ?? next
+                let key = BlockKey(owner: owner, block: index)
+                if blocks[key] == nil { blocks[key] = next ?? previous[index] ?? row }
+            }
+        }
+
+        /// Where `owner`'s `block` begins, or with no block, or one it does
+        /// not hold, where the unit does; nil for a unit not drawn here.
+        func location(of owner: String, block: Int?) -> Int? {
+            let key = LampExactID(owner)
+            if let block, let location = blocks[BlockKey(owner: key, block: block)] { return location }
+            return units[key]
+        }
+    }
+
+    /// Where the pane goes to show `place`: a note's row, or its block; a
+    /// front-matter section's block, or the section's top. Nil for a place
+    /// this document does not draw: another commentary's or book's front
+    /// matter, a note in a chapter's document it is not in, or any note in
+    /// front matter.
+    func location(of place: CommentaryPlace) -> Int? {
+        switch place {
+        case .note(let note):
+            guard key.frontMatter == nil else { return nil }
+            return places.location(of: note.unitKey, block: note.block?.block)
+        case .frontMatter(let section, let block):
+            guard let shown = key.frontMatter,
+                  LampExactID(shown.moduleID) == LampExactID(section.moduleID),
+                  shown.bookNumber == section.bookNumber else { return nil }
+            guard let block, let sectionID = section.sectionID else { return 0 }
+            return places.location(of: sectionID, block: block.block) ?? 0
+        }
+    }
 
     /// Where the pane goes to show `target`: one of `targets`.
     func location(of target: Target) -> Int? {
@@ -235,6 +307,7 @@ struct CommentaryDocument: @unchecked Sendable {
         var locations: [Int] = []
         var targets: [Target] = []
         var targetLocations: [Int] = []
+        var places = Places()
         // A folded row's path is reached over each section in its trail.
         func reach(_ trail: [LampCommentaryUnit], at location: Int) {
             for section in trail {
@@ -271,6 +344,7 @@ struct CommentaryDocument: @unchecked Sendable {
             // then no place to go. Its target at the text's end had the
             // pane read past the text when followed (found by Codex).
             let start: Int?
+            var blockStarts: [Int?] = []
             if let title = row.unit.outlineTitle {
                 let pathStart = writer.append(writer.outlinePath(path + [title]), spacingBefore: spacing)
                 reach(row.trail, at: pathStart)
@@ -283,12 +357,15 @@ struct CommentaryDocument: @unchecked Sendable {
                     let pathStart = writer.append(writer.outlinePath(path), spacingBefore: spacing)
                     reach(row.trail, at: pathStart)
                     start = pathStart
-                    shownLabel = writer.appendUnit(row.unit, underPath: true, after: nil, spacingBefore: 14).label
+                    let drawnUnit = writer.appendUnit(row.unit, underPath: true, after: nil, spacingBefore: 14)
+                    shownLabel = drawnUnit.label
+                    blockStarts = drawnUnit.blocks
                 } else {
                     // A row whose label repeats the one above is reached at
                     // its words, its first paragraph drawn.
                     let drawnUnit = writer.appendUnit(row.unit, underPath: false, after: shownLabel, spacingBefore: spacing)
                     start = drawnUnit.start
+                    blockStarts = drawnUnit.blocks
                     if drawnUnit.start != nil { shownLabel = drawnUnit.label }
                 }
                 // A rule between two pieces of comment, but not under an
@@ -300,6 +377,12 @@ struct CommentaryDocument: @unchecked Sendable {
             // The row is reached where it begins, its sections' path above
             // its label, so the section it is under is in view.
             guard let rowStart = start else { continue }
+            // A link to the unit lands on its row, and one to a unit folded
+            // into the row's path lands on the path; a block, where it is
+            // drawn.
+            places.record(unit: row.unit.id, at: rowStart)
+            for folded in row.trail { places.record(unit: folded.id, at: rowStart) }
+            places.record(blocks: blockStarts, of: LampExactID(row.unit.id), row: rowStart)
             let anchor = VerseAnchor(reference: row.unit.startReference, endReference: row.unit.endReference)
             anchors.append(anchor)
             locations.append(rowStart)
@@ -315,7 +398,8 @@ struct CommentaryDocument: @unchecked Sendable {
             anchors: anchors,
             anchorLocations: locations,
             targets: targets,
-            targetLocations: targetLocations
+            targetLocations: targetLocations,
+            places: places
         )
     }
 
@@ -600,7 +684,7 @@ struct CommentaryTextWriter {
     /// where it set its title.
     mutating func appendUnit(
         _ unit: LampCommentaryUnit, underPath: Bool, after shown: String?, spacingBefore: CGFloat
-    ) -> (start: Int?, label: String?) {
+    ) -> (start: Int?, label: String?, blocks: [Int?]) {
         let links = unit.scriptureLinks
         let unmatched = Self.unmatchedLinks(of: unit, links: links)
         // A unit whose blocks draw is drawn by them, where their copy for an
@@ -616,10 +700,15 @@ struct CommentaryTextWriter {
         var spacing = spacingBefore
         var start: Int?
         var label: String?
-        func add(_ block: NSAttributedString, spacedBy space: CGFloat? = nil) {
+        /// Where each of the unit's blocks begins, by its index: nil for one
+        /// that draws nothing.
+        var blockStarts: [Int?] = []
+        @discardableResult
+        func add(_ block: NSAttributedString, spacedBy space: CGFloat? = nil) -> Int {
             let location = append(block, spacingBefore: start == nil ? spacing : space ?? spacing)
             if start == nil { start = location }
             spacing = 10
+            return location
         }
         if let title = unit.shownTitle {
             let hasText = LampCommentaryOutline.hasText(unit)
@@ -667,12 +756,17 @@ struct CommentaryTextWriter {
                         blocks, sectionID: unit.id, moduleID: unit.moduleID, notes: notes, numbers: unit.footnoteNumbers
                     )
                     marks = unitMarks
+                    blockStarts = Array(repeating: nil, count: blocks.count)
                     for piece in pieces {
+                        let location: Int
                         switch piece {
-                        case .text(let text, let space):
-                            add(text, spacedBy: space)
-                        case .attachment(let attachment, let space, let indent):
-                            add(attachmentParagraph(attachment, indent: indent), spacedBy: space)
+                        case .text(let text, let space, _):
+                            location = add(text, spacedBy: space)
+                        case .attachment(let attachment, let space, let indent, _):
+                            location = add(attachmentParagraph(attachment, indent: indent), spacedBy: space)
+                        }
+                        if blockStarts.indices.contains(piece.block), blockStarts[piece.block] == nil {
+                            blockStarts[piece.block] = location
                         }
                     }
                 }
@@ -709,7 +803,7 @@ struct CommentaryTextWriter {
         if !appended.isEmpty {
             add(appendedLinks(appended, font: proseFont(size: fontSize)))
         }
-        return (start, label)
+        return (start, label, blockStarts)
     }
 
     /// The passage a reference covers, its end its start where it has none,
@@ -756,9 +850,19 @@ struct CommentaryTextWriter {
     /// One thing a unit's blocks draw in the pane, with the space above it:
     /// a paragraph or more of text, or an attachment of its own, a block
     /// drawn by a view or a divider, set in by `indent`.
+    ///
+    /// Each piece names the block it is of, by its index among the blocks
+    /// given, before those that draw nothing are left out: the index a
+    /// link's anchor names (`LampBlockAnchor.block`).
     enum BlockPiece {
-        case text(NSAttributedString, spacing: CGFloat)
-        case attachment(NSTextAttachment, spacing: CGFloat, indent: CGFloat)
+        case text(NSAttributedString, spacing: CGFloat, block: Int)
+        case attachment(NSTextAttachment, spacing: CGFloat, indent: CGFloat, block: Int)
+
+        var block: Int {
+            switch self {
+            case .text(_, _, let block), .attachment(_, _, _, let block): block
+            }
+        }
     }
 
     /// A unit's blocks, or a front-matter section's, as the pane draws them,
@@ -776,7 +880,7 @@ struct CommentaryTextWriter {
         _ blocks: [LampBookContentBlock], sectionID: String, moduleID: String,
         notes: [LampBookFootnote], numbers footnoteNumbers: [String: Int]
     ) -> (pieces: [BlockPiece], marks: CommentaryNoteMarks) {
-        let drawn = blocks.filter(LampBookDrawnText.draws)
+        let drawn = blocks.enumerated().filter { LampBookDrawnText.draws($0.element) }
         let moduleMedia = media[moduleID]
         let mediaByID = mediaIndex[moduleID] ?? [:]
         func isView(_ block: LampBookContentBlock) -> Bool {
@@ -789,7 +893,7 @@ struct CommentaryTextWriter {
         // The unit's document: its blocks drawn by views alone, so a unit's
         // prose styles its texts once, as the pane's text, and its notes,
         // which a marker opens.
-        let viewBlocks = drawn.filter(isView)
+        let viewBlocks = drawn.map(\.element).filter(isView)
         let document = BookSectionReaderDocument(
             sectionID: sectionID,
             moduleID: moduleID,
@@ -812,14 +916,16 @@ struct CommentaryTextWriter {
         }
 
         var pieces: [BlockPiece] = []
+        /// The block the pieces now appended are of.
+        var current = 0
         func prose(_ content: LampBookAnnotatedText, font: NSFont, color: NSColor = .lampProse,
                    indent: CGFloat = 0, spacing: CGFloat = 10) {
             let paragraph = paragraphStyle(font: font, headIndent: indent)
             pieces.append(.text(blockText(content, font: font, color: color, paragraph: paragraph,
-                                          marks: marks), spacing: spacing))
+                                          marks: marks), spacing: spacing, block: current))
             for item in placedMedia(content) {
                 if let attachment = attachment(.media(item), spoken: item.alt ?? item.filename) {
-                    pieces.append(.attachment(attachment, spacing: 12, indent: indent))
+                    pieces.append(.attachment(attachment, spacing: 12, indent: indent, block: current))
                 }
             }
         }
@@ -830,17 +936,18 @@ struct CommentaryTextWriter {
         func listItems(_ items: [LampBookListItem], numbered: Bool, depth: Int, first: inout Bool) {
             for (index, item) in items.enumerated() {
                 pieces.append(.text(listItemText(item, marker: numbered ? "\(index + 1).\t" : "•\t", depth: depth,
-                                                 marks: marks), spacing: first ? 10 : 0))
+                                                 marks: marks), spacing: first ? 10 : 0, block: current))
                 first = false
                 for media in placedMedia(item.content) {
                     if let attachment = attachment(.media(media), spoken: media.alt ?? media.filename) {
-                        pieces.append(.attachment(attachment, spacing: 6, indent: CGFloat(depth + 1) * Self.listStep))
+                        pieces.append(.attachment(attachment, spacing: 6, indent: CGFloat(depth + 1) * Self.listStep, block: current))
                     }
                 }
                 listItems(item.children, numbered: false, depth: depth + 1, first: &first)
             }
         }
-        for block in drawn {
+        for (index, block) in drawn {
+            current = index
             switch block.type {
             case "paragraph":
                 if let content = block.content { prose(content, font: proseFont(size: fontSize)) }
@@ -861,11 +968,11 @@ struct CommentaryTextWriter {
             case "thematic-break":
                 // A paragraph of its own, so a divider ending the chapter,
                 // or two together, each draw.
-                pieces.append(.attachment(CommentaryRuleAttachment(), spacing: 0, indent: 0))
+                pieces.append(.attachment(CommentaryRuleAttachment(), spacing: 0, indent: 0, block: index))
             case _ where isView(block):
                 let spoken = LampBookDrawnText.projection(of: [block], figures: .asParts).text
                 if let attachment = attachment(.block(block), spoken: spoken) {
-                    pieces.append(.attachment(attachment, spacing: 14, indent: 0))
+                    pieces.append(.attachment(attachment, spacing: 14, indent: 0, block: index))
                 }
             default:
                 // A paragraph's kin, and a figure drawn by its content.

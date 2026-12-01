@@ -44,6 +44,9 @@ import Testing
 /// map at a chapter, for Psalm 119 in the Septuagint's scheme, and the
 /// mapping each reader-anchor event makes, both ways.
 ///
+/// `measuresResolvingALink` times a commentary link resolved through the
+/// library, as the pane reads one (M4 item 2).
+///
 /// `measuresTwoPagesAgainstOne` times the pane's read and build of the
 /// original's Malachi 3, the English 3 and 4, against the English
 /// Malachi 3 alone, on a scratch library.
@@ -646,6 +649,69 @@ struct CommentaryPaneMeasurementTests {
                     document.text.length, readMs, buildMs
                 ))
             }
+        }
+    }
+
+    /// A link resolved through the library (`CommentaryLinkReader.read` over
+    /// `LampLibrary.resolveCommentaryLink`), on a scratch volume of John 1
+    /// with 200 sections, each with a subsection below it: a unit by its
+    /// passage alone, by its declared id, an anchor in its last block, an
+    /// anchor in the row below it (read one row at a time), an anchor no
+    /// row holds (every row below read), and a front-matter section's
+    /// block. Run 1 is the library's first read of the module.
+    @Test(.enabled(if: enabled()))
+    func measuresResolvingALink() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-link-resolve-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Typed: an untyped map of string literals is inferred as GRDB's SQL.
+        let pericopae = (1...200).map { (index: Int) -> String in
+            let verse = 43_001_000 + min(index, 51)
+            let blocks = (0..<6).map { (block: Int) -> String in
+                #"{"type":"paragraph","id":"p\#(index)-\#(block)","content":{"text":"\#(Self.comment(length: 300).text)"}}"#
+            }.joined(separator: ",")
+            return #"""
+            {"id":"peri\#(index)","title":"Section \#(index)","sv":\#(verse),"ev":\#(verse),"blocks":[\#(blocks)],
+             "subsections":[{"id":"sub\#(index)","title":"Below \#(index)","sv":\#(verse),"ev":\#(verse),
+               "blocks":[{"type":"paragraph","id":"below\#(index)","content":{"text":"Below."}}]}]}
+            """#
+        }.joined(separator: ",")
+        let volume = #"""
+        {"meta":{"schemaVersion":"2.3","id":"SCALE_John","type":"commentary","seriesAbbrev":"SCALE",
+                 "seriesFull":"Scale Notes","title":"Scale Notes on John"},
+         "book":"John","bookNumber":43,
+         "frontMatter":{"sections":[{"id":"intro","title":"Introduction","blocks":[
+            {"type":"paragraph","id":"first","content":{"text":"First."}},
+            {"type":"paragraph","id":"last","content":{"text":"Last."}}]}]},
+         "chapters":[{"chapter":1,"sections":[\#(pericopae)]}]}
+        """#
+        let archive = root.appendingPathComponent("SCALE_John.lamp")
+        _ = try LampModuleCompiler().compile(data: Data(volume.utf8), sourceFilename: "SCALE_John.json", destinationURL: archive)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true))
+        _ = try await library.install(from: archive)
+
+        let links: [(String, LampApplicationLink)] = [
+            ("passage", .commentaryPassage(moduleID: "SCALE_John", reference: 43_001_051, endReference: nil, suffix: nil, unit: nil, anchor: nil)),
+            ("unit", .commentaryPassage(moduleID: "SCALE_John", reference: 43_001_051, endReference: nil, suffix: nil, unit: "peri200", anchor: nil)),
+            ("ownBlock", .commentaryPassage(moduleID: "SCALE_John", reference: 43_001_051, endReference: nil, suffix: nil, unit: "peri200", anchor: "p200-5")),
+            ("rowBelow", .commentaryPassage(moduleID: "SCALE_John", reference: 43_001_051, endReference: nil, suffix: nil, unit: "peri200", anchor: "below200")),
+            ("noBlock", .commentaryPassage(moduleID: "SCALE_John", reference: 43_001_051, endReference: nil, suffix: nil, unit: "peri200", anchor: "nowhere")),
+            ("frontMatter", .commentaryFrontMatter(moduleID: "SCALE_John", book: 43, sectionID: "intro", anchor: "last")),
+        ]
+        let clock = ContinuousClock()
+        for run in 1...max(runs, 1) {
+            var line = "SCALE commentaryLinkResolve run=\(run)"
+            for (name, link) in links {
+                let start = clock.now
+                let destination = try await CommentaryLinkReader.read(link, installed: ["SCALE_John"]) {
+                    try await library.resolveCommentaryLink($0)
+                }
+                let ms = Self.milliseconds(clock.now - start)
+                #expect(destination != nil, "\(name) resolved")
+                line += String(format: " %@Ms=%.2f", name, ms)
+            }
+            print(line)
         }
     }
 
