@@ -150,8 +150,9 @@ struct CommentaryFrontMatterTests {
     }
 
     /// A citation opens its preview, as a unit's does; a link naming a
-    /// place is plain words until links to places land (M4).
-    @Test func aCitationLinksAndAPlaceDoesNot() async throws {
+    /// place links to it as the pane writes a place (M4, which flipped M3's
+    /// plain words).
+    @Test func aCitationLinksAndSoDoesAPlace() async throws {
         let fixture = try await Fixture()
         let document = try document(try await fixture.load("intro"))
         let string = document.text.string as NSString
@@ -159,7 +160,12 @@ struct CommentaryFrontMatterTests {
         let link = try #require(document.text.attribute(.link, at: citation.location, effectiveRange: nil) as? URL)
         #expect(LampScriptureLink(previewURL: link)?.startReference == 43_003_016)
         let place = string.range(of: "outline.")
-        #expect(document.text.attribute(.link, at: place.location, effectiveRange: nil) == nil)
+        let placeLink = try #require(document.text.attribute(.link, at: place.location, effectiveRange: nil) as? URL)
+        guard case .place(.commentaryFrontMatter(let module, let book, let section, _), nil)? = BookTextLink(url: placeLink) else {
+            Issue.record("not a front-matter place: \(placeLink)")
+            return
+        }
+        #expect(module == "FMX_John" && book == 43 && section == "outline")
     }
 
     /// A parent with nothing of its own lists its sections; one with text

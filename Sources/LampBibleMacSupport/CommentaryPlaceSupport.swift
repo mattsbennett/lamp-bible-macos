@@ -40,6 +40,11 @@ public struct CommentaryNotePlace: Hashable, Sendable {
     /// The unit's id as a page gives it (`LampCommentaryUnit.id`).
     public var unitKey: String { "\(moduleID):\(unitID)" }
 
+    /// The page the note is filed on, which the pane reads while away.
+    public var page: CommentaryUnitPage {
+        CommentaryUnitPage(moduleID: moduleID, bookNumber: bookNumber, chapterNumber: chapterNumber)
+    }
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
         LampExactID(lhs.moduleID) == LampExactID(rhs.moduleID)
             && lhs.bookNumber == rhs.bookNumber && lhs.chapterNumber == rhs.chapterNumber
@@ -52,6 +57,32 @@ public struct CommentaryNotePlace: Hashable, Sendable {
         hasher.combine(chapterNumber)
         hasher.combine(LampExactID(unitID))
         hasher.combine(block)
+    }
+}
+
+/// One page of a commentary: a chapter of a book, or the book's units filed
+/// under no chapter, as `commentaryPages` reads it with a nil chapter. What
+/// the pane reads while away at a note, compared by the module's bytes.
+public struct CommentaryUnitPage: Hashable, Sendable {
+    public let moduleID: String
+    public let bookNumber: Int
+    public let chapterNumber: Int?
+
+    public init(moduleID: String, bookNumber: Int, chapterNumber: Int?) {
+        self.moduleID = moduleID
+        self.bookNumber = bookNumber
+        self.chapterNumber = chapterNumber
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        LampExactID(lhs.moduleID) == LampExactID(rhs.moduleID)
+            && lhs.bookNumber == rhs.bookNumber && lhs.chapterNumber == rhs.chapterNumber
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(LampExactID(moduleID))
+        hasher.combine(bookNumber)
+        hasher.combine(chapterNumber)
     }
 }
 

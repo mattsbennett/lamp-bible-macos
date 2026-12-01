@@ -245,10 +245,7 @@ struct TranslationReaderView: View, Equatable {
         // always has.
         .environment(\.readerVerseTextClick) { reference in
             guard showingStudyInspector, studyPane.tool == "commentary",
-                  studyPane.showsFrontMatter(
-                    preferredCommentaryID: preferredCommentaryID,
-                    installedCommentaryIDs: model.commentaries.map(\.id)
-                  ) else { return }
+                  studyPane.isAway(installedCommentaryIDs: model.commentaries.map(\.id)) else { return }
             // As a verse's number does: a later chapter of a plan's several
             // becomes the reader's, so the commentary is that chapter's
             // (found by Codex).
@@ -2221,8 +2218,7 @@ struct TranslationReaderView: View, Equatable {
             prepareChapterForStudy(reference: reference)
             workspace.focusVerse(reference)
             let endedAway = studyPane.returnToReader(
-                because: .verseChosen(reference), preferredCommentaryID: preferredCommentaryID,
-                installedCommentaryIDs: model.commentaries.map(\.id)
+                because: .verseChosen(reference), installedCommentaryIDs: model.commentaries.map(\.id)
             )
             if !Self.keepsVerseTool(studyPane.tool), !(endedAway && studyPane.tool == "commentary") {
                 studyPane.tool = model.hasPersonalNote(for: reference) || model.hasInstalledNote(for: reference)
@@ -2579,8 +2575,7 @@ struct TranslationReaderView: View, Equatable {
         workspace.focusVerse(reference)
         // The verse chosen again too, which changes no verse number.
         return studyPane.returnToReader(
-            because: .verseChosen(reference), preferredCommentaryID: preferredCommentaryID,
-            installedCommentaryIDs: model.commentaries.map(\.id)
+            because: .verseChosen(reference), installedCommentaryIDs: model.commentaries.map(\.id)
         )
     }
 

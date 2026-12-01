@@ -301,7 +301,7 @@ struct CommentaryNumberingTests {
         pane.coordinator.readerSync = sync
         pane.scrollLink.readerDidScroll(to: seven)
         pane.state.showCommentary(CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 19, sectionID: "intro"))
-        #expect(pane.state.returnToReader(because: .verseChosen(fourteen), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(pane.state.returnToReader(because: .verseChosen(fourteen), installedCommentaryIDs: ["NIC"]))
         pane.coordinator.follow(nil)
         pane.show(document)
         #expect(try pane.topOffset() == atFourteen, "landed on the verse chosen, not the reader's top edge")

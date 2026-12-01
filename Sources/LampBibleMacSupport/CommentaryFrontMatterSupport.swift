@@ -56,31 +56,72 @@ public enum CommentaryFrontMatterSearch {
     public static let includesFrontMatter = true
 }
 
-/// What the commentary pane shows: a front-matter place it was sent to, or
-/// the commentary on the reader's chapter, which it follows.
+/// What the commentary pane shows: a place it was sent to, apart from the
+/// reader (a front-matter section, or a note's page that the reader's
+/// chapter does not show), or the commentary on the reader's chapter, which
+/// it follows.
 public enum CommentaryPaneContent: Equatable, Sendable {
     case frontMatter(CommentaryFrontMatterPlace)
+    /// The page a note is filed on, its chapter's or the page of no chapter,
+    /// in the note's commentary: "away" (M4).
+    case away(CommentaryNotePlace)
     case chapter
     /// The reader has no chapter open.
     case noChapter
     /// No commentary is installed.
     case noCommentary
 
-    /// The place, while it is in the commentary the pane reads
-    /// (`activeModuleID`) and that commentary is installed, ids by their
-    /// bytes; otherwise the reader's chapter. The place stands whether or
-    /// not the reader has a chapter, and whichever chapter it has: changing
-    /// chapter does not bring the pane back.
+    /// The place, while its commentary is installed, ids by their bytes;
+    /// otherwise the reader's chapter. The place's commentary is the pane's
+    /// while it shows, whichever the pane's preference names (the owner's
+    /// call, M4: only the picker writes the preference). The place stands
+    /// whether or not the reader has a chapter, and whichever chapter it has.
+    ///
+    /// A note is away only where the pane at home would not show it: in
+    /// another commentary than `homeModuleID`, the one the preference names,
+    /// or in a chapter outside `shown`, the English chapters the reader's
+    /// chapter covers, or filed under no chapter (`isHome`).
     public static func resolve(
-        place: CommentaryFrontMatterPlace?, activeModuleID: String?,
-        installedModuleIDs: [String], hasChapter: Bool
+        place: CommentaryPlace?, homeModuleID: String?,
+        installedModuleIDs: [String], hasChapter: Bool,
+        shown: [LampVersification.Chapter] = []
     ) -> CommentaryPaneContent {
         guard !installedModuleIDs.isEmpty else { return .noCommentary }
-        if let place, let activeModuleID, LampExactID(place.moduleID) == LampExactID(activeModuleID),
-           installedModuleIDs.contains(where: { LampExactID($0) == LampExactID(place.moduleID) }) {
-            return .frontMatter(place)
+        if let place, isShown(place, installed: installedModuleIDs) {
+            switch place {
+            case .frontMatter(let section, _):
+                return .frontMatter(section)
+            case .note(let note):
+                if !isHome(note, homeModuleID: homeModuleID, shown: shown) { return .away(note) }
+            }
         }
         return hasChapter ? .chapter : .noChapter
+    }
+
+    /// Whether the pane at home shows `note`: it is in the commentary
+    /// `homeModuleID` names, by bytes, filed under one of the chapters
+    /// `shown`.
+    public static func isHome(_ note: CommentaryNotePlace, homeModuleID: String?, shown: [LampVersification.Chapter]) -> Bool {
+        guard let chapter = note.chapterNumber, let homeModuleID,
+              LampExactID(homeModuleID) == LampExactID(note.moduleID) else { return false }
+        return shown.contains(LampVersification.Chapter(book: note.bookNumber, chapter: chapter))
+    }
+
+    /// Whether `place` is one the pane can show: its commentary installed,
+    /// by bytes.
+    public static func isShown(_ place: CommentaryPlace?, installed: [String]) -> Bool {
+        guard let place else { return false }
+        return installed.contains { LampExactID($0) == LampExactID(place.moduleID) }
+    }
+
+    /// The commentary the pane shows, in its installed spelling: a place's
+    /// while it shows (`resolve`), else the one `preferred` names
+    /// (`activeCommentaryID`).
+    public static func paneCommentaryID(place: CommentaryPlace?, preferred: String, installed: [String]) -> String? {
+        if let place, isShown(place, installed: installed) {
+            return installed.first { LampExactID($0) == LampExactID(place.moduleID) }
+        }
+        return activeCommentaryID(preferred: preferred, installed: installed)
     }
 
     /// The commentary the pane reads, in its installed spelling: the one
@@ -94,25 +135,30 @@ public enum CommentaryPaneContent: Equatable, Sendable {
             ?? installed.first
     }
 
-    /// Whether `place` is what the pane shows, for the commentary
-    /// `preferred` names among `installed`.
-    public static func showsFrontMatter(
-        _ place: CommentaryFrontMatterPlace?, preferred: String, installed: [String]
-    ) -> Bool {
-        guard let place else { return false }
-        return resolve(
-            place: place, activeModuleID: activeCommentaryID(preferred: preferred, installed: installed),
-            installedModuleIDs: installed, hasChapter: true
-        ) == .frontMatter(place)
+}
+
+/// A place the commentary pane lands on once (M4): a note or a block in
+/// one, a front-matter section's block. Each link followed is a landing of
+/// its own, by `serial`, made by the first document up that draws the place,
+/// and not made again: coming back to that chapter later does not jump to
+/// it.
+public struct CommentaryPlaceLanding: Equatable, Sendable {
+    public let place: CommentaryPlace
+    public let serial: Int
+
+    public init(place: CommentaryPlace, serial: Int) {
+        self.place = place
+        self.serial = serial
     }
 }
 
-/// Why the commentary pane goes back from front matter to the reader's
-/// chapter: the one list of what ends "away" (`StudyPaneState.returnToReader`).
-/// Nothing else does. Scrolling, changing chapter, a tab put back where it
-/// was, a passage opened from Search, a link or history, and Read Aloud
-/// moving its focus verse by verse are not reasons, so none of them takes the
-/// pane back (the owner's call, 2026-12-01).
+/// Why the commentary pane goes back from a place to the reader's chapter:
+/// the one list of what ends "away" (`StudyPaneState.returnToReader`).
+/// Nothing else does. Scrolling, changing chapter (but to one that shows the
+/// note the pane is at), a tab put back where it was, a passage opened from
+/// Search, a link or history, and Read Aloud moving its focus verse by verse
+/// are not reasons, so none of them takes the pane back (the owner's calls,
+/// 2026-12-01).
 public enum CommentaryReturnReason: Equatable, Sendable {
     /// The pane's own Back.
     case back
@@ -122,7 +168,10 @@ public enum CommentaryReturnReason: Equatable, Sendable {
     /// Tools on it, whether or not it was the verse already selected. The
     /// chapter lands on it.
     case verseChosen(Int)
-    // M4: the reader arriving at a passage a link in front matter opened.
+    /// The reader arrived at a chapter whose commentary shows the note the
+    /// pane is at (`CommentaryPaneContent.isHome`): the pane is home by
+    /// 0097, and lands on the note.
+    case readerArrived
 
     /// The verse the chapter lands on; nil lands where the reader is.
     public var landingVerse: Int? {

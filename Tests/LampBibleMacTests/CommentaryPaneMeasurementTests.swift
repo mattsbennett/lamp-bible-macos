@@ -45,7 +45,8 @@ import Testing
 /// mapping each reader-anchor event makes, both ways.
 ///
 /// `measuresResolvingALink` times a commentary link resolved through the
-/// library, as the pane reads one (M4 item 2).
+/// library, as the pane reads one (M4 item 2), and a click on a link to a
+/// note away: resolved, its page read and built (item 3).
 ///
 /// `measuresTwoPagesAgainstOne` times the pane's read and build of the
 /// original's Malachi 3, the English 3 and 4, against the English
@@ -712,6 +713,32 @@ struct CommentaryPaneMeasurementTests {
                 line += String(format: " %@Ms=%.2f", name, ms)
             }
             print(line)
+        }
+        // A click on a link to a note away (M4 item 3): resolved, its page
+        // read as the pane reads one away, and built, to the note's place.
+        for run in 1...max(runs, 1) {
+            var start = clock.now
+            let destination = try await CommentaryLinkReader.read(links[3].1, installed: ["SCALE_John"]) {
+                try await library.resolveCommentaryLink($0)
+            }
+            let resolveMs = Self.milliseconds(clock.now - start)
+            guard case .place(.note(let note))? = destination else {
+                Issue.record("not a note")
+                return
+            }
+            start = clock.now
+            let read = try await CommentaryRead.read(page: note.page, library: library, commentaryIDs: ["SCALE_John"])
+            let readMs = Self.milliseconds(clock.now - start)
+            start = clock.now
+            let document = await MainActor.run {
+                CommentaryDocument.build(title: "John 1", pages: read.pages, style: Self.style, media: read.media, away: note.page)
+            }
+            let buildMs = Self.milliseconds(clock.now - start)
+            #expect(document.location(of: .note(note)) != nil, "the note is in its page")
+            print(String(
+                format: "SCALE commentaryClickToShown run=%d units=%d characters=%d resolveMs=%.2f readMs=%.2f buildMs=%.2f totalMs=%.2f",
+                run, read.pages.flatMap(\.units).count, document.text.length, resolveMs, readMs, buildMs, resolveMs + readMs + buildMs
+            ))
         }
     }
 

@@ -52,6 +52,11 @@ struct CommentaryBlockActions {
     var presentImage: (NSImage, String) -> Void = { _, _ in }
     /// A cited passage clicked in the block.
     var previewPassage: @MainActor (ScriptureAnnotationLink) -> Void = { _ in }
+    /// A place clicked in the block, as the pane opens one in its own text,
+    /// and what to do where it opens nothing.
+    var openPlace: @MainActor (LampApplicationLink, @escaping @MainActor () -> Void) -> Void = { $1() }
+    /// Any other link followed in the block.
+    var followed: @MainActor () -> Void = {}
     /// The view's own size, each time it changes: a picture read, a
     /// transcript opened, the pane made wider or narrower.
     var sizeDidChange: (CGSize) -> Void = { _ in }
@@ -62,6 +67,8 @@ struct CommentaryBlockActions {
     var linkActions: BookLinkActions {
         var actions = BookLinkActions()
         actions.previewPassage = previewPassage
+        actions.open = openPlace
+        actions.followed = followed
         return actions
     }
 }
@@ -279,6 +286,11 @@ final class CommentaryBlockViewProvider: NSTextAttachmentViewProvider {
                 previewPassage: { [weak coordinator] scripture in
                     coordinator?.previewPassage(scripture)
                 },
+                openPlace: { [weak coordinator] link, otherwise in
+                    guard let coordinator else { return otherwise() }
+                    coordinator.openPlace(link, otherwise: otherwise)
+                },
+                followed: { [weak coordinator] in coordinator?.followed?() },
                 sizeDidChange: { [weak self] size in
                     self?.viewSizeDidChange(size)
                 }

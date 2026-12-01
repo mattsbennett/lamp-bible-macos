@@ -253,6 +253,12 @@ public struct BookPlaceLookups: Equatable, Sendable {
         latest += 1
     }
 
+    /// Whether `lookup` is still the latest: no link followed, nor the
+    /// reader moved by hand, since it began.
+    public func isLatest(_ lookup: Lookup) -> Bool {
+        lookup.serial == latest
+    }
+
     /// What `lookup` does now that it has found `opening`.
     public func outcome(of lookup: Lookup, found opening: BookPlaceOpening?) -> Outcome {
         guard lookup.serial == latest else { return .superseded }

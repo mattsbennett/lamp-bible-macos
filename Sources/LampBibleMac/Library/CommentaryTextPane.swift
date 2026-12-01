@@ -41,6 +41,14 @@ struct CommentaryDocument: @unchecked Sendable {
         /// the Septuagint's Psalm 50 beside the English 51. Nil where they
         /// are, as for every English reader, whose key is what it always was.
         var reader: LampVersification.Chapter? = nil
+        /// The note's page drawn while the pane is away at it; nil for the
+        /// reader's chapter.
+        var away: CommentaryUnitPage? = nil
+
+        /// Whether the document stands apart from the reader: front matter,
+        /// or a note's page while away. It neither follows the reader nor
+        /// leads it.
+        var standsApart: Bool { frontMatter != nil || away != nil }
     }
 
     /// Everything about the pages that is drawn, hashed: the units' order,
@@ -316,7 +324,8 @@ struct CommentaryDocument: @unchecked Sendable {
     /// Mark 1 where verse order had forty.
     static func build(
         title: String, pages: [LampCommentaryPage], style: CommentaryTextStyle,
-        media: [String: CommentaryModuleMedia] = [:], reader: LampVersification.Chapter? = nil
+        media: [String: CommentaryModuleMedia] = [:], reader: LampVersification.Chapter? = nil,
+        away: CommentaryUnitPage? = nil
     ) -> CommentaryDocument {
         let units = pages.flatMap(\.units)
         // Sorted only to be drawn: the key is the pages as given, as the
@@ -414,7 +423,7 @@ struct CommentaryDocument: @unchecked Sendable {
         return CommentaryDocument(
             key: Key(
                 title: title, unitIDs: units.map(\.id), content: contentFingerprint(of: pages, media: media), style: style,
-                reader: reader
+                reader: reader, away: away
             ),
             text: writer.output,
             anchors: anchors,
@@ -1119,7 +1128,17 @@ struct CommentaryTextWriter {
             ]
             // What a click does: the commentary's one policy, shared with
             // its blocks drawn by views (`CommentaryLink`).
-            switch CommentaryLink(passage: run.bookScripture, footnote: run.bookFootnote, linkTarget: run.bookLinkTarget, web: run.link) {
+            switch CommentaryLink(
+                passage: run.bookScripture, footnote: run.bookFootnote, linkTarget: run.bookLinkTarget,
+                scriptureTarget: run.bookScriptureTarget, web: run.link, moduleID: marks.document.moduleID
+            ) {
+            case .place(let place, let web):
+                // The one encoding of a place, which a block's text writes
+                // too (`BookTextLink.url`), read back when clicked.
+                if let url = BookTextLink.place(place, web: web).url {
+                    attributes[.link] = url
+                    attributes[.foregroundColor] = NSColor.lampLink
+                }
             case .note(let id):
                 if let mark = marks.mark(for: id) {
                     attributes[.lampCommentaryNote] = mark
@@ -1267,6 +1286,13 @@ struct CommentaryTextPane: NSViewRepresentable {
     /// How the reader's verses cross to the commentary's at its chapter;
     /// nil for the same verse ids both ways.
     var readerSync: CommentaryReaderSync? = nil
+    /// A place a link names clicked, in the text or a block: the place,
+    /// where the click was, and what to do where it opens nothing.
+    var openPlace: ((LampApplicationLink, CGRect, @escaping @MainActor () -> Void) -> Void)? = nil
+    /// Any other link followed, which overtakes a place still being read.
+    var followed: (() -> Void)? = nil
+    /// The place to land on once (`StudyPaneState.placeLanding`).
+    var landing: CommentaryPlaceLanding? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -1288,8 +1314,11 @@ struct CommentaryTextPane: NSViewRepresentable {
         // The selected verse first, so a chapter shown before the reader has
         // reported a position still opens at it.
         coordinator.follow(focusedReference)
+        coordinator.openPlace = openPlace
+        coordinator.followed = followed
         coordinator.show(document)
         if syncChanged { coordinator.readerSyncDidChange() }
+        coordinator.land(landing)
     }
 
     static func dismantleNSView(_ scrollView: CommentaryScrollView, coordinator: Coordinator) {
@@ -1316,6 +1345,8 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// followed, and every row reported to the reader is mapped back to
         /// a verse it has loaded, or not reported. Nil syncs by verse ids.
         var readerSync: CommentaryReaderSync?
+        var openPlace: ((LampApplicationLink, CGRect, @escaping @MainActor () -> Void) -> Void)?
+        var followed: (() -> Void)?
 
         private weak var scrollView: CommentaryScrollView?
         private var textView: CommentaryTextView?
@@ -1328,7 +1359,17 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// person scrolls, clicks or types in the pane. TextKit moves the
         /// view itself in its layout passes, and does not always keep what
         /// was at the top there, so after each pass the pane puts it back.
-        private var pinnedAnchor: CommentaryDocument.Target?
+        private var pinnedAnchor: Pin?
+
+        /// What the pane put at its top and holds there: a verse's target,
+        /// or a place a link landed on (`CommentaryPlaceLanding`).
+        private enum Pin: Equatable {
+            case target(CommentaryDocument.Target)
+            case place(CommentaryPlace)
+        }
+
+        /// The landing last made, so it is made once.
+        private var landedSerial: Int?
         private var isHoldingPin = false
         /// Whether a person is dragging or flicking the pane, while which
         /// the layout ahead waits.
@@ -1363,7 +1404,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// neither follows the reader nor leads it, and leaves the link as
         /// it found it, so the chapter it returns to takes up the reader's
         /// place.
-        private var followsReader: Bool { document?.key.frontMatter == nil }
+        private var followsReader: Bool { document?.key.standsApart != true }
 
         func attach(to scrollView: CommentaryScrollView) {
             self.scrollView = scrollView
@@ -1446,7 +1487,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard document.key != self.document?.key, let textView, let scrollView else { return }
             let sameChapter = self.document.map {
                 $0.key.title == document.key.title && $0.key.unitIDs == document.key.unitIDs
-                    && $0.key.frontMatter == document.key.frontMatter
+                    && $0.key.frontMatter == document.key.frontMatter && $0.key.away == document.key.away
             } ?? false
             self.document = document
             moveItself {
@@ -1553,8 +1594,34 @@ struct CommentaryTextPane: NSViewRepresentable {
             // and following the reader then pulled it back mid-gesture.
             guard isOnScreen, followsReader, !isUserScrolling,
                   let target = target(forReader: reference) else { return }
+            let rows = readerSync.map { $0.rowVerses(forReader: reference) } ?? [reference]
+            if rows.contains(where: holdsLanding(over:)) { return }
             scroll(to: target)
             adopt(target)
+        }
+
+        /// Lands on `landing`'s place, once, in the document up, where it
+        /// draws it: a link's note or block, at home or away. Made after the
+        /// document is shown, so it takes precedence over the reader's place
+        /// the document opened at. One the document does not draw waits for
+        /// the one that does.
+        func land(_ landing: CommentaryPlaceLanding?) {
+            guard let landing, landing.serial != landedSerial, let document,
+                  document.location(of: landing.place) != nil else { return }
+            landedSerial = landing.serial
+            scroll(to: .place(landing.place))
+            // Taken after this update: the pane's state is observed.
+            DispatchQueue.main.async { [weak pane] in pane?.landingMade(landing.serial) }
+        }
+
+        /// Whether the pane holds a place a link landed on whose row covers
+        /// `row`, an English verse: the reader at the note's passage does not
+        /// move the pane off the note to another row at the same verse.
+        private func holdsLanding(over row: Int) -> Bool {
+            guard case .place(let place)? = pinnedAnchor, let document,
+                  let offset = document.location(of: place),
+                  let index = document.anchorIndex(containing: offset) else { return false }
+            return document.anchors[index].covers(row)
         }
 
         // MARK: Scrolling
@@ -1564,16 +1631,25 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// baseline, which does not depend on where TextKit puts the space
         /// above a paragraph.
         private func scroll(to target: CommentaryDocument.Target) {
-            place(target)
+            scroll(to: .target(target))
+        }
+
+        private func scroll(to pin: Pin) {
+            place(pin)
             layOutAhead()
         }
 
-        /// Scrolls to `target` and pins it there, without restarting the
-        /// layout ahead.
-        private func place(_ target: CommentaryDocument.Target) {
+        /// Scrolls to `pin` and pins it there, without restarting the layout
+        /// ahead.
+        private func place(_ pin: Pin) {
+            let offset: Int?
+            switch pin {
+            case .target(let target): offset = document?.location(of: target)
+            case .place(let place): offset = document?.location(of: place)
+            }
             guard let document, let textView, let scrollView,
                   let layoutManager = textView.textLayoutManager,
-                  let offset = document.location(of: target) else { return }
+                  let offset else { return }
             guard let location = layoutManager.location(layoutManager.documentRange.location, offsetBy: offset) else { return }
             layoutManager.ensureLayout(for: NSTextRange(location: location))
             guard let fragment = layoutManager.textLayoutFragment(for: location),
@@ -1586,7 +1662,7 @@ struct CommentaryTextPane: NSViewRepresentable {
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
             recordTop()
-            pinnedAnchor = target
+            pinnedAnchor = pin
         }
 
         /// Scrolls so the top edge is `topLineInset` below the top of the line
@@ -1867,8 +1943,22 @@ struct CommentaryTextPane: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-            guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)),
-                  url.scheme == "lampbible" else { return false }
+            guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+            if url.scheme?.lowercased() == "lamp-book" {
+                // A place, as the pane writes it (`BookTextLink.place`); an
+                // address naming no real place opens nothing.
+                if case .place(let place, let web)? = BookTextLink(url: url) {
+                    openPlace?(place, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView)) {
+                        if let web { NSWorkspace.shared.open(web) }
+                    }
+                }
+                return true
+            }
+            guard url.scheme == "lampbible" else {
+                followed?()
+                return false
+            }
+            followed?()
             if url == CommentaryNoteMark.url {
                 // A note's marker: the note it carries, shown where it is.
                 guard let storage = textView.textStorage, charIndex < storage.length,
@@ -1887,6 +1977,13 @@ struct CommentaryTextPane: NSViewRepresentable {
             }
             openLink?(url, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView))
             return true
+        }
+
+        /// A place clicked in a block drawn by a view: opened as one in the
+        /// pane's own text is.
+        func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
+            guard let openPlace else { return otherwise() }
+            openPlace(link, pointerRect() ?? .zero, otherwise)
         }
 
         /// A citation clicked in a block drawn by a view: previewed as one

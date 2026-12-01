@@ -452,7 +452,13 @@ struct LibraryRootView: View {
             // Any object this view keeps for as long as it lives will do.
             owner: ObjectIdentifier(readerLexicalHoverStore),
             openInCurrent: { openReferenceInCurrentTab($0) },
-            openInNewTab: { openReferenceInNewTab($0) }
+            openInNewTab: { openReferenceInNewTab($0) },
+            openPlace: { link in
+                // A book's section, from a commentary's link: Books, here.
+                if case .book(let moduleID?, let sectionID, let anchor) = link {
+                    go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
+                }
+            }
         ))
         .onOpenURL { handleOpenURL($0) }
         .confirmationDialog(

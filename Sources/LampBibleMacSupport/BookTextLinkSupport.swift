@@ -10,13 +10,11 @@ import LampModuleKit
 /// everything the click needs travels in that URL: a place link carries the
 /// web address it falls back to.
 ///
-/// A citation's note target (`bookScriptureTarget`) and a link to a
-/// commentary's passage are not followed: which note a target means, and
-/// what to open when the commentary has none there, is core's to resolve
-/// (RichModulesPlan step 6), and the Mac's guesses kept opening the wrong
-/// note or an empty pane. Until the Mac takes core's resolver (M4), a
-/// citation with a target opens as a plain citation and such a link at its
-/// web address.
+/// In a commentary's text, a link to a place and a citation's note target
+/// (`bookScriptureTarget`) are followed by the commentary's policy
+/// (`CommentaryLink`), which core's resolver reads when clicked. In a
+/// book's, a citation with a target opens as a plain citation and a link to
+/// a commentary at its web address, until the book reader follows them.
 public enum BookTextLink: Equatable, Sendable {
     /// A cited passage, previewed in a popover: `lamp-scripture://open`.
     case passage(ScriptureAnnotationLink)
@@ -44,14 +42,20 @@ public enum BookTextLink: Equatable, Sendable {
         passage: LampBookPassage?,
         footnote: LampBookFootnoteMark?,
         linkTarget: LampLinkTarget?,
+        scriptureTarget: LampLinkTarget? = nil,
         web: URL?,
         moduleID: String,
         containingKind: String = "book"
     ) -> URL? {
         if containingKind == "commentary" {
-            // A commentary's text, wherever it is drawn: one policy.
-            switch CommentaryLink(passage: passage, footnote: footnote, linkTarget: linkTarget, web: web) {
+            // A commentary's text, wherever it is drawn: one policy, and one
+            // encoding of a place, which the pane's own text writes too.
+            switch CommentaryLink(
+                passage: passage, footnote: footnote, linkTarget: linkTarget, scriptureTarget: scriptureTarget,
+                web: web, moduleID: moduleID
+            ) {
             case .note(let id): return BookTextLink.footnote(id: id).url
+            case .place(let place, let web): return BookTextLink.place(place, web: web).url
             case .passage(let start, let end):
                 return ScriptureAnnotationLink(startReference: start, endReference: end).flatMap { BookTextLink.passage($0).url }
             case .web(let url): return url
@@ -158,26 +162,47 @@ public enum BookTextLink: Equatable, Sendable {
 }
 
 /// What a stretch of a commentary's text does when clicked, the one policy
-/// for the pane's own text and for its blocks drawn by views alike, from the
-/// roles core's resolver gave it (`LampBookTextResolver`, which reads a
-/// commentary's cross-references as citations):
+/// for the pane's own text, its blocks drawn by views and its notes alike,
+/// from the roles core's resolver gave it (`LampBookTextResolver`, which
+/// reads a commentary's cross-references as citations). In this order:
 ///
 /// - a note, its marker or the words it covers: the note, over anything else
 ///   on the same words;
+/// - a place: a link's target, or a citation's note (a see-note citation,
+///   the owner's call), as a place a URL can carry (`LampApplicationLink`'s
+///   `placeURL`): a note, a front-matter section or a block in either, or a
+///   book's section. Read when clicked, by core's resolver; a citation whose
+///   note the resolver does not find opens its passage's preview, as
+///   before. A target naming no module is a place in `moduleID`;
 /// - a cited passage, `scripture` or `crossref`: its preview, through the
 ///   pane;
 /// - a link with a web address: the address;
-/// - a link to a place with no web address: nothing, plain words. Opening a
-///   book's section or a commentary's passage from the pane is not in this
-///   cut.
+/// - anything else: nothing, plain words.
 public enum CommentaryLink: Equatable, Sendable {
     case note(id: String)
+    /// A place, and the web address a link falls back to where the place
+    /// opens nothing.
+    case place(LampApplicationLink, web: URL?)
     case passage(start: Int, end: Int?)
     case web(URL)
 
-    public init?(passage: LampBookPassage?, footnote: LampBookFootnoteMark?, linkTarget: LampLinkTarget?, web: URL?) {
+    public init?(
+        passage: LampBookPassage?, footnote: LampBookFootnoteMark?, linkTarget: LampLinkTarget?,
+        scriptureTarget: LampLinkTarget? = nil, web: URL?, moduleID: String = ""
+    ) {
+        func place(_ target: LampLinkTarget?) -> LampApplicationLink? {
+            guard let target,
+                  let link = LampApplicationLink(target: target, containingKind: "commentary", containingModuleID: moduleID),
+                  link.placeURL != nil
+            else { return nil }
+            return link
+        }
         if let footnote {
             self = .note(id: footnote.id)
+        } else if let link = place(linkTarget) {
+            self = .place(link, web: web)
+        } else if passage != nil, let link = place(scriptureTarget) {
+            self = .place(link, web: nil)
         } else if let passage {
             self = .passage(start: passage.start, end: passage.end)
         } else if let web {

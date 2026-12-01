@@ -38,6 +38,14 @@ public struct CommentaryReaderNumbering: Sendable {
         return LampVersification.englishChapters(covering: chapter, of: book, in: versification)
     }
 
+    /// Where a reader in this numbering opens a passage Lamp names, English
+    /// `start` through `end`: core's `readerOpens`, with the titles the
+    /// translation keeps as `holds`; nil where it has no verse for `start`,
+    /// so the reader stays where it is.
+    public func opens(_ start: Int, through end: Int? = nil) -> LampVersification.ReaderPlace? {
+        LampVersification.readerOpens(start, through: end, in: versification, holds: { titleVerses.contains($0) })
+    }
+
     /// How the pane's verse sync crosses between the reader's numbering and
     /// the commentary's at `chapter` of `book`; nil where every verse there
     /// is its own English counterpart both ways, so the pane syncs by verse

@@ -36,6 +36,7 @@ enum BookReaderTextStyling {
                     passage: $0.bookScripture,
                     footnote: $0.bookFootnote,
                     linkTarget: $0.bookLinkTarget,
+                    scriptureTarget: $0.bookScriptureTarget,
                     web: $0.link,
                     moduleID: moduleID,
                     containingKind: containingKind

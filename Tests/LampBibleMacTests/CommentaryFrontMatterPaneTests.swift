@@ -18,11 +18,15 @@ struct CommentaryFrontMatterPaneTests {
 
     // MARK: What the pane shows
 
-    @Test func thePaneShowsThePlaceInTheActiveCommentary() {
+    /// The place shows while its commentary is installed, whichever the
+    /// preference names: the place's commentary is the pane's while away
+    /// (the owner's call, M4, which amends M3's rule that it showed only in
+    /// the active commentary).
+    @Test func thePaneShowsThePlaceWhileItsCommentaryIsInstalled() {
         let place = CommentaryFrontMatterPlace(moduleID: "ESVSB", bookNumber: 45, sectionID: "intro")
         func resolve(_ place: CommentaryFrontMatterPlace?, active: String? = "ESVSB", installed: [String] = ["ESVSB", "NIC"],
                      chapter: Bool = true) -> CommentaryPaneContent {
-            .resolve(place: place, activeModuleID: active, installedModuleIDs: installed, hasChapter: chapter)
+            .resolve(place: place.map { .frontMatter($0, block: nil) }, homeModuleID: active, installedModuleIDs: installed, hasChapter: chapter)
         }
         #expect(resolve(place) == .frontMatter(place))
         // Whichever chapter the reader has, or none.
@@ -30,15 +34,15 @@ struct CommentaryFrontMatterPaneTests {
         // Following the reader.
         #expect(resolve(nil) == .chapter)
         #expect(resolve(nil, chapter: false) == .noChapter)
-        // Another commentary in the pane: its chapter.
-        #expect(resolve(place, active: "NIC") == .chapter)
+        // Another commentary preferred: the place's still shows.
+        #expect(resolve(place, active: "NIC") == .frontMatter(place))
         // The commentary removed: the chapter, or nothing to show.
         #expect(resolve(place, installed: ["NIC"], chapter: true) == .chapter)
         #expect(resolve(place, installed: []) == .noCommentary)
         // Ids by their bytes: a module spelled another way is another.
         let composed = CommentaryFrontMatterPlace(moduleID: "Caf\u{E9}", bookNumber: 45)
         let both = ["Caf\u{E9}", "Cafe\u{301}"]
-        #expect(resolve(composed, active: "Cafe\u{301}", installed: both) == .chapter)
+        #expect(resolve(composed, active: "Cafe\u{301}", installed: both) == .frontMatter(composed))
         #expect(resolve(composed, active: "Caf\u{E9}", installed: both) == .frontMatter(composed))
         // Not installed in its own spelling: the chapter.
         #expect(resolve(composed, active: "Caf\u{E9}", installed: ["Cafe\u{301}"]) == .chapter)
@@ -50,10 +54,10 @@ struct CommentaryFrontMatterPaneTests {
         let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
         for reason in [CommentaryReturnReason.back, .commentaryPicked, .verseChosen(45_008_020)] {
             let pane = StudyPaneState()
-            #expect(!pane.returnToReader(because: reason, preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]), "not away")
+            #expect(!pane.returnToReader(because: reason, installedCommentaryIDs: ["NIC"]), "not away")
             #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil)
             pane.showCommentary(place)
-            #expect(pane.returnToReader(because: reason, preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+            #expect(pane.returnToReader(because: reason, installedCommentaryIDs: ["NIC"]))
             #expect(pane.commentaryPlace == nil)
             #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == reason.landingVerse)
             #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil, "taken once")
@@ -63,7 +67,7 @@ struct CommentaryFrontMatterPaneTests {
         // Sent away again, the landing of a return before is gone.
         let pane = StudyPaneState()
         pane.showCommentary(place)
-        pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
+        pane.returnToReader(because: .verseChosen(45_008_001), installedCommentaryIDs: ["NIC"])
         pane.showCommentary(place)
         #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil)
     }
@@ -251,9 +255,9 @@ struct CommentaryFrontMatterPaneTests {
         pane.scrollLink.readerDidScroll(to: 45_008_010)
         // Read Aloud's focus, verse by verse: the pane stays away.
         pane.coordinator.follow(45_008_020)
-        #expect(pane.state.commentaryPlace == place)
+        #expect(pane.state.commentaryPlace == .frontMatter(place, block: nil))
         #expect(try pane.topOffset() == 0)
-        pane.state.returnToReader(because: .back, preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
+        pane.state.returnToReader(because: .back, installedCommentaryIDs: ["NIC"])
         pane.show(chapter)
         #expect(try pane.topOffset() == atTen)
 
@@ -263,7 +267,7 @@ struct CommentaryFrontMatterPaneTests {
         pane.state.showCommentary(place)
         pane.show(try frontMatter())
         pane.coordinator.follow(45_008_020)
-        #expect(pane.state.returnToReader(because: .verseChosen(45_008_020), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(pane.state.returnToReader(because: .verseChosen(45_008_020), installedCommentaryIDs: ["NIC"]))
         pane.show(chapter)
         #expect(try pane.topOffset() == atTwenty)
     }
@@ -329,11 +333,11 @@ struct CommentaryFrontMatterPaneTests {
         let pane = StudyPaneState()
         let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
         pane.showCommentary(place)
-        pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
+        pane.returnToReader(because: .verseChosen(45_008_001), installedCommentaryIDs: ["NIC"])
         #expect(pane.commentaryPlace == nil)
         // Again, on the same verse.
         pane.showCommentary(place)
-        pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"])
+        pane.returnToReader(because: .verseChosen(45_008_001), installedCommentaryIDs: ["NIC"])
         #expect(pane.commentaryPlace == nil)
         #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == 45_008_001)
     }
@@ -486,7 +490,7 @@ struct CommentaryFrontMatterPaneTests {
         // The reader moves to Romans 9 and 9:15 is chosen; Romans 8's
         // document is still the one up.
         pane.scrollLink.readerDidScroll(to: 45_009_001)
-        #expect(pane.state.returnToReader(because: .verseChosen(45_009_015), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(pane.state.returnToReader(because: .verseChosen(45_009_015), installedCommentaryIDs: ["NIC"]))
         pane.show(chapter(8))
         #expect(pane.state.commentaryLanding == 45_009_015, "kept for its own chapter")
         pane.show(nine)
@@ -494,16 +498,18 @@ struct CommentaryFrontMatterPaneTests {
         #expect(pane.state.commentaryLanding == nil)
     }
 
-    /// Front matter put out of sight by another tab's choice of commentary
-    /// is not showing: a verse chosen clears it, but nothing lands and no
-    /// return is reported, so a verse's number opens Notes or Verse as it
-    /// would.
-    @Test func aPlaceAnotherCommentaryHidIsNoReturn() {
+    /// Front matter whose commentary was removed is not showing: a verse
+    /// chosen clears it, but nothing lands and no return is reported, so a
+    /// verse's number opens Notes or Verse as it would. (Another tab's
+    /// choice of commentary no longer hides a place: its commentary is the
+    /// pane's while away, the owner's call in M4.)
+    @Test func aPlaceWhoseCommentaryWentIsNoReturn() {
         let pane = StudyPaneState()
         pane.showCommentary(CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes"))
-        #expect(!pane.showsFrontMatter(preferredCommentaryID: "ESVSB", installedCommentaryIDs: ["NIC", "ESVSB"]))
+        #expect(pane.isAway(installedCommentaryIDs: ["NIC", "ESVSB"]), "another preference does not hide it")
+        #expect(!pane.isAway(installedCommentaryIDs: ["ESVSB"]))
         let ended = pane.returnToReader(
-            because: .verseChosen(45_008_001), preferredCommentaryID: "ESVSB", installedCommentaryIDs: ["NIC", "ESVSB"]
+            because: .verseChosen(45_008_001), installedCommentaryIDs: ["ESVSB"]
         )
         #expect(!ended)
         #expect(pane.commentaryPlace == nil)
@@ -526,7 +532,10 @@ struct CommentaryFrontMatterPaneTests {
         #expect(active("NIC", []) == nil)
         // The place shows by the installed spelling.
         let place = CommentaryFrontMatterPlace(moduleID: decomposed, bookNumber: 45)
-        #expect(CommentaryPaneContent.showsFrontMatter(place, preferred: composed, installed: ["NIC", decomposed]))
+        #expect(CommentaryPaneContent.paneCommentaryID(
+            place: .frontMatter(place, block: nil), preferred: composed, installed: ["NIC", decomposed]
+        ).map { Array($0.utf8) } == Array(decomposed.utf8))
+        #expect(CommentaryPaneContent.isShown(.frontMatter(place, block: nil), installed: ["NIC", decomposed]))
     }
 
     /// A short section does not scroll: front matter has no room left
@@ -626,9 +635,9 @@ struct CommentaryFrontMatterPaneTests {
     @Test func aLaterVerseChosenClearsAWaitingLanding() {
         let pane = StudyPaneState()
         pane.showCommentary(CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes"))
-        #expect(pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(pane.returnToReader(because: .verseChosen(45_008_001), installedCommentaryIDs: ["NIC"]))
         #expect(pane.commentaryLanding == 45_008_001)
-        #expect(!pane.returnToReader(because: .verseChosen(45_008_020), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(!pane.returnToReader(because: .verseChosen(45_008_020), installedCommentaryIDs: ["NIC"]))
         #expect(pane.commentaryLanding == nil)
         #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil)
     }

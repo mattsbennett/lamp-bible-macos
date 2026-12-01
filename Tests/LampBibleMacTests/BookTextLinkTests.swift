@@ -215,10 +215,9 @@ struct BookTextLinkTests {
     }
 
     /// A commentary's text follows the commentary's one link policy
-    /// (`CommentaryLink`), wherever it is drawn: a link to a place opens its
-    /// web address where it has one and is plain words where it has none,
-    /// since the pane opens no places; a note wins over a citation, and a
-    /// citation is a passage.
+    /// (`CommentaryLink`), wherever it is drawn: a link to a place is that
+    /// place, as the pane writes it, carrying its web address to fall back
+    /// to (M4); a note wins over a citation, and a citation is a passage.
     @Test func aCommentarysLinksFollowItsPolicy() throws {
         let content = LampBookAnnotatedText(text: "See the note and the map.", annotations: [
             LampBookAnnotation(type: "link", start: 8, end: 12, data: LampBookAnnotationData(
@@ -232,10 +231,15 @@ struct BookTextLinkTests {
             LampBookTextResolver.resolve(content, footnoteNumbers: [:], containingKind: "commentary"),
             moduleID: "ESVSB", containingKind: "commentary"
         )
+        // A place, with its address to fall back to; one with none still
+        // a place (M4, which flipped M3's plain words).
         let note = try #require(text.range(of: "note"))
-        #expect(text[note].runs.first?.link == URL(string: "https://example.com/note"))
+        #expect(text[note].runs.first?.link == BookTextLink.place(
+            .commentaryPassage(moduleID: "ESVSB", reference: 1_001_001, endReference: nil, suffix: nil, unit: nil, anchor: nil),
+            web: URL(string: "https://example.com/note")
+        ).url)
         let map = try #require(text.range(of: "map"))
-        #expect(text[map].runs.first?.link == nil, "a place with no address is plain words")
+        #expect(text[map].runs.first?.link == BookTextLink.place(.book(moduleID: "Atlas", sectionID: "maps", anchor: nil), web: nil).url)
         let passage = LampBookPassage(start: 1_002_008)
         #expect(BookTextLink.url(passage: passage, footnote: nil, linkTarget: nil, web: nil, moduleID: "ESVSB", containingKind: "commentary")
             == ScriptureAnnotationLink(startReference: 1_002_008, endReference: nil).flatMap { BookTextLink.passage($0).url })
@@ -243,7 +247,8 @@ struct BookTextLinkTests {
             passage: passage, footnote: LampBookFootnoteMark(id: "n1", number: 1, isMarker: false),
             linkTarget: nil, web: nil, moduleID: "ESVSB", containingKind: "commentary"
         ) == BookTextLink.footnote(id: "n1").url)
-        // The same policy, as the pane's own text reads it.
+        // The same policy, as the pane's own text reads it: a target naming
+        // no place there is no target.
         #expect(CommentaryLink(passage: nil, footnote: nil, linkTarget: LampLinkTarget(section: "maps"), web: nil) == nil)
         #expect(CommentaryLink(passage: nil, footnote: nil, linkTarget: LampLinkTarget(section: "maps"),
                                web: URL(string: "https://example.com")) == .web(URL(string: "https://example.com")!))
