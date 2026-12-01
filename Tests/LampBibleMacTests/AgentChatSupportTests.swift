@@ -931,7 +931,26 @@ struct LampAgentChatHistoryTests {
 }
 
 /// CLIs launched in a process group of their own.
+///
+/// Waits here have no deadline of their own: a 5-second one was a ceiling a
+/// loaded machine reached, failing a test whose answer had not changed. The
+/// suite's time limit is the only bound, against a group that never ends.
+@Suite(.timeLimit(.minutes(2)))
 struct AgentSpawnedProcessTests {
+    /// Whether a read that blocks on another thread has ended.
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var raised = false
+        func raise() { lock.withLock { raised = true } }
+        var isRaised: Bool { lock.withLock { raised } }
+    }
+
+    /// Waits until `condition` holds, however long the machine takes; the
+    /// suite's time limit cancels it.
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        while !condition() { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
     private func run(_ script: String, in directory: URL? = nil, environment: [String: String]? = nil,
                      input: String? = nil) throws -> (status: Int32, output: String) {
         let process = AgentSpawnedProcess()
@@ -974,13 +993,19 @@ struct AgentSpawnedProcessTests {
         #expect(result.output.contains("closed"))
     }
 
-    @Test func aChildThatIgnoresStopIsStillKilledAfterItsParentHasGone() throws {
+    @Test func aChildThatIgnoresStopIsStillKilledAfterItsParentHasGone() async throws {
         let process = AgentSpawnedProcess()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         // The parent exits at once; its child ignores SIGTERM and holds the
-        // output open, so the output never ends on its own.
-        process.arguments = ["-c", #"(trap "" TERM; echo ready; sleep 30) & exit 0"#]
+        // output open, so the output never ends on its own: it sleeps longer
+        // than the suite may run. The child says it is ready only once it
+        // will fork no more, by exec, so the kill cannot land mid-fork: a
+        // process being forked as its group is signalled can miss the signal
+        // (22 of 300 escaped a kill sent the moment "ready" came, when the
+        // sleep was forked after it), and the escaped sleep held the output
+        // open past the suite's time limit.
+        process.arguments = ["-c", #"(trap "" TERM; exec /bin/sh -c "echo ready; exec sleep 600") & exit 0"#]
         process.standardOutput = output
         try process.run()
         // Only once the child is ignoring the ask: stopped any sooner, on a
@@ -988,41 +1013,43 @@ struct AgentSpawnedProcessTests {
         #expect(output.fileHandleForReading.readData(ofLength: 6) == Data("ready\n".utf8))
         process.waitUntilExit()
         #expect(!process.isRunning)
+        let group = process.processIdentifier
         process.terminate()
-        let ended = DispatchSemaphore(value: 0)
+        let ended = Flag()
         DispatchQueue.global().async {
             _ = output.fileHandleForReading.readDataToEndOfFile()
-            ended.signal()
+            ended.raise()
         }
-        #expect(ended.wait(timeout: .now() + 0.5) == .timedOut)
+        // The ask was ignored: the child is still in the group. A signal is
+        // delivered before kill returns, and the child ignores this one.
+        #expect(killpg(group, 0) == 0, "the child ignoring the stop is still there")
+        #expect(!ended.isRaised)
         // Its number is still the group's until release, so this is safe.
         process.signalGroup(SIGKILL)
-        #expect(ended.wait(timeout: .now() + 5) == .success)
-        let group = process.processIdentifier
+        try await waitUntil { ended.isRaised }
         process.release()
         // Released, the number may be anyone's: nothing more is sent.
         process.signalGroup(SIGKILL)
         #expect(killpg(group, 0) != 0)
     }
 
-    @Test func aStopReachesTheWholeGroupEvenAnOrphan() throws {
+    @Test func aStopReachesTheWholeGroupEvenAnOrphan() async throws {
         let process = AgentSpawnedProcess()
+        let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         // A child left behind by a parent that has exited, and one still
-        // under the shell.
-        process.arguments = ["-c", "(sleep 60 &); sleep 60 & wait"]
+        // under the shell, each started before it is announced: the stop
+        // comes only once both are there, not after a pause they may not
+        // have been started in.
+        process.arguments = ["-c", "(sleep 600 & echo orphan); sleep 600 & echo child; wait"]
+        process.standardOutput = output
         try process.run()
         let group = process.processIdentifier
-        Thread.sleep(forTimeInterval: 0.3)
+        #expect(output.fileHandleForReading.readData(ofLength: 13) == Data("orphan\nchild\n".utf8))
         #expect(killpg(group, 0) == 0)
         process.terminate()
-        #expect(process.waitUntilExit(within: 5))
-        var gone = false
-        for _ in 0..<100 where !gone {
-            gone = killpg(group, 0) != 0
-            if !gone { Thread.sleep(forTimeInterval: 0.05) }
-        }
-        #expect(gone)
+        try await waitUntil { !process.isRunning }
+        try await waitUntil { killpg(group, 0) != 0 }
     }
 }
 
