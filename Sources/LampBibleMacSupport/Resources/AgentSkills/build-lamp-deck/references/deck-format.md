@@ -1095,10 +1095,12 @@ page marks, so the writer can still edit them in Slide Studio.
   `clip` on it or any ancestor, or an ancestor that clips what it holds
   (`overflow` other than `visible`, paint containment, or
   `content-visibility`). The root's own `overflow` doesn't count, nor the
-  body's where the root's is `visible`, nor that of a square-cornered
-  element covering the whole slide, such as `.slide { overflow: hidden }`
-  at full size. Lamp vouches for where a frame's box is, not that the page
-  painted it there. Lamp reads up to 32 frames, and keeps one only where it
+  body's `overflow` (only that) where the root's is `visible`, nor that of a
+  square-cornered element covering the whole slide, such as
+  `.slide { overflow: hidden }` at full size. A frame split across more
+  than one box, by columns or by wrapping as inline text does, is left out
+  too. Lamp vouches for where a frame's box is, not that the page painted
+  it there. Lamp reads up to 32 frames, and keeps one only where it
   lies on the slide.
 - **Settings.** Offer controls in a
   `<script type="application/lamp-settings+json">`: a list of

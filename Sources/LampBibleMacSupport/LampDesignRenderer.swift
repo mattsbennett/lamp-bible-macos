@@ -35,7 +35,7 @@ import WebKit
 public final class LampDesignRenderer {
     /// The reader's version, in the fingerprint: a change to what is read
     /// or how changes every fingerprint.
-    nonisolated public static let readerVersion = 3
+    nonisolated public static let readerVersion = 4
     /// What a setting's value, or a schema's default, may be.
     public enum Value: Codable, Equatable, Sendable {
         case bool(Bool)
@@ -741,6 +741,11 @@ public final class LampDesignRenderer {
       }
       const box = element.getBoundingClientRect();
       if (Math.abs(box.width - element.offsetWidth) >= 1 || Math.abs(box.height - element.offsetHeight) >= 1) return "size";
+      // Split across more than one box, by columns, lines or pages: no one
+      // box is the one drawn (Codex, round 6 on item 6).
+      let boxes = 0;
+      for (const piece of element.getClientRects()) if (piece.width > 0 && piece.height > 0) boxes += 1;
+      if (boxes > 1) return "fragmented";
       // A clip, by a closed rule and unmeasured (Fable's ruling on Codex's
       // fifth round): a clip path, a mask or a legacy clip on the frame or
       // any ancestor, the root included; and on an ancestor, anything that
@@ -764,8 +769,12 @@ public final class LampDesignRenderer {
         const legacy = style.getPropertyValue("clip");
         if (legacy && legacy !== "auto") return "clipped";
         if (at === element || at === root) continue;
-        if (at === document.body && rootShows) continue;
-        const cuts = [style.overflowX, style.overflowY].some(value => value && value !== "visible")
+        // The body's overflow alone is exempt where the root hands it to the
+        // viewport; its paint containment and content-visibility still cut
+        // (Codex, round 6 on item 6).
+        const overflowCuts = [style.overflowX, style.overflowY].some(value => value && value !== "visible")
+          && !(at === document.body && rootShows);
+        const cuts = overflowCuts
           || /\\b(paint|content|strict)\\b/.test(style.contain || "")
           || (style.contentVisibility && style.contentVisibility !== "visible");
         if (!cuts) continue;
@@ -864,6 +873,7 @@ public final class LampDesignRenderer {
                 let why = switch changed {
                 case "svg": "it is inside an SVG"
                 case "size": "it is drawn at another size than it is laid out"
+                case "fragmented": "it is split across more than one box (columns, lines or pages)"
                 case "clipped":
                     "a clip path, mask or clip on it or an ancestor, or an ancestor that clips what it holds "
                         + "(overflow, paint containment or content-visibility), may cut it, and Lamp vouches only for "
@@ -1167,18 +1177,22 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     private var assets: Int32
     private let head: String
     private var answers: [String: Result<(data: Data, type: String), Refusal>] = [:]
-    private var held = 0
+    private(set) var held = 0
     private var pathBytes = 0
     /// Whether the page asked for more paths than a drawing answers.
     private(set) var overflowed = false
     private(set) var served: [String: String] = [:]
     private(set) var pageErrors: [String] = []
 
+    /// The most bytes of the page's files this drawing holds.
+    let budget: Int
+
     /// Serves from `assets`, a folder held open, until `end`.
-    init(three: DesignThree, assets: Int32, head: String) {
+    init(three: DesignThree, assets: Int32, head: String, budget: Int = DesignFiles.largestDrawing) {
         self.three = three
         self.assets = dup(assets)
         self.head = head
+        self.budget = budget
     }
 
     /// Nothing more is served, or heard.
@@ -1230,7 +1244,7 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
 
     /// The answer for `path`'s first request: its bytes, hashed for the
     /// fingerprint, or why not.
-    private func first(_ path: String) -> Result<(data: Data, type: String), Refusal> {
+    func first(_ path: String) -> Result<(data: Data, type: String), Refusal> {
         func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
         if path == LampAnimationRenderer.threePath {
             let line = Data("export * from \"\(LampAnimationRenderer.importMap["three"]!)\";\n".utf8)
@@ -1250,14 +1264,15 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
         // From `Assets` as held, a plain file with one name, no step a link
         // (record 0114).
         let relative = String(path.drop { $0 == "/" })
-        switch LampAnimationRenderer.SceneFiles.read(relative, in: assets) {
+        // What is left of the drawing's budget is the most this file may
+        // be, refused by its size before it is read (Codex, round 6).
+        let over = "the page's files come to over \(budget / 1_048_576) MB, more than Lamp holds for one drawing"
+        let remaining = budget - held
+        let limit = min(remaining, LampAnimationRenderer.largestPageFile)
+        switch LampAnimationRenderer.SceneFiles.read(
+            relative, in: assets, limit: limit, over: limit < LampAnimationRenderer.largestPageFile ? over : "over 64 MB"
+        ) {
         case .success(let data):
-            guard held + data.count <= Self.largestDrawing else {
-                return .failure(.init(
-                    code: .dataLengthExceedsMaximum,
-                    why: "the page's files come to over \(Self.largestDrawing / 1_048_576) MB, more than Lamp holds for one drawing"
-                ))
-            }
             held += data.count
             served[path] = hash(data)
             return .success((data, LampAnimationRenderer.SceneFiles.mimeType((relative as NSString).pathExtension)))

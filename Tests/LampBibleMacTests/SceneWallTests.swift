@@ -385,6 +385,47 @@ struct SceneWallTests {
         #expect(rooted.notes.contains { $0.contains("‘rooted’ is left out: a clip path") }, "\(rooted.notes)")
     }
 
+    /// The body's exemption is for its overflow alone, where the root hands
+    /// it to the viewport: a short body that contains its paint still cuts
+    /// a frame below it (Codex, round 6 on item 6).
+    @Test func aShortBodyContainingItsPaintCutsAFrameBelowIt() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try """
+        <!doctype html><html><body style="margin: 0; contain: paint">
+        <div style="height: 100px"></div>
+        <div data-lamp-frame="below" style="position: absolute; left: 100px; top: 500px; width: 200px; height: 100px"></div>
+        </body></html>
+        """.write(to: root.appendingPathComponent("Assets/short.html"), atomically: true, encoding: .utf8)
+        let drawn = try await draw("short.html", in: root)
+        #expect(drawn.frames.isEmpty, "\(drawn.frames)")
+        #expect(drawn.notes.contains { $0.contains("‘below’ is left out: a clip path") }, "\(drawn.notes)")
+    }
+
+    /// A frame split across more than one box is left out: one broken
+    /// across CSS columns, and one wrapped across lines, whose box and laid
+    /// out size agree at a set line height, so only its pieces show it. Its
+    /// unbroken twin in columns filled in order is kept (Codex, round 6 on
+    /// item 6).
+    @Test func aFrameSplitAcrossBoxesIsLeftOut() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try """
+        <!doctype html><html><body style="margin: 0">
+        <div style="position: absolute; left: 0; top: 0; width: 600px; height: 200px; columns: 2; column-gap: 0; column-fill: auto">
+          <div data-lamp-frame="split" style="height: 300px"></div></div>
+        <div style="position: absolute; left: 0; top: 300px; width: 600px; height: 200px; columns: 2; column-gap: 0; column-fill: auto">
+          <div data-lamp-frame="whole" style="height: 100px"></div></div>
+        <div style="position: absolute; left: 800px; top: 0; width: 120px; font: 20px/20px system-ui">
+          <span data-lamp-frame="wrapped">words enough to wrap onto lines of their own</span></div>
+        </body></html>
+        """.write(to: root.appendingPathComponent("Assets/split.html"), atomically: true, encoding: .utf8)
+        let drawn = try await draw("split.html", in: root)
+        #expect(drawn.frames.map(\.name) == ["whole"], "\(drawn.frames.map(\.name)) \(drawn.notes)")
+        #expect(drawn.notes.contains { $0.contains("‘split’ is left out") }, "\(drawn.notes)")
+        #expect(drawn.notes.contains { $0.contains("‘wrapped’ is left out: it is split across more than one box") }, "\(drawn.notes)")
+    }
+
     /// A drawing answers at most `DesignFiles.mostPaths` distinct paths,
     /// kept whatever their answer: a page asking for more, misses all, fails
     /// with that, not with its first miss (Codex, round 5 on item 6). It asks

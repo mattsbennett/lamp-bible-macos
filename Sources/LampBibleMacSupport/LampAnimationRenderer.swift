@@ -707,7 +707,12 @@ public enum LampAnimationRenderer {
       try {
         const drew = window.__lampWebGPUKeep?.drew;
         if (!drew || typeof drew.has !== "function") return "";
-        return ["webgl", "webgpu"].filter(mode => { try { return drew.has(mode) === true; } catch { return false; } }).join("+");
+        // Each mode asked on its own, and one of four literals returned:
+        // no array method, which the page could replace (Codex, round 6).
+        let webgl = false, webgpu = false;
+        try { webgl = drew.has("webgl") === true; } catch {}
+        try { webgpu = drew.has("webgpu") === true; } catch {}
+        return webgl && webgpu ? "webgl+webgpu" : webgl ? "webgl" : webgpu ? "webgpu" : "";
       } catch {
         return "";
       }
@@ -1020,11 +1025,20 @@ public enum LampAnimationRenderer {
             var why: String
         }
 
+        /// Told, for tests, the bytes of each piece read.
+        @TaskLocal static var reading: (@Sendable (Int) -> Void)?
+
         /// The file at `relative` in the open folder `folder`, a plain file
         /// with one name reached with no step a link
         /// (`LampWorkspaceFiles.openSoleFile`), read through that one
-        /// descriptor, and no larger than `largestPageFile`.
-        nonisolated static func read(_ relative: String, in folder: Int32) -> Swift.Result<Data, Refusal> {
+        /// descriptor, and no larger than `largestPageFile`, or `limit`
+        /// where that is less: refused by its size before any of it is
+        /// read, and while it is read if it grows (Codex, round 6 on item 6).
+        nonisolated static func read(
+            _ relative: String, in folder: Int32, limit: Int = LampAnimationRenderer.largestPageFile,
+            over: String = "over 64 MB"
+        ) -> Swift.Result<Data, Refusal> {
+            let limit = min(limit, LampAnimationRenderer.largestPageFile)
             guard LampPresentationDeckValidator.isSafeAssetPath(relative) else {
                 return .failure(.init(code: .noPermissionsToReadFile, why: "outside the page's folder"))
             }
@@ -1041,8 +1055,8 @@ public enum LampAnimationRenderer {
                 return .failure(refusal)
             }
             defer { close(file) }
-            guard status.st_size <= LampAnimationRenderer.largestPageFile else {
-                return .failure(.init(code: .dataLengthExceedsMaximum, why: "over 64 MB"))
+            guard status.st_size <= limit else {
+                return .failure(.init(code: .dataLengthExceedsMaximum, why: over))
             }
             var data = Data()
             var buffer = [UInt8](repeating: 0, count: 256 * 1_024)
@@ -1051,9 +1065,10 @@ public enum LampAnimationRenderer {
                 if count == 0 { break }
                 if count < 0, errno == EINTR { continue }
                 guard count > 0 else { return .failure(.init(code: .cannotOpenFile, why: "it could not be read")) }
+                reading?(count)
                 data.append(contentsOf: buffer[0..<count])
-                guard data.count <= LampAnimationRenderer.largestPageFile else {
-                    return .failure(.init(code: .dataLengthExceedsMaximum, why: "over 64 MB"))
+                guard data.count <= limit else {
+                    return .failure(.init(code: .dataLengthExceedsMaximum, why: over))
                 }
             }
             return .success(data)

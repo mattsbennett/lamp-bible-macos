@@ -474,6 +474,46 @@ struct DesignGateTests {
         #expect(try await modes(#""y".repeat(1 << 20)"#) == "")
         #expect(try await modes(#"new Set(["webgpu"])"#) == "webgpu")
         #expect(try await modes(#"new Set(["webgl", "webgpu"])"#) == "webgl+webgpu")
+        // With the page's own array methods replaced, which Lamp's
+        // expression never calls (Codex, round 6 on item 6).
+        _ = try await view.evaluateJavaScript("""
+        Array.prototype.join = function () { return "x".repeat(1 << 20); };
+        Array.prototype.filter = function () { return ["page's own"]; };
+        true
+        """)
+        #expect(try await modes(#"new Set(["webgl"])"#) == "webgl")
+        #expect(try await modes(#"new Set(["webgpu"])"#) == "webgpu")
+    }
+
+    /// A file larger than what is left of a drawing's budget is refused by
+    /// its size, none of it read, and the budget is as it was; one within
+    /// it is read and counted (Codex, round 6 on item 6).
+    @Test func aFileOverTheDrawingsBudgetIsRefusedUnread() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Data(count: 1_000).write(to: assets.appendingPathComponent("big.bin"))
+        try Data(count: 60).write(to: assets.appendingPathComponent("small.bin"))
+        try Data(count: 50).write(to: assets.appendingPathComponent("more.bin"))
+        let folder = open(assets.path, O_RDONLY | O_DIRECTORY)
+        try #require(folder >= 0)
+        defer { close(folder) }
+        let manifest = try #require(LampAnimationRuntime.manifest(in: three)?.files)
+        let files = DesignFiles(three: DesignThree(folder: three, manifest: manifest), assets: folder, head: "", budget: 100)
+        defer { files.end() }
+        final class Count: @unchecked Sendable { var bytes = 0 }
+        func read(_ path: String) -> (refused: Bool, bytes: Int) {
+            let count = Count()
+            let answer = LampAnimationRenderer.SceneFiles.$reading.withValue({ count.bytes += $0 }) { files.first(path) }
+            if case .failure = answer { return (true, count.bytes) }
+            return (false, count.bytes)
+        }
+        #expect(read("/big.bin") == (true, 0))
+        #expect(files.held == 0)
+        #expect(read("/small.bin") == (false, 60))
+        #expect(files.held == 60)
+        #expect(read("/more.bin") == (true, 0))
+        #expect(files.held == 60)
     }
 
     /// Lamp's three.js is served only as its manifest has it: a file
