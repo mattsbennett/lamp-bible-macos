@@ -539,19 +539,13 @@ each block the `frame` it is drawn in.
   picture only where its layout draws that same picture.
 - **Design the picture, place the words.** Panels, gradients, textures, shapes
   and the rest of a slide's design are drawn into its background picture or
-  video, made with `render_animation` or any tool you have; the words stay
-  blocks, so the writer can still edit them in Slide Studio. For cards, header
-  bands, banded tables, steps and timelines, write a page in `Assets` that
-  draws them on a canvas (a 2D one is enough) at the slide's shape, 1920 by
-  1080 widescreen or 1440 by 1080 standard, make it a still with
-  `render_animation` (`still: true`), put it behind the slide, and place the
-  frames over the shapes it drew, working out both from the same fractions of
-  the slide. Take the page's colours from the deck's theme, its
-  `backgroundColor`, `foregroundColor`, `accentColor` and highlights, mixing
-  any other shade from them: Lamp doesn't pass the theme to the page, so
-  render it again when the theme changes. Keep fine lines away from where
-  words fall, since Lamp softens the picture slightly under a frame's words
-  and its cover.
+  video; the words stay blocks, so the writer can still edit them in Slide
+  Studio. For cards, header bands, banded tables, steps and timelines, write
+  a design page and draw it with `render_design` (see "A design behind the
+  slide"): it draws in the deck's theme and returns the frames as a
+  composition to paste, so no frame is placed over a drawn shape by hand.
+  For other pictures and videos, use `render_animation` or any tool you
+  have.
 
 ## Content block
 
@@ -1066,6 +1060,106 @@ picture, a clip is content the talk pauses for.
   plays the clip, not its `video`.
 - Choose a clip that earns the time it takes, trim it to what the talk needs,
   and say in the notes what to listen for.
+
+### A design behind the slide: `render_design`
+
+For cards, header bands, banded tables, steps, timelines and a lit ground,
+write an HTML page in `Assets` that draws only what lies behind the words,
+and draw it with the `render_design` tool, in a session opened on the
+writing's workspace. The words stay blocks, set by Lamp in the frames the
+page marks, so the writer can still edit them in Slide Studio.
+
+- **The theme as tokens.** Lamp writes the theme on the page before anything
+  else, as custom properties on `:root`: `--lamp-ground`, `--lamp-ink`,
+  `--lamp-accent`, `--lamp-highlight-<name>` for each highlight by its name,
+  `--lamp-face-body` and `--lamp-face-heading` (font families), and
+  `--lamp-unit`, one design unit, a 900th of the slide's height, in CSS
+  pixels. Take every colour from these, mixing any other shade with
+  `color-mix(in srgb, …)`, and size everything in `--lamp-unit`, so the page
+  draws in whatever theme and shape the deck has. Write no colour of the
+  deck's into the page.
+- **Frames.** Mark each place for words with `data-lamp-frame="name"`
+  (1 to 40 letters, digits, dashes or underscores), and optionally
+  `data-lamp-frame-align` (`leading`, `center`, `trailing`), `-anchor`
+  (`top`, `middle`, `bottom`), `-size` (14 to 160 design units) and `-takes`
+  (the kinds of block the frame is for, such as `title body`). Lamp reads an
+  element's content box, inside its border and padding, as the frame's rect,
+  and its border box as its `surface`, what the page drew for the words to
+  stand on: give the element the padding you want around its words. A
+  scaled element is read as drawn; one turned by a rotation or skew is left
+  out, since Lamp sets words upright. Lamp reads up to 32 frames.
+- **Settings.** Offer controls in a
+  `<script type="application/lamp-settings+json">`: a list of
+  `{"name", "kind", "label", "default", "min", "max", "step", "choices"}`,
+  each `kind` one of `toggle`, `count`, `amount`, `choice` or `picture`. Read
+  the values from `window.lampSettings`, falling back to your defaults, and
+  pass them with `settings`.
+- **When it is drawn.** Lamp draws the page once it has loaded, its fonts are
+  ready, its pictures are decoded and `window.lamp?.ready` has settled, then
+  calls `window.lamp.render(0)` if the page has it. Set `window.lamp` as the
+  page's scripts run, not after an `await`: a page that sets it later is
+  drawn before it does. `Math.random` is seeded and the clock stands still,
+  so a page draws the same each time; CSS animations and transitions are off,
+  and the appearance is light. A three.js page, WebGPU included, draws as an
+  animation's does.
+- **Give it the deck.** Pass `deck`, the deck's file, and the `slide` the
+  design goes on: Lamp draws in the deck's theme with that slide's own theme
+  and ground laid over it, at the deck's shape, 1920 by 1080 or 1440 by
+  1080. A `theme` in place of the deck draws widescreen, for trying a page
+  out.
+- **What comes back.** The still, written beside the page as
+  `Assets/name-1a2b3c4d.jpg`, and `use`: a `background` block naming it and
+  a `composition` of the frames. Put the background block first in the
+  slide's blocks and write its `altText`, set the composition, and give each
+  block of words the `frame` it goes in; `takes` says what each frame is
+  for. `frames` gives each frame's rect with its `surface`, `settings` the
+  page's controls, `applied` what it was given, `with` a fingerprint of what
+  drew it, and `notes` anything Lamp left out. Lamp never writes the deck.
+- **Until Lamp draws a design as its own ground**, the still is a picture
+  behind the slide like any other, softened slightly under the words. Set no
+  `tint`, `motion` or `focus` on its block, any of which would move or change
+  it off its frames, and keep hairlines away from where words fall; a `wash`
+  is fine. The still's name changes whenever the picture does: render again
+  after changing the page, a setting or the theme, and write the new name
+  into the deck.
+- **What the page may load.** Files in its folder and Lamp's three.js, under
+  the same content security policy as an animation's page: no network,
+  `eval`, workers or WebAssembly, and no link or hard link.
+
+```html
+<!doctype html>
+<html><head><meta charset="utf-8">
+<script type="application/lamp-settings+json">
+[{"name": "columns", "kind": "count", "label": "Cards", "default": 3, "min": 2, "max": 4}]
+</script>
+<style>
+  html, body { margin: 0; height: 100%; background: var(--lamp-ground); }
+  .slide { position: absolute; inset: 0; box-sizing: border-box; display: flex; flex-direction: column;
+    padding: calc(64 * var(--lamp-unit)) calc(72 * var(--lamp-unit)); gap: calc(40 * var(--lamp-unit)); }
+  .heading { flex: 0 0 calc(150 * var(--lamp-unit)); box-sizing: border-box;
+    border-bottom: calc(3 * var(--lamp-unit)) solid var(--lamp-accent); }
+  .cards { flex: 1; display: grid; grid-template-columns: repeat(var(--columns), 1fr); gap: calc(32 * var(--lamp-unit)); }
+  .card { box-sizing: border-box; padding: calc(28 * var(--lamp-unit)); border-radius: calc(18 * var(--lamp-unit));
+    background: color-mix(in srgb, var(--lamp-ink) 8%, var(--lamp-ground));
+    border-top: calc(6 * var(--lamp-unit)) solid var(--lamp-accent); }
+</style></head><body>
+<div class="slide">
+  <div class="heading" data-lamp-frame="heading" data-lamp-frame-anchor="bottom" data-lamp-frame-takes="title"></div>
+  <div class="cards" id="cards"></div>
+</div>
+<script>
+  const columns = Math.max(2, Math.min(4, Number(window.lampSettings.columns ?? 3)));
+  const cards = document.getElementById("cards");
+  cards.style.setProperty("--columns", columns);
+  for (let index = 1; index <= columns; index++) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.dataset.lampFrame = "card-" + index;
+    card.dataset.lampFrameSize = "34";
+    cards.appendChild(card);
+  }
+</script></body></html>
+```
 
 ### An animation: `render_animation`
 

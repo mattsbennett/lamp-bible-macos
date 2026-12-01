@@ -263,7 +263,9 @@ public enum LampMCPPromptCatalog {
       `frame` it is drawn in; draw the rest of its design into the picture \
       behind it. A composed slide carries words, one picture behind them, \
       and at most the picture its layout draws beside the words, held \
-      in a frame it names as words do. Choose its layout as if there were no composition, since that is \
+      in a frame it names as words do. A design page drawn with \
+      `render_design` returns the frames and the picture behind as `use` to \
+      paste. Choose its layout as if there were no composition, since that is \
       what an older Lamp draws, and check it with `render_deck`'s \
       `plain: true`. Do not invent unsupported fields. An animation is a video, made with the \
       `render_animation` tool or with any other tool and brought in with \
@@ -355,12 +357,16 @@ public enum LampMCPPromptCatalog {
       that and cuts it straight at the frame's edge, so keep the frame that \
       much larger than its words.
     - **A drawn background for structure**: cards, bands, tables, steps and \
-      timelines drawn on a canvas page at the slide's shape, made a still \
-      with `render_animation` in a workspace session, put behind the slide, \
-      with frames placed over the shapes from the same fractions. Take its \
-      colours from the deck's theme, mixing any other shade from them, and \
-      render it again when the theme changes. Keep fine lines away from the \
-      words, which Lamp softens the picture under.
+      timelines drawn by a design page in `Assets`, which takes its colours \
+      from Lamp's theme tokens (`--lamp-ground`, `--lamp-ink`, \
+      `--lamp-accent`, mixing other shades from them) and marks each place for \
+      words with `data-lamp-frame`. Draw it with `render_design` in a \
+      workspace session, giving the deck and the slide, and paste what it \
+      returns under `use`: the background block first, the composition, and \
+      each block of words given its frame. Never place frames over drawn \
+      shapes by hand. Set no `tint`, `motion` or `focus` on that picture, keep \
+      fine lines away from the words, which Lamp softens the picture under, \
+      and render it again after a change of page, setting or theme.
     - **Copy**: headings as plain phrases, never a label and a colon; no `·` \
       or `≈`; a quotation as a whole sentence rather than a clipped phrase.
 

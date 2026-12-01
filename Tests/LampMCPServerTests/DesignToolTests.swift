@@ -160,6 +160,48 @@ struct DesignToolTests {
         #expect(!names.contains { $0.hasPrefix("link-") }, "\(names)")
     }
 
+    private static let skill = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AgentSkills/build-lamp-deck")
+
+    /// The deck format's example design page draws through the tool as
+    /// written, its frames and what they take as the format says.
+    @Test func theDeckFormatsExampleDesignDraws() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let guide = try String(contentsOf: Self.skill.appendingPathComponent("references/deck-format.md"), encoding: .utf8)
+        let start = try #require(guide.range(of: "### A design behind the slide: `render_design`"))
+        let rest = guide[start.upperBound...]
+        let open = try #require(rest.range(of: "```html\n"))
+        let close = try #require(rest[open.upperBound...].range(of: "```"))
+        try String(rest[open.upperBound..<close.lowerBound])
+            .write(to: fixture.workspace.appendingPathComponent("Assets/example.html"), atomically: true, encoding: .utf8)
+        let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/example.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
+        ]))
+        #expect((drawn["frames"] as? [[String: Any]])?.map { $0["name"] as? String } == ["heading", "card-1", "card-2", "card-3"])
+        #expect(drawn["takes"] as? [String: [String]] == ["heading": ["title"]])
+        #expect((drawn["notes"] as? [String])?.isEmpty == true, "\(drawn["notes"] ?? "")")
+    }
+
+    /// The skill, the deck format and the MCP prompt draw a slide's
+    /// structure with `render_design`, frames returned to paste, and no
+    /// longer by hand over a canvas page the theme never reached.
+    @Test func theDeckGuidanceDrawsStructureWithRenderDesign() throws {
+        let skill = try String(contentsOf: Self.skill.appendingPathComponent("SKILL.md"), encoding: .utf8)
+        let format = try String(contentsOf: Self.skill.appendingPathComponent("references/deck-format.md"), encoding: .utf8)
+        let prompt = LampMCPPromptCatalog.buildDeckInstructions
+        for (name, text) in [("skill", skill), ("format", format), ("prompt", prompt)] {
+            #expect(text.contains("render_design"), "\(name)")
+            #expect(text.contains("data-lamp-frame"), "\(name)")
+            #expect(!text.contains("pass the theme to the page"), "\(name)")
+            #expect(!text.contains("same fractions"), "\(name)")
+        }
+        for (name, text) in [("skill", skill), ("format", format), ("prompt", prompt)] {
+            #expect(text.contains("`tint`, `motion` or `focus`"), "\(name)")
+        }
+    }
+
     /// What can't be drawn is refused before anything is written.
     @Test func whatCantBeDrawnIsRefused() async throws {
         let fixture = try fixture()

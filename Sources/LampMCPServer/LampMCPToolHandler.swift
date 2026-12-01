@@ -1437,8 +1437,8 @@ public enum LampMCPToolError: Error, LocalizedError, Equatable, Sendable {
             """
         case .animationNeedsWorkspace:
             """
-            render_animation and prepare_video write into a writing's \
-            workspace, and this session serves none. Ask from a session opened \
+            render_animation, render_design and prepare_video write into a \
+            writing's workspace, and this session serves none. Ask from a session opened \
             on the writing whose deck it is for.
             """
         case .noSkills:
