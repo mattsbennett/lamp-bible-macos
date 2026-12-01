@@ -968,15 +968,18 @@ struct ReaderSupportTests {
         // A book's block: its section, and the anchor the reader scrolls to.
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://books?module=TEST_BOOK&section=chapter-one&anchor=fig-2")))
             == .book(moduleID: "TEST_BOOK", sectionID: "chapter-one", anchor: "fig-2"))
-        // A commentary's note opens its passage in the reader, until a note
-        // can be opened by itself; its front matter opens nothing yet.
+        // A commentary's note, or its front matter, opens by core's resolver
+        // (M4): the reader by `readerOpens`, the pane at the place.
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://commentary?module=ESVSB&sv=43003016&ev=43003018&unit=jn-3-16")))
-            == .reader(reference: 43_003_016, translationID: nil))
-        #expect(LampDeepLink(url: try #require(URL(string: "lampbible://commentary?module=ESVSB&book=43&section=intro-author"))) == nil)
-        // A note on a psalm's title, verse 0, opens the psalm's first verse,
-        // under which the title stands.
+            == .commentary(.commentaryPassage(
+                moduleID: "ESVSB", reference: 43_003_016, endReference: 43_003_018, suffix: nil, unit: "jn-3-16", anchor: nil
+            )))
+        #expect(LampDeepLink(url: try #require(URL(string: "lampbible://commentary?module=ESVSB&book=43&section=intro-author")))
+            == .commentary(.commentaryFrontMatter(moduleID: "ESVSB", book: 43, sectionID: "intro-author", anchor: nil)))
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://commentary?module=ESVSB&sv=19003000")))
-            == .reader(reference: 19_003_001, translationID: nil))
+            == .commentary(.commentaryPassage(
+                moduleID: "ESVSB", reference: 19_003_000, endReference: nil, suffix: nil, unit: nil, anchor: nil
+            )))
         // A malformed one is not opened.
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://commentary?sv=43003016"))) == nil)
     }

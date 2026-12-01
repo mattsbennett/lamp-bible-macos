@@ -18,7 +18,7 @@ This repository intentionally contains Mac-specific application lifecycle and UI
 - Long-form book reader with hierarchical contents, search, rich annotations and footnotes, covers, image/audio media, bookmarks, and synced reading position and typography
 - Rich translation rendering for red-letter text, supplied-word italics, divine names, variants, and poetry layout
 - Full-text scripture search across all translations or a selected translation
-- Search-result deep links with exact verse scrolling and focus treatment; a commentary's front matter is searched too, and a hit opens its section in the commentary pane
+- Search-result deep links with exact verse scrolling and focus treatment; a commentary's front matter is searched too, and a hit opens its section in the commentary pane, as a note's hit opens its note; `lampbible://commentary` links open the reader at the note's passage and the pane at the note
 - Native trailing study inspector with verse-aware commentary (beside a translation numbered otherwise than English, the English chapters its chapter covers, synced verse by verse across the two numberings), translation notes, lexical metadata, and dictionary lookup; a 2.3 commentary's front matter (introductions, outlines, key themes) opens in the commentary pane from a line above the chapter's commentary, with its contents, previous and next, and Back to the chapter; links in a commentary open its notes, blocks and front matter in the pane, a note outside the reader's chapter on its own page with Back and Open in Reader
 - Native personal-note editor with per-verse save, clear, and reader badges
 - Span-compatible verse highlights with the shared iOS color palette, reader context menus, and inline rendering

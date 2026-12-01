@@ -118,6 +118,57 @@ public enum CommentaryLinkDestination: Hashable, Sendable {
     case missingSection(CommentaryFrontMatterPlace)
 }
 
+/// What following a commentary link from outside the pane does (a link
+/// Lamp is opened with, Search's Open in Commentary, a book's link): the
+/// reader moves to the passage, where the reader's translation has it, and
+/// the pane goes to the place.
+public struct CommentaryLinkOpening: Equatable, Sendable {
+    /// The verse the reader opens at, in its own numbering (`readerOpens`);
+    /// nil, the reader staying where it is, where the translation has no
+    /// verse for the passage, or none is named.
+    public let readerAt: Int?
+    /// Where the commentary pane goes; nil for a passage alone.
+    public let place: CommentaryPlace?
+
+    public init(readerAt: Int?, place: CommentaryPlace?) {
+        self.readerAt = readerAt
+        self.place = place
+    }
+
+    /// The opening for `destination` (`CommentaryLinkReader.read`) beside a
+    /// reader numbered by `numbering`:
+    ///
+    /// - a note: the reader at its passage, the pane at the note, landed on
+    ///   it once the reader's chapter shows it;
+    /// - front matter: the pane there, the reader where it is;
+    /// - a passage (no note found, or a commentary not installed): the
+    ///   reader there;
+    /// - a missing section: the pane's "Section Not Found".
+    public static func opening(for destination: CommentaryLinkDestination, numbering: CommentaryReaderNumbering) -> CommentaryLinkOpening {
+        switch destination {
+        case .place(.note(let note)):
+            let at = note.startReference.flatMap { numbering.opens($0, through: note.endReference)?.start }
+            return CommentaryLinkOpening(readerAt: at, place: .note(note))
+        case .place(let place):
+            return CommentaryLinkOpening(readerAt: nil, place: place)
+        case .passage(let reference, let endReference):
+            return CommentaryLinkOpening(readerAt: numbering.opens(reference, through: endReference)?.start, place: nil)
+        case .missingSection(let section):
+            return CommentaryLinkOpening(readerAt: nil, place: .frontMatter(section, block: nil))
+        }
+    }
+
+    /// The commentary place a search hit names (its `place`, never its
+    /// `id`): a note or front matter, which Search opens in the commentary
+    /// (Open in Commentary); nil for any other hit.
+    public static func link(ofSearchHit result: LampModuleSearchResult) -> LampApplicationLink? {
+        switch result.place {
+        case .commentaryPassage?, .commentaryFrontMatter?: result.place
+        default: nil
+        }
+    }
+}
+
 /// The one read of a commentary link (`LampApplicationLink`'s
 /// `.commentaryPassage` and `.commentaryFrontMatter`): core's resolver
 /// (`LampLibrary.resolveCommentaryLink`) read as a place the pane opens.

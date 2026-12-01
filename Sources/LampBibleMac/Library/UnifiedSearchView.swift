@@ -270,6 +270,9 @@ struct UnifiedSearchView: View {
     let openKind: (LampModuleSearchResult) -> Void
     /// Looks a lexicon entry up in the Dictionary pane.
     let openDictionaryEntry: (_ key: String, _ word: String?) -> Void
+    /// Opens a commentary's note or front matter by the hit's place, in the
+    /// commentary pane, the reader at its passage (`LibraryRoute.commentary`).
+    var openCommentary: (LampApplicationLink) -> Void = { _ in }
 
     /// Core's history, reading the Mac's older entries once.
     private var history: LampSearchHistory {
@@ -1486,15 +1489,22 @@ struct UnifiedSearchView: View {
                 }
                 .buttonStyle(.lampSecondary)
                 .controlSize(.small)
-            } else if CommentaryFrontMatterPlace(searchHit: result) != nil {
-                // A commentary's front matter, which has no passage: its
-                // section, in the commentary pane.
-                Button("Open in Commentary", systemImage: "text.book.closed") {
+            } else if let place = CommentaryLinkOpening.link(ofSearchHit: result) {
+                // A commentary's note or front matter, by the hit's place:
+                // its note or section in the commentary pane, the reader at
+                // a note's passage. Front matter has no passage to open.
+                let open = Button("Open in Commentary", systemImage: "text.book.closed") {
                     saveSearch()
-                    openKind(result)
+                    openCommentary(place)
                 }
-                .buttonStyle(.lampProminent)
                 .controlSize(.small)
+                // The one action for front matter; beside Open in Reader for
+                // a note.
+                if result.startReference == nil {
+                    open.buttonStyle(.lampProminent)
+                } else {
+                    open.buttonStyle(.lampSecondary)
+                }
             } else if [.devotional, .plan, .quiz].contains(result.kind) {
                 Button("Open \(result.kind.displayName)", systemImage: icon(for: result.kind)) {
                     saveSearch()

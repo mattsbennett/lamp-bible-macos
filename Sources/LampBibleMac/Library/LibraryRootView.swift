@@ -108,8 +108,10 @@ struct LibraryRootView: View {
     /// whether it opens on the last tabs any window saved or on a fresh one.
     @State private var isResumingReaderSession = false
     @State private var readerSidebar: ReaderSidebar?
-    /// The commentary pane's commentary, which a front-matter hit opens in.
-    @AppStorage("studyInspector.commentaryModuleID") private var preferredCommentaryID = ""
+    /// The commentary links followed from outside the pane: the last one
+    /// wins, and one still being read when another is followed opens
+    /// nothing.
+    @State private var commentaryLinkLookups = BookPlaceLookups()
     /// Whether AI features are shown (`AIFeatures`). Off, the reader's chat
     /// has no button, no shortcut and no pane, and no conversation is taken
     /// up or started; the chats on disk are kept for when it is on again.
@@ -668,6 +670,8 @@ struct LibraryRootView: View {
             } else {
                 selection = .section(.books)
             }
+        case .commentary(let link):
+            go(to: .commentary(link))
         case .writing(let id):
             // A link from one imported writing to another.
             requestedDevotionalID = id
@@ -1899,7 +1903,8 @@ struct LibraryRootView: View {
                 // opens alike from Search and from ⌘K.
                 openBook: { result in go(to: libraryRoute(for: result, placement: .here)) },
                 openKind: { result in go(to: libraryRoute(for: result, placement: .here)) },
-                openDictionaryEntry: { key, word in go(to: .dictionary(key, word: word)) }
+                openDictionaryEntry: { key, word in go(to: .dictionary(key, word: word)) },
+                openCommentary: { go(to: .commentary($0)) }
             )
         case .section(.modules):
             InstalledModulesView(showImporter: { showingImporter = true })
@@ -2036,8 +2041,9 @@ fileprivate enum LibraryRoute {
     case location(ReaderLocation, placement: CommandPalettePlacement)
     case analysis(String)
     case dictionary(String, word: String?)
-    /// A commentary's front-matter section, in the commentary pane.
-    case commentaryFrontMatter(CommentaryFrontMatterPlace)
+    /// A commentary's note or front matter, or a block in either: the
+    /// reader at its passage, the commentary pane at the place.
+    case commentary(LampApplicationLink)
     case search(String)
     case section(LibrarySection)
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
@@ -2086,14 +2092,8 @@ extension LibraryRootView {
             studyPane.tool = "dictionary"
             readerSidebar = .study
             selection = .section(.reader)
-        case .commentaryFrontMatter(let place):
-            // Its commentary made the pane's, then the place set, as the
-            // pane shows a place only in its own commentary.
-            preferredCommentaryID = place.moduleID
-            studyPane.showCommentary(place)
-            studyPane.tool = "commentary"
-            readerSidebar = .study
-            selection = .section(.reader)
+        case .commentary(let link):
+            openCommentaryLink(link)
         case .search(let words):
             workspace.requestedSearch = words
         case .section(let section):
@@ -2130,10 +2130,53 @@ extension LibraryRootView {
         }
     }
 
+    /// Follows a commentary link from outside the pane, in this window:
+    /// core's resolver reads it, the reader moves to its passage by
+    /// `readerOpens` in the tab's translation (staying where it is where
+    /// the translation has no verse for it), and the commentary pane goes
+    /// to the place, landed on it once the reader's chapter shows it
+    /// (`CommentaryLinkOpening`). The link's commentary is the pane's only
+    /// while it is away there: the preference is the picker's alone (the
+    /// owner's call, M4).
+    private func openCommentaryLink(_ link: LampApplicationLink) {
+        let lookup = commentaryLinkLookups.begin()
+        let library = model.library
+        let installed = model.commentaries.map(\.id)
+        let translationID = workspace.selectedTranslationID ?? model.selectedTranslationID ?? model.translations.first?.id
+        let key = translationID.map {
+            CommentaryNumberings.Key(translation: LampExactID($0), revision: model.translationRevision(of: $0))
+        }
+        Task {
+            guard let destination = try? await CommentaryLinkReader.read(link, installed: installed, resolve: {
+                try await library.resolveCommentaryLink($0)
+            }) else { return }
+            let numbering = if let key, let translationID {
+                await CommentaryNumberings.read(key, translationID: translationID, library: library)
+            } else {
+                CommentaryReaderNumbering(versification: .standard(.english), titleVerses: [])
+            }
+            guard commentaryLinkLookups.isLatest(lookup) else { return }
+            let opening = CommentaryLinkOpening.opening(for: destination, numbering: numbering)
+            if let at = opening.readerAt {
+                workspace.openReference(at, translationID: translationID)
+            }
+            if let place = opening.place {
+                // Away until the reader's chapter shows it, which the pane
+                // tells (`StudyPaneState.readerShows`).
+                studyPane.showCommentary(place, homeModuleID: nil, shown: [])
+                studyPane.tool = "commentary"
+                readerSidebar = .study
+            }
+            selection = .section(.reader)
+        }
+    }
+
     /// Where a library search result goes, as the Search pane opens it.
     fileprivate func libraryRoute(for result: LampModuleSearchResult, placement: CommandPalettePlacement) -> LibraryRoute {
         // A commentary's front matter opens by its place, in the pane.
-        if let place = CommentaryFrontMatterPlace(searchHit: result) { return .commentaryFrontMatter(place) }
+        if CommentaryFrontMatterPlace(searchHit: result) != nil, let link = CommentaryLinkOpening.link(ofSearchHit: result) {
+            return .commentary(link)
+        }
         switch result.kind {
         case .devotional:
             guard let id = LampSearchResultIdentity.entryID(

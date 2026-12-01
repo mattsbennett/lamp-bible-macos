@@ -1026,6 +1026,11 @@ public enum LampDeepLink: Equatable, Sendable {
     case strongs(String)
     /// A book, or a section in it, or a block in that section by its `id`.
     case book(moduleID: String?, sectionID: String?, anchor: String?)
+    /// A commentary's note or front matter, a block in either, opened by
+    /// core's resolver: the reader at its passage, where the reader's
+    /// translation has it (`readerOpens`), and the commentary pane at the
+    /// place (`CommentaryLinkOpening`).
+    case commentary(LampApplicationLink)
     case writing(id: String)
     case section(LampDeepLinkSection)
     case moduleFile(URL)
@@ -1049,13 +1054,8 @@ public enum LampDeepLink: Equatable, Sendable {
             self = .section(.reader)
         case .book(let moduleID, let sectionID, let anchor):
             self = .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor)
-        case .commentaryPassage(_, let reference, _, _, _, _):
-            // The passage the note is on, in the reader, until a note can
-            // be opened by itself.
-            self = .reader(reference: Self.readerReference(forNoteAt: reference), translationID: nil)
-        case .commentaryFrontMatter:
-            // Nothing opens a commentary's front matter yet.
-            return nil
+        case .commentaryPassage, .commentaryFrontMatter:
+            self = .commentary(link)
         case .writing(let id):
             self = .writing(id: id)
         case .section(let section):
@@ -1065,14 +1065,6 @@ public enum LampDeepLink: Equatable, Sendable {
         case .dataFile(let url):
             self = .dataFile(url)
         }
-    }
-
-    /// The verse the reader opens at for a commentary's note on `reference`:
-    /// that verse, but for a note on a psalm's title, which is on verse 0 —
-    /// a translation keeps the title as a heading over verse 1, so it opens
-    /// there.
-    public static func readerReference(forNoteAt reference: Int) -> Int {
-        reference % 1_000 == 0 ? reference + 1 : reference
     }
 }
 

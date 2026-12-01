@@ -3431,6 +3431,12 @@ private struct CommentaryInspectorView: View {
         }
         .task(id: frontMatterRequest) { await loadFrontMatter() }
         .task(id: awayRequest) { await loadAway() }
+        // A note sent from outside the pane (a link Lamp is opened with,
+        // Search, a book) is at home where the reader's chapter shows it.
+        .onChange(of: studyPane.commentaryPlace) { _, _ in
+            guard !request.awaitsNumbering else { return }
+            studyPane.readerShows(request.pages, homeModuleID: request.moduleID, installedCommentaryIDs: model.commentaries.map(\.id))
+        }
         // The reader's numbering, read once a translation and revision.
         .task(id: numberingKey) {
             guard let key = numberingKey, let translationID = reader.chapter?.translationID else { return }

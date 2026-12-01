@@ -155,15 +155,6 @@ struct BookAnchorSupportTests {
         ) == nil)
     }
 
-    /// A note on a psalm's title is on verse 0, which the reader opens at
-    /// verse 1 for a link Lamp is opened with.
-    @Test func aNoteOnVerseZeroOpensVerseOne() throws {
-        for (reference, expected) in [(19_003_000, 19_003_001), (43_003_016, 43_003_016)] {
-            let url = try #require(URL(string: "lampbible://commentary?module=ESVSB&sv=\(reference)"))
-            #expect(LampDeepLink(url: url) == .reader(reference: expected, translationID: nil))
-        }
-    }
-
     private func section(_ sectionID: String, row: String? = nil, in moduleID: String) -> LampBookSection {
         LampBookSection(
             id: row ?? "\(moduleID)/\(sectionID)", moduleID: moduleID, sectionID: sectionID,
