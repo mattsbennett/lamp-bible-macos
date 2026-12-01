@@ -1027,9 +1027,12 @@ struct AgentSpawnedProcessTests {
         // ready only once its signals are set: it forks no more, since a
         // process being forked as its group is signalled can miss the signal
         // (22 of 300 sleeps forked after "ready" escaped a kill sent as it
-        // came, and held the output open past the time limit).
+        // came, and held the output open past the time limit). Its alarm
+        // ends it should the runner be stopped before the test can, and its
+        // environment is Lamp's test's own, so no PERL5OPT stops it starting.
+        process.environment = ["PATH": "/usr/bin:/bin"]
         process.arguments = ["-c", #"""
-            (exec /usr/bin/perl -e '$SIG{TERM} = "IGNORE"; $SIG{USR1} = sub { print "alive\n" }; $| = 1; print "ready\n"; sleep 1 while 1') & exit 0
+            (exec /usr/bin/perl -e 'alarm 600; $SIG{TERM} = "IGNORE"; $SIG{USR1} = sub { print "alive\n" }; $| = 1; print "ready\n"; sleep 1 while 1') & exit 0
             """#]
         process.standardOutput = pipe
         try process.run()
@@ -1040,7 +1043,8 @@ struct AgentSpawnedProcessTests {
         // group's number, not by the signalling tested here, and only while
         // the number is still the group's.
         defer { if !released { killpg(group, SIGKILL) } }
-        try await waitUntil { output.text == "ready\n" }
+        try await waitUntil { output.text == "ready\n" || output.hasEnded }
+        try #require(output.text == "ready\n", "the child did not start: \(output.text)")
         try await waitUntil { !process.isRunning }
 
         process.terminate()
@@ -1077,7 +1081,8 @@ struct AgentSpawnedProcessTests {
         // As above: nothing outlives the test, whatever it finds. The process
         // is never released here, so its number stays the group's.
         defer { killpg(group, SIGKILL) }
-        try await waitUntil { output.text == "orphan\nchild\n" }
+        try await waitUntil { output.text == "orphan\nchild\n" || output.hasEnded }
+        try #require(output.text == "orphan\nchild\n", "the children did not start: \(output.text)")
         #expect(killpg(group, 0) == 0)
         process.terminate()
         try await waitUntil { !process.isRunning }
