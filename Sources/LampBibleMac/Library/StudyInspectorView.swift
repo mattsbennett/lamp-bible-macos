@@ -109,6 +109,10 @@ final class StudyPaneState {
     /// The analyses opened over the dictionary entry, the one showing last.
     /// Empty while the entry itself is showing.
     var analysisKeys: [String] = []
+    /// The front-matter section the commentary pane was sent to, which it
+    /// shows apart from the reader; nil while it follows the reader's
+    /// chapter.
+    var commentaryPlace: CommentaryFrontMatterPlace?
 
     /// Takes up a tab's pane. A tab that has never chosen a tool starts on
     /// `defaultTool`, and one saved with a tool since removed — the
@@ -2991,6 +2995,27 @@ private struct CommentaryRequest: Hashable {
     let moduleID: String?
 }
 
+/// A front-matter place asked for at the pane's type.
+private struct CommentaryFrontMatterRequest: Hashable {
+    let place: CommentaryFrontMatterPlace
+    let style: CommentaryTextStyle
+}
+
+/// A front-matter place as read and built: its load, its document (nil
+/// for a section not found), or why it could not be read.
+private struct CommentaryFrontMatterShown {
+    let request: CommentaryFrontMatterRequest
+    let load: CommentaryFrontMatterLoad?
+    let document: CommentaryDocument?
+    let failure: String?
+}
+
+/// The commentary and book whose front matter the entry opens.
+private struct CommentaryEntryRequest: Hashable {
+    let moduleID: String?
+    let bookNumber: Int?
+}
+
 private struct CommentaryInspectorView: View {
     @EnvironmentObject private var model: LibraryModel
     /// The tab's own reader, for its chapter and its verse: kept out of
@@ -3027,6 +3052,10 @@ private struct CommentaryInspectorView: View {
     @State private var document: CommentaryDocument?
     @State private var previewLink: LampScriptureLink?
     @State private var previewAnchor = CGRect.zero
+    /// The way into the reader's book's front matter.
+    @State private var entry = CommentaryFrontMatterEntry()
+    /// The front-matter place last read, kept up while the next is read.
+    @State private var frontMatter: CommentaryFrontMatterShown?
 
     /// One commentary at a time. Interleaving several turns a chapter into a wall of
     /// competing voices, and with the panel grouped by verse there is no running
@@ -3055,7 +3084,11 @@ private struct CommentaryInspectorView: View {
                 if model.commentaries.count > 1 {
                     Picker("Commentary", selection: Binding(
                         get: { activeModuleID ?? "" },
-                        set: { preferredModuleID = $0 }
+                        set: { chosen in
+                            guard chosen != activeModuleID else { return }
+                            preferredModuleID = chosen
+                            returnToReader(on: .commentaryChosen)
+                        }
                     )) {
                         ForEach(model.commentaries) { commentary in
                             Text(commentaryName(commentary)).tag(commentary.id)
@@ -3089,7 +3122,28 @@ private struct CommentaryInspectorView: View {
 
             Divider()
 
+            if case .frontMatter(let place) = paneContent {
+                frontMatterBar(place)
+                Divider()
+            } else if paneContent != .noCommentary, let way = entry.way {
+                entryRow(way)
+                Divider()
+            }
+
             panelContent
+        }
+        // The way into the reader's book's front matter, read once a
+        // commentary and book: a chapter of the same book reads nothing.
+        .task(id: CommentaryEntryRequest(moduleID: activeModuleID, bookNumber: readerBookNumber)) {
+            let library = model.library
+            await entry.show(moduleID: activeModuleID, bookNumber: readerBookNumber) { moduleID, bookNumber in
+                try await library.commentaryFrontMatterSections(moduleID: moduleID, bookNumber: bookNumber)
+            }
+        }
+        .task(id: frontMatterRequest) { await loadFrontMatter() }
+        // A verse selected in the reader brings the pane back to it.
+        .onChange(of: reader.selectedVerseReference) { _, verse in
+            returnToReader(on: .verseSelected(verse))
         }
         // A tab chosen again shows its chapter's commentary in this update,
         // from the recent ones, rather than the last tab's until it is read.
@@ -3196,24 +3250,228 @@ private struct CommentaryInspectorView: View {
         commentary.abbreviation.map { "\($0) — \(commentary.name)" } ?? commentary.name
     }
 
+    /// What the pane shows: a front-matter place it was sent to, or the
+    /// reader's chapter (`CommentaryPaneContent.resolve`).
+    private var paneContent: CommentaryPaneContent {
+        .resolve(
+            place: studyPane.commentaryPlace, activeModuleID: activeModuleID,
+            installedModuleIDs: model.commentaries.map(\.id), hasChapter: reader.chapter != nil
+        )
+    }
+
+    /// The book the reader is in, for the entry: its chapter's, or the one
+    /// chosen while its chapter loads.
+    private var readerBookNumber: Int? { reader.chapter?.book.id ?? reader.selectedBookNumber }
+
+    private var style: CommentaryTextStyle {
+        CommentaryTextStyle(fontSize: fontSize, lineSpacing: lineSpacing, typeface: typeface)
+    }
+
+    private var frontMatterRequest: CommentaryFrontMatterRequest? {
+        guard case .frontMatter(let place) = paneContent else { return nil }
+        return CommentaryFrontMatterRequest(place: place, style: style)
+    }
+
+    /// Back to the reader's chapter, where `event` takes the pane there.
+    private func returnToReader(on event: CommentaryPaneContent.Event) {
+        guard studyPane.commentaryPlace != nil, CommentaryPaneContent.returnsToReader(on: event) else { return }
+        studyPane.commentaryPlace = nil
+    }
+
+    private func open(_ place: CommentaryFrontMatterPlace) {
+        studyPane.commentaryPlace = place
+    }
+
+    /// Reads the place asked for off the main actor, builds its document
+    /// away from it, or takes it from the built ones, and puts it up if it
+    /// is still the one asked for.
+    private func loadFrontMatter() async {
+        guard let request = frontMatterRequest, frontMatter?.request != request else { return }
+        let library = model.library
+        let commentaryIDs = model.commentaries.map(\.id)
+        do {
+            let load = try await CommentaryFrontMatterReader.load(request.place, library: library, commentaryIDs: commentaryIDs)
+            try Task.checkCancellation()
+            let key = await Task.detached(priority: .userInitiated) {
+                CommentaryDocument.frontMatterKey(of: load, style: request.style)
+            }.value
+            var document = key.flatMap(CommentaryDocumentCache.document(for:))
+            if document == nil, key != nil {
+                document = await Task.detached(priority: .userInitiated) {
+                    CommentaryDocument.build(frontMatter: load, style: request.style)
+                }.value
+                if let document { CommentaryDocumentCache.keep(document) }
+            }
+            guard !Task.isCancelled, request == frontMatterRequest else { return }
+            frontMatter = CommentaryFrontMatterShown(request: request, load: load, document: document, failure: nil)
+        } catch {
+            guard !Task.isCancelled, request == frontMatterRequest else { return }
+            frontMatter = CommentaryFrontMatterShown(request: request, load: nil, document: nil, failure: error.localizedDescription)
+        }
+    }
+
+    /// The document in the pane: the front matter last built while the
+    /// pane is sent there, kept up while the next is read; else the
+    /// chapter's, as long as it has commentary.
+    private var displayedDocument: CommentaryDocument? {
+        switch paneContent {
+        case .frontMatter:
+            return frontMatter?.document
+        case .chapter:
+            guard !(isLoading && units.isEmpty), errorMessage == nil, !units.isEmpty else { return nil }
+            // Until a new chapter is built, which is a moment, the last one
+            // stays up rather than the pane going blank and its place lost.
+            return CommentaryDocumentCache.document(for: documentKey) ?? document
+        case .noChapter, .noCommentary:
+            return nil
+        }
+    }
+
+    /// The way into the reader's book's front matter, above its chapter's
+    /// commentary or the word that it has none.
+    private func entryRow(_ way: (title: String, place: CommentaryFrontMatterPlace)) -> some View {
+        Button {
+            open(way.place)
+        } label: {
+            Label(way.title, systemImage: "text.book.closed")
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.lampLink)
+        .font(.callout)
+        .help("Open \(way.title)")
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+    }
+
+    /// While the pane shows front matter: the way back to the reader's
+    /// chapter, the book's contents, and the sections before and after.
+    private func frontMatterBar(_ place: CommentaryFrontMatterPlace) -> some View {
+        let load = frontMatter?.load
+        let contents = load?.contents
+        var shownID: String?
+        if case .page(let page)? = load { shownID = page.page.section.sectionID }
+        let around = shownID.flatMap { id in contents.map { $0.neighbours(of: id) } }
+        return HStack(spacing: 6) {
+            Button {
+                returnToReader(on: .back)
+            } label: {
+                Label(reader.chapter.map { "Back to \($0.book.name) \($0.number)" } ?? "Back", systemImage: "chevron.backward")
+                    .lineLimit(1)
+            }
+            .help("Return to the commentary on the reader's chapter")
+
+            Spacer(minLength: 0)
+
+            if let contents, !contents.sections.isEmpty {
+                Menu {
+                    ForEach(Array(contents.sections.enumerated()), id: \.offset) { _, section in
+                        let isShown = shownID.map { LampExactID($0) == LampExactID(section.sectionID) } ?? false
+                        Button {
+                            open(place.at(section.sectionID))
+                        } label: {
+                            if isShown {
+                                Label(menuTitle(section, in: contents), systemImage: "checkmark")
+                            } else {
+                                Text(menuTitle(section, in: contents))
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "list.bullet")
+                }
+                .lampMenu()
+                .help("Front matter contents")
+            }
+
+            if let around {
+                Button {
+                    around.previous.map { open(place.at($0.sectionID)) }
+                } label: {
+                    Image(systemName: "chevron.up")
+                }
+                .disabled(around.previous == nil)
+                .help(around.previous.map { "Previous: \($0.title)" } ?? "Previous section")
+                Button {
+                    around.next.map { open(place.at($0.sectionID)) }
+                } label: {
+                    Image(systemName: "chevron.down")
+                }
+                .disabled(around.next == nil)
+                .help(around.next.map { "Next: \($0.title)" } ?? "Next section")
+            }
+        }
+        .buttonStyle(.lampSecondary)
+        .controlSize(.small)
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+    }
+
+    /// A section's title in the contents menu, set in by its place in the
+    /// outline.
+    private func menuTitle(_ section: LampCommentaryFrontMatterSection, in contents: LampCommentaryFrontMatterContents) -> String {
+        String(repeating: "\u{2003}", count: contents.ancestors(of: section.sectionID).count) + section.title
+    }
+
     @ViewBuilder
     private var panelContent: some View {
         Group {
-            if model.commentaries.isEmpty {
-                ContentUnavailableView(
-                    "No Commentary Installed",
-                    systemImage: "text.book.closed",
-                    description: Text("Install a commentary .lamp module from the Modules section.")
-                )
-                .studyPaneState()
-            } else if reader.chapter == nil {
-                ContentUnavailableView(
-                    "No Chapter Selected",
-                    systemImage: "book",
-                    description: Text("Open a Bible chapter to view its commentary.")
-                )
-                .studyPaneState()
-            } else if isLoading && units.isEmpty {
+            // One pane for the chapter and for front matter, so going
+            // between them is the pane's own change of document.
+            if let shown = displayedDocument {
+                textPane(shown)
+            } else {
+                paneState
+            }
+        }
+    }
+
+    /// What stands in for the text when there is none to show.
+    @ViewBuilder
+    private var paneState: some View {
+        switch paneContent {
+        case .noCommentary:
+            ContentUnavailableView(
+                "No Commentary Installed",
+                systemImage: "text.book.closed",
+                description: Text("Install a commentary .lamp module from the Modules section.")
+            )
+            .studyPaneState()
+        case .noChapter:
+            ContentUnavailableView(
+                "No Chapter Selected",
+                systemImage: "book",
+                description: Text("Open a Bible chapter to view its commentary.")
+            )
+            .studyPaneState()
+        case .frontMatter:
+            if let shown = frontMatter, shown.request == frontMatterRequest {
+                if let failure = shown.failure {
+                    ContentUnavailableView(
+                        "Front Matter Failed",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(failure)
+                    )
+                    .studyPaneState()
+                } else {
+                    // A section the book does not hold, a list of none, or
+                    // a book with no front matter: never a blank pane.
+                    ContentUnavailableView(
+                        "Section Not Found",
+                        systemImage: "book.closed",
+                        description: Text("This section isn't in the front matter of \(activeCommentaryName).")
+                    )
+                    .studyPaneState()
+                }
+            } else {
+                ProgressView("Loading Front Matter…")
+                    .studyPaneState()
+            }
+        case .chapter:
+            if isLoading && units.isEmpty {
                 ProgressView("Loading Commentary…")
                     .studyPaneState()
             } else if let errorMessage {
@@ -3230,73 +3488,79 @@ private struct CommentaryInspectorView: View {
                     description: Text(contextDescription)
                 )
                 .studyPaneState()
-            } else if let shown = CommentaryDocumentCache.document(for: documentKey) ?? document {
-                // Until a new chapter is built, which is a moment, the last one
-                // stays up rather than the pane going blank and its place lost.
-                CommentaryTextPane(
-                    document: shown,
-                    focusedReference: reader.selectedVerseReference,
-                    scrollLink: scrollLink,
-                    pane: studyPane,
-                    openLink: { url, rect in
-                        guard let link = LampScriptureLink(previewURL: url) else { return }
-                        previewAnchor = rect
-                        previewLink = link
-                    },
+            }
+        }
+    }
+
+    private var activeCommentaryName: String {
+        model.commentaries.first { $0.id == activeModuleID }.map(commentaryName) ?? "this commentary"
+    }
+
+    /// The text pane, with the popovers and sheet its links open.
+    private func textPane(_ shown: CommentaryDocument) -> some View {
+        CommentaryTextPane(
+            document: shown,
+            focusedReference: reader.selectedVerseReference,
+            scrollLink: scrollLink,
+            pane: studyPane,
+            openLink: { url, rect in
+                guard let link = LampScriptureLink(previewURL: url) else { return }
+                previewAnchor = rect
+                previewLink = link
+            },
+            presentImage: { image, caption in
+                presentedImage = CommentaryPresentedImage(image: image, caption: caption)
+            },
+            showNote: { footnote, document, rect in
+                noteAnchor = rect
+                shownNote = CommentaryShownNote(footnote: footnote, document: document)
+            },
+            openSection: { open($0) }
+        )
+        // On a view of its own, so it and the reference preview
+        // each have a popover.
+        .background {
+            Color.clear.popover(
+                item: $shownNote,
+                attachmentAnchor: noteAnchor == .zero ? .rect(.bounds) : .rect(.rect(noteAnchor))
+            ) { note in
+                CommentaryNotePopover(
+                    note: note, fontSize: fontSize, typeface: typeface,
+                    libraryRootURL: model.library.rootURL,
+                    open: { shownNote = $0 },
                     presentImage: { image, caption in
+                        shownNote = nil
                         presentedImage = CommentaryPresentedImage(image: image, caption: caption)
-                    },
-                    showNote: { footnote, document, rect in
-                        noteAnchor = rect
-                        shownNote = CommentaryShownNote(footnote: footnote, document: document)
                     }
                 )
-                // On a view of its own, so it and the reference preview
-                // each have a popover.
-                .background {
-                    Color.clear.popover(
-                        item: $shownNote,
-                        attachmentAnchor: noteAnchor == .zero ? .rect(.bounds) : .rect(.rect(noteAnchor))
-                    ) { note in
-                        CommentaryNotePopover(
-                            note: note, fontSize: fontSize, typeface: typeface,
-                            libraryRootURL: model.library.rootURL,
-                            open: { shownNote = $0 },
-                            presentImage: { image, caption in
-                                shownNote = nil
-                                presentedImage = CommentaryPresentedImage(image: image, caption: caption)
-                            }
-                        )
-                    }
+            }
+        }
+        .sheet(item: $presentedImage) { item in
+            VStack(spacing: 14) {
+                HStack {
+                    Spacer()
+                    Button("Done") { presentedImage = nil }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.lampProminent)
                 }
-                .sheet(item: $presentedImage) { item in
-                    VStack(spacing: 14) {
-                        HStack {
-                            Spacer()
-                            Button("Done") { presentedImage = nil }
-                                .keyboardShortcut(.defaultAction)
-                                .buttonStyle(.lampProminent)
-                        }
-                        Image(nsImage: item.image)
-                            .resizable()
-                            .scaledToFit()
-                        if !item.caption.isEmpty {
-                            Text(item.caption).font(.headline)
-                        }
-                    }
-                    .padding(24)
-                    .frame(minWidth: 780, minHeight: 600)
-                }
-                .popover(
-                    item: $previewLink,
-                    attachmentAnchor: previewAnchor == .zero ? .rect(.bounds) : .rect(.rect(previewAnchor))
-                ) { link in
-                    ScriptureReferencePopover(
-                        link: link,
-                        contextAmount: previewContextAmount
-                    )
+                Image(nsImage: item.image)
+                    .resizable()
+                    .scaledToFit()
+                if !item.caption.isEmpty {
+                    Text(item.caption).font(.headline)
                 }
             }
+            .padding(24)
+            .frame(minWidth: 780, minHeight: 600)
+        }
+        .popover(
+            item: $previewLink,
+            attachmentAnchor: previewAnchor == .zero ? .rect(.bounds) : .rect(.rect(previewAnchor))
+        ) { link in
+            ScriptureReferencePopover(
+                link: link,
+                contextAmount: previewContextAmount
+            )
         }
     }
 

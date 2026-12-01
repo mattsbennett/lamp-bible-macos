@@ -19,7 +19,7 @@ This repository intentionally contains Mac-specific application lifecycle and UI
 - Rich translation rendering for red-letter text, supplied-word italics, divine names, variants, and poetry layout
 - Full-text scripture search across all translations or a selected translation
 - Search-result deep links with exact verse scrolling and focus treatment
-- Native trailing study inspector with verse-aware commentary, translation notes, lexical metadata, and dictionary lookup
+- Native trailing study inspector with verse-aware commentary, translation notes, lexical metadata, and dictionary lookup; a 2.3 commentary's front matter (introductions, outlines, key themes) opens in the commentary pane from a line above the chapter's commentary, with its contents, previous and next, and Back to the chapter
 - Native personal-note editor with per-verse save, clear, and reader badges
 - Span-compatible verse highlights with the shared iOS color palette, reader context menus, and inline rendering
 - Read-only display of installed note modules and translation-matched highlight modules in the reader

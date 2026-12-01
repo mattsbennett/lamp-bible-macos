@@ -543,6 +543,7 @@ struct CommentaryPaneMeasurementTests {
     /// section, then the volume's media. Run 1 is the library's first read
     /// of the module.
     @Test(.enabled(if: enabled()))
+    @MainActor
     func measuresTheFrontMatterReads() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-front-matter-reads-\(UUID().uuidString)", isDirectory: true)
@@ -581,6 +582,25 @@ struct CommentaryPaneMeasurementTests {
                 format: "SCALE commentaryFrontMatterReads run=%d sections=%d blocks=%d blocksJSON=%d sectionsMs=%.2f sectionMs=%.2f mediaMs=%.2f totalMs=%.2f",
                 run, sections.count, page?.blocks.count ?? 0, page?.blocksJSON?.utf8.count ?? 0,
                 sectionsMs, sectionMs, mediaMs, sectionsMs + sectionMs + mediaMs
+            ))
+        }
+        // The pane's way in, read through its entry: a fresh entry each run,
+        // then the same book again, which reads nothing.
+        for run in 1...max(runs, 1) {
+            let entry = CommentaryFrontMatterEntry()
+            let read: CommentaryFrontMatterEntry.Read = { moduleID, bookNumber in
+                try await library.commentaryFrontMatterSections(moduleID: moduleID, bookNumber: bookNumber)
+            }
+            var start = clock.now
+            await entry.show(moduleID: "SCALE_1Chr", bookNumber: 13, read: read)
+            let entryMs = Self.milliseconds(clock.now - start)
+            start = clock.now
+            await entry.show(moduleID: "SCALE_1Chr", bookNumber: 13, read: read)
+            let againMs = Self.milliseconds(clock.now - start)
+            #expect(entry.way?.title == "Front Matter" && entry.reads == 1, "the entry read once")
+            print(String(
+                format: "SCALE commentaryFrontMatterEntry run=%d reads=%d entryMs=%.2f sameBookMs=%.3f",
+                run, entry.reads, entryMs, againMs
             ))
         }
     }

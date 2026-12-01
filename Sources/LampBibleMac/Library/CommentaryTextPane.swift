@@ -1090,6 +1090,8 @@ struct CommentaryTextPane: NSViewRepresentable {
     /// A note's marker clicked in a block: the note, the unit's document it
     /// belongs to, and where the click was, in this view's space.
     var showNote: ((BookReaderFootnote, BookSectionReaderDocument, CGRect) -> Void)? = nil
+    /// A front-matter section's link clicked: the section it opens.
+    var openSection: ((CommentaryFrontMatterPlace) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -1106,6 +1108,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         coordinator.openLink = openLink
         coordinator.presentImage = presentImage
         coordinator.showNote = showNote
+        coordinator.openSection = openSection
         // The selected verse first, so a chapter shown before the reader has
         // reported a position still opens at it.
         coordinator.follow(focusedReference)
@@ -1130,6 +1133,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         var openLink: ((URL, CGRect) -> Void)?
         var presentImage: ((NSImage, String) -> Void)?
         var showNote: ((BookReaderFootnote, BookSectionReaderDocument, CGRect) -> Void)?
+        var openSection: ((CommentaryFrontMatterPlace) -> Void)?
 
         private weak var scrollView: CommentaryScrollView?
         private var textView: CommentaryTextView?
@@ -1138,6 +1142,9 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// is where the pane starts, not a selection to follow.
         private var focusedReference: Int?
         private var hasSeenFocus = false
+        /// Whether a verse was selected while front matter was up: the
+        /// chapter it returns to then opens at that verse.
+        private var selectedWhileAway = false
         /// The passage the pane last moved itself to, held at the top until a
         /// person scrolls, clicks or types in the pane. TextKit moves the
         /// view itself in its layout passes, and does not always keep what
@@ -1172,6 +1179,12 @@ struct CommentaryTextPane: NSViewRepresentable {
         private var topOffset = 0
         private var topLineInset: CGFloat = 0
         private var isOnScreen: Bool { pane?.isOnScreen ?? true }
+        /// Whether the pane shows the reader's chapter, and so takes part in
+        /// the scroll link. Front matter stands apart from the reader: it
+        /// neither follows the reader nor leads it, and leaves the link as
+        /// it found it, so the chapter it returns to takes up the reader's
+        /// place.
+        private var followsReader: Bool { document?.key.frontMatter == nil }
 
         func attach(to scrollView: CommentaryScrollView) {
             self.scrollView = scrollView
@@ -1283,9 +1296,11 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// A newly shown chapter starts where the reader is, not at its own
         /// first passage, and does not report that first position back.
         private func adoptReaderPosition() {
-            guard isOnScreen, let scrollLink, let document else { return }
+            let selected = selectedWhileAway ? focusedReference : nil
+            selectedWhileAway = false
+            guard isOnScreen, followsReader, let scrollLink, let document else { return }
             scrollLink.prepareForStudyPaneChange()
-            guard let reference = scrollLink.currentReaderAnchor ?? focusedReference,
+            guard let reference = selected ?? scrollLink.currentReaderAnchor ?? focusedReference,
                   let target = document.target(for: reference) else { return }
             scroll(to: target)
             scrollLink.toolDidAdopt(document.passage(showing: target) ?? target.anchor.reference)
@@ -1299,7 +1314,8 @@ struct CommentaryTextPane: NSViewRepresentable {
             }
             guard reference != focusedReference else { return }
             focusedReference = reference
-            guard isOnScreen, let reference, let document,
+            if !followsReader, reference != nil { selectedWhileAway = true }
+            guard isOnScreen, followsReader, let reference, let document,
                   let target = document.target(for: reference) else { return }
             scrollLink?.reset()
             scroll(to: target)
@@ -1308,7 +1324,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         private func followReader(to reference: Int) {
             // Not while a person is scrolling the pane: it is the one leading,
             // and following the reader then pulled it back mid-gesture.
-            guard isOnScreen, !isUserScrolling, let document,
+            guard isOnScreen, followsReader, !isUserScrolling, let document,
                   let target = document.target(for: reference) else { return }
             scroll(to: target)
             scrollLink?.toolDidAdopt(document.passage(showing: target) ?? target.anchor.reference)
@@ -1392,7 +1408,7 @@ struct CommentaryTextPane: NSViewRepresentable {
             }
             // Pinned, the pane is where it put itself, and any move is
             // TextKit's own, not a person's scrolling to tell the reader of.
-            guard pinnedAnchor == nil, isOnScreen, let document,
+            guard pinnedAnchor == nil, isOnScreen, followsReader, let document,
                   let index = document.anchorIndex(containing: topOffset) else { return }
             scrollLink?.toolDidScroll(to: document.anchors[index].reference)
         }
@@ -1420,7 +1436,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         private func userScrollDidBegin() {
             pinnedAnchor = nil
             lastUserScroll = CFAbsoluteTimeGetCurrent()
-            guard isOnScreen else { return }
+            guard isOnScreen, followsReader else { return }
             scrollLink?.toolUserScrollDidBegin()
         }
 
@@ -1428,7 +1444,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         private func userScrollContinues() {
             pinnedAnchor = nil
             lastUserScroll = CFAbsoluteTimeGetCurrent()
-            guard isOnScreen else { return }
+            guard isOnScreen, followsReader else { return }
             scrollLink?.toolUserScrollContinues()
         }
 
@@ -1627,6 +1643,14 @@ struct CommentaryTextPane: NSViewRepresentable {
                       let mark = storage.attribute(.lampCommentaryNote, at: charIndex, effectiveRange: nil) as? CommentaryNoteMark
                 else { return true }
                 showNote?(mark.footnote, mark.document, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView))
+                return true
+            }
+            if url == CommentarySectionMark.url {
+                // A front-matter section's link: the section it carries.
+                guard let storage = textView.textStorage, charIndex < storage.length,
+                      let mark = storage.attribute(.lampCommentarySection, at: charIndex, effectiveRange: nil) as? CommentarySectionMark
+                else { return true }
+                openSection?(mark.place)
                 return true
             }
             openLink?(url, pointerRect() ?? rect(ofLinkAt: charIndex, in: textView))

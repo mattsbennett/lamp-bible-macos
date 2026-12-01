@@ -38,3 +38,57 @@ public struct CommentaryFrontMatterPlace: Hashable, Sendable {
         CommentaryFrontMatterPlace(moduleID: moduleID, bookNumber: bookNumber, sectionID: sectionID)
     }
 }
+
+/// What the commentary pane shows: a front-matter place it was sent to, or
+/// the commentary on the reader's chapter, which it follows.
+public enum CommentaryPaneContent: Equatable, Sendable {
+    case frontMatter(CommentaryFrontMatterPlace)
+    case chapter
+    /// The reader has no chapter open.
+    case noChapter
+    /// No commentary is installed.
+    case noCommentary
+
+    /// The place, while it is in the commentary the pane reads
+    /// (`activeModuleID`) and that commentary is installed, ids by their
+    /// bytes; otherwise the reader's chapter. The place stands whether or
+    /// not the reader has a chapter, and whichever chapter it has: changing
+    /// chapter does not bring the pane back.
+    public static func resolve(
+        place: CommentaryFrontMatterPlace?, activeModuleID: String?,
+        installedModuleIDs: [String], hasChapter: Bool
+    ) -> CommentaryPaneContent {
+        guard !installedModuleIDs.isEmpty else { return .noCommentary }
+        if let place, let activeModuleID, LampExactID(place.moduleID) == LampExactID(activeModuleID),
+           installedModuleIDs.contains(where: { LampExactID($0) == LampExactID(place.moduleID) }) {
+            return .frontMatter(place)
+        }
+        return hasChapter ? .chapter : .noChapter
+    }
+
+    /// What happens while the pane shows front matter.
+    public enum Event: Equatable, Sendable {
+        /// Its Back button.
+        case back
+        /// Another commentary chosen in its picker.
+        case commentaryChosen
+        /// The reader's selected verse set, or cleared (nil).
+        case verseSelected(Int?)
+        /// The reader moved to another chapter.
+        case chapterChanged
+        /// The reader or the pane scrolled.
+        case scrolled
+    }
+
+    /// Whether `event` takes the pane back to the reader's chapter: Back,
+    /// another commentary, or a verse selected; never scrolling or a
+    /// chapter change, which clears the selected verse (the owner's call,
+    /// 2026-12-01).
+    public static func returnsToReader(on event: Event) -> Bool {
+        switch event {
+        case .back, .commentaryChosen: true
+        case .verseSelected(let verse): verse != nil
+        case .chapterChanged, .scrolled: false
+        }
+    }
+}

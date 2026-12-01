@@ -139,18 +139,10 @@ extension CommentaryDocument {
         return hasher.finalize()
     }
 
-    /// A front-matter section as the pane draws it, or the list of a book's
-    /// sections from its top; nil for a load that found nothing.
-    ///
-    /// A section draws the sections above it as a quiet trail, each a link
-    /// to its own, then its title, then its blocks as a unit's are drawn
-    /// (front matter has no notes), then every section below it, each a
-    /// link, set in by how far below it is. The list from the top is every
-    /// section, set in by its place in the outline.
-    ///
-    /// It has no anchors and no targets: no verse is followed to it, and
-    /// nothing in it moves the reader.
-    static func build(frontMatter load: CommentaryFrontMatterLoad, style: CommentaryTextStyle) -> CommentaryDocument? {
+    /// The key of the document `build(frontMatter:style:)` builds of
+    /// `load`, without building it: the place drawn, its title and
+    /// `contentFingerprint(of:)`. Nil for a load that draws nothing.
+    static func frontMatterKey(of load: CommentaryFrontMatterLoad, style: CommentaryTextStyle) -> Key? {
         let place: CommentaryFrontMatterPlace
         let title: String
         switch load {
@@ -163,6 +155,23 @@ extension CommentaryDocument {
         case .missing:
             return nil
         }
+        return Key(title: title, unitIDs: [], content: contentFingerprint(of: load), style: style, frontMatter: place)
+    }
+
+    /// A front-matter section as the pane draws it, or the list of a book's
+    /// sections from its top; nil for a load that found nothing.
+    ///
+    /// A section draws the sections above it as a quiet trail, each a link
+    /// to its own, then its title, then its blocks as a unit's are drawn
+    /// (front matter has no notes), then every section below it, each a
+    /// link, set in by how far below it is. The list from the top is every
+    /// section, set in by its place in the outline.
+    ///
+    /// It has no anchors and no targets: no verse is followed to it, and
+    /// nothing in it moves the reader.
+    static func build(frontMatter load: CommentaryFrontMatterLoad, style: CommentaryTextStyle) -> CommentaryDocument? {
+        guard let key = frontMatterKey(of: load, style: style), let place = key.frontMatter else { return nil }
+        let title = key.title
         let contents = load.contents
         var writer = CommentaryTextWriter(style: style)
         var spacing: CGFloat = 0
@@ -212,10 +221,7 @@ extension CommentaryDocument {
             add(writer.sectionLink(section.title, mark: mark(section), depth: depth), spacedBy: index == 0 ? spacing : 6)
         }
         return CommentaryDocument(
-            key: Key(
-                title: title, unitIDs: [], content: contentFingerprint(of: load), style: style,
-                frontMatter: place
-            ),
+            key: key,
             text: writer.output,
             anchors: [],
             anchorLocations: [],
@@ -244,5 +250,50 @@ extension CommentaryTextWriter {
             .link: CommentarySectionMark.url,
             .lampCommentarySection: mark,
         ])
+    }
+}
+
+/// The way into a book's front matter from the commentary pane: the book's
+/// outline, read once per commentary and book, so moving to another chapter
+/// of the same book reads nothing.
+@MainActor
+@Observable
+final class CommentaryFrontMatterEntry {
+    /// A book's sections in a commentary, by module id and book number.
+    typealias Read = @Sendable (_ moduleID: String, _ bookNumber: Int) async throws -> [LampCommentaryFrontMatterSection]
+
+    /// The commentary and book `contents` is for, as a place with no section.
+    private(set) var book: CommentaryFrontMatterPlace?
+    /// Its outline once read; nil while reading, or with no book.
+    private(set) var contents: LampCommentaryFrontMatterContents?
+    /// How many reads it has made.
+    @ObservationIgnored private(set) var reads = 0
+
+    /// The way in: its title (core's `entryTitle`) and the place it opens,
+    /// the only top-level section or the list; nil where the book has no
+    /// front matter.
+    var way: (title: String, place: CommentaryFrontMatterPlace)? {
+        guard let book, let contents, let title = contents.entryTitle else { return nil }
+        return (title, book.at(contents.entrySectionID))
+    }
+
+    /// Reads the outline of `bookNumber` in `moduleID` with `read`, unless
+    /// it holds that one already. A read failed is no front matter.
+    func show(moduleID: String?, bookNumber: Int?, read: Read) async {
+        let wanted = moduleID.flatMap { id in bookNumber.map { CommentaryFrontMatterPlace(moduleID: id, bookNumber: $0) } }
+        guard wanted != book else { return }
+        book = wanted
+        contents = nil
+        guard let wanted else { return }
+        reads += 1
+        let sections = (try? await read(wanted.moduleID, wanted.bookNumber)) ?? []
+        // A later book asked for meanwhile has its own read.
+        guard book == wanted else { return }
+        // Cancelled, as a pane put away is, the next show reads again.
+        guard !Task.isCancelled else {
+            book = nil
+            return
+        }
+        contents = LampCommentaryFrontMatterContents(sections: sections)
     }
 }
