@@ -1990,6 +1990,10 @@ struct TranslationReaderView: View, Equatable {
 
         let result = NSMutableAttributedString(attributedString: body)
         let size = max(fontSize * 0.64, 11)
+        // Numerals at one place share their first note's link, each naming
+        // its own (ReaderTextMarks.noteLink), so CoreText keeps them in
+        // one bidi run with the word they follow.
+        let leads = LampReaderFootnoteMarks.groupLeads(insertions)
         LampReaderFootnoteMarks.insert(insertions, into: result) { insertion, followed in
             var attributes = markerTextAttributes(
                 size: size,
@@ -1999,13 +2003,20 @@ struct TranslationReaderView: View, Equatable {
                 baselineOffset: max(fontSize * 0.32, 5),
                 apparatus: true
             )
-            attributes[.link] = readerFootnoteURL(verse: verse.id, index: insertion.index, companionID: companionID)
+            let own = readerFootnoteURL(verse: verse.id, index: insertion.index, companionID: companionID)
+            if let lead = leads[insertion.index] {
+                attributes[.link] = readerFootnoteURL(verse: verse.id, index: lead, companionID: companionID)
+                attributes[ReaderTextMarks.noteLink] = own
+            } else {
+                attributes[.link] = own
+            }
             attributes[ReaderTextMarks.apparatus] = true
             // Another note's numeral after it at this place: set apart by a
-            // kern after its last digit, as the phone does, so 1 2 read as
-            // two numbers, not 12, and 10 stays 10.
+            // figure space after its last digit, as wide as the phone's kern,
+            // so 1 2 read as two numbers, not 12, 10 stays 10, and in a
+            // Hebrew verse 1 stands right of 2 (LampReaderFootnoteMarks.separator).
             return LampReaderFootnoteMarks.label(
-                footnoteLabel(insertion.index), attributes: attributes, kern: followed ? size * 0.35 : nil
+                footnoteLabel(insertion.index), attributes: attributes, gap: followed ? size * 0.35 : nil
             )
         }
         return result

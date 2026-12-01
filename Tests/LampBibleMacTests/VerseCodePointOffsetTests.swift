@@ -462,10 +462,10 @@ struct VerseCodePointOffsetTests {
 
     // MARK: Codex round 2
 
-    /// Notes at one place are set apart by a kern on each numeral another
-    /// follows, not a character: the text holds 1234 and nothing more, each
-    /// numeral its own link.
-    @Test func numeralsAtOnePlaceAreSetApartByAKern() throws {
+    /// Notes at one place are set apart by a figure space after each numeral
+    /// another follows, taking that numeral's attributes; no kern. Each
+    /// numeral, and the space after it, its own link.
+    @Test func numeralsAtOnePlaceAreSetApartByAFigureSpace() throws {
         let verse = "In the beginning God created."
         let end = verse.unicodeScalars.count
         let insertions = LampReaderFootnoteMarks.insertions(
@@ -476,22 +476,32 @@ struct VerseCodePointOffsetTests {
             LampReaderFootnoteMarks.label(
                 String(insertion.index + 1),
                 attributes: [.link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!],
-                kern: followed ? 4 : nil
+                gap: followed ? 4 : nil
             )
         }
-        #expect(text.string == "In 1the beginning God created.2345", "no separator character")
+        let space = LampReaderFootnoteMarks.separator
+        #expect(space == "\u{2007}")
+        #expect(text.string == "In 1the beginning God created.2" + space + "3" + space + "4" + space + "5")
 
+        func link(at location: Int) -> String? {
+            (text.attribute(.link, at: location, effectiveRange: nil) as? URL)?.lastPathComponent
+        }
         let start = (verse as NSString).length + 1  // past "1" put in at 3
         for (place, number) in (2...5).enumerated() {
-            let location = start + place
+            let location = start + place * 2
             #expect(text.attributedSubstring(from: NSRange(location: location, length: 1)).string == String(number))
-            let link = text.attribute(.link, at: location, effectiveRange: nil) as? URL
-            #expect(link?.lastPathComponent == String(number - 1), "each numeral its own link")
-            let kern = (text.attribute(.kern, at: location, effectiveRange: nil) as? NSNumber)?.doubleValue
-            #expect(kern == (number < 5 ? 4.0 : nil), "kerned where another follows: \(number)")
+            #expect(link(at: location) == String(number - 1), "each numeral its own link")
+            if number < 5 {
+                #expect(link(at: location + 1) == String(number - 1), "the space after \(number) is its")
+            }
         }
         // The lone note at a word has nothing after it at its place.
-        #expect(text.attribute(.kern, at: 3, effectiveRange: nil) == nil)
+        #expect(text.attributedSubstring(from: NSRange(location: 4, length: 1)).string == "t")
+        var kerned = false
+        text.enumerateAttribute(.kern, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+            if value != nil { kerned = true }
+        }
+        #expect(!kerned)
     }
 
     /// Two Strong's tags meeting inside a letter: the Character they share is
@@ -581,9 +591,10 @@ struct VerseCodePointOffsetTests {
 
     // MARK: Codex round 3
 
-    /// A numeral of two digits is kerned after its last digit only: 10 11
-    /// at one place, never 1 0 11.
-    @Test func aTwoDigitNumeralIsKernedAfterItsLastDigit() {
+    /// A numeral of two digits is followed by the space after its last digit
+    /// only: 10 11 at one place, never 1 0 11. A space only where another
+    /// numeral follows at the same place: after 1 to 8, not after 9.
+    @Test func aTwoDigitNumeralIsSpacedAfterItsLastDigit() {
         let verse = "In the beginning God created."
         let end = verse.unicodeScalars.count
         let insertions = LampReaderFootnoteMarks.insertions(
@@ -595,22 +606,17 @@ struct VerseCodePointOffsetTests {
             LampReaderFootnoteMarks.label(
                 String(insertion.index + 1),
                 attributes: [.link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!],
-                kern: followed ? 4 : nil
+                gap: followed ? 4 : nil
             )
         }
-        #expect(text.string == "In 123456789the beginning God created.1011")
-        func kern(at location: Int) -> Double? {
-            (text.attribute(.kern, at: location, effectiveRange: nil) as? NSNumber)?.doubleValue
-        }
+        let space = LampReaderFootnoteMarks.separator
+        let nine = (1...9).map(String.init).joined(separator: space)
+        #expect(text.string == "In " + nine + "the beginning God created.10" + space + "11")
         func link(at location: Int) -> String? {
             (text.attribute(.link, at: location, effectiveRange: nil) as? URL)?.lastPathComponent
         }
-        let ten = text.length - 4
-        #expect([kern(at: ten), kern(at: ten + 1), kern(at: ten + 2), kern(at: ten + 3)] == [nil, 4, nil, nil])
-        #expect([link(at: ten), link(at: ten + 1), link(at: ten + 2), link(at: ten + 3)] == ["9", "9", "10", "10"])
-        // 1 to 8 each kerned, 9 not: 10 follows it at another place.
-        #expect((3..<11).map(kern(at:)) == Array(repeating: 4, count: 8))
-        #expect(kern(at: 11) == nil)
+        let ten = text.length - 5
+        #expect((0..<5).map { link(at: ten + $0) } == ["9", "9", "9", "10", "10"])
     }
 
     /// A tag whose only key the reader suppresses (H853) takes no part in a

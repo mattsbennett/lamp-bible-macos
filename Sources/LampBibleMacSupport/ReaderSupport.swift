@@ -155,12 +155,14 @@ public enum ReaderTextLinkHitTester {
 
     private static func hit(atCharacterIndex characterIndex: Int, attributedString: NSAttributedString) -> ReaderTextHit? {
         var effectiveLinkRange = NSRange(location: NSNotFound, length: 0)
-        let value = attributedString.attribute(
+        _ = attributedString.attribute(
             .link,
             at: characterIndex,
             effectiveRange: &effectiveLinkRange
         )
-        var link = linkURL(from: value)
+        // Through the reader's one resolver: a numeral among several at
+        // one place opens its own note, not the group's shared link.
+        var link = ReaderTextMarks.link(in: attributedString.attributes(at: characterIndex, effectiveRange: nil))
         if link == nil {
             var internalRange = NSRange(location: NSNotFound, length: 0)
             let internalValue = attributedString.attribute(
@@ -1869,6 +1871,40 @@ public enum ReaderTextMarks {
     /// A verse number or a translator's note numeral: drawn among the words,
     /// and not one of them.
     public static let apparatus = NSAttributedString.Key("LampReaderApparatus")
+    /// The note one of several numerals at one place opens, as a URL, on
+    /// each of its characters. The group shares one `.link`, its first
+    /// note's: CoreText lays out a run of one link value apart from its
+    /// neighbours' bidi, and numerals with links of their own in a
+    /// left-to-right line came apart from their Hebrew word (record 0098's
+    /// second edge). Read through `link(in:)`.
+    public static let noteLink = NSAttributedString.Key("LampReaderNoteLink")
+
+    /// The one resolver of what a character of the reader's text opens: its
+    /// own note's link where it is one of several numerals at one place,
+    /// otherwise its `.link`. A click (`link(clicked:at:in:)`), a hover and
+    /// the hit tester (`ReaderTextLinkHitTester`) all ask it.
+    public static func link(in attributes: [NSAttributedString.Key: Any]) -> URL? {
+        if let own = url(from: attributes[noteLink]) { return own }
+        return url(from: attributes[.link])
+    }
+
+    /// The link a click on `charIndex` opens: AppKit hands the group's
+    /// shared link, and the character says which of its notes was clicked.
+    /// Activation with no character of its own (the keyboard, VoiceOver)
+    /// hands the group's link and opens its first note.
+    public static func link(clicked link: Any, at charIndex: Int, in text: NSAttributedString?) -> URL? {
+        if let text, charIndex >= 0, charIndex < text.length,
+           let own = url(from: text.attribute(noteLink, at: charIndex, effectiveRange: nil)) {
+            return own
+        }
+        return url(from: link)
+    }
+
+    private static func url(from value: Any?) -> URL? {
+        if let url = value as? URL { return url }
+        if let string = value as? String { return URL(string: string) }
+        return nil
+    }
 
     /// The scripture in `range`, or nil when it holds none: a selection of
     /// only a verse number, or of a companion's name.
@@ -2158,25 +2194,85 @@ public enum LampReaderFootnoteMarks {
             .map(\.index)
     }
 
+    /// What sets two numerals at one place apart: FIGURE SPACE (U+2007).
+    ///
+    /// Digits side by side are one number to the bidi algorithm, laid out
+    /// left to right, so in a Hebrew verse notes 1 and 2 drew as "12", 2
+    /// right of 1 and read first (record 0098's second edge, the bundled
+    /// TAHOT's 1 Samuel 9:1). With whitespace between them each numeral is
+    /// a number of its own, ordered by the words around it as the layout
+    /// engine orders any words: right to left after Hebrew, left to right
+    /// after English or a Latin word in a Hebrew verse, wherever the verse
+    /// stands in its paragraph. The reader adds no direction mark and
+    /// decides no direction. This space is whitespace to the bidi algorithm
+    /// and no line-break opportunity, so the numerals never part at a line's
+    /// end; a no-break space (U+00A0, U+202F) is a common separator, which
+    /// joins the numbers again, and a thin space (U+2009) lets the line
+    /// break between them.
+    public static let separator = "\u{2007}"
+
     /// A note's numeral as drawn: `attributes` throughout and, where another
-    /// numeral follows at its place, `kern` after its last character only,
-    /// so 10 11 reads as two numbers and never as 1 0 11.
+    /// numeral follows at its place, `separator` after it, `gap` wide.
+    ///
+    /// The space takes the numeral's attributes, its link and the
+    /// reader's apparatus mark among them, so it is the numeral's: a click
+    /// on it opens that note, and the reader's offsets, highlights and
+    /// selections pass over it as they pass over the numeral. Only its font
+    /// is changed, to the numeral's face at the size that makes it `gap`
+    /// wide. After the whole numeral, so 10 11 reads as two numbers and
+    /// never as 1 0 11.
     public static func label(
-        _ numeral: String, attributes: [NSAttributedString.Key: Any], kern: CGFloat?
+        _ numeral: String, attributes: [NSAttributedString.Key: Any], gap: CGFloat?
     ) -> NSAttributedString {
         let label = NSMutableAttributedString(string: numeral, attributes: attributes)
-        if let kern, label.length > 0 {
-            let last = (numeral as NSString).rangeOfComposedCharacterSequence(at: label.length - 1)
-            label.addAttribute(.kern, value: kern, range: last)
-        }
+        guard let gap, gap > 0, label.length > 0 else { return label }
+        var spaced = attributes
+        let font = attributes[.font] as? NSFont ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        spaced[.font] = separatorFont(like: font, advance: gap)
+        label.append(NSAttributedString(string: separator, attributes: spaced))
         return label
+    }
+
+    /// `font`'s face at the size whose `separator` is `advance` wide,
+    /// measured: the system face's advance does not grow in step with its
+    /// size (its optical sizes), so the size is corrected by measuring
+    /// until the space is within a hundredth of a point.
+    static func separatorFont(like font: NSFont, advance: CGFloat) -> NSFont {
+        func width(_ font: NSFont) -> CGFloat {
+            NSAttributedString(string: separator, attributes: [.font: font]).size().width
+        }
+        var sized = font
+        var measured = width(font)
+        for _ in 0..<6 {
+            guard measured > 0, abs(measured - advance) > 0.01,
+                  let next = NSFont(descriptor: font.fontDescriptor, size: sized.pointSize * advance / measured)
+            else { break }
+            sized = next
+            measured = width(next)
+        }
+        return sized
+    }
+
+    /// For each note one of several at its place, the first of them, by
+    /// stored index: the group's numerals share that note's link
+    /// (`ReaderTextMarks.noteLink`). A note alone at its place is not
+    /// listed and keeps its own link.
+    public static func groupLeads(_ insertions: [Insertion]) -> [Int: Int] {
+        var atPlace: [Int: [Int]] = [:]
+        for insertion in insertions { atPlace[insertion.location, default: []].append(insertion.index) }
+        var leads: [Int: Int] = [:]
+        for indices in atPlace.values where indices.count > 1 {
+            let lead = indices.min()!
+            for index in indices { leads[index] = lead }
+        }
+        return leads
     }
 
     /// Puts each insertion's label into `text`, furthest first. A label
     /// with another at its place after it is told so (`followed`), for the
-    /// reader to set the two apart with a kern rather than a character, so
-    /// 1 2 3 4 at one place never read as 1234 and nothing extra is copied
-    /// or read aloud. `insertions` as `insertions(in:…)` gives them.
+    /// reader to set the two apart (`label(_:attributes:gap:)`), so 1 2 3 4
+    /// at one place never read as 1234. `insertions` as `insertions(in:…)`
+    /// gives them.
     public static func insert(
         _ insertions: [Insertion],
         into text: NSMutableAttributedString,

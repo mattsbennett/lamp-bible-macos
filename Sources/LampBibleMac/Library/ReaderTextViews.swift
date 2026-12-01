@@ -508,15 +508,10 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
             clickedOnLink link: Any,
             at charIndex: Int
         ) -> Bool {
-            let url: URL?
-            if let value = link as? URL {
-                url = value
-            } else if let value = link as? String {
-                url = URL(string: value)
-            } else {
-                url = nil
-            }
-            guard let url else { return false }
+            // Through the reader's one resolver: a numeral among several at
+            // one place opens its own note, not the group's shared link.
+            guard let url = ReaderTextMarks.link(clicked: link, at: charIndex, in: textView.textStorage)
+            else { return false }
             openLink(url)
             return true
         }
