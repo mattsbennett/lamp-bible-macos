@@ -1371,7 +1371,6 @@ struct TranslationReaderView: View, Equatable {
         Group {
             if let verse = row.main {
                 renderedVerseText(for: verse, column: .main)
-                    .padding(.leading, partialPoetryRange(for: verse) == nil ? poetryIndent(for: verse) : 0)
                     .overlay {
                         ReaderNativeContextMenuAugmenter(
                             entries: verseContextMenuEntries(verse),
@@ -1402,7 +1401,6 @@ struct TranslationReaderView: View, Equatable {
             if let verse {
                 VStack(alignment: .leading, spacing: 0) {
                     verseLines(for: verse, column: column)
-                        .padding(.leading, partialPoetryRange(for: verse) == nil ? poetryIndent(for: verse) : 0)
                         .overlay {
                             ReaderNativeContextMenuAugmenter(
                                 entries: [],
@@ -1619,7 +1617,6 @@ struct TranslationReaderView: View, Equatable {
         continuousParagraphText(paragraph)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, followsHeading ? 0 : continuousTopPadding(for: paragraph.firstVerse))
-            .padding(.leading, paragraphIndent(for: paragraph))
             .padding(.horizontal, ReaderTextInset.horizontal)
             .padding(.vertical, 3)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1643,7 +1640,6 @@ struct TranslationReaderView: View, Equatable {
                 ReaderSelectableText(
                     attributedText: run.text,
                     marks: run.marks,
-                    indent: paragraphIndent(for: paragraph),
                     openLink: { _ = handleReaderLink($0) },
                     openNote: { openVerseNotes(reference: $0) }
                 )
@@ -1663,9 +1659,11 @@ struct TranslationReaderView: View, Equatable {
            key.companionID == companionID,
            let verse = verses.first(where: { $0.id == key.verse }),
            let data = apparatus(for: key.verse, companionID: companionID),
-           case let marks = footnoteMarks(for: verse, companionID: companionID),
+           case let marks = verseLayout(for: verse, companionID: companionID).footnotes,
            marks.indices.contains(key.index),
-           let note = data.footnotes.first(where: { $0.id == marks[key.index].footnoteID }) {
+           data.footnoteReferences.indices.contains(marks[key.index].index),
+           case let footnoteID = data.footnoteReferences[marks[key.index].index].footnoteID,
+           let note = data.footnotes.first(where: { $0.id == footnoteID }) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(footnoteLabel(key.index))
                     .font(.footnote.weight(.semibold))
@@ -1692,11 +1690,6 @@ struct TranslationReaderView: View, Equatable {
         }
     }
 
-    private func paragraphIndent(for paragraph: ReaderParagraph) -> CGFloat {
-        guard partialPoetryRange(for: paragraph.firstVerse) == nil else { return 0 }
-        return poetryIndent(for: paragraph.firstVerse)
-    }
-
     private func continuousParagraphs(in chapter: LampChapter) -> [ReaderParagraph] {
         // Memoised. This is called from the reader's body, which re-evaluates on
         // every frame change — including each frame of the study column opening.
@@ -1704,7 +1697,8 @@ struct TranslationReaderView: View, Equatable {
     }
 
     /// Verses run together as one paragraph, with what the margin beside
-    /// them marks.
+    /// them marks. Each verse's lines are its own paragraphs
+    /// (`ReaderVerseLayout`), settled once the paragraph is whole.
     private func continuousText(
         for verses: [LampVerse],
         column: ReaderVerseColumn = .reading
@@ -1722,21 +1716,8 @@ struct TranslationReaderView: View, Equatable {
                 mark(verse, from: start, to: result.length, in: &marks)
             }
         }
+        ReaderVerseLayout.settleParagraphs(in: result)
         return (result, marks)
-    }
-
-    /// The marks beside one piece of a verse drawn on its own. Its notes are
-    /// marked only beside the piece that holds its number.
-    private func marks(
-        for verse: LampVerse,
-        drawnAs text: NSAttributedString,
-        noting: Bool = true,
-        column: ReaderVerseColumn
-    ) -> ReaderMarginMarks {
-        guard column == .reading else { return .none }
-        var marks = ReaderMarginMarks()
-        mark(verse, from: 0, to: text.length, noting: noting, in: &marks)
-        return marks
     }
 
     /// Adds a verse's marks for the characters it was drawn as, from its
@@ -1745,13 +1726,11 @@ struct TranslationReaderView: View, Equatable {
         _ verse: LampVerse,
         from start: Int,
         to end: Int,
-        noting: Bool = true,
         in marks: inout ReaderMarginMarks
     ) {
         if workspace.selectedVerseReference == verse.id {
             marks.selectedRange = NSRange(location: start, length: end - start)
         }
-        guard noting else { return }
         var kinds: ReaderMarginMarks.NoteKinds = []
         if model.hasPersonalNote(for: verse.id) { kinds.insert(.personal) }
         if model.hasInstalledNote(for: verse.id) { kinds.insert(.module) }
@@ -1804,64 +1783,20 @@ struct TranslationReaderView: View, Equatable {
         }
     }
 
-    @ViewBuilder
+    /// A verse on its own, in one text view: its lines, if it has any, each a
+    /// paragraph (`ReaderVerseLayout`).
     private func verseLines(for verse: LampVerse, column: ReaderVerseColumn = .reading) -> some View {
-        let showsMargin = column == .reading
-        if let poetryRange = partialPoetryRange(for: verse) {
-            let opening = labelled(set(verseText(
-                for: verse,
-                range: ReaderTextRange(startOffset: 0, endOffset: poetryRange.startOffset),
-                includesMarker: true,
-                column: column
-            ), for: column), for: column)
-            let poetry = set(verseBodyText(for: verse, range: poetryRange, column: column), for: column)
-            VStack(alignment: .leading, spacing: 4) {
-                ReaderSelectableText(
-                    attributedText: opening,
-                    marks: marks(for: verse, drawnAs: opening, column: column),
-                    showsMargin: showsMargin,
-                    openLink: { _ = handleReaderLink($0) },
-                    openNote: { openVerseNotes(reference: $0) }
-                )
-
-                ReaderSelectableText(
-                    attributedText: poetry,
-                    marks: marks(for: verse, drawnAs: poetry, noting: false, column: column),
-                    indent: poetryIndent(for: verse),
-                    showsMargin: showsMargin,
-                    openLink: { _ = handleReaderLink($0) }
-                )
-                    .padding(.leading, poetryIndent(for: verse))
-
-                if poetryRange.endOffset < verse.text.count {
-                    let closing = set(verseBodyText(
-                        for: verse,
-                        range: ReaderTextRange(
-                            startOffset: poetryRange.endOffset,
-                            endOffset: verse.text.count
-                        ),
-                        column: column
-                    ), for: column)
-                    ReaderSelectableText(
-                        attributedText: closing,
-                        marks: marks(for: verse, drawnAs: closing, noting: false, column: column),
-                        showsMargin: showsMargin,
-                        openLink: { _ = handleReaderLink($0) }
-                    )
-                }
-            }
-        } else {
-            let run = continuousText(for: [verse], column: column)
-            ReaderSelectableText(
-                attributedText: labelled(set(run.text, for: column), for: column),
-                marks: run.marks,
-                // Set in by the row, cell or paragraph around it.
-                indent: poetryIndent(for: verse),
-                showsMargin: showsMargin,
-                openLink: { _ = handleReaderLink($0) },
-                openNote: { openVerseNotes(reference: $0) }
-            )
-        }
+        let run = continuousText(for: [verse], column: column)
+        let text = NSMutableAttributedString(attributedString: labelled(set(run.text, for: column), for: column))
+        // Again, for a companion's name put before the verse's number.
+        ReaderVerseLayout.settleParagraphs(in: text)
+        return ReaderSelectableText(
+            attributedText: text,
+            marks: run.marks,
+            showsMargin: column == .reading,
+            openLink: { _ = handleReaderLink($0) },
+            openNote: { openVerseNotes(reference: $0) }
+        )
     }
 
     /// The companion beneath each verse is set smaller and quieter than the
@@ -1907,104 +1842,54 @@ struct TranslationReaderView: View, Equatable {
         return result
     }
 
-    private func verseText(
-        for verse: LampVerse,
-        range: ReaderTextRange? = nil,
-        includesMarker: Bool,
-        column: ReaderVerseColumn = .reading
-    ) -> NSAttributedString {
-        let result = NSMutableAttributedString(string: "")
-        if includesMarker {
-            result.append(verseMarkerText(for: verse))
-        }
-        result.append(verseBodyText(for: verse, range: range, column: column))
-        return result
-    }
-
     /// A verse's words, each character marked with the verse it belongs to,
-    /// so text selected in the reader can say where it is from.
+    /// so text selected in the reader can say where it is from: drawn by its
+    /// lines, its notes' numerals in among them.
     private func verseBodyText(
         for verse: LampVerse,
-        range: ReaderTextRange? = nil,
         column: ReaderVerseColumn = .reading
     ) -> NSAttributedString {
-        let body = NSMutableAttributedString(
-            attributedString: untaggedVerseBodyText(for: verse, range: range, column: column)
-        )
+        let body = NSMutableAttributedString(attributedString: styledText(for: verse, column: column))
+        let offsets = LampVerseOffsets(verse.text)
+        let layout = verseLayout(for: verse, companionID: column.companionID, offsets: offsets)
+        if let base = bodyTextAttributes()[.paragraphStyle] as? NSParagraphStyle {
+            layout.draw(into: body, base: base)
+        }
+        markingFootnotes(in: body, of: verse, layout: layout, companionID: column.companionID)
         let whole = NSRange(location: 0, length: body.length)
         body.addAttribute(ReaderTextMarks.verse, value: NSNumber(value: verse.id), range: whole)
         // Where these words begin in the verse, for highlighting them in place.
-        body.addAttribute(
-            ReaderHighlightMarks.offset, value: NSNumber(value: range?.startOffset ?? 0), range: whole
-        )
+        body.addAttribute(ReaderHighlightMarks.offset, value: NSNumber(value: 0), range: whole)
         if let companionID = column.companionID {
             body.addAttribute(ReaderTextMarks.translation, value: companionID, range: whole)
         }
         return body
     }
 
-    private func untaggedVerseBodyText(
-        for verse: LampVerse,
-        range: ReaderTextRange?,
-        column: ReaderVerseColumn
-    ) -> NSAttributedString {
-        let text = styledText(for: verse, column: column)
-        // A run's bounds are the reader's own, in Characters (the poetry split
-        // is found among them); the notes marked in it count code points.
-        let offsets = LampVerseOffsets(verse.text)
-
-        guard let range else {
-            return markingFootnotes(
-                in: text, of: verse, offsets: offsets,
-                from: 0, to: offsets.characterCount,
-                companionID: column.companionID
-            )
-        }
-
-        guard range.startOffset >= 0,
-              range.endOffset > range.startOffset,
-              let nativeRange = offsets.utf16Range(
-                  fromCharacter: range.startOffset, to: range.endOffset
-              ) else {
-            return NSAttributedString(string: "", attributes: bodyTextAttributes())
-        }
-        return markingFootnotes(
-            in: text.attributedSubstring(from: nativeRange), of: verse, offsets: offsets,
-            from: range.startOffset, to: range.endOffset,
-            companionID: column.companionID
-        )
+    /// A verse laid out by its lines with its notes' marks, the reading's or
+    /// a companion's (`ReaderVerseLayout`).
+    private func verseLayout(
+        for verse: LampVerse, companionID: String?, offsets: LampVerseOffsets? = nil
+    ) -> ReaderVerseLayout {
+        ReaderVerseLayout(verse: verse, apparatus: apparatus(for: verse.id, companionID: companionID), offsets: offsets)
     }
 
-    /// Puts a numeral in the text where each translator's note belongs.
+    /// Puts a numeral in the verse's text where each translator's note
+    /// belongs, as its layout places it.
     ///
-    /// Done to the drawn text rather than inside `styledText`, and after any
-    /// range has been taken from it: every offset the verse carries — its
-    /// highlights, its red letter, the poetry split — counts into the text the
-    /// translation wrote, and a marker put among them earlier would move the
-    /// ones after it. Inserted from the back for the same reason.
-    ///
-    /// `startOffset` and `endOffset` are the run's, in Characters; a note's
-    /// offset is a code point, and one inside a Character is put after it.
+    /// Done to the drawn text rather than inside `styledText`: every offset
+    /// the verse carries — its highlights, its red letter, its lines — counts
+    /// into the text the translation wrote, and a marker put among them
+    /// earlier would move the ones after it. Inserted from the back for the
+    /// same reason.
     private func markingFootnotes(
-        in body: NSAttributedString,
+        in result: NSMutableAttributedString,
         of verse: LampVerse,
-        offsets: LampVerseOffsets,
-        from startOffset: Int,
-        to endOffset: Int,
+        layout: ReaderVerseLayout,
         companionID: String? = nil
-    ) -> NSAttributedString {
-        let marks = footnoteMarks(for: verse, companionID: companionID, offsets: offsets)
-        guard !marks.isEmpty else { return body }
-
-        let insertions = LampReaderFootnoteMarks.insertions(
-            in: offsets,
-            fromCharacter: startOffset,
-            toCharacter: endOffset,
-            markedAt: marks.map(\.offset)
-        )
-        guard !insertions.isEmpty else { return body }
-
-        let result = NSMutableAttributedString(attributedString: body)
+    ) {
+        let insertions = layout.footnoteInsertions()
+        guard !insertions.isEmpty else { return }
         let size = max(fontSize * 0.64, 11)
         // Numerals at one place share their first note's link, each naming
         // its own (ReaderTextMarks.noteLink), so CoreText keeps them in
@@ -2035,11 +1920,6 @@ struct TranslationReaderView: View, Equatable {
                 footnoteLabel(insertion.index), attributes: attributes, gap: followed ? size * 0.35 : nil
             )
         }
-        return result
-    }
-
-    private func partialPoetryRange(for verse: LampVerse) -> ReaderTextRange? {
-        ReaderPoetryLayout.partialRange(in: verse.text, isPoetry: verse.poetry != nil)
     }
 
     private func continuousTopPadding(for verse: LampVerse) -> CGFloat {
@@ -2076,7 +1956,6 @@ struct TranslationReaderView: View, Equatable {
         renderedVerseText(for: verse)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, followsHeading ? 0 : topPadding(for: verse))
-            .padding(.leading, partialPoetryRange(for: verse) == nil ? poetryIndent(for: verse) : 0)
             .padding(.horizontal, ReaderTextInset.horizontal)
             .padding(.vertical, 3)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2263,20 +2142,6 @@ struct TranslationReaderView: View, Equatable {
     private func apparatus(for verse: Int, companionID: String?) -> LampVerseApparatus? {
         guard let companionID else { return chapterApparatus[verse] }
         return companionText.columns[companionID]?.apparatus[verse]
-    }
-
-    /// A verse's note marks in the order they are numbered
-    /// (`ReaderFootnoteNumbering`).
-    private func footnoteMarks(
-        for verse: LampVerse,
-        companionID: String? = nil,
-        offsets known: LampVerseOffsets? = nil
-    ) -> [ReaderFootnoteNumbering.Mark] {
-        ReaderFootnoteNumbering.marks(
-            of: apparatus(for: verse.id, companionID: companionID),
-            taggedBy: verse.annotations,
-            in: known ?? LampVerseOffsets(verse.text)
-        )
     }
 
     /// 1, 2, 3 — a verse's notes numbered in the order their marks stand in
@@ -2596,10 +2461,6 @@ struct TranslationReaderView: View, Equatable {
         if verse.poetry?.stanzaBreak == true { return 22 }
         if verse.beginsParagraph && verse.number != 1 { return 16 }
         return 5
-    }
-
-    private func poetryIndent(for verse: LampVerse) -> CGFloat {
-        CGFloat(max(verse.poetry?.indent ?? 0, 0)) * 22
     }
 
     private func scrollTarget(for reference: Int, in chapters: [LampChapter]) -> AnyHashable {

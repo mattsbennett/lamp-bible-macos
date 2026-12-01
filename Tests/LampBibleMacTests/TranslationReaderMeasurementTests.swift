@@ -26,7 +26,8 @@ import Testing
 ///   record 0090's reader work, `verseStudyData` once for each verse with
 ///   notes, against one `chapterApparatus` read.
 /// - `rows`: each verse's text built as the reader draws a verse on its own
-///   (Verse per Line), its number and its notes' numerals, and the verses
+///   (Verse per Line): its lines (`ReaderVerseLayout`), its number and its
+///   notes' numerals, and the verses
 ///   hosted as `ReaderSelectableText` rows in a `VStack` 760 points wide.
 ///   The layout is asked for directly — `fittingSize`, then
 ///   `layoutSubtreeIfNeeded` — so nothing here runs the run loop. One
@@ -167,18 +168,16 @@ struct TranslationReaderMeasurementTests {
             let text = NSMutableAttributedString(string: verse.text, attributes: body)
             text.addAttribute(ReaderTextMarks.verse, value: NSNumber(value: verse.id), range: NSRange(location: 0, length: text.length))
             text.addAttribute(ReaderHighlightMarks.offset, value: NSNumber(value: 0), range: NSRange(location: 0, length: text.length))
-            let offsets = LampVerseOffsets(verse.text)
-            let marks = ReaderFootnoteNumbering.marks(of: apparatus[verse.id], taggedBy: verse.annotations, in: offsets)
-            let insertions = LampReaderFootnoteMarks.insertions(
-                in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks.map(\.offset)
-            )
-            LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, _ in
+            let layout = ReaderVerseLayout(verse: verse, apparatus: apparatus[verse.id])
+            layout.draw(into: text, base: paragraph)
+            LampReaderFootnoteMarks.insert(layout.footnoteInsertions(), into: text) { insertion, _ in
                 NSAttributedString(string: String(insertion.index + 1), attributes: marker)
             }
             var number = marker
             number[.foregroundColor] = NSColor.secondaryLabelColor
             let result = NSMutableAttributedString(string: "\(verse.number) ", attributes: number)
             result.append(text)
+            ReaderVerseLayout.settleParagraphs(in: result)
             return result
         }
     }
@@ -217,8 +216,8 @@ struct TranslationReaderMeasurementTests {
             let build = clock.measure {
                 texts = Self.rows(for: installed.chapter, apparatus: apparatus)
             }
-            // As the reader sets a whole verse of poetry in: by its indent.
-            let indent = CGFloat(max(installed.chapter.verses.first?.poetry?.indent ?? 0, 0)) * 22
+            // Set in by the lines' own paragraph styles (ReaderVerseLayout).
+            let indent: CGFloat = 0
             var size = CGSize.zero
             let width = Self.width
             let hosting = NSHostingView(rootView: Rows(texts: texts, indent: indent, width: width))

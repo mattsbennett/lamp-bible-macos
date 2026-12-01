@@ -110,12 +110,8 @@ struct TranslationApparatusLoadTests {
         let third = try #require(loaded[43_001_003])
         #expect(third.footnoteReferences.map(\.offset) == [offsets.scalarCount])
 
-        let marks = ReaderFootnoteNumbering.marks(of: third, taggedBy: verse.annotations, in: offsets)
-        #expect(marks.map(\.footnoteID) == ["f3"])
-        let found = LampReaderFootnoteMarks.insertions(
-            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks.map(\.offset)
-        )
-        #expect(found.map(\.location) == [verse.text.utf16.count])
+        let layout = ReaderVerseLayout(verse: verse, apparatus: third, offsets: offsets)
+        #expect(layout.footnotes == [ReaderVerseLayout.Marker(location: verse.text.utf16.count, index: 0)])
     }
 
     /// A mark naming no note the verse has is neither drawn nor numbered,
@@ -127,9 +123,10 @@ struct TranslationApparatusLoadTests {
             in: [Self.john1], translationID: "APP", library: fixture.library
         )
         let fourth = try #require(loaded[43_001_004])
-        let text = "In him was life, and the life was light"
-        let marks = ReaderFootnoteNumbering.marks(of: fourth, taggedBy: [], in: LampVerseOffsets(text))
-        #expect(marks == [ReaderFootnoteNumbering.Mark(index: 1, footnoteID: "f4", offset: 15)])
+        let verse = LampVerse(id: 43_001_004, number: 4, text: "In him was life, and the life was light", beginsParagraph: false)
+        let layout = ReaderVerseLayout(verse: verse, apparatus: fourth)
+        #expect(layout.footnotes == [ReaderVerseLayout.Marker(location: 15, index: 1)])
+        #expect(layout.footnoteInsertions().map(\.index) == [0], "numbered 1")
     }
 
     /// Each chapter is read once, however many times it is named, as a

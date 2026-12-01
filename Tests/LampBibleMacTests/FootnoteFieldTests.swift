@@ -1,4 +1,6 @@
 import Foundation
+import LampCore
+import LampModuleKit
 import Testing
 @testable import LampBibleMacSupport
 
@@ -108,16 +110,24 @@ struct FootnoteLabelTests {
 }
 
 /// A translation marks its notes at code-point offsets in a verse, and the
-/// reader draws that verse in runs bounded by Character offsets. Putting
-/// each marker in the right run, at the right place in it, is counting that
-/// is easy to get wrong by one.
+/// reader draws that verse in one text view, broken into its lines
+/// (`ReaderVerseLayout`). Putting each marker at the right place, in UTF-16,
+/// is counting that is easy to get wrong by one.
 struct ReaderFootnoteMarkTests {
     private let verse = "In the beginning God created the heavens and the earth."
 
+    private func placed(_ text: String, markedAt offsets: [Int], lines: [LampVerseLine]? = nil) -> [LampReaderFootnoteMarks.Insertion] {
+        ReaderVerseLayout(
+            offsets: LampVerseOffsets(text), poetry: lines.map { LampVersePoetry(indent: 1, lines: $0) },
+            footnoteOffsets: offsets
+        ).footnoteInsertions()
+    }
+
+    /// "God created …" as a second line, after the space at 16.
+    private let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: 17, indent: 1)]
+
     @Test func marksTheWholeVerseFurthestFirst() {
-        let found = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, 21]
-        )
+        let found = placed(verse, markedAt: [3, 21])
         #expect(found.map(\.index) == [1, 0], "the later marker is inserted first")
         #expect(found.map(\.location) == [21, 3])
     }
@@ -125,9 +135,7 @@ struct ReaderFootnoteMarkTests {
     /// Inserting from the back is the whole point: done in the other order,
     /// the second marker would land a character late.
     @Test func everyLocationStillHoldsAfterTheOneBeforeIt() {
-        let found = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, 21]
-        )
+        let found = placed(verse, markedAt: [3, 21])
         let result = NSMutableAttributedString(string: verse)
         for insertion in found {
             result.insert(NSAttributedString(string: "·"), at: insertion.location)
@@ -137,27 +145,17 @@ struct ReaderFootnoteMarkTests {
         #expect(result.string == "In ·the beginning God ·created the heavens and the earth.")
     }
 
-    /// A verse drawn as poetry is several runs of one string, and a marker
-    /// belongs to exactly one of them.
-    @Test func keepsEachMarkerToTheRunItFallsIn() {
-        let first = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: 18, markedAt: [3, 21]
-        )
-        let second = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 18, toCharacter: verse.count, markedAt: [3, 21]
-        )
-        #expect(first.map(\.index) == [0])
-        #expect(second.map(\.index) == [1])
-        #expect(second.first?.location == 3, "counted from the start of its own run")
+    /// A verse drawn in lines is one string: each marker stays where it is
+    /// in it, counted from the verse's start, whichever line holds it.
+    @Test func keepsEachMarkerWhereItIsAmongTheLines() {
+        #expect(placed(verse, markedAt: [3, 21], lines: lines).map(\.location) == [21, 3])
     }
 
     /// Offsets count characters and a text view counts UTF-16 units, which part
     /// company at the first word that isn't plain ASCII.
     @Test func countsCharactersWhereTheTextViewCountsUnits() {
         let accented = "Sí, Yahweh 𝕲 said"        // 𝕲 is two UTF-16 units
-        let afterTheSymbol = LampReaderFootnoteMarks.insertions(
-            in: accented, fromCharacter: 0, toCharacter: accented.count, markedAt: [13]
-        )
+        let afterTheSymbol = placed(accented, markedAt: [13])
         #expect(afterTheSymbol.first?.location == 14, "the symbol counts twice in a text view")
 
         let result = NSMutableAttributedString(string: accented)
@@ -168,53 +166,28 @@ struct ReaderFootnoteMarkTests {
     }
 
     @Test func marksTheVeryStartAndTheVeryEnd() {
-        let found = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [0, verse.count - 1]
-        )
+        let found = placed(verse, markedAt: [0, verse.count - 1])
         #expect(found.map(\.location) == [verse.count - 1, 0])
     }
 
     /// The BSB marks many notes after a verse's last character, one past it.
-    /// Those were dropped as falling outside the run, so the note never showed.
+    /// Those were once dropped as falling outside the text, so the note
+    /// never showed; in lines, it goes on the last.
     @Test func marksANoteAfterTheVersesLastCharacter() {
-        let whole = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [verse.count]
-        )
-        #expect(whole.map(\.location) == [verse.count])
-
-        // In poetry, only the run the verse ends in takes it.
-        let opening = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: 18, markedAt: [verse.count]
-        )
-        let closing = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 18, toCharacter: verse.count, markedAt: [verse.count]
-        )
-        #expect(opening.isEmpty)
-        #expect(closing.map(\.location) == [verse.count - 18])
+        #expect(placed(verse, markedAt: [verse.count]).map(\.location) == [verse.count])
+        #expect(placed(verse, markedAt: [verse.count], lines: lines).map(\.location) == [verse.count])
     }
 
-    /// A note at the boundary between two runs still belongs to the second,
-    /// as one placed before the character there: only the verse's end is new.
-    @Test func keepsANoteAtARunBoundaryInTheRunAfterIt() {
-        let opening = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: 18, markedAt: [18]
-        )
-        let closing = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 18, toCharacter: verse.count, markedAt: [18]
-        )
-        #expect(opening.isEmpty)
-        #expect(closing.map(\.location) == [0])
+    /// A note at the boundary between two lines belongs to the line before,
+    /// at the end of its words, ahead of the space the break is drawn on
+    /// (core's rule, 0090, which amends the reader's own of 0098).
+    @Test func keepsANoteAtALineStartOnTheLineBefore() {
+        #expect(placed(verse, markedAt: [17], lines: lines).map(\.location) == [16])
+        #expect(placed(verse, markedAt: [17]).map(\.location) == [17], "with no lines, before its word")
     }
 
-    @Test func leavesOutWhatTheRunDoesNotHold() {
-        #expect(LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: 5, markedAt: [40]
-        ).isEmpty)
-        #expect(LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [-1, 9_999]
-        ).isEmpty)
-        #expect(LampReaderFootnoteMarks.insertions(
-            in: "", fromCharacter: 0, toCharacter: 0, markedAt: [0]
-        ).isEmpty)
+    @Test func leavesOutWhatTheTextDoesNotHold() {
+        #expect(placed(verse, markedAt: [-1, 9_999]).isEmpty)
+        #expect(placed(verse, markedAt: [-1, 9_999], lines: lines).isEmpty)
     }
 }

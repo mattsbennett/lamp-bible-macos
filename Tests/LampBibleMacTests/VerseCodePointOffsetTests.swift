@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import LampModuleKit
 import Testing
@@ -49,6 +50,24 @@ struct VerseCodePointOffsetTests {
         return result.string
     }
 
+    /// Where the reader puts a verse's note markers, by core's layout
+    /// (`ReaderVerseLayout`), furthest first, each numbered by the order
+    /// drawn.
+    private func placed(_ text: String, markedAt offsets: [Int]) -> [LampReaderFootnoteMarks.Insertion] {
+        placed(LampVerseOffsets(text), markedAt: offsets)
+    }
+
+    private func placed(_ verse: LampVerseOffsets, markedAt offsets: [Int]) -> [LampReaderFootnoteMarks.Insertion] {
+        ReaderVerseLayout(offsets: verse, poetry: nil, footnoteOffsets: offsets).footnoteInsertions()
+    }
+
+    /// A verse laid out by `lines`.
+    private func laidOut(_ text: String, lines: [LampVerseLine], markedAt offsets: [Int]) -> ReaderVerseLayout {
+        ReaderVerseLayout(
+            offsets: LampVerseOffsets(text), poetry: LampVersePoetry(indent: 1, lines: lines), footnoteOffsets: offsets
+        )
+    }
+
     /// Compared code point by code point: `String`'s own `==` is canonical
     /// equivalence, which would let a precomposed and a decomposed spelling
     /// pass for each other.
@@ -57,11 +76,7 @@ struct VerseCodePointOffsetTests {
     @Test(arguments: fixtures)
     func aNoteAfterCombiningMarksLandsAfterItsWord(_ fixture: Fixture) {
         #expect(fixture.offset > fixture.before.count, "a fixture whose two counts differ")
-        let found = LampReaderFootnoteMarks.insertions(
-            in: fixture.text,
-            fromCharacter: 0, toCharacter: fixture.text.count,
-            markedAt: [fixture.offset]
-        )
+        let found = placed(fixture.text, markedAt: [fixture.offset])
         #expect(found.count == 1, "not dropped")
         #expect(scalars(marked(fixture.text, found)) == scalars(fixture.before + "·" + fixture.after))
     }
@@ -74,11 +89,7 @@ struct VerseCodePointOffsetTests {
         let secondWord = String(fixture.after[..<space])
         let rest = String(fixture.after[space...])
         let second = fixture.offset + secondWord.unicodeScalars.count
-        let found = LampReaderFootnoteMarks.insertions(
-            in: fixture.text,
-            fromCharacter: 0, toCharacter: fixture.text.count,
-            markedAt: [fixture.offset, second]
-        )
+        let found = placed(fixture.text, markedAt: [fixture.offset, second])
         #expect(found.map(\.index) == [1, 0])
         #expect(scalars(marked(fixture.text, found)) == scalars(fixture.before + "·" + secondWord + "·" + rest))
     }
@@ -87,43 +98,47 @@ struct VerseCodePointOffsetTests {
     /// the BSB marks many: placed by Character it is past the end and dropped.
     @Test(arguments: fixtures)
     func aNoteAfterTheLastWordIsKept(_ fixture: Fixture) {
-        let found = LampReaderFootnoteMarks.insertions(
-            in: fixture.before,
-            fromCharacter: 0, toCharacter: fixture.before.count,
-            markedAt: [fixture.offset]
-        )
+        let found = placed(fixture.before, markedAt: [fixture.offset])
         #expect(scalars(marked(fixture.before, found)) == scalars(fixture.before + "·"))
     }
 
-    /// A verse drawn as poetry: the run bounds are the reader's Characters,
-    /// the note's offset a code point, and it lands in the second run, after
-    /// its word there.
+    /// A verse drawn in two lines, the second after its first word: the
+    /// note's offset a code point, it lands after its word in the second
+    /// line, and the drawn verse breaks at the space between the lines.
     @Test(arguments: fixtures)
-    func aNoteInALaterRunIsCountedFromThatRun(_ fixture: Fixture) throws {
-        // The first run is the verse's first word; the second, the rest.
+    func aNoteInALaterLineLandsAfterItsWord(_ fixture: Fixture) throws {
         let firstSpace = try #require(fixture.before.firstIndex(of: " "))
-        let split = fixture.before.distance(from: fixture.before.startIndex, to: firstSpace)
-        let opening = LampReaderFootnoteMarks.insertions(
-            in: fixture.text, fromCharacter: 0, toCharacter: split, markedAt: [fixture.offset]
-        )
-        let closing = LampReaderFootnoteMarks.insertions(
-            in: fixture.text, fromCharacter: split, toCharacter: fixture.text.count,
-            markedAt: [fixture.offset]
-        )
-        #expect(opening.isEmpty)
-        let closingText = String(fixture.text[firstSpace...])
-        #expect(
-            scalars(marked(closingText, closing))
-                == scalars(String(fixture.before[firstSpace...]) + "·" + fixture.after)
-        )
+        let secondLine = fixture.before[...firstSpace].unicodeScalars.count
+        let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: secondLine, indent: 2)]
+        let layout = laidOut(fixture.text, lines: lines, markedAt: [fixture.offset])
+        let space = fixture.before[..<firstSpace].utf16.count
+        #expect(layout.lines == [ReaderVerseLayout.Line(start: space + 1, replacesJoiningSpace: true, indent: 2, stanzaBreak: false)])
+        #expect(scalars(marked(fixture.text, layout.footnoteInsertions()))
+            == scalars(fixture.before + "·" + fixture.after))
+    }
 
-        // A run ending where the note is, short of the verse's end, leaves it
-        // to the run after.
-        let atItsEnd = LampReaderFootnoteMarks.insertions(
-            in: fixture.text, fromCharacter: 0, toCharacter: fixture.before.count,
-            markedAt: [fixture.offset]
-        )
-        #expect(atItsEnd.isEmpty)
+    /// Core's rule (record 0090), which amends 0098's: a note at a line's
+    /// start belongs to the line before, drawn at the end of its words,
+    /// ahead of the space the break is drawn on; so does one stored after
+    /// that space. The reader's old runs gave it to the line after.
+    @Test(arguments: fixtures)
+    func aNoteAtALinesStartIsDrawnAtTheEndOfTheLineBefore(_ fixture: Fixture) throws {
+        // The second line is the words after the note; the space before them
+        // parts the lines.
+        #expect(fixture.after.hasPrefix(" "))
+        let lineStart = fixture.offset + 1
+        let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: lineStart, indent: 1)]
+        for stored in [lineStart, fixture.offset] {
+            let layout = laidOut(fixture.text, lines: lines, markedAt: [stored])
+            let insertions = layout.footnoteInsertions()
+            #expect(insertions.map(\.location) == [fixture.before.utf16.count], "stored at \(stored)")
+            #expect(scalars(marked(fixture.text, insertions)) == scalars(fixture.before + "·" + fixture.after))
+            // Drawn: the numeral, then the break, then the next line.
+            let drawn = NSMutableAttributedString(string: fixture.text)
+            layout.draw(into: drawn, base: NSParagraphStyle.default)
+            #expect(scalars(marked(drawn.string, insertions))
+                == scalars(fixture.before + "·\n" + fixture.after.dropFirst()))
+        }
     }
 
     // MARK: An offset inside a Character
@@ -147,38 +162,30 @@ struct VerseCodePointOffsetTests {
                 #expect(!offsets.isCharacterBoundary(scalar: start + into))
                 #expect(offsets.characterEnd(atOrAfterScalar: start + into) == start + inside.unicodeScalars.count)
 
-                let found = LampReaderFootnoteMarks.insertions(
-                    in: text, fromCharacter: 0, toCharacter: text.count, markedAt: [start + into]
-                )
+                let found = placed(text, markedAt: [start + into])
                 #expect(scalars(marked(text, found)) == scalars(before + inside + "·" + after), "\(inside)")
             }
         }
     }
 
-    /// Inside the last Character of a run, the note is put at that run's end,
-    /// which belongs to the run after it — or, at the verse's end, to the run
-    /// the verse ends in.
-    @Test func aNoteInsideARunsLastCharacterGoesToTheNextRun() {
+    /// Inside the last Character of a line, the note is put at that
+    /// Character's end, which stays on the line, ahead of the break; inside
+    /// the verse's last Character, at the verse's end.
+    @Test func aNoteInsideALinesLastCharacterStaysOnThatLine() {
         // תֹהוּ וָבֹהוּ: each word ends in a vav and its dagesh, one Character.
         let firstWord = "\u{05EA}\u{05B9}\u{05D4}\u{05D5}\u{05BC}"
-        let text = firstWord + " \u{05D5}\u{05B8}\u{05D1}\u{05B9}\u{05D4}\u{05D5}\u{05BC}"
+        let rest = " \u{05D5}\u{05B8}\u{05D1}\u{05B9}\u{05D4}\u{05D5}\u{05BC}"
+        let text = firstWord + rest
         let inside = firstWord.unicodeScalars.count - 1  // between ו and its dagesh
-        let split = firstWord.count
         #expect(!LampVerseOffsets(text).isCharacterBoundary(scalar: inside))
-        let opening = LampReaderFootnoteMarks.insertions(
-            in: text, fromCharacter: 0, toCharacter: split, markedAt: [inside]
-        )
-        let closing = LampReaderFootnoteMarks.insertions(
-            in: text, fromCharacter: split, toCharacter: text.count, markedAt: [inside]
-        )
-        #expect(opening.isEmpty)
-        #expect(closing.map(\.location) == [0])
+        let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: firstWord.unicodeScalars.count + 1, indent: 2)]
+        let layout = laidOut(text, lines: lines, markedAt: [inside])
+        #expect(layout.footnoteInsertions().map(\.location) == [firstWord.utf16.count])
+        #expect(scalars(marked(text, layout.footnoteInsertions())) == scalars(firstWord + "·" + rest))
 
         // Inside the verse's last Character: after it, at the verse's end.
         let lastInside = text.unicodeScalars.count - 1
-        let whole = LampReaderFootnoteMarks.insertions(
-            in: text, fromCharacter: 0, toCharacter: text.count, markedAt: [lastInside]
-        )
+        let whole = laidOut(text, lines: lines, markedAt: [lastInside]).footnoteInsertions()
         #expect(scalars(marked(text, whole)) == scalars(text + "·"))
     }
 
@@ -315,9 +322,7 @@ struct VerseCodePointOffsetTests {
 
         let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: verse.annotations, in: offsets)
         #expect(marks == [verse.before.unicodeScalars.count])
-        let found = LampReaderFootnoteMarks.insertions(
-            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
-        )
+        let found = placed(offsets, markedAt: marks)
         #expect(scalars(marked(verse.text, found)) == scalars(verse.before + "·" + verse.after))
     }
 
@@ -329,9 +334,7 @@ struct VerseCodePointOffsetTests {
 
         let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: verse.annotations, in: offsets)
         #expect(marks == [verse.note])
-        let found = LampReaderFootnoteMarks.insertions(
-            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
-        )
+        let found = placed(offsets, markedAt: marks)
         #expect(scalars(marked(verse.text, found)) == scalars(verse.before + "·" + verse.after))
     }
 
@@ -395,22 +398,16 @@ struct VerseCodePointOffsetTests {
     /// unmarked notes at the end of Genesis 1:20 are given one place.
     @Test func notesAtOnePlaceKeepTheirOrder() {
         let verse = "In the beginning God created."
-        let atAWord = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, 3, 3, 3]
-        )
+        let atAWord = placed(verse, markedAt: [3, 3, 3, 3])
         #expect(numbered(verse, atAWord) == "In 1234the beginning God created.")
 
         let end = verse.unicodeScalars.count
-        let atTheEnd = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [end, end, end, end]
-        )
+        let atTheEnd = placed(verse, markedAt: [end, end, end, end])
         #expect(numbered(verse, atTheEnd) == verse + "1234")
 
         // One inside é and one after it: drawn at one place, in order.
         let cafe = "The cafe\u{301} was"
-        let snapped = LampReaderFootnoteMarks.insertions(
-            in: cafe, fromCharacter: 0, toCharacter: cafe.count, markedAt: [8, 9]
-        )
+        let snapped = placed(cafe, markedAt: [8, 9])
         #expect(scalars(numbered(cafe, snapped)) == scalars("The cafe\u{301}12 was"))
     }
 
@@ -453,11 +450,11 @@ struct VerseCodePointOffsetTests {
         let marks = LampVerseOffsetUnits.footnoteOffsets(stored, taggedBy: verse.annotations, in: offsets)
         #expect(marks == [-1, verse.before.unicodeScalars.count, -1, offsets.scalarCount])
 
-        let found = LampReaderFootnoteMarks.insertions(
-            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
-        )
-        #expect(found.map(\.index) == [3, 1], "the dropped marks keep the others' numbers")
-        #expect(scalars(numbered(verse.text, found)) == scalars(verse.before + "2" + verse.after + "4"))
+        let found = placed(offsets, markedAt: marks)
+        // Neither drawn nor numbered, as core places them (0090) and the
+        // phone numbers them: the two drawn are 1 and 2.
+        #expect(found.map(\.index) == [1, 0])
+        #expect(scalars(numbered(verse.text, found)) == scalars(verse.before + "1" + verse.after + "2"))
     }
 
     // MARK: Codex round 2
@@ -468,9 +465,7 @@ struct VerseCodePointOffsetTests {
     @Test func numeralsAtOnePlaceAreSetApartByAFigureSpace() throws {
         let verse = "In the beginning God created."
         let end = verse.unicodeScalars.count
-        let insertions = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count, markedAt: [3, end, end, end, end]
-        )
+        let insertions = placed(verse, markedAt: [3, end, end, end, end])
         let text = NSMutableAttributedString(string: verse)
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
             LampReaderFootnoteMarks.label(
@@ -517,14 +512,16 @@ struct VerseCodePointOffsetTests {
         #expect(segments.map(\.word) == [0..<3, 0..<3])
     }
 
-    /// Numbered by where each mark is drawn, then as stored: two notes
-    /// snapped onto one place keep their stored order.
+    /// Numbered by where each mark is drawn, then, at one place, as stored:
+    /// two notes snapped onto one place keep their stored order. A mark no
+    /// text holds is not drawn, and not numbered.
     @Test func notesAreNumberedByWhereTheyAreDrawnThenAsStored() {
-        let snapped = LampVerseOffsets("e\u{301}")
-        #expect(LampReaderFootnoteMarks.numberingOrder([2, 1], in: snapped) == [0, 1])
-        let plain = LampVerseOffsets("abcdef")
-        #expect(LampReaderFootnoteMarks.numberingOrder([5, 3, 3], in: plain) == [1, 2, 0])
-        #expect(LampReaderFootnoteMarks.numberingOrder([-1, 2], in: plain) == [1, 0], "one no text holds last")
+        func drawnOrder(_ text: String, _ marks: [Int]) -> [Int] {
+            ReaderVerseLayout(offsets: LampVerseOffsets(text), poetry: nil, footnoteOffsets: marks).footnotes.map(\.index)
+        }
+        #expect(drawnOrder("e\u{301}", [2, 1]) == [0, 1])
+        #expect(drawnOrder("abcdef", [5, 3, 3]) == [1, 2, 0])
+        #expect(drawnOrder("abcdef", [-1, 2]) == [1], "one no text holds is left out")
     }
 
     /// In a verse read by Characters, a tag with a bound outside the text is
@@ -550,9 +547,7 @@ struct VerseCodePointOffsetTests {
         let stored = text.count  // the old import's end of the verse, in Characters
         let marks = LampVerseOffsetUnits.footnoteOffsets([stored], taggedBy: [], in: offsets)
         #expect(marks == [stored])
-        let found = LampReaderFootnoteMarks.insertions(
-            in: offsets, fromCharacter: 0, toCharacter: offsets.characterCount, markedAt: marks
-        )
+        let found = placed(offsets, markedAt: marks)
         #expect(scalars(numbered(text, found)) == scalars("Cafe\u{301} noi1r"))
     }
 
@@ -597,10 +592,7 @@ struct VerseCodePointOffsetTests {
     @Test func aTwoDigitNumeralIsSpacedAfterItsLastDigit() {
         let verse = "In the beginning God created."
         let end = verse.unicodeScalars.count
-        let insertions = LampReaderFootnoteMarks.insertions(
-            in: verse, fromCharacter: 0, toCharacter: verse.count,
-            markedAt: Array(repeating: 3, count: 9) + [end, end]
-        )
+        let insertions = placed(verse, markedAt: Array(repeating: 3, count: 9) + [end, end])
         let text = NSMutableAttributedString(string: verse)
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
             LampReaderFootnoteMarks.label(

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import LampCore
 import LampModuleKit
 import Testing
 @testable import LampBibleMacSupport
@@ -55,15 +56,18 @@ struct RightToLeftFootnoteMarkTests {
     /// The verse with its notes marked as the reader marks them.
     private func marked(_ verse: String, at offsets: [Int], reference: Int = 9_009_001) -> NSMutableAttributedString {
         let words = LampVerseOffsets(verse)
-        let insertions = LampReaderFootnoteMarks.insertions(
-            in: words, fromCharacter: 0, toCharacter: words.characterCount, markedAt: offsets
-        )
+        let insertions = placed(words, markedAt: offsets)
         let leads = LampReaderFootnoteMarks.groupLeads(insertions)
         let text = NSMutableAttributedString(string: verse, attributes: [.font: NSFont.systemFont(ofSize: 20)])
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
             numeral(insertion, followed: followed, verse: reference, lead: leads[insertion.index])
         }
         return text
+    }
+
+    /// Where the reader puts a verse's note markers (`ReaderVerseLayout`).
+    private func placed(_ verse: LampVerseOffsets, markedAt offsets: [Int]) -> [LampReaderFootnoteMarks.Insertion] {
+        ReaderVerseLayout(offsets: verse, poetry: nil, footnoteOffsets: offsets).footnoteInsertions()
     }
 
     /// A verse's words as the reader draws them: its notes marked, each
@@ -254,6 +258,39 @@ struct RightToLeftFootnoteMarkTests {
         #expect(x(ten) < x(ten + 1), "1 then 0, left to right")
         #expect(x(eleven) < x(eleven + 1))
         #expect(x(ten) > x(eleven), "10 reads first, to the right of 11")
+    }
+
+    /// A Hebrew verse in two lines, two notes at its second line's start:
+    /// drawn at the end of the first line, ahead of the break, 1 right of 2
+    /// beside the first line's last word, one group sharing one link; the
+    /// second line its own paragraph below.
+    @Test func notesAtALinesStartInAHebrewVerseStandAtTheLineBefore() throws {
+        let second = "\u{05D1}\u{05B8}\u{05BC}\u{05E8}\u{05B8}\u{05D0}"  // בָּרָא
+        let verse = hebrew + " " + second
+        let lineStart = (hebrew + " ").unicodeScalars.count
+        let verseLayout = ReaderVerseLayout(
+            offsets: LampVerseOffsets(verse),
+            poetry: LampVersePoetry(indent: 1, lines: [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: lineStart, indent: 2)]),
+            footnoteOffsets: [lineStart, lineStart]
+        )
+        let insertions = verseLayout.footnoteInsertions()
+        let leads = LampReaderFootnoteMarks.groupLeads(insertions)
+        let text = NSMutableAttributedString(string: verse, attributes: [.font: NSFont.systemFont(ofSize: 20)])
+        verseLayout.draw(into: text, base: NSParagraphStyle.default)
+        LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
+            numeral(insertion, followed: followed, verse: 9_009_001, lead: leads[insertion.index])
+        }
+        ReaderVerseLayout.settleParagraphs(in: text)
+        #expect(text.string == hebrew + "1" + gap + "2\n" + second)
+        let first = NSMutableAttributedString(attributedString: text.attributedSubstring(
+            from: NSRange(location: 0, length: location(of: "\n", in: text))
+        ))
+        expectBesideTheLastWord(first, "a line's end")
+        let geometry = layout(text)
+        let one = location(of: "1", in: text)
+        #expect(geometry.line(one) < geometry.line(location(of: "\n", in: text) + 1), "the next line below")
+        #expect(text.attribute(link, at: one + 2, effectiveRange: nil) as? URL == url(0), "one link for the group")
+        #expect(text.attribute(ReaderTextMarks.noteLink, at: one + 2, effectiveRange: nil) as? URL == url(1))
     }
 
     // MARK: What the text holds

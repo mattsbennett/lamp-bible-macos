@@ -1870,6 +1870,12 @@ public enum ReaderTextMarks {
     /// left-to-right line came apart from their Hebrew word (record 0098's
     /// second edge). Read through `link(in:)`.
     public static let noteLink = NSAttributedString.Key("LampReaderNoteLink")
+    /// A verse's joining space drawn as a line break (`ReaderVerseLayout`):
+    /// one of the verse's own Characters, read back as the space it is.
+    public static let lineBreak = NSAttributedString.Key("LampReaderLineBreak")
+    /// The paragraph style of the verse line a character is set in, as an
+    /// `NSParagraphStyle` (`ReaderVerseLayout.settleParagraphs(in:)`).
+    public static let lineStyle = NSAttributedString.Key("LampReaderLineStyle")
 
     /// The one resolver of what a character of the reader's text opens: its
     /// own note's link where it is one of several numerals at one place,
@@ -1902,7 +1908,9 @@ public enum ReaderTextMarks {
     /// only a verse number, or of a companion's name.
     ///
     /// Space drawn between verses carries no verse, and is kept; anything
-    /// else that carries none is not scripture, and is left out.
+    /// else that carries none is not scripture, and is left out. A verse's
+    /// line break is read as the space it was stored as, so the quotation
+    /// is the stored words.
     public static func passage(in text: NSAttributedString, range: NSRange) -> ReaderSelectedPassage? {
         let range = NSIntersectionRange(range, NSRange(location: 0, length: text.length))
         guard range.length > 0 else { return nil }
@@ -1913,7 +1921,10 @@ public enum ReaderTextMarks {
         var translationID: String?
         text.enumerateAttributes(in: range) { attributes, run, _ in
             guard attributes[apparatus] == nil else { return }
-            let piece = string.substring(with: run)
+            // A verse's line break is its joining space, as stored.
+            let piece = attributes[lineBreak] != nil
+                ? String(repeating: " ", count: run.length)
+                : string.substring(with: run)
             guard let reference = (attributes[verse] as? NSNumber)?.intValue else {
                 if piece.allSatisfy(\.isWhitespace) { words += piece }
                 return
@@ -2149,41 +2160,26 @@ public extension LampVerseOffsets {
     }
 }
 
-/// Where a translator's notes are marked in a verse.
+/// How a translator's notes' numerals are put into a verse's text.
 ///
-/// A translation anchors each note to a code-point offset in the verse's
-/// text, and the reader draws that verse in runs — a poetry line, its
-/// indented continuation, the rest — each a slice of the same string, bounded
-/// by the reader's own Character offsets. Working out where a marker goes in a
-/// given run is counting of the kind that is wrong by one for a year: a note
-/// counts code points, a run counts Characters, a text view counts UTF-16
-/// units, and the three part company at the first pointed Hebrew word, the
-/// first decomposed accent, the first emoji. All of it goes through
-/// `LampVerseOffsets`.
+/// Where each goes is `ReaderVerseLayout`'s, by core's layout: a note counts
+/// code points, a text view UTF-16 units, and the two part company at the
+/// first pointed Hebrew word, the first decomposed accent, the first emoji.
+/// All of it goes through `LampVerseOffsets`.
 public enum LampReaderFootnoteMarks {
-    /// One marker to put in: where it goes in the run being drawn, and which
-    /// of the verse's notes it is.
+    /// One marker to put in: where it goes in the text, and which of the
+    /// verse's notes it is.
     public struct Insertion: Equatable, Sendable {
-        /// A UTF-16 offset into the run, which is what a text view counts in.
+        /// A UTF-16 offset into the text, which is what a text view counts in.
         public let location: Int
-        /// The note's place among the verse's own, which decides its numeral.
+        /// The note's place in the verse's numbering, which decides its
+        /// numeral: 0 is 1.
         public let index: Int
 
         public init(location: Int, index: Int) {
             self.location = location
             self.index = index
         }
-    }
-
-    /// The order a verse's notes are numbered in: by where each mark is
-    /// drawn, snapped to the end of a Character it falls inside, then as
-    /// stored (core record 0090). The stored indices of `offsets`, which
-    /// count code points; a mark no text holds goes last.
-    public static func numberingOrder(_ offsets: [Int], in verse: LampVerseOffsets) -> [Int] {
-        offsets.enumerated()
-            .map { (index: $0.offset, at: verse.characterEnd(atOrAfterScalar: $0.element) ?? Int.max) }
-            .sorted { ($0.at, $0.index) < ($1.at, $1.index) }
-            .map(\.index)
     }
 
     /// What sets two numerals at one place apart: FIGURE SPACE (U+2007).
@@ -2263,8 +2259,8 @@ public enum LampReaderFootnoteMarks {
     /// Puts each insertion's label into `text`, furthest first. A label
     /// with another at its place after it is told so (`followed`), for the
     /// reader to set the two apart (`label(_:attributes:gap:)`), so 1 2 3 4
-    /// at one place never read as 1234. `insertions` as `insertions(in:…)`
-    /// gives them.
+    /// at one place never read as 1234. `insertions` furthest first, as
+    /// `ReaderVerseLayout.footnoteInsertions(base:)` gives them.
     public static func insert(
         _ insertions: [Insertion],
         into text: NSMutableAttributedString,
@@ -2276,60 +2272,6 @@ public enum LampReaderFootnoteMarks {
             text.insert(label(insertion, followed), at: insertion.location)
             previous = insertion
         }
-    }
-
-    /// The markers belonging to the run of `text` between two Character
-    /// offsets, for notes marked at the code-point `offsets`, furthest first.
-    public static func insertions(
-        in text: String,
-        fromCharacter startOffset: Int,
-        toCharacter endOffset: Int,
-        markedAt offsets: [Int]
-    ) -> [Insertion] {
-        insertions(
-            in: LampVerseOffsets(text),
-            fromCharacter: startOffset, toCharacter: endOffset,
-            markedAt: offsets
-        )
-    }
-
-    /// The same, for a verse whose offsets are already counted.
-    ///
-    /// Furthest first because each one moves everything after it: inserted from
-    /// the back, every location still means what it meant when it was worked
-    /// out. A note marked outside this run belongs to another of the verse's
-    /// lines, which marks it itself, so it is left out rather than clamped to
-    /// an edge where it would sit against the wrong word. A note marked inside
-    /// a Character goes after the Character (`characterEnd(atOrAfterScalar:)`),
-    /// and belongs to the run it then falls in.
-    public static func insertions(
-        in verse: LampVerseOffsets,
-        fromCharacter startOffset: Int,
-        toCharacter endOffset: Int,
-        markedAt offsets: [Int]
-    ) -> [Insertion] {
-        guard endOffset >= startOffset,
-              let runStart = verse.scalarOffset(ofCharacter: startOffset),
-              let runEnd = verse.scalarOffset(ofCharacter: endOffset),
-              let runStartUTF16 = verse.utf16Offset(ofScalar: runStart)
-        else { return [] }
-
-        // A note can follow the verse's last character, at the offset one past
-        // it, as the BSB marks many: that belongs to the run the verse ends in,
-        // when the run holds any of it.
-        let endsVerse = runEnd == verse.scalarCount && runEnd > runStart
-        return offsets.enumerated()
-            .compactMap { index, offset -> Insertion? in
-                guard let at = verse.characterEnd(atOrAfterScalar: offset),
-                      at >= runStart,
-                      at < runEnd || (endsVerse && at == runEnd),
-                      let location = verse.utf16Offset(ofScalar: at)
-                else { return nil }
-                return Insertion(location: location - runStartUTF16, index: index)
-            }
-            // At one place, the later note first, so the earlier, put in
-            // after it at the same place, stands before it: 1 2 3 4.
-            .sorted { ($0.location, $0.index) > ($1.location, $1.index) }
     }
 }
 
@@ -2483,33 +2425,275 @@ public enum ReaderApparatusLoader {
     }
 }
 
-/// A verse's footnote marks as the reader numbers them.
-public enum ReaderFootnoteNumbering {
-    /// One mark: which of the apparatus's `footnoteReferences` it is, the
-    /// note it names, and where it is drawn, in code points.
-    public struct Mark: Equatable, Sendable {
-        public let index: Int
-        public let footnoteID: String
-        public let offset: Int
+/// A translation verse as the reader draws it in one text view: where its
+/// lines break, how each is set, and where its notes' markers go, in UTF-16
+/// into the verse's text, which a text view counts in.
+///
+/// Laid out by core (`LampVerseLayout.runs`), as the phone lays a verse out
+/// (`TranslationVerseLineLayout`):
+///
+/// - **Breaks.** Each later line that starts a line of its own is a
+///   paragraph: the last whitespace unit before it, the space that joins it
+///   to the line before, is drawn as `"\n"`, one unit for one, so the drawn
+///   verse is as long as its text and every Character count stays the same.
+///   A line with no space before it carries on the line before. A unit that
+///   is `"\n"` already, or follows `"\r"`, is left as it is.
+/// - **Indent.** Each line is set by a paragraph style of its own
+///   (`paragraphStyle(indent:stanzaBreak:base:)`): in by its indent, a
+///   wrapped line a step further, never past `deepestIndent`.
+/// - **Markers.** A footnote's marker goes where core places it: in the run
+///   that ends at or after it, held inside the run's drawn words, so one at
+///   a line's start is drawn at the end of the line before, ahead of the
+///   break (record 0098's run-boundary clause, amended). Footnotes are
+///   numbered 1, 2, … in the order drawn. A mark naming no note the verse
+///   has, and one outside its text, is neither drawn nor numbered, as on the
+///   phone; the others keep their stored indices.
+///
+/// A verse with no usable lines is one run, set by its `poetry.indent`. A
+/// verse whose quoted poetry the reader guessed from its punctuation
+/// (`ReaderPoetryLayout.partialRange`) is laid out by lines made from the
+/// guess, so there is one way a verse is drawn: the words before the
+/// quotation flush, the quotation at the verse's indent, any words after it
+/// flush.
+public struct ReaderVerseLayout: Equatable, Sendable {
+    /// A line inside the verse: a paragraph of its own.
+    public struct Line: Equatable, Sendable {
+        /// The UTF-16 offset of its first character in the verse's text.
+        public let start: Int
+        /// Whether the unit before `start`, the space joining it to the line
+        /// before, is drawn as `"\n"`.
+        public let replacesJoiningSpace: Bool
+        /// Drawn: 0 to `ReaderVerseLayout.deepestIndent`.
+        public let indent: Int
+        public let stanzaBreak: Bool
+
+        public init(start: Int, replacesJoiningSpace: Bool, indent: Int, stanzaBreak: Bool) {
+            self.start = start
+            self.replacesJoiningSpace = replacesJoiningSpace
+            self.indent = indent
+            self.stanzaBreak = stanzaBreak
+        }
     }
 
-    /// `apparatus`'s marks in the order they are numbered: each moved into
-    /// code points from a Bible imported while core still counted
-    /// Characters, as the verse's tags show (`LampVerseOffsetUnits`), then
-    /// ordered by where it is drawn, then as stored (0090). A mark naming
-    /// no note the verse has opens nothing: neither drawn nor numbered, as
-    /// on the phone; the others keep their stored indices.
-    public static func marks(
-        of apparatus: LampVerseApparatus?,
-        taggedBy annotations: [LampVerseAnnotation],
-        in offsets: LampVerseOffsets
-    ) -> [Mark] {
-        guard let apparatus, !apparatus.footnoteReferences.isEmpty else { return [] }
-        let stored = apparatus.footnoteReferences
-        let drawn = LampVerseOffsetUnits.footnoteOffsets(stored.map(\.offset), taggedBy: annotations, in: offsets)
-        let named = Set(apparatus.footnotes.map(\.id))
-        return LampReaderFootnoteMarks.numberingOrder(drawn, in: offsets)
-            .filter { named.contains(stored[$0].footnoteID) }
-            .map { Mark(index: $0, footnoteID: stored[$0].footnoteID, offset: drawn[$0]) }
+    /// A footnote's marker as drawn.
+    public struct Marker: Equatable, Sendable {
+        /// The UTF-16 offset in the verse's text it is put in at.
+        public let location: Int
+        /// Which of the verse's `footnoteReferences` it is, as stored.
+        public let index: Int
+
+        public init(location: Int, index: Int) {
+            self.location = location
+            self.index = index
+        }
+    }
+
+    /// Whether the verse's first words start a line of their own; if not,
+    /// they carry on the line or paragraph before.
+    public let beginsLine: Bool
+    /// The first line's indent, drawn; 0 where it does not begin a line.
+    public let indent: Int
+    public let stanzaBreak: Bool
+    /// The lines after the first that start paragraphs of their own.
+    public let lines: [Line]
+    /// Whether the verse's last line is a poetry line (indent 1 and up); a
+    /// flush line, or prose, carries on into prose after it.
+    public let endsInPoetryLine: Bool
+    /// Its footnotes' markers in the order drawn, which is the order they
+    /// are numbered in: the first is 1.
+    public let footnotes: [Marker]
+
+    /// The deepest indent drawn: a deeper one is drawn at this one, so a
+    /// broken module never asks for a line off the page.
+    public static let deepestIndent = 4
+    /// One indent's step, in points.
+    public static let indentStep: CGFloat = 22
+    /// The space a stanza starting inside a verse leaves above its line.
+    public static let stanzaGap: CGFloat = 16
+
+    /// `indent` as drawn: from 0 to `deepestIndent`.
+    public static func drawnIndent(_ indent: Int) -> Int { min(max(indent, 0), deepestIndent) }
+
+    /// Whether the verse is drawn with any paragraph style of its own.
+    public var setsLines: Bool { beginsLine || !lines.isEmpty }
+
+    /// `verse` laid out with what its translation prints beside it. Its
+    /// footnote marks are read in code points, moved there from a Bible
+    /// imported while core still counted Characters as the verse's tags
+    /// show (`LampVerseOffsetUnits`, record 0098).
+    public init(verse: LampVerse, apparatus: LampVerseApparatus?, offsets known: LampVerseOffsets? = nil) {
+        let offsets = known ?? LampVerseOffsets(verse.text)
+        var footnoteOffsets: [Int] = []
+        if let apparatus, !apparatus.footnoteReferences.isEmpty {
+            let stored = apparatus.footnoteReferences
+            let drawn = LampVerseOffsetUnits.footnoteOffsets(stored.map(\.offset), taggedBy: verse.annotations, in: offsets)
+            let named = Set(apparatus.footnotes.map(\.id))
+            // A mark naming no note: -1, which no text holds, so core
+            // places it nowhere and the others keep their indices.
+            footnoteOffsets = zip(stored, drawn).map { named.contains($0.footnoteID) ? $1 : -1 }
+        }
+        self.init(offsets: offsets, poetry: verse.poetry, footnoteOffsets: footnoteOffsets)
+    }
+
+    /// A verse's text laid out by its `poetry`, its footnote marks at
+    /// `footnoteOffsets` (code points, as stored; one outside the text is
+    /// left out). With no usable lines, a quotation the reader guesses is
+    /// poetry is laid out by lines made from the guess.
+    public init(offsets: LampVerseOffsets, poetry: LampVersePoetry?, footnoteOffsets: [Int] = []) {
+        let text = offsets.text
+        var lines = poetry?.lines.flatMap { LampVerseLines.usable($0, in: offsets) ? $0 : nil }
+        var indent = poetry?.indent ?? 0
+        var stanzaBreak = poetry?.stanzaBreak ?? false
+        var guessed = false
+        if lines == nil, let range = ReaderPoetryLayout.partialRange(in: text, isPoetry: poetry != nil),
+           let made = Self.lines(guessedFrom: range, in: offsets, indent: indent) {
+            lines = made
+            guessed = true
+        }
+        if guessed {
+            // The words before the quotation are the verse's own first line,
+            // flush; its stanza break stays with the verse.
+            indent = 0
+        }
+        let runs = LampVerseLayout.runs(
+            offsets, lines: lines, indent: indent, stanzaBreak: stanzaBreak,
+            footnoteOffsets: footnoteOffsets
+        )
+        let scalars = Array(text.unicodeScalars)
+        var drawnLines: [Line] = []
+        for (previous, run) in zip(runs, runs.dropFirst()) {
+            // What parts the line from the one before: whole whitespace
+            // Characters. A line that meets the one before with no space
+            // carries on it: there is no character to draw as the break.
+            let gap = previous.drawnRange.upperBound..<previous.scalarRange.upperBound
+            guard !gap.isEmpty, let start = offsets.utf16Offset(ofScalar: run.scalarRange.lowerBound) else { continue }
+            // Its last code point is a Character of its own and one UTF-16
+            // unit, as whitespace is: drawn as "\n" it keeps every count.
+            // Not where it is "\n" already, nor after a "\r", which would
+            // join it into one Character "\r\n" and ends the paragraph
+            // already; nor where it is more than one unit.
+            let last = scalars[gap.upperBound - 1]
+            let afterReturn = gap.count > 1 && scalars[gap.upperBound - 2] == "\r"
+            drawnLines.append(Line(
+                start: start,
+                replacesJoiningSpace: last != "\n" && !afterReturn && last.utf16.count == 1,
+                indent: Self.drawnIndent(run.indent),
+                stanzaBreak: run.stanzaBreak
+            ))
+        }
+        let first = runs.first
+        // A guessed verse begins its own line, as it always has.
+        beginsLine = guessed || (first?.beginsLine ?? false)
+        self.indent = beginsLine ? Self.drawnIndent(first?.indent ?? 0) : 0
+        self.stanzaBreak = stanzaBreak
+        self.lines = drawnLines
+        // A guessed verse ends as a poetry verse did: its own paragraph.
+        endsInPoetryLine = guessed || ((drawnLines.last?.indent ?? (beginsLine ? self.indent : 0)) > 0)
+        footnotes = runs.flatMap(\.marks).compactMap { mark in
+            guard mark.kind == .footnote, let location = offsets.utf16Offset(ofScalar: mark.offset) else { return nil }
+            return Marker(location: location, index: mark.index)
+        }
+    }
+
+    /// The lines a guessed quotation makes, in code points: the quotation
+    /// at the verse's indent (at least 1), and the words after it, past the
+    /// space after it, flush. Nil where it makes no line inside the verse.
+    private static func lines(guessedFrom range: ReaderTextRange, in offsets: LampVerseOffsets, indent: Int) -> [LampVerseLine]? {
+        guard let start = offsets.scalarOffset(ofCharacter: range.startOffset), start > 0 else { return nil }
+        var lines = [LampVerseLine(offset: start, indent: max(indent, 1))]
+        let characters = Array(offsets.text)
+        var after = range.endOffset
+        while after < characters.count, characters[after].isWhitespace { after += 1 }
+        if after > range.endOffset, after < characters.count, let closing = offsets.scalarOffset(ofCharacter: after) {
+            lines.append(LampVerseLine(offset: closing, indent: 0))
+        }
+        return lines
+    }
+
+    /// The footnotes' markers to put into the verse's text, furthest first
+    /// (`LampReaderFootnoteMarks.insert`), each `index` its place in the
+    /// numbering: the first drawn is 0, numbered 1. `base` is where the
+    /// verse's text starts in the text they go into.
+    public func footnoteInsertions(base: Int = 0) -> [LampReaderFootnoteMarks.Insertion] {
+        footnotes.enumerated()
+            .map { LampReaderFootnoteMarks.Insertion(location: base + $0.element.location, index: $0.offset) }
+            // At one place, the later note first, so the earlier, put in
+            // after it at the same place, stands before it: 1 2 3 4.
+            .sorted { ($0.location, $0.index) > ($1.location, $1.index) }
+    }
+
+    /// A line's paragraph style: `base`'s, set in `indent` steps, a wrapped
+    /// line a step further (none for a flush line), never past
+    /// `deepestIndent`; a stanza's line with room above it.
+    public static func paragraphStyle(indent: Int, stanzaBreak: Bool, base: NSParagraphStyle) -> NSParagraphStyle {
+        let style = (base.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        let drawn = drawnIndent(indent)
+        style.firstLineHeadIndent = indentStep * CGFloat(drawn)
+        style.headIndent = drawn > 0 ? indentStep * CGFloat(min(drawn + 1, deepestIndent)) : 0
+        if stanzaBreak { style.paragraphSpacingBefore = stanzaGap }
+        return style
+    }
+
+    /// Draws the layout into `body`, the verse's text as styled, UTF-16 unit
+    /// for unit, before any marker goes in: each joining space as `"\n"`,
+    /// marked `ReaderTextMarks.lineBreak` and with no highlight ground, so
+    /// a highlight across it does not paint out to the line's end; each
+    /// line its paragraph style, marked `ReaderTextMarks.lineStyle` for
+    /// `settleParagraphs(in:)`. The first line takes one only where the
+    /// verse begins a line, and its stanza break is left to the row.
+    public func draw(into body: NSMutableAttributedString, base: NSParagraphStyle) {
+        guard setsLines, body.length > 0 else { return }
+        var starts: [(start: Int, style: NSParagraphStyle)] = []
+        if beginsLine {
+            starts.append((0, Self.paragraphStyle(indent: indent, stanzaBreak: false, base: base)))
+        }
+        for line in lines where line.start <= body.length {
+            if line.replacesJoiningSpace, line.start > 0 {
+                let unit = NSRange(location: line.start - 1, length: 1)
+                body.replaceCharacters(in: unit, with: "\n")
+                body.addAttribute(ReaderTextMarks.lineBreak, value: true, range: unit)
+                body.removeAttribute(.backgroundColor, range: unit)
+            }
+            starts.append((line.start, Self.paragraphStyle(indent: line.indent, stanzaBreak: line.stanzaBreak, base: base)))
+        }
+        for (index, entry) in starts.enumerated() {
+            let end = index + 1 < starts.count ? starts[index + 1].start : body.length
+            guard end > entry.start else { continue }
+            let range = NSRange(location: entry.start, length: end - entry.start)
+            body.addAttribute(.paragraphStyle, value: entry.style, range: range)
+            body.addAttribute(ReaderTextMarks.lineStyle, value: entry.style, range: range)
+        }
+    }
+
+    /// Gives every paragraph of `text` that holds a line's style
+    /// (`ReaderTextMarks.lineStyle`) the first such style in it, from its
+    /// first character: the verse's number, a companion's name and the
+    /// notes' markers put in after `draw(into:base:)` are set as the line
+    /// they stand in, and a paragraph that carries a verse's flush line on
+    /// into prose is set as that line. The text system gives a paragraph
+    /// its first character's style, so without this the number's plain
+    /// style would set the whole line flush. A paragraph with none is left
+    /// as it is, so prose is drawn as it always was.
+    public static func settleParagraphs(in text: NSMutableAttributedString) {
+        let whole = NSRange(location: 0, length: text.length)
+        guard whole.length > 0 else { return }
+        var holdsLines = false
+        text.enumerateAttribute(ReaderTextMarks.lineStyle, in: whole) { value, _, stop in
+            if value != nil { holdsLines = true; stop.pointee = true }
+        }
+        guard holdsLines else { return }
+        let string = text.string as NSString
+        var location = 0
+        while location < string.length {
+            let paragraph = string.paragraphRange(for: NSRange(location: location, length: 0))
+            var style: NSParagraphStyle?
+            text.enumerateAttribute(ReaderTextMarks.lineStyle, in: paragraph) { value, _, stop in
+                if let found = value as? NSParagraphStyle { style = found; stop.pointee = true }
+            }
+            if let style {
+                text.addAttribute(.paragraphStyle, value: style, range: paragraph)
+            }
+            location = max(NSMaxRange(paragraph), location + 1)
+        }
     }
 }
