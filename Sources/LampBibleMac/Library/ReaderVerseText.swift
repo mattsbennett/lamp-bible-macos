@@ -1,0 +1,391 @@
+import AppKit
+import LampCore
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
+import LampModuleKit
+
+/// The translation reader's verse text as it is drawn: a verse's number, its
+/// words styled by its tags and the reader's highlights, laid out by its
+/// lines (`ReaderVerseLayout`), its notes' numerals in among them. What
+/// `TranslationReaderView` puts in each of its text views, built here from
+/// what the reader is set to, so the measurement and tests build the same
+/// text the reader does (`TranslationReaderMeasurementTests`).
+@MainActor
+struct ReaderVerseText {
+    var fontSize: CGFloat
+    var lineSpacing: CGFloat
+    var typeface: ProseTypeface
+    /// The verse the study tools are on: its number darkens.
+    var selectedVerse: Int?
+    /// A verse's highlights in the column it is drawn in: a companion's own,
+    /// or nil's, the translation being read's.
+    var highlights: (_ verse: Int, _ companionID: String?) -> [LampVerseHighlight]
+    /// What a verse's translation prints beside it, by companion as above.
+    var apparatus: (_ verse: Int, _ companionID: String?) -> LampVerseApparatus?
+
+    /// Verses run together, each its number and its words, a space between
+    /// them, and where each verse's characters are: what one text view of
+    /// the reader holds. Each verse's lines are its own paragraphs, settled
+    /// once the run is whole.
+    func verses(_ verses: [LampVerse], column: ReaderVerseColumn = .reading) -> (text: NSMutableAttributedString, ranges: [NSRange]) {
+        let result = NSMutableAttributedString(string: "")
+        var ranges: [NSRange] = []
+        for (index, verse) in verses.enumerated() {
+            if index > 0 {
+                result.append(NSAttributedString(string: " ", attributes: bodyTextAttributes()))
+            }
+            let start = result.length
+            result.append(verseMarkerText(for: verse))
+            result.append(verseBodyText(for: verse, column: column))
+            ranges.append(NSRange(location: start, length: result.length - start))
+        }
+        ReaderVerseLayout.settleParagraphs(in: result)
+        return (result, ranges)
+    }
+
+    /// A verse's number, raised, and the space after it.
+    func verseMarkerText(for verse: LampVerse) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: "")
+        let verseURL = Self.verseURL(reference: verse.id)
+        let isSelected = selectedVerse == verse.id
+
+        // The selected verse is marked by a bar in the margin; its number only
+        // darkens, to show where in a shared line the verse begins. Nothing
+        // inside scripture takes the accent, where a red numeral next to
+        // red-letter text reads as part of the words of Christ. A verse's notes
+        // are marked in the margin too.
+        //
+        // Set in the system's sans rather than the reader's serif: at a
+        // numeral's size the serif's thin strokes broke up, and a sans figure
+        // is what the eye picks out scanning down for a verse. Tabular figures,
+        // so 18 and 19 take the same room.
+        var numberAttributes = markerTextAttributes(
+            size: max(fontSize * 0.7, 11.5),
+            weight: .semibold,
+            color: isSelected ? .labelColor : .lampVerseNumber,
+            baselineOffset: max(fontSize * 0.3, 4),
+            apparatus: true
+        )
+        numberAttributes[.link] = verseURL
+        numberAttributes[ReaderTextMarks.verse] = NSNumber(value: verse.id)
+        numberAttributes[ReaderTextMarks.apparatus] = true
+        result.append(NSAttributedString(
+            string: verse.number.formatted(),
+            attributes: numberAttributes
+        ))
+
+        var spaceAttributes = bodyTextAttributes()
+        spaceAttributes[ReaderTextMarks.verse] = NSNumber(value: verse.id)
+        result.append(NSAttributedString(string: " ", attributes: spaceAttributes))
+        return result
+    }
+
+    /// A verse's words, each character marked with the verse it belongs to,
+    /// so text selected in the reader can say where it is from: drawn by its
+    /// lines, its notes' numerals in among them.
+    func verseBodyText(
+        for verse: LampVerse,
+        column: ReaderVerseColumn = .reading
+    ) -> NSAttributedString {
+        let body = NSMutableAttributedString(attributedString: styledText(for: verse, column: column))
+        let offsets = LampVerseOffsets(verse.text)
+        let layout = verseLayout(for: verse, companionID: column.companionID, offsets: offsets)
+        if let base = bodyTextAttributes()[.paragraphStyle] as? NSParagraphStyle {
+            layout.draw(into: body, base: base)
+        }
+        markingFootnotes(in: body, of: verse, layout: layout, companionID: column.companionID)
+        let whole = NSRange(location: 0, length: body.length)
+        body.addAttribute(ReaderTextMarks.verse, value: NSNumber(value: verse.id), range: whole)
+        // Where these words begin in the verse, for highlighting them in place.
+        body.addAttribute(ReaderHighlightMarks.offset, value: NSNumber(value: 0), range: whole)
+        if let companionID = column.companionID {
+            body.addAttribute(ReaderTextMarks.translation, value: companionID, range: whole)
+        }
+        return body
+    }
+
+    /// A verse laid out by its lines with its notes' marks, the reading's or
+    /// a companion's (`ReaderVerseLayout`).
+    func verseLayout(
+        for verse: LampVerse, companionID: String?, offsets: LampVerseOffsets? = nil
+    ) -> ReaderVerseLayout {
+        ReaderVerseLayout(verse: verse, apparatus: apparatus(verse.id, companionID), offsets: offsets)
+    }
+
+    /// Puts a numeral in the verse's text where each translator's note
+    /// belongs, as its layout places it.
+    ///
+    /// Done to the drawn text rather than inside `styledText`: every offset
+    /// the verse carries — its highlights, its red letter, its lines — counts
+    /// into the text the translation wrote, and a marker put among them
+    /// earlier would move the ones after it. Inserted from the back for the
+    /// same reason.
+    func markingFootnotes(
+        in result: NSMutableAttributedString,
+        of verse: LampVerse,
+        layout: ReaderVerseLayout,
+        companionID: String? = nil
+    ) {
+        let insertions = layout.footnoteInsertions()
+        guard !insertions.isEmpty else { return }
+        let size = max(fontSize * 0.64, 11)
+        // Numerals at one place share their first note's link, each naming
+        // its own (ReaderTextMarks.noteLink), so CoreText keeps them in
+        // one bidi run with the word they follow.
+        let leads = LampReaderFootnoteMarks.groupLeads(insertions)
+        LampReaderFootnoteMarks.insert(insertions, into: result) { insertion, followed in
+            var attributes = markerTextAttributes(
+                size: size,
+                weight: .bold,
+                // It opens the note, so it reads as a link.
+                color: .lampLink,
+                baselineOffset: max(fontSize * 0.32, 5),
+                apparatus: true
+            )
+            let own = Self.footnoteURL(verse: verse.id, index: insertion.index, companionID: companionID)
+            if let lead = leads[insertion.index] {
+                attributes[.link] = Self.footnoteURL(verse: verse.id, index: lead, companionID: companionID)
+                attributes[ReaderTextMarks.noteLink] = own
+            } else {
+                attributes[.link] = own
+            }
+            attributes[ReaderTextMarks.apparatus] = true
+            // Another note's numeral after it at this place: set apart by a
+            // figure space after its last digit, as wide as the phone's kern,
+            // so 1 2 read as two numbers, not 12, 10 stays 10, and in a
+            // Hebrew verse 1 stands right of 2 (LampReaderFootnoteMarks.separator).
+            return LampReaderFootnoteMarks.label(
+                Self.footnoteLabel(insertion.index), attributes: attributes, gap: followed ? size * 0.35 : nil
+            )
+        }
+    }
+
+    /// 1, 2, 3 — a verse's notes numbered in the order their marks stand in
+    /// it (core record 0090).
+    static func footnoteLabel(_ index: Int) -> String {
+        String(index + 1)
+    }
+
+    /// A translator's note's link, naming the companion it belongs to.
+    static func footnoteURL(verse: Int, index: Int, companionID: String? = nil) -> URL? {
+        var components = URLComponents()
+        components.scheme = "lamp-bible-footnote"
+        components.host = String(verse)
+        components.path = "/\(index)"
+        if let companionID {
+            components.queryItems = [URLQueryItem(name: "in", value: companionID)]
+        }
+        return components.url
+    }
+
+    static func verseURL(reference: Int) -> URL? {
+        URL(string: "lamp-bible-verse://\(reference)")
+    }
+
+    /// A verse's words styled by its tags and its column's highlights.
+    func styledText(for verse: LampVerse, column: ReaderVerseColumn = .reading) -> NSAttributedString {
+        let result = NSMutableAttributedString(
+            string: verse.text,
+            attributes: bodyTextAttributes()
+        )
+
+        // `index(startIndex, offsetBy:)` walks the string from the front every
+        // time it is asked, and a densely tagged verse asks once per annotation
+        // per pass. Counted once up front, each of those is a lookup.
+        //
+        // Two kinds of offset arrive here and they are not the same unit. A
+        // **tag** addresses its verse by code point, as every annotation in
+        // Lamp does. A **highlight** is the reader's own, made by this app and
+        // counted in `Character`s. Measuring either by the other's unit moves
+        // it: a pointed Hebrew word is seven code points and four Characters,
+        // so tagged ranges were being thrown away as out of bounds and the
+        // words under them lost their lookup.
+        let offsets = LampVerseOffsets(verse.text)
+        // In code points, moved there from a Bible imported while core still
+        // counted Characters, as its tags' own words show (0090).
+        let annotations = LampVerseOffsetUnits.inCodePoints(verse.annotations, in: offsets)
+
+        /// A tag's range: code points, which is what its offsets count,
+        /// widened to the whole Characters it touches.
+        func taggedRange(from startOffset: Int, to endOffset: Int) -> NSRange? {
+            guard startOffset >= 0, endOffset > startOffset else { return nil }
+            return offsets.utf16Range(fromScalar: startOffset, to: endOffset)
+        }
+
+        /// A highlight's range: `Character`s, which is what the reader's own
+        /// marks were made in.
+        func attributedRange(from startOffset: Int, to endOffset: Int) -> NSRange? {
+            guard startOffset >= 0, endOffset > startOffset else { return nil }
+            return offsets.utf16Range(fromCharacter: startOffset, to: endOffset)
+        }
+
+        for annotation in annotations {
+            guard let range = taggedRange(
+                from: annotation.startOffset,
+                to: annotation.endOffset
+            ) else { continue }
+
+            switch annotation.kind {
+            case "red-letter":
+                result.addAttribute(
+                    .foregroundColor,
+                    value: NSColor.lampWordsOfChrist,
+                    range: range
+                )
+            case "added", "selah":
+                result.addAttribute(
+                    .font,
+                    value: readerFont(size: fontSize, traits: .italicFontMask),
+                    range: range
+                )
+            case "divine-name":
+                result.addAttribute(
+                    .font,
+                    value: readerFont(size: fontSize, weight: .semibold),
+                    range: range
+                )
+            case "variant":
+                result.addAttribute(
+                    .underlineStyle,
+                    value: NSUnderlineStyle.single.rawValue,
+                    range: range
+                )
+            default:
+                break
+            }
+        }
+
+        // The words of Jesus as they are drawn: whole Characters.
+        let redLetters = annotations
+            .filter { $0.kind == "red-letter" && $0.endOffset > $0.startOffset }
+            .compactMap { offsets.wholeCharacters(fromScalar: $0.startOffset, to: $0.endOffset) }
+        // Cut at every edge of every widened Strong's tag, each piece looked
+        // up by the keys of every tag covering it: one rule for tags that
+        // widen onto one word and for tags that share only a Character.
+        for (scalars, covering, wordScalars) in offsets.strongsSegments(annotations) {
+            let keys = StrongsKey.readerLookupKeys(covering.compactMap(\.strongs))
+            // The word cut from the text being styled, by the UTF-16 range
+            // `offsets` looks up: never a walk of the verse from its start.
+            guard !keys.isEmpty,
+                  let wordRange = taggedRange(from: wordScalars.lowerBound, to: wordScalars.upperBound),
+                  case let word = result.mutableString.substring(with: wordRange),
+                  let lookup = LexiconLookupLink(keys: keys, reference: verse.id, word: word),
+                  let route = lookup.url?.absoluteString,
+                  let range = taggedRange(
+                      from: scalars.lowerBound,
+                      to: scalars.upperBound
+                  ) else { continue }
+            // Lexicon mappings are Lamp-owned hit-test metadata, not native
+            // links. A normal `.link` leaks the routing URL in hover UI and
+            // changes AppKit's right-click selection behavior.
+            result.addAttribute(.languageIdentifier, value: route, range: range)
+            let overlapsRedLetter = redLetters.contains { $0.overlaps(scalars) }
+            if !overlapsRedLetter {
+                result.addAttribute(.foregroundColor, value: NSColor.labelColor, range: range)
+            }
+        }
+
+        // Each column its own translation's: offsets made in one translation
+        // would colour the wrong words of another.
+        let highlights = self.highlights(verse.id, column.companionID)
+        for highlight in highlights {
+            let startOffset = min(max(highlight.startOffset, 0), offsets.characterCount)
+            let endOffset = min(max(highlight.endOffset, startOffset), offsets.characterCount)
+            guard let range = attributedRange(from: startOffset, to: endOffset) else { continue }
+            let color = readerColor(hex: highlight.color ?? "FFCC00") ?? .systemYellow
+            switch highlight.style {
+            case .highlight:
+                result.addAttribute(
+                    .backgroundColor,
+                    value: ReaderHighlightGrounds.ground(for: color),
+                    range: range
+                )
+            // Thick: at the reader's size a single line read as faint, and a
+            // dotted one as a link.
+            case .underlineSolid:
+                result.addAttributes([
+                    .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                    .underlineColor: color,
+                ], range: range)
+            case .underlineDashed:
+                result.addAttributes([
+                    .underlineStyle: NSUnderlineStyle.thick
+                        .union(.patternDash).rawValue,
+                    .underlineColor: color,
+                ], range: range)
+            case .underlineDotted:
+                result.addAttributes([
+                    .underlineStyle: NSUnderlineStyle.thick
+                        .union(.patternDot).rawValue,
+                    .underlineColor: color,
+                ], range: range)
+            }
+        }
+
+        return result
+    }
+
+    func bodyTextAttributes() -> [NSAttributedString.Key: Any] {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineSpacing = lineSpacing
+        return [
+            .font: readerFont(size: fontSize),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraphStyle,
+        ]
+    }
+
+    /// `apparatus` sets the mark in the system sans with tabular figures, for
+    /// the numbers and letters set in among scripture rather than the words.
+    func markerTextAttributes(
+        size: CGFloat,
+        weight: NSFont.Weight,
+        color: NSColor,
+        baselineOffset: CGFloat,
+        apparatus: Bool = false
+    ) -> [NSAttributedString.Key: Any] {
+        var result = bodyTextAttributes()
+        result[.font] = apparatus
+            ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+            : readerFont(size: size, weight: weight)
+        result[.foregroundColor] = color
+        result[.baselineOffset] = baselineOffset
+        return result
+    }
+
+    func readerFont(
+        size: CGFloat,
+        weight: NSFont.Weight = .regular,
+        traits: NSFontTraitMask = []
+    ) -> NSFont {
+        let key = ReaderFonts.Key(size: size, weight: weight.rawValue, traits: traits.rawValue, serif: typeface == .serif)
+        if let font = ReaderFonts.made[key] { return font }
+        let systemFont = NSFont.systemFont(ofSize: size, weight: weight)
+        let designedFont: NSFont
+        if typeface == .serif,
+           let descriptor = systemFont.fontDescriptor.withDesign(.serif),
+           let font = NSFont(descriptor: descriptor, size: size) {
+            designedFont = font
+        } else {
+            designedFont = systemFont
+        }
+        let font = traits.isEmpty ? designedFont : NSFontManager.shared.convert(designedFont, toHaveTrait: traits)
+        ReaderFonts.made[key] = font
+        return font
+    }
+
+    func readerColor(hex value: String) -> NSColor? {
+        let normalized = value
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.count == 6 || normalized.count == 8,
+              let raw = UInt64(normalized, radix: 16) else { return nil }
+        let includesAlpha = normalized.count == 8
+        let red = CGFloat((raw >> (includesAlpha ? 24 : 16)) & 0xFF) / 255
+        let green = CGFloat((raw >> (includesAlpha ? 16 : 8)) & 0xFF) / 255
+        let blue = CGFloat((raw >> (includesAlpha ? 8 : 0)) & 0xFF) / 255
+        let alpha = includesAlpha ? CGFloat(raw & 0xFF) / 255 : 1
+        return NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+    }
+}

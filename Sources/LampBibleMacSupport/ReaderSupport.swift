@@ -2371,6 +2371,28 @@ public enum LampVerseOffsetUnits {
     }
 }
 
+/// The apparatus the reader holds for the passage it draws, and the
+/// translation it was read in. Drawn only over text in that translation: on
+/// a switch the reader's selected translation changes before its chapter
+/// does, and a read finishing between the two would put the new
+/// translation's markers on the old text (found by Codex).
+public struct ReaderHeldApparatus: Equatable, Sendable {
+    public var translationID: String?
+    public var verses: [Int: LampVerseApparatus]
+
+    public init(translationID: String? = nil, verses: [Int: LampVerseApparatus] = [:]) {
+        self.translationID = translationID
+        self.verses = verses
+    }
+
+    /// `verse`'s apparatus where the text drawn is in `translationID`, the
+    /// one it was read in; nil otherwise.
+    public func apparatus(for verse: Int, in translationID: String?) -> LampVerseApparatus? {
+        guard let translationID, translationID == self.translationID else { return nil }
+        return verses[verse]
+    }
+}
+
 /// What a translation prints beside the verses on screen: each verse's
 /// footnotes, where their markers stand, and its cross-references, read a
 /// chapter at a time (`LampLibrary.chapterApparatus`).
@@ -2411,6 +2433,17 @@ public enum ReaderApparatusLoader {
             }
         }
         return result
+    }
+
+    /// What the passage `chapters` prints beside it, read in the translation
+    /// its chapters are drawn in (they share one), for the reader to hold.
+    public static func apparatus(of chapters: [LampChapter], library: LampLibrary) async throws -> ReaderHeldApparatus {
+        guard let translationID = chapters.first?.translationID else { return ReaderHeldApparatus() }
+        let places = chapters.filter { $0.translationID == translationID }.map { Chapter(book: $0.book.id, number: $0.number) }
+        return ReaderHeldApparatus(
+            translationID: translationID,
+            verses: try await apparatus(in: places, translationID: translationID, library: library)
+        )
     }
 
     /// The same, from `library`, in `translationID`.

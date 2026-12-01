@@ -25,9 +25,9 @@ import Testing
 /// - `apparatus`: the chapter's notes read as the reader read them before
 ///   record 0090's reader work, `verseStudyData` once for each verse with
 ///   notes, against one `chapterApparatus` read.
-/// - `rows`: each verse's text built as the reader draws a verse on its own
-///   (Verse per Line): its lines (`ReaderVerseLayout`), its number and its
-///   notes' numerals, and the verses
+/// - `rows`: each verse's text built by the reader's own builder
+///   (`ReaderVerseText`) as it draws a verse on its own (Verse per Line):
+///   its number, its words, its lines and its notes' numerals; and the verses
 ///   hosted as `ReaderSelectableText` rows in a `VStack` 760 points wide.
 ///   The layout is asked for directly — `fittingSize`, then
 ///   `layoutSubtreeIfNeeded` — so nothing here runs the run loop. One
@@ -55,7 +55,6 @@ struct TranslationReaderMeasurementTests {
 
     private static let width: CGFloat = 760
     private static let verseCount = 176
-    private static let fontSize: CGFloat = 17
 
     private var runs: Int {
         ProcessInfo.processInfo.environment["LAMP_SCALE_READER_RUNS"].flatMap(Int.init) ?? 5
@@ -148,38 +147,22 @@ struct TranslationReaderMeasurementTests {
 
     // MARK: Laying out the rows
 
-    /// Each verse as the reader draws it on its own row.
+    /// Each verse as the reader draws it on its own row: the reader's own
+    /// builder (`ReaderVerseText`), at the reader's default size, spacing
+    /// and face, with no verse selected and no highlights.
+    @MainActor
     private static func rows(
         for chapter: LampChapter, apparatus: [Int: LampVerseApparatus]
     ) -> [NSAttributedString] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 5
-        let body: [NSAttributedString.Key: Any] = [
-            .font: NSFont(name: "New York", size: fontSize) ?? NSFont.systemFont(ofSize: fontSize),
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: paragraph,
-        ]
-        var marker = body
-        marker[.font] = NSFont.monospacedDigitSystemFont(ofSize: max(fontSize * 0.64, 11), weight: .bold)
-        marker[.foregroundColor] = NSColor.linkColor
-        marker[.baselineOffset] = max(fontSize * 0.32, 5)
-        marker[ReaderTextMarks.apparatus] = true
-        return chapter.verses.map { verse in
-            let text = NSMutableAttributedString(string: verse.text, attributes: body)
-            text.addAttribute(ReaderTextMarks.verse, value: NSNumber(value: verse.id), range: NSRange(location: 0, length: text.length))
-            text.addAttribute(ReaderHighlightMarks.offset, value: NSNumber(value: 0), range: NSRange(location: 0, length: text.length))
-            let layout = ReaderVerseLayout(verse: verse, apparatus: apparatus[verse.id])
-            layout.draw(into: text, base: paragraph)
-            LampReaderFootnoteMarks.insert(layout.footnoteInsertions(), into: text) { insertion, _ in
-                NSAttributedString(string: String(insertion.index + 1), attributes: marker)
-            }
-            var number = marker
-            number[.foregroundColor] = NSColor.secondaryLabelColor
-            let result = NSMutableAttributedString(string: "\(verse.number) ", attributes: number)
-            result.append(text)
-            ReaderVerseLayout.settleParagraphs(in: result)
-            return result
-        }
+        let text = ReaderVerseText(
+            fontSize: LampTextScale.readerText.defaultValue,
+            lineSpacing: LampTextScale.readerLineSpacing.defaultValue,
+            typeface: ProseTypeface.readerDefault,
+            selectedVerse: nil,
+            highlights: { _, _ in [] },
+            apparatus: { verse, _ in apparatus[verse] }
+        )
+        return chapter.verses.map { text.verses([$0]).text }
     }
 
     private struct Rows: View {

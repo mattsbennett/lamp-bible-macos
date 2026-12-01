@@ -146,6 +146,41 @@ struct TranslationApparatusLoadTests {
         #expect(loaded.keys.sorted() == [43_001_001, 43_001_002, 43_001_003, 43_001_004, 43_002_001])
     }
 
+    /// The apparatus is read for the translation the chapters on screen are
+    /// drawn in, and drawn only over text in that translation. On a switch
+    /// the selected translation changes before the chapter does: a read for
+    /// the new translation finishing first must put none of its markers on
+    /// the old text (found by Codex). The reader's `.task` and the moment
+    /// between the two changes are not run; this runs what each reads.
+    @Test func apparatusIsDrawnOnlyOverTheTranslationItWasReadIn() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        // A second translation, the same verses under another id.
+        let other = fixture.url.appendingPathComponent("NEW.lamp")
+        _ = try LampModuleCompiler().compile(
+            data: Data(Self.source.replacingOccurrences(of: #""id": "APP""#, with: #""id": "NEW""#).utf8),
+            sourceFilename: "NEW.json", destinationURL: other
+        )
+        _ = try await fixture.library.install(from: other)
+        let old = try await fixture.library.chapter(moduleID: "APP", bookNumber: 43, chapterNumber: 1)
+        let new = try await fixture.library.chapter(moduleID: "NEW", bookNumber: 43, chapterNumber: 1)
+
+        // Read for the chapters drawn: the old text's own.
+        let forOld = try await ReaderApparatusLoader.apparatus(of: [old], library: fixture.library)
+        #expect(forOld.translationID == "APP")
+        #expect(forOld.apparatus(for: 43_001_001, in: "APP")?.translationID == "APP")
+
+        // The new translation's, read before its text arrives: none of it
+        // over the old text, all of it over the new.
+        let forNew = try await ReaderApparatusLoader.apparatus(of: [new], library: fixture.library)
+        #expect(forNew.translationID == "NEW")
+        for verse in old.verses {
+            #expect(forNew.apparatus(for: verse.id, in: old.translationID) == nil, "\(verse.id)")
+        }
+        #expect(forNew.apparatus(for: 43_001_001, in: new.translationID)?.translationID == "NEW")
+        #expect(ReaderHeldApparatus().apparatus(for: 43_001_001, in: nil) == nil)
+    }
+
     /// A chapter that fails to read has none; the others are kept.
     @Test func aChapterThatFailsToReadHasNone() async throws {
         struct Unreadable: Error {}
