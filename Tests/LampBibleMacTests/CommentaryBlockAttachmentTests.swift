@@ -663,4 +663,67 @@ struct CommentaryBlockAttachmentTests {
         #expect(attachments(in: try build(at: 4)).count == 1)
         #expect(attachments(in: try build(at: 9)).isEmpty)
     }
+
+    // MARK: Drawn without a scroll
+
+    /// A chapter of twenty verse units, the one at `figureAt` a short
+    /// paragraph and then a figure that fills most of the pane, as the first
+    /// unit of a chapter in a study Bible can be.
+    private func chapter(figureAt: Int) -> CommentaryDocument {
+        let words = String(repeating: "Words of the figure, wrapping over lines. ", count: 9)
+        let figure = #"[{"type":"paragraph","content":{"text":"A short paragraph before the figure."}},{"type":"figure","id":"chart-1","title":{"text":"The Figure"},"children":[{"type":"paragraph","content":{"text":"\#(words)"}},\#(Self.table),{"type":"paragraph","content":{"text":"\#(words)"}}]}]"#
+        let prose = #"[{"type":"paragraph","content":{"text":"\#(String(repeating: "A note on the verse, wrapping over lines. ", count: 12))"}}]"#
+        return CommentaryDocument.build(title: "Genesis 2", pages: [LampCommentaryPage(units: (1...20).map {
+            unit("v\($0)", start: 1_002_000 + $0, order: $0, blocks: $0 == figureAt ? figure : prose)
+        })], style: style)
+    }
+
+    /// What a frame does by itself, with no pass over the viewport asked
+    /// for (`GatePane.layOut` asks for two): the views laid out, the window
+    /// drawn, and a moment of the run loop and the main actor.
+    private func frame(_ pane: GatePane) async throws {
+        pane.scrollView.tile()
+        pane.window.contentView?.layoutSubtreeIfNeeded()
+        pane.window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        try await Task.sleep(for: .milliseconds(10))
+    }
+
+    /// Whether the figure's view is in the pane's text view, in its window.
+    private func figureIsIn(_ pane: GatePane) -> Bool {
+        pane.textView.attachmentViews().contains { $0 is NSHostingView<CommentaryBlockView> && $0.window === pane.window }
+    }
+
+    /// A figure on screen when a chapter opens is drawn without a scroll.
+    /// TextKit makes a block's view provider a turn after the pass over the
+    /// viewport that lays it out, and puts the view in only at a later
+    /// pass, which nothing but a scroll ran: the pane was blank from the
+    /// figure down until the owner scrolled it (ESVSB, Revelation 21).
+    @Test func aFigureOnScreenWhenTheChapterOpensIsDrawn() async throws {
+        let document = chapter(figureAt: 1)
+        let pane = try GatePane(width: 410, height: 700)
+        defer { pane.close() }
+        pane.coordinator.show(document)
+        for _ in 0..<30 where !figureIsIn(pane) { try await frame(pane) }
+        #expect(figureIsIn(pane), "the figure's view is in the pane, with no scroll")
+        #expect(!pane.switchedToTextKit1)
+    }
+
+    /// So is a figure a jump to its verse brings on screen.
+    @Test func aFigureAJumpBringsOnScreenIsDrawn() async throws {
+        let document = chapter(figureAt: 12)
+        let pane = try GatePane(width: 410, height: 700)
+        defer { pane.close() }
+        pane.coordinator.show(document)
+        for _ in 0..<5 { try await frame(pane) }
+        #expect(!figureIsIn(pane), "the figure is far below the top")
+        pane.follow(1_002_012)
+        for _ in 0..<30 where !figureIsIn(pane) { try await frame(pane) }
+        #expect(figureIsIn(pane), "the figure's view is in the pane after the jump")
+        let target = try #require(document.target(for: 1_002_012))
+        let location = try #require(document.location(of: target))
+        let lineTop = try #require(pane.firstLineTop(at: location))
+        #expect(abs(lineTop - pane.scrollView.contentView.bounds.minY - 6) < 0.5, "the jump's passage stays 6pt under the top edge")
+        #expect(!pane.switchedToTextKit1)
+    }
 }

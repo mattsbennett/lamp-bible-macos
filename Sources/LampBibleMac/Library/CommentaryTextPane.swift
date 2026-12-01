@@ -2246,6 +2246,65 @@ final class CommentaryTextView: NSTextView {
     override func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         super.textViewportLayoutControllerDidLayout(controller)
         didLayOutViewport?()
+        putInBlockViews(after: controller)
+    }
+
+    // MARK: Block views put in
+
+    /// Whether a pass over the viewport is queued for a block's view.
+    private var isBlockViewPassQueued = false
+    /// Whether the pass running is one queued here.
+    private var isBlockViewPass = false
+    /// How many passes queued here in a row have still left a view out.
+    private var blockViewPasses = 0
+    private static let blockViewPassLimit = 10
+
+    /// TextKit makes a block's view provider a run-loop turn after the pass
+    /// that lays its paragraph out, and puts the view in only at a later
+    /// pass over the viewport, which nothing but a scroll ran: a figure on
+    /// screen when a chapter opened, or where a jump landed, stayed out,
+    /// and the pane was blank from it down until a scroll. A pass that
+    /// leaves one out queues another, a turn later, until each is in.
+    private func putInBlockViews(after controller: NSTextViewportLayoutController) {
+        if !isBlockViewPass { blockViewPasses = 0 }
+        guard !isBlockViewPassQueued, window != nil, viewportLacksBlockView(controller),
+              blockViewPasses < Self.blockViewPassLimit else { return }
+        blockViewPasses += 1
+        isBlockViewPassQueued = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isBlockViewPassQueued = false
+                self.isBlockViewPass = true
+                self.textLayoutManager?.textViewportLayoutController.layoutViewport()
+                self.isBlockViewPass = false
+            }
+        }
+    }
+
+    /// Whether a block laid out in the viewport has no view in this text
+    /// view.
+    private func viewportLacksBlockView(_ controller: NSTextViewportLayoutController) -> Bool {
+        guard let layoutManager = textLayoutManager, let storage = textStorage,
+              let viewport = controller.viewportRange else { return false }
+        let documentStart = layoutManager.documentRange.location
+        let start = layoutManager.offset(from: documentStart, to: viewport.location)
+        let end = min(layoutManager.offset(from: documentStart, to: viewport.endLocation), storage.length)
+        guard start >= 0, end > start else { return false }
+        var lacks = false
+        storage.enumerateAttribute(.attachment, in: NSRange(location: start, length: end - start)) { value, range, stop in
+            guard let attachment = value as? CommentaryBlockAttachment,
+                  let location = layoutManager.location(documentStart, offsetBy: range.location),
+                  let fragment = layoutManager.textLayoutFragment(for: location) else { return }
+            let shown = fragment.textAttachmentViewProviders.contains {
+                $0.textAttachment === attachment && $0.view?.isDescendant(of: self) == true
+            }
+            if !shown {
+                lacks = true
+                stop.pointee = true
+            }
+        }
+        return lacks
     }
 
     /// Keys a read-only text view scrolls with; any other key only stops
