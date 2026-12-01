@@ -354,6 +354,16 @@ struct SlidePresentationView: View {
         move(to: LampPresentationPosition(slide: index, step: 0))
     }
 
+    /// What a remote is sent of the next slide: its layout's projection, and
+    /// beside it the arranged slide where it is one (core record 0058). A
+    /// comparison goes with its marks written in as emphasis both ways, as
+    /// the current slide does in `sent`, so a remote doesn't mark it its own
+    /// way (core record 0105).
+    static func sentNext(_ slide: LampPresentationSlide?) -> (slide: LampPresentationSlide?, composed: LampPresentationSlide?) {
+        let next = slide?.comparisonProjection
+        return (next?.layoutProjection, next?.composedPlan == nil ? nil : next)
+    }
+
     private func broadcastRemoteState() {
         guard let deck, let currentSlide else { return }
         let nextIndex = currentIndex + 1
@@ -361,7 +371,7 @@ struct SlidePresentationView: View {
         // that draws only layouts shows as the room sees it, and beside it as
         // it is (core record 0058).
         let current = LampPresentationRemoteState.sent(currentSlide, at: position.step)
-        let next = visibleSlides.indices.contains(nextIndex) ? visibleSlides[nextIndex] : nil
+        let next = Self.sentNext(visibleSlides.indices.contains(nextIndex) ? visibleSlides[nextIndex] : nil)
         remoteHost.broadcast(
             LampPresentationRemoteState(
                 deckID: deck.id,
@@ -374,14 +384,14 @@ struct SlidePresentationView: View {
                     .init(index: index, id: slide.id, title: slide.displayTitle)
                 },
                 currentSlide: current.slide,
-                nextSlide: next?.layoutProjection,
+                nextSlide: next.slide,
                 elapsedSeconds: max(0, Int(Date().timeIntervalSince(presentationStartedAt))),
                 isBlackout: isBlack,
                 canGoPrevious: position.retreated(in: visibleSlides) != nil,
                 canGoNext: position.advanced(in: visibleSlides) != nil,
                 currentRevealStep: current.step,
                 composedSlide: current.composed,
-                composedNextSlide: next?.composedPlan == nil ? nil : next,
+                composedNextSlide: next.composed,
                 composedRevealStep: current.composedStep,
                 isClipPaused: isClipPaused
             )

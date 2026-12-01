@@ -339,6 +339,97 @@ struct SlideStudioLookTests {
         #expect(steps.count == 4 && steps.reachesStart, "\(steps)")
     }
 
+    /// Switching a comparison off, which drops its mode with it, is a step of
+    /// its own however soon it follows a notes edit (Codex, round 1 on item 3).
+    @Test func switchingAComparisonOffIsAStepOfItsOwn() {
+        let columns: [LampPresentationBlock] = [.init(kind: .body, text: "his only Son"), .init(kind: .body, text: "his one Son")]
+        let start = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .twoColumn, blocks: columns, variant: .comparison, compare: .majority),
+        ])
+        let editing = Editing(start, spacing: 0.2)
+        let slide = editing.slide(0)
+        // Typed, as the notes field writes: no interaction of its own.
+        slide.wrappedValue.speakerNotes = "Read them through"
+        StudioFormEdit.marks(slide, history: editing.history).wrappedValue = false
+        #expect(editing.deck.slides[0].variant == nil && editing.deck.slides[0].compare == nil)
+        let steps = editing.undoSteps(to: start)
+        #expect(steps.count == 2 && steps.reachesStart, "\(steps)")
+    }
+
+    /// Choosing a layout that has no comparison drops it and its mode in the
+    /// layout's own write, a step of its own however soon it follows a
+    /// notes edit (Codex, round 2 on item 3).
+    @Test func aLayoutPickIsAStepOfItsOwnThatDropsTheComparison() {
+        let columns: [LampPresentationBlock] = [.init(kind: .body, text: "his only Son"), .init(kind: .body, text: "his one Son")]
+        let start = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .twoColumn, blocks: columns, variant: .comparison, compare: .majority),
+        ])
+        let editing = Editing(start, spacing: 0.2)
+        let slide = editing.slide(0)
+        slide.wrappedValue.speakerNotes = "Read them through"
+        StudioFormEdit.layout(slide, history: editing.history).wrappedValue = .titleAndBody
+        #expect(editing.deck.slides[0].layout == .titleAndBody)
+        #expect(editing.deck.slides[0].variant == nil && editing.deck.slides[0].compare == nil)
+        #expect(editing.writes == 2)
+        let steps = editing.undoSteps(to: start)
+        #expect(steps.count == 2 && steps.reachesStart, "\(steps)")
+    }
+
+    /// A title slide's Form is a choice too.
+    @Test func aFormPickIsAStepOfItsOwn() {
+        let start = LampPresentationDeck(title: "D", slides: [.init(layout: .title, blocks: [.init(kind: .title, text: "Grace")])])
+        let editing = Editing(start, spacing: 0.2)
+        let slide = editing.slide(0)
+        slide.wrappedValue.speakerNotes = "Pause"
+        StudioFormEdit.form(slide, history: editing.history).wrappedValue = .statement
+        #expect(editing.deck.slides[0].variant == .statement)
+        let steps = editing.undoSteps(to: start)
+        #expect(steps.count == 2 && steps.reachesStart, "\(steps)")
+    }
+
+    /// Picking Statement or Word on a title slide that carries a
+    /// comparison's mode clears the mode in the same write, one step to undo
+    /// (Codex, round 3 on item 3).
+    @Test func aFormPickClearsAComparisonsModeInItsStep() {
+        let start = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Grace")], compare: .majority),
+        ])
+        let editing = Editing(start, spacing: 0.2)
+        let slide = editing.slide(0)
+        slide.wrappedValue.speakerNotes = "Pause"
+        StudioFormEdit.form(slide, history: editing.history).wrappedValue = .word
+        #expect(editing.deck.slides[0].variant == .word && editing.deck.slides[0].compare == nil)
+        #expect(editing.writes == 2)
+        let steps = editing.undoSteps(to: start)
+        #expect(steps.count == 2 && steps.reachesStart, "\(steps)")
+        // A comparison keeps its mode; any other form drops it.
+        let compared = LampPresentationSlide(layout: .twoColumn, blocks: [], variant: .comparison, compare: .each)
+        #expect(StudioFormEdit.setting(.comparison, on: compared).compare == .each)
+        for form in [nil, LampPresentationSlideVariant.none, .statement, .word] {
+            #expect(StudioFormEdit.setting(form, on: compared).compare == nil, "\(String(describing: form))")
+        }
+    }
+
+    /// `StudioFormEdit.setting` is the one place Studio writes a slide's
+    /// `variant`: a new write elsewhere could leave `compare` behind, as
+    /// three review rounds found (Codex, round 3 on item 3).
+    @Test func onlyTheFormEditWritesAVariant() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac")
+        var writes: [String] = []
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+        while let url = files?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for (index, line) in text.components(separatedBy: .newlines).enumerated()
+            where line.range(of: #"\.variant\s*=[^=]"#, options: .regularExpression) != nil {
+                writes.append("\(url.lastPathComponent):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
+            }
+        }
+        #expect(writes.count == 1 && writes.first?.hasSuffix("edited.variant = variant") == true, "\(writes)")
+    }
+
     /// A value the deck gave that Lamp couldn't read stops being warned of
     /// once Studio writes that field; one it gave elsewhere still is.
     @Test func anEditClearsTheUnreadableFieldItWritesAndKeepsTheRest() throws {
@@ -571,5 +662,68 @@ struct SlideStudioLookTests {
         var kind: LampPresentationBlockKind
         var text: String
         var emphasis: [LampPresentationEmphasis]?
+    }
+}
+
+/// Slide Studio's form edits drop a comparison's mode with the comparison
+/// (core record 0105): Studio has no control for it, so one left behind
+/// would be warned of with no way to clear it.
+struct SlideStudioFormEditTests {
+    private static let columns: [LampPresentationBlock] = [
+        .init(kind: .body, text: "his only Son"), .init(kind: .body, text: "his one Son"), .init(kind: .body, text: "his Son"),
+    ]
+
+    private static func compareWarnings(_ slide: LampPresentationSlide) -> [String] {
+        LampPresentationDeckValidator.validate(LampPresentationDeck(title: "D", slides: [slide]))
+            .map(\.path).filter { $0.hasSuffix(".compare") }
+    }
+
+    @Test func switchingTheComparisonOffDropsItsMode() {
+        let compared = LampPresentationSlide(layout: .twoColumn, blocks: Self.columns, variant: .comparison, compare: .majority)
+        let off = StudioFormEdit.marking(false, on: compared)
+        #expect(off.variant == nil && off.compare == nil)
+        #expect(Self.compareWarnings(off).isEmpty)
+        // Switched on, it marks as the first does until an agent asks more.
+        let on = StudioFormEdit.marking(true, on: off)
+        #expect(on.variant == .comparison && on.drawnComparisonMode == .first)
+        // Switched on where it is already on, its mode is kept.
+        #expect(StudioFormEdit.marking(true, on: compared).compare == .majority)
+    }
+
+    @Test func aLayoutWithoutTheComparisonDropsItAndItsMode() throws {
+        let compared = LampPresentationSlide(layout: .twoColumn, blocks: Self.columns, variant: .comparison, compare: .each)
+        #expect(StudioFormEdit.choosing(.twoColumn, for: compared) == compared)
+        let dropped = StudioFormEdit.choosing(.titleAndBody, for: compared)
+        #expect(dropped.layout == .titleAndBody && dropped.variant == nil && dropped.compare == nil)
+        #expect(Self.compareWarnings(dropped).isEmpty)
+        // A form the new layout has is kept.
+        let statement = LampPresentationSlide(layout: .title, blocks: [.init(kind: .title, text: "A")], variant: .statement)
+        #expect(StudioFormEdit.choosing(.closing, for: statement).variant == .statement)
+    }
+}
+
+/// The next slide a presenter sends a remote: a comparison goes with its
+/// marks written in as emphasis, laid out and arranged alike, so a remote
+/// built before `compare` marks it as the room will see it (core record
+/// 0105).
+struct SlidePresentationNextSlideTests {
+    @Test func aComparisonGoesToTheRemoteWithItsMarksWrittenIn() throws {
+        let blocks: [LampPresentationBlock] = [
+            .init(id: "a", kind: .scripture, text: "his only begotten Son", frame: "a"),
+            .init(id: "b", kind: .scripture, text: "his only Son", frame: "b"),
+            .init(id: "c", kind: .scripture, text: "his only Son", frame: "c"),
+        ]
+        var slide = LampPresentationSlide(layout: .twoColumn, blocks: blocks, variant: .comparison, compare: .majority)
+        let laidOut = try #require(SlidePresentationView.sentNext(slide).slide)
+        #expect(laidOut.variant == nil && laidOut.compare == nil)
+        #expect(laidOut.blocks.first { $0.id == "a" }?.emphasis?.map(\.text) == ["begotten"])
+        #expect(SlidePresentationView.sentNext(slide).composed == nil)
+        slide.composition = .init(frames: ["a", "b", "c"].enumerated().map { index, name in
+            .init(name: name, x: 0.05 + 0.32 * Double(index), y: 0.1, width: 0.3, height: 0.8)
+        })
+        let arranged = SlidePresentationView.sentNext(slide)
+        #expect(arranged.composed == slide.comparisonProjection)
+        #expect(arranged.slide?.variant == nil && arranged.slide?.compare == nil)
+        #expect(SlidePresentationView.sentNext(nil).slide == nil)
     }
 }

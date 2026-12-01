@@ -264,7 +264,21 @@ misspelt word or a wrong accent on a slide is read by the whole room.
 ignoring case and punctuation. With two columns, each is marked where the
 other lacks a word. With three or four, the first column is the reference: it
 is left plain, and each other column is marked where it departs from it, so
-put the translation the talk reads from first. Headings are never compared. Put one translation's passage in each column, headed by the
+put the translation the talk reads from first. Headings are never compared.
+A slide's `compare` changes how three or four columns are marked:
+
+- `"first"` (the default): as above.
+- `"majority"`: as `first`, and the first column is marked too, at each word
+  that more than half of the other columns lack there (both others of three,
+  or two or three of four): where the reading translation is the odd one out.
+- `"each"`: every column against every other; a word is marked where any
+  other column lacks it. It marks the most, since one column's reordered
+  phrase is marked in all the others.
+
+A presenter's phone is sent the marks themselves, so it shows what the room
+sees; only a Lamp too old to know `compare` that opens the deck draws it as
+`first`. A column of more than 500 words is too long to compare: the slide
+marks nothing, and the validator says so. Put one translation's passage in each column, headed by the
 translation's name, with its citation. The marks are drawn as emphasis, so
 `revealsEmphasis` lights them on a last click: read the passages through, then
 show where they part. Copy each passage exactly from its translation, since

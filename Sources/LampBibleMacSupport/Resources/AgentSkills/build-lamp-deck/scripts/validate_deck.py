@@ -167,6 +167,12 @@ VARIANTS = {
     "word": {"title", "closing"},
     "comparison": {"two-column"},
 }
+# How a comparison marks its columns (record 0105). Mirrors
+# `LampPresentationComparisonMode`.
+COMPARE_MODES = {"first", "majority", "each"}
+# The most words a comparison reads in a column; past it the slide marks
+# nothing. Mirrors `LampPresentationComparison.mostWords`.
+COMPARISON_MOST_WORDS = 500
 MOST_COLUMNS = 4
 MANUSCRIPT_CHECKS = {"skip"}
 # Notes can only follow writing Lamp holds.
@@ -215,22 +221,42 @@ def quote_groups(blocks: list) -> list[tuple[int, int]]:
     return groups
 
 
+def extends_grapheme(ch: str) -> bool:
+    """Whether `ch` joins the character before it, as Swift's characters
+    (extended grapheme clusters) take it: a mark of any kind (Grapheme_Extend
+    and SpacingMark, GB9 and GB9a); a zero-width non-joiner, a halfwidth
+    sound mark, an emoji modifier or a tag (Grapheme_Extend's code points
+    outside the marks); and a zero-width joiner (GB9)."""
+    code = ord(ch)
+    return (
+        unicodedata.category(ch).startswith("M")
+        or code in (0x200C, 0x200D, 0xFF9E, 0xFF9F)
+        or 0x1F3FB <= code <= 0x1F3FF
+        or 0xE0020 <= code <= 0xE007F
+    )
+
+
 def characters(text: str) -> list[str]:
-    """`text` as Lamp reads it to find emphasised words: composed (NFC), with
-    each combining mark kept with the letter before it.
+    """`text` as Lamp reads it to find emphasised words and to count a
+    comparison's: composed (NFC), with whatever extends a character
+    (`extends_grapheme`) kept with the one before it.
 
     Swift compares grapheme clusters by canonical equivalence and Python
     compares code points, so without this the two disagree on a decomposed
-    accent, and on pointed Hebrew, which has no composed forms.
+    accent, on pointed Hebrew, which has no composed forms, and on a word
+    holding a joiner or non-joiner, as Persian does (Codex, round 3 on the
+    slide design layer plan's item 3).
 
-    Emoji sequences are the known gap: Swift keeps a joined family, a flag or
-    a skin tone as one character, and this splits them. The two disagree only
-    when emphasis names part of one, and full segmentation needs a module the
-    standard library lacks.
+    What remains are the rules that need Unicode data the standard library
+    lacks: an emoji joined to the one before by a ZWJ (GB11), a pair of
+    regional indicators as one flag (GB12, GB13), a prepended mark (GB9b)
+    and an Indic conjunct (GB9c). Each joins a character Swift reads as one
+    and this as two; none is a letter or a number in a way that moves a word
+    boundary, so they disagree only when emphasis names part of one.
     """
     result: list[str] = []
     for ch in unicodedata.normalize("NFC", text):
-        if result and unicodedata.category(ch).startswith("M"):
+        if result and extends_grapheme(ch):
             result[-1] += ch
         else:
             result.append(ch)
@@ -537,7 +563,11 @@ def nothing_to_light(slide: dict) -> bool:
     or only in zoomed timelines, which are lit throughout, and no
     comparison to mark. Swift also finds nothing where emphasis names words
     the text lacks; that is left to it."""
-    if slide.get("variant") == "comparison" and slide.get("layout") == "two-column":
+    # A comparison marks words, unless a column is too long to (record 0105).
+    if (
+        slide.get("variant") == "comparison" and slide.get("layout") == "two-column"
+        and not comparison_is_too_long_to_mark(slide)
+    ):
         return False
     blocks = slide.get("blocks") if isinstance(slide.get("blocks"), list) else []
     # A composed slide draws a figure as its lines, so any of its words can
@@ -664,6 +694,48 @@ def figure_warnings(figure: str, block: dict, block_path: str) -> list[str]:
 
 def undrawn_in_columns(blocks: list) -> list[tuple[int, str]]:
     return read_columns(blocks)[1]
+
+
+def comparison_word_count(text: str) -> int:
+    """How many words a comparison reads in `text`: runs of word characters,
+    an apostrophe between two of them kept inside a word. Mirrors
+    `LampPresentationComparison.words(in:)`, character by character as
+    emphasis reads them (`characters`), so a combining mark, such as pointed
+    Hebrew's, stays in its letter's word."""
+    chars = characters(text)
+    count, index = 0, 0
+    while index < len(chars):
+        if not is_word_character(chars[index]):
+            index += 1
+            continue
+        count += 1
+        while index < len(chars) and (
+            is_word_character(chars[index])
+            or (chars[index] in ("'", "\u2019") and 0 < index < len(chars) - 1
+                and is_word_character(chars[index - 1]) and is_word_character(chars[index + 1]))
+        ):
+            index += 1
+    return count
+
+
+def comparison_is_too_long_to_mark(slide: dict) -> bool:
+    """Whether a comparison has a column reading more than
+    COMPARISON_MOST_WORDS, so marks nothing, in every mode (record 0105).
+    Mirrors core's `comparisonIsTooLongToMark`."""
+    if slide.get("variant") != "comparison" or slide.get("layout") not in VARIANTS["comparison"]:
+        return False
+    blocks = slide.get("blocks") if isinstance(slide.get("blocks"), list) else []
+    rest = [None if is_background(block) else block for block in blocks]
+    columns = read_columns(rest)[0][:MOST_COLUMNS]
+    if len(columns) < 2:
+        return False
+    return any(
+        sum(
+            comparison_word_count(blocks[i]["text"]) for i in column["indexes"]
+            if blocks[i].get("kind") in COLUMN_PROSE and isinstance(blocks[i].get("text"), str)
+        ) > COMPARISON_MOST_WORDS
+        for column in columns
+    )
 
 
 def column_count(blocks: list) -> int:
@@ -2889,6 +2961,25 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 warnings.append(
                     f"{path}.variant: a comparison marks the words in which columns differ, "
                     "and this slide has fewer than two"
+                )
+        # A column too long to mark marks nothing (record 0105).
+        if comparison_is_too_long_to_mark(slide):
+            warnings.append(
+                f"{path}.variant: a column here reads more than {COMPARISON_MOST_WORDS} words, too long to "
+                "compare word by word, so where the columns differ isn't marked. Shorten it: a column reads "
+                "best at a few dozen words"
+            )
+        # How a comparison marks its columns (record 0105): read on a
+        # comparison only, and a mode Lamp doesn't know reads as the first.
+        # Mirrors core's lenient `compare`.
+        compare = slide.get("compare")
+        if compare is not None:
+            compares = variant == "comparison" and slide.get("layout") in VARIANTS["comparison"]
+            if not compares:
+                warnings.append(f"{path}.compare: only a comparison marks columns, so compare is not read on this slide")
+            elif not isinstance(compare, str) or compare not in COMPARE_MODES:
+                warnings.append(
+                    f"{path}.compare: a comparison's compare is first, majority or each; this one is read as first"
                 )
         reveal = slide.get("reveal")
         if reveal is not None and not isinstance(reveal, str):

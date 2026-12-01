@@ -884,6 +884,29 @@ struct DeckValidatorAgreementTests {
         DeckValidatorAgreementTests.heldChartDeck,
         // The same on a standard slide, whose grid is 1,200 across.
         { var deck = DeckValidatorAgreementTests.heldChartDeck; deck.aspectRatio = .standard; return deck }(),
+        // Comparisons with a column of more than 500 words, which mark
+        // nothing in any mode and are warned of, against a long column or a
+        // short one (record 0105).
+        LampPresentationDeck(title: "Long columns", slides: [
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .body, text: (0..<600).map { "word\($0)" }.joined(separator: " ")),
+                .init(kind: .body, text: (0..<600).map { "other\($0)" }.joined(separator: " ")),
+            ], variant: .comparison),
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .body, text: (0..<600).map { "word\($0)" }.joined(separator: " ")),
+                .init(kind: .body, text: "his Son"),
+            ], variant: .comparison),
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .body, text: "his Son"),
+                .init(kind: .body, text: (0..<600).map { "word\($0)" }.joined(separator: " ")),
+                .init(kind: .body, text: (0..<600).map { "other\($0)" }.joined(separator: " ")),
+            ], variant: .comparison, compare: .each),
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .body, text: "his Son"),
+                .init(kind: .body, text: (0..<600).map { "word\($0)" }.joined(separator: " ")),
+                .init(kind: .body, text: (0..<600).map { "other\($0)" }.joined(separator: " ")),
+            ], variant: .comparison, compare: .first),
+        ]),
         // Nothing to say about a well-formed deck.
         LampPresentationDeck(title: "Clean", slides: [
             .init(layout: .titleAndBody, blocks: [
@@ -1457,6 +1480,100 @@ struct DeckValidatorAgreementTests {
         // The corpus holds frames that contradict attribution, or the test
         // proves nothing.
         #expect(attributionWarnings > 20)
+    }
+
+    /// A comparison's `compare` (record 0105): read on a comparison only, and
+    /// a mode Lamp doesn't know, or a value of the wrong shape, read as
+    /// `first`. Both validators warn in the same places, and Lamp opens the
+    /// deck.
+    @Test func bothValidatorsReadACompareAlike() throws {
+        func slide(_ index: Int, layout: String, variant: String?, compare: String) -> String {
+            let form = variant.map { #""variant":"\#($0)","# } ?? ""
+            return #"{"id":"s\#(index)","layout":"\#(layout)","isHidden":false,"speakerNotes":"",\#(form)"compare":\#(compare),"blocks":[{"id":"a\#(index)","kind":"body","text":"his only Son"},{"id":"b\#(index)","kind":"body","text":"his one Son"},{"id":"c\#(index)","kind":"body","text":"his Son"}]}"#
+        }
+        let slides = [
+            slide(0, layout: "two-column", variant: "comparison", compare: #""majority""#),
+            slide(1, layout: "two-column", variant: "comparison", compare: #""each""#),
+            slide(2, layout: "two-column", variant: "comparison", compare: #""most""#),
+            slide(3, layout: "two-column", variant: "comparison", compare: "5"),
+            slide(4, layout: "two-column", variant: nil, compare: #""first""#),
+            slide(5, layout: "two-column", variant: "comparison", compare: "null"),
+            // A comparison on a layout without one is drawn plain.
+            slide(6, layout: "title-and-body", variant: "comparison", compare: #""each""#),
+            slide(7, layout: "two-column", variant: "statement", compare: #""most""#),
+        ]
+        let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
+            + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
+            + #""slides":["# + slides.joined(separator: ",") + "]}"
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        let compares = fromSwift.filter { $0.hasSuffix(".compare") }
+        #expect(compares == [
+            "slides[2].compare", "slides[3].compare", "slides[4].compare", "slides[6].compare", "slides[7].compare",
+        ])
+        #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
+        #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
+    }
+
+    /// Both validators count a comparison's words alike in pointed Hebrew,
+    /// whose combining marks no composed form takes in: a column of 500
+    /// words is compared, and one of 501 is too long to (record 0105).
+    @Test func bothValidatorsCountPointedHebrewWordsAlike() throws {
+        func slide(_ words: Int) -> LampPresentationSlide {
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .scripture, text: Array(repeating: "בְּרֵאשִׁית", count: words).joined(separator: " ")),
+                .init(kind: .scripture, text: "בְּרֵאשִׁית בָּרָא"),
+            ], variant: .comparison)
+        }
+        let deck = LampPresentationDeck(title: "Hebrew", slides: [slide(500), slide(501)])
+        let fromPython = try pythonWarningPaths(for: deck)
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        #expect(!fromSwift.contains("slides[0].variant"))
+        #expect(fromSwift.contains("slides[1].variant"))
+    }
+
+    /// Both validators read a word holding a joiner, a non-joiner or a
+    /// variation selector as one, as Swift's characters keep each with the
+    /// letter before it: Persian's می‌رود, a ZWJ, and a VS16, each at 500
+    /// words and 501 (Codex, round 3 on item 3).
+    @Test func bothValidatorsCountJoinedWordsAlike() throws {
+        func slide(_ word: String, _ count: Int) -> LampPresentationSlide {
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .body, text: Array(repeating: word, count: count).joined(separator: " ")),
+                .init(kind: .body, text: word),
+            ], variant: .comparison)
+        }
+        let words = ["می\u{200C}رود", "ab\u{200D}cd", "ab\u{FE0F}cd"]
+        let deck = LampPresentationDeck(title: "Joined", slides: words.flatMap { [slide($0, 500), slide($0, 501)] })
+        let fromPython = try pythonWarningPaths(for: deck)
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        for index in words.indices {
+            #expect(!fromSwift.contains("slides[\(2 * index)].variant"))
+            #expect(fromSwift.contains("slides[\(2 * index + 1)].variant"))
+        }
+    }
+
+    /// A comparison with a column too long to mark lights nothing on its
+    /// last step, so `revealsEmphasis` with no emphasis of the author's is
+    /// warned of by both validators; under the bound it lights the marks,
+    /// and neither does (Codex, round 3 on item 3).
+    @Test func bothValidatorsSayALongComparisonHasNothingToLight() throws {
+        func slide(_ count: Int) -> LampPresentationSlide {
+            .init(layout: .twoColumn, blocks: [
+                .init(kind: .body, text: (0..<count).map { "word\($0)" }.joined(separator: " ")),
+                .init(kind: .body, text: "word0 other"),
+            ], revealsEmphasis: true, variant: .comparison)
+        }
+        let deck = LampPresentationDeck(title: "Light", slides: [slide(500), slide(501)])
+        let fromPython = try pythonWarningPaths(for: deck)
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        #expect(!fromSwift.contains("slides[0].revealsEmphasis"))
+        #expect(fromSwift.contains("slides[1].revealsEmphasis"))
     }
 
     /// A slide's theme and a type of shapes Lamp doesn't read: Lamp opens

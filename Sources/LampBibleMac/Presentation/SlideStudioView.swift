@@ -1103,7 +1103,7 @@ struct SlideStudioView: View {
                             // a name in a pop-up.
                             StudioInspectorSection("Layout") {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    StudioLayoutPicker(selection: slideBinding.layout)
+                                    StudioLayoutPicker(slide: slideBinding)
                                     StudioVariantControl(slide: slideBinding)
                                     Toggle("Skip while presenting", isOn: slideBinding.isHidden)
                                     .tint(Color.lampAccentMuted)
@@ -4128,7 +4128,14 @@ private struct StudioChoiceTiles<Value: Hashable>: View {
 /// shows its layouts. The chosen one is outlined in the text colour; the
 /// window keeps its accent for Play and the selected slide.
 private struct StudioLayoutPicker: View {
-    @Binding var selection: LampPresentationSlideLayout
+    @Binding var slide: LampPresentationSlide
+    @Environment(\.slideStudioEditHistory) private var history
+
+    /// The slide's layout, written as a choice with any form it has none of
+    /// dropped in the same write (`StudioFormEdit.layout`).
+    private var selection: Binding<LampPresentationSlideLayout> {
+        StudioFormEdit.layout($slide, history: history)
+    }
 
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: 8, alignment: .top),
@@ -4138,9 +4145,9 @@ private struct StudioLayoutPicker: View {
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
             ForEach(LampPresentationSlideLayout.allCases) { layout in
-                let isChosen = layout == selection
+                let isChosen = layout == slide.layout
                 Button {
-                    selection = layout
+                    selection.wrappedValue = layout
                 } label: {
                     VStack(spacing: 4) {
                         LayoutSketch(layout: layout)
@@ -4597,28 +4604,82 @@ private struct StudioFocusPicker: View {
 /// A layout's forms, where it has any: a title slide as a statement or a
 /// word, columns that mark where they differ. Kept beside the layout rather
 /// than as layouts of their own, so an older Lamp draws the plain layout.
-private struct StudioVariantControl: View {
-    @Binding var slide: LampPresentationSlide
-
-    var body: some View {
-        controls
-            // A form the new layout has none of is dropped with the change,
-            // or it would be saved behind a control no longer shown and
-            // warned of with no way to clear it.
-            // Only when this slide's layout changes: moving to another slide
-            // reuses this control, and clearing that slide's variant would
-            // edit a slide no one touched.
-            .onChange(of: LayoutEdit(slide: slide.id, layout: slide.layout)) { old, new in
-                guard old.slide == new.slide, old.layout != new.layout else { return }
-                if let variant = slide.variant, variant != .none, !variant.layouts.contains(new.layout) {
-                    slide.variant = nil
-                }
-            }
+/// Slide Studio's edits of a slide's layout and form, each one write, made
+/// as a choice and so a step of its own to undo however soon it follows
+/// another edit, such as typing in the notes. A comparison's mode
+/// (`compare`, core record 0105), which Studio doesn't offer yet, goes with
+/// the comparison, or it would be saved behind no control and warned of
+/// with no way to clear it.
+enum StudioFormEdit {
+    /// `slide` in the form `variant`, and without a comparison's mode unless
+    /// the form is a comparison. The one place Studio writes a slide's
+    /// `variant`, so no edit of the form can leave `compare` behind (Codex,
+    /// rounds 1 to 3 on item 3).
+    static func setting(_ variant: LampPresentationSlideVariant?, on slide: LampPresentationSlide) -> LampPresentationSlide {
+        var edited = slide
+        edited.variant = variant
+        if variant != .comparison { edited.compare = nil }
+        return edited
     }
 
-    private struct LayoutEdit: Equatable {
-        let slide: String
-        let layout: LampPresentationSlideLayout
+    /// `slide` with its columns' differences marked, or not.
+    static func marking(_ marks: Bool, on slide: LampPresentationSlide) -> LampPresentationSlide {
+        setting(marks ? .comparison : nil, on: slide)
+    }
+
+    /// The "Mark where the columns differ" checkbox: a choice, so a step of
+    /// its own to undo however soon it follows another edit, such as typing
+    /// in the notes (Codex, round 1 on item 3).
+    static func marks(
+        _ slide: Binding<LampPresentationSlide>, history: LampDeckEditHistory?
+    ) -> Binding<Bool> {
+        Binding(
+            get: { slide.wrappedValue.drawnVariant == .comparison },
+            set: { SlideStudioUndo.write(marking($0, on: slide.wrappedValue), to: slide, as: .choice, history: history) }
+        )
+    }
+
+    /// `slide` in `layout`, without a form `layout` has none of, and a
+    /// comparison's mode with it: dropped in the layout's own write, so in
+    /// its own step to undo (Codex, round 2 on item 3).
+    static func choosing(_ layout: LampPresentationSlideLayout, for slide: LampPresentationSlide) -> LampPresentationSlide {
+        var edited = slide
+        edited.layout = layout
+        if let variant = edited.variant, variant != .none, !variant.layouts.contains(layout) {
+            edited = setting(nil, on: edited)
+        }
+        return edited
+    }
+
+    /// The layout picker's selection: each pick a choice.
+    static func layout(
+        _ slide: Binding<LampPresentationSlide>, history: LampDeckEditHistory?
+    ) -> Binding<LampPresentationSlideLayout> {
+        Binding(
+            get: { slide.wrappedValue.layout },
+            set: { SlideStudioUndo.write(choosing($0, for: slide.wrappedValue), to: slide, as: .choice, history: history) }
+        )
+    }
+
+    /// The title or closing slide's Form: each pick a choice.
+    static func form(
+        _ slide: Binding<LampPresentationSlide>, history: LampDeckEditHistory?
+    ) -> Binding<LampPresentationSlideVariant?> {
+        Binding(
+            get: { slide.wrappedValue.drawnVariant == .none ? nil : slide.wrappedValue.drawnVariant },
+            set: { SlideStudioUndo.write(setting($0, on: slide.wrappedValue), to: slide, as: .choice, history: history) }
+        )
+    }
+}
+
+private struct StudioVariantControl: View {
+    @Binding var slide: LampPresentationSlide
+    @Environment(\.slideStudioEditHistory) private var history
+
+    /// A form the new layout has none of is dropped by the layout's own
+    /// write (`StudioFormEdit.choosing`).
+    var body: some View {
+        controls
     }
 
     @ViewBuilder
@@ -4628,10 +4689,7 @@ private struct StudioVariantControl: View {
             VStack(alignment: .leading, spacing: 6) {
                 LampSegmentedPicker(
                     "Form",
-                    selection: Binding(
-                        get: { slide.drawnVariant == .none ? nil : slide.drawnVariant },
-                        set: { slide.variant = $0 }
-                    ),
+                    selection: StudioFormEdit.form($slide, history: history),
                     items: [.init(id: nil, title: "Title")]
                         + [LampPresentationSlideVariant.statement, .word]
                             .map { .init(id: Optional($0), title: $0.displayName) }
@@ -4643,10 +4701,7 @@ private struct StudioVariantControl: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         case .twoColumn:
-            Toggle("Mark where the columns differ", isOn: Binding(
-                get: { slide.drawnVariant == .comparison },
-                set: { slide.variant = $0 ? .comparison : nil }
-            ))
+            Toggle("Mark where the columns differ", isOn: StudioFormEdit.marks($slide, history: history))
             .tint(Color.lampAccentMuted)
             .help("Words one column has and the others do not are drawn in the accent: for translations of one passage, or two accounts of one event")
         default:
