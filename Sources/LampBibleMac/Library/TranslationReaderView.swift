@@ -1503,7 +1503,7 @@ struct TranslationReaderView: View, Equatable {
         showsInstantDetails: Bool,
         stacksCompanion: Bool = false
     ) -> some View {
-        let headingsByVerse = Dictionary(grouping: chapter.headings, by: \.beforeVerse)
+        let headingsByVerse = ReaderHeadingStyle.byVerse(chapter.headings)
         // The book in small tracked capitals and the chapter beneath it as a
         // large numeral in the reader's own face, as a printed Bible and the
         // iPhone reader set it: the chapter is what changes as the page is
@@ -1600,20 +1600,20 @@ struct TranslationReaderView: View, Equatable {
     private func readerHeadings(_ headings: [LampHeading], opensChapter: Bool = false) -> some View {
         ForEach(headings) { heading in
             // Sized from the text rather than fixed, so a heading keeps its
-            // rank over the body at any reading size; and set in by the same
-            // inset as the verses, which used to start 8 points right of it.
+            // rank over the body at any reading size; set by its kind, in
+            // the book name's grey (`ReaderHeadingStyle`); and set in by the
+            // same inset as the verses, which used to start 8 points right
+            // of it.
+            let style = ReaderHeadingStyle.style(for: heading, fontSize: fontSize)
             Text(heading.text)
-                .font(.system(
-                    size: heading.level == 1 ? max(fontSize * 1.1, 17) : max(fontSize * 0.9, 15),
-                    weight: heading.level == 1 ? .bold : .semibold
-                ))
+                .font(style.font)
+                .foregroundStyle(Color.lampVerseNumber)
+                .multilineTextAlignment(style.centred ? .center : .leading)
                 .textSelection(.enabled)
-                .padding(.top, opensChapter && heading.id == headings.first?.id
-                         ? 14
-                         : (heading.level == 1 ? 34 : 28))
-                .padding(.bottom, ReaderTextInset.belowHeading)
+                .padding(.top, opensChapter && heading.id == headings.first?.id ? 14 : style.spaceAbove)
+                .padding(.bottom, style.spaceBelow)
                 .padding(.horizontal, ReaderTextInset.horizontal)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: style.centred ? .center : .leading)
         }
     }
 

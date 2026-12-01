@@ -4,6 +4,7 @@ import LampCore
 import LampBibleMacSupport
 #endif
 import LampModuleKit
+import SwiftUI
 
 /// The translation reader's verse text as it is drawn: a verse's number, its
 /// words styled by its tags and the reader's highlights, laid out by its
@@ -446,5 +447,85 @@ enum ReaderFootnoteStyling {
         _ scripture: ScriptureAnnotationLink, translationID: String
     ) -> (link: LampScriptureLink, translationID: String) {
         (LampScriptureLink(startReference: scripture.startReference, endReference: scripture.endReference), translationID)
+    }
+}
+
+/// How the reader sets a translation's heading, by its kind, as the phone
+/// sets it (the owner's decision 5): every kind in the grey of the book's
+/// name over each chapter, so none competes with the text.
+///
+/// - section: as the Mac set every heading, by `level`: the first level
+///   bold and a touch larger than the text, the second semibold and a
+///   touch smaller.
+/// - division (a book of the Psalms): larger, centred, in small capitals,
+///   with more room above and below.
+/// - superscription (a psalm's title): italic at the text's size.
+/// - acrostic (Psalm 119's letters): small capitals, semibold.
+/// - speaker (the Song of Songs): small capitals, a little smaller.
+/// - note (an editors' note): small.
+///
+/// A title, a speaker and a note belong to the verse below them, so they
+/// sit closer to it than a section does. A kind this build does not know is
+/// a section (core's `LampHeadingKind`).
+struct ReaderHeadingStyle: Equatable {
+    var size: CGFloat
+    var weight: NSFont.Weight
+    var italic = false
+    var smallCaps = false
+    var centred = false
+    /// Above the heading, where it does not open the chapter.
+    var spaceAbove: CGFloat
+    /// Below it, before the text or the next heading.
+    var spaceBelow: CGFloat = ReaderTextInset.belowHeading
+
+    static func style(for heading: LampHeading, fontSize: CGFloat) -> ReaderHeadingStyle {
+        let sectionAbove: CGFloat = heading.level == 1 ? 34 : 28
+        switch heading.kind {
+        case .section:
+            return ReaderHeadingStyle(
+                size: heading.level == 1 ? max(fontSize * 1.1, 17) : max(fontSize * 0.9, 15),
+                weight: heading.level == 1 ? .bold : .semibold,
+                spaceAbove: sectionAbove
+            )
+        case .division:
+            return ReaderHeadingStyle(
+                size: max(fontSize * 1.2, 18), weight: .semibold, smallCaps: true, centred: true,
+                spaceAbove: 34 * 1.5, spaceBelow: ReaderTextInset.belowHeading + fontSize * 0.3
+            )
+        case .superscription:
+            return ReaderHeadingStyle(size: fontSize, weight: .regular, italic: true, spaceAbove: 12)
+        case .acrostic:
+            return ReaderHeadingStyle(size: max(fontSize * 0.95, 14), weight: .semibold, smallCaps: true, spaceAbove: 28)
+        case .speaker:
+            return ReaderHeadingStyle(size: max(fontSize * 0.9, 13), weight: .regular, smallCaps: true, spaceAbove: 12)
+        case .note:
+            return ReaderHeadingStyle(size: max(fontSize * 0.85, 12), weight: .regular, spaceAbove: 12)
+        }
+    }
+
+    /// A chapter's headings by the verse they stand before, each verse's in
+    /// the order the chapter gives them: `level`, then as stored, which is
+    /// what orders headings before one verse whatever their kinds.
+    static func byVerse(_ headings: [LampHeading]) -> [Int: [LampHeading]] {
+        Dictionary(grouping: headings, by: \.beforeVerse)
+    }
+
+    /// The SwiftUI font.
+    var font: Font {
+        var font = Font.system(size: size, weight: Font.Weight(weight))
+        if italic { font = font.italic() }
+        if smallCaps { font = font.lowercaseSmallCaps().uppercaseSmallCaps() }
+        return font
+    }
+}
+
+private extension Font.Weight {
+    init(_ weight: NSFont.Weight) {
+        switch weight {
+        case .bold: self = .bold
+        case .semibold: self = .semibold
+        case .medium: self = .medium
+        default: self = .regular
+        }
     }
 }
