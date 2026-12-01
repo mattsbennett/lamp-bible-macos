@@ -1,0 +1,503 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import LampCore
+import LampPresentationUI
+import Testing
+@testable import LampBibleMacSupport
+
+extension LampDesignRenderer.Options {
+    /// No ceiling of Lamp's: the suite's time limit is the only bound, so a
+    /// loaded machine is waited out (record 0102's practice).
+    static let waitingOut = Self(readyTimeout: .infinity, frameTimeout: .infinity)
+}
+
+/// The slide design layer plan's gates for `render_design` (item 6):
+/// G1 how long a design takes to draw, on asking; G2 whether Lamp's words
+/// in the frames a page reports stay on what the page drew for them; G3
+/// whether the same inputs draw the same picture, and are fingerprinted
+/// alike.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(10)))
+struct DesignGateTests {
+    private let three = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AnimationRuntime/three")
+
+    /// The golden deck's colours, as one theme (record 0111's deck).
+    static let vespers = LampPresentationTheme(
+        id: "vespers", backgroundColor: "#241318", foregroundColor: "#F7EEE9", accentColor: "#E39B5C",
+        typeface: "system-serif", highlights: ["gold": "#E3C15C"]
+    )
+    static let themes: [LampPresentationTheme] = [vespers, .parchment]
+
+    private func folder() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-design-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        return root
+    }
+
+    // MARK: - G2, geometry
+
+    /// Words long enough to wrap, and to try a frame's width.
+    static let longWords = [
+        "title": "Incomprehensibilities of Counterreformational Historiography",
+        "body": "Notwithstanding, the Septuagintal translators' interconfessional misunderstandings were counterbalanced.",
+    ]
+
+    /// Each fixture, in two themes and both aspects, made a deck from the
+    /// frames it reports, with long words in each, and drawn by the wash
+    /// solve's probe: every frame's words are judged, lie on the surface
+    /// the page drew for them to half a design unit, and none overflows.
+    @Test func wordsInReportedFramesStayOnTheirSurfaces() async throws {
+        // Before any `ImageRenderer`: first use of NSFont beside one
+        // deadlocked item 8.
+        _ = NSFont.systemFont(ofSize: 12)
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pages = try DesignFixtures.write(to: root.appendingPathComponent("Assets"))
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        var drawn = 0
+        for (name, page) in pages {
+            for theme in Self.themes {
+                for aspect in LampPresentationAspectRatio.allCases {
+                    let label = "\(name) \(theme.id) \(aspect.rawValue)"
+                    let size: LampDesignRenderer.Size = aspect == .widescreen ? .widescreen : .standard
+                    let design = try await session.render(page: page, size: size, theme: theme)
+                    #expect(design.frames.count >= 2, "\(label): \(design.frames.map(\.name))")
+                    if name == "table" { try await surfacesAreWhereDrawn(design, theme: theme, label: label) }
+                    let still = "Assets/still-\(drawn).png"
+                    drawn += 1
+                    try png(design.still).write(to: root.appendingPathComponent(still))
+                    var blocks = [LampPresentationBlock(
+                        id: "behind", kind: .image, assetPath: still, altText: "Design", placement: .background
+                    )]
+                    for frame in design.frames {
+                        let title = frame.takes?.contains("title") == true
+                        blocks.append(LampPresentationBlock(
+                            id: "words-\(frame.name)", kind: title ? .title : .body,
+                            text: Self.longWords[title ? "title" : "body"]!, frame: frame.name
+                        ))
+                    }
+                    let slide = LampPresentationSlide(
+                        layout: .blank, blocks: blocks,
+                        composition: LampPresentationComposition(frames: design.frames.map { frame in
+                            LampPresentationFrame(
+                                name: frame.name, x: frame.content.x, y: frame.content.y,
+                                width: frame.content.width, height: frame.content.height,
+                                align: frame.align, anchor: frame.anchor, size: frame.size
+                            )
+                        })
+                    )
+                    let deck = LampPresentationDeck(title: "G2", aspectRatio: aspect, theme: theme, slides: [slide])
+                    let probe = LampWashSolve.probe(slide: slide, wash: nil, deck: deck) { block in
+                        block.assetPath.map { root.appendingPathComponent($0) }
+                    }
+                    guard case .judged(let asks) = probe.judged else {
+                        Issue.record("\(label): the words weren't judged over the design")
+                        continue
+                    }
+                    #expect(Set(asks.map(\.name)) == Set(design.frames.map(\.name)), "\(label): \(asks.map(\.name))")
+                    let across = aspect == .widescreen ? 1_600.0 : 1_200.0
+                    let slackX = 0.5 / across
+                    let slackY = 0.5 / 900
+                    for judged in asks {
+                        guard let ask = judged.ask, let frame = design.frames.first(where: { $0.name == judged.name }) else {
+                            Issue.record("\(label): \(judged.name) was judged over nothing")
+                            continue
+                        }
+                        #expect(!ask.regions.isEmpty, "\(label): \(judged.name) has no words")
+                        let surface = frame.surface
+                        for region in ask.regions {
+                            #expect(
+                                region.minX >= surface.x - slackX && region.maxX <= surface.x + surface.width + slackX
+                                    && region.minY >= surface.y - slackY && region.maxY <= surface.y + surface.height + slackY,
+                                "\(label): \(judged.name)'s words at \(region) leave its surface \(surface)"
+                            )
+                        }
+                    }
+                    #expect(Set(probe.fits.map(\.name)) == Set(design.frames.map(\.name)), "\(label): \(probe.fits.map(\.name))")
+                    for fit in probe.fits {
+                        #expect(!fit.overflows, "\(label): \(fit.name) overflows at \(fit.size)")
+                    }
+                }
+            }
+        }
+        #expect(drawn == 12)
+    }
+
+    /// The table's header cells, read as surfaces, lie where its band is
+    /// drawn: three pixels inside each read edge is the band, accent 18%
+    /// over the ground, and three outside is the ground.
+    private func surfacesAreWhereDrawn(_ design: LampDesignRenderer.Drawn, theme: LampPresentationTheme, label: String) async throws {
+        let ground = try #require(LampPresentationColor(hex: theme.backgroundColor))
+        let accent = try #require(LampPresentationColor(hex: theme.accentColor))
+        let band = ground.under(accent, opacity: 0.18)
+        let pixels = try await rgb(of: design.still)
+        let width = Double(design.still.width), height = Double(design.still.height)
+        func at(_ x: Double, _ y: Double) -> LampPresentationColor {
+            let index = (Int(y.rounded(.down)) * design.still.width + Int(x.rounded(.down))) * 4
+            return .init(red: Double(pixels[index]) / 255, green: Double(pixels[index + 1]) / 255, blue: Double(pixels[index + 2]) / 255)
+        }
+        func near(_ color: LampPresentationColor, _ want: LampPresentationColor) -> Bool {
+            max(abs(color.red - want.red), abs(color.green - want.green), abs(color.blue - want.blue)) <= 3.0 / 255 + 1e-9
+        }
+        let heads = design.frames.filter { $0.name.hasPrefix("head-") }.sorted { $0.surface.x < $1.surface.x }
+        #expect(heads.count == 3, "\(label)")
+        for head in heads {
+            let surface = head.surface
+            let middleX = (surface.x + surface.width / 2) * width
+            let top = surface.y * height
+            #expect(near(at(middleX, top + 3), band), "\(label): \(head.name) inside its top \(at(middleX, top + 3))")
+            #expect(near(at(middleX, top - 3), ground), "\(label): \(head.name) above its top \(at(middleX, top - 3))")
+        }
+        if let first = heads.first, let last = heads.last {
+            let middleY = (first.surface.y + first.surface.height / 2) * height
+            let left = first.surface.x * width
+            let right = (last.surface.x + last.surface.width) * width
+            #expect(near(at(left + 3, middleY), band), "\(label): inside the band's left \(at(left + 3, middleY))")
+            #expect(near(at(left - 3, middleY), ground), "\(label): left of the band \(at(left - 3, middleY))")
+            #expect(near(at(right - 3, middleY), band), "\(label): inside the band's right \(at(right - 3, middleY))")
+            #expect(near(at(right + 3, middleY), ground), "\(label): right of the band \(at(right + 3, middleY))")
+        }
+    }
+
+    // MARK: - G3, drift
+
+    /// The fingerprint is canonical JSON: equal inputs agree, each input
+    /// changes it, and the order keys were given in does not.
+    @Test func theFingerprintCoversEachInputAndNoOrder() throws {
+        let size = LampDesignRenderer.Size.widescreen
+        let tokens = LampDesignRenderer.Tokens(theme: Self.vespers, height: size.height).properties
+        let settings: [String: LampDesignRenderer.Value] = ["columns": .number(3), "rule": .bool(true), "tone": .text("warm")]
+        let files = ["/cards.html": String(repeating: "a", count: 64), "/kit.css": String(repeating: "b", count: 64)]
+        func mark(
+            reader: Int = LampDesignRenderer.readerVersion, size: LampDesignRenderer.Size = size,
+            tokens: [String: String] = tokens, settings: [String: LampDesignRenderer.Value] = settings,
+            files: [String: String] = files
+        ) -> String {
+            LampDesignRenderer.fingerprint(reader: reader, size: size, tokens: tokens, settings: settings, files: files)
+        }
+        let base = mark()
+        #expect(base.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil)
+        #expect(mark() == base)
+        var changed: [String: String] = [
+            "reader": mark(reader: LampDesignRenderer.readerVersion + 1),
+            "width": mark(size: .init(width: 1_440, height: 1_080)),
+            "height": mark(size: .init(width: 1_920, height: 1_200)),
+            "a new token": mark(tokens: tokens.merging(["--lamp-highlight-red": "#FF0000"]) { $1 }),
+            "a new setting": mark(settings: settings.merging(["glow": .number(0.2)]) { $1 }),
+            "a setting's type": mark(settings: settings.merging(["columns": .text("3")]) { $1 }),
+            "a new file": mark(files: files.merging(["/three/build/three.module.js": "c"]) { $1 }),
+            "no files": mark(files: [:]),
+        ]
+        for key in tokens.keys { changed["token \(key)"] = mark(tokens: tokens.merging([key: "x"]) { $1 }) }
+        for key in settings.keys { changed["setting \(key)"] = mark(settings: settings.merging([key: .number(9)]) { $1 }) }
+        for key in files.keys { changed["file \(key)"] = mark(files: files.merging([key: "d"]) { $1 }) }
+        for (input, fingerprint) in changed {
+            #expect(fingerprint != base, "\(input) left the fingerprint as it was")
+        }
+        #expect(Set(changed.values).count == changed.count, "two changes gave one fingerprint")
+        // As written in another order: settings from JSON, tokens and files
+        // built up the other way round.
+        let decoder = JSONDecoder()
+        let forward = try decoder.decode(
+            [String: LampDesignRenderer.Value].self, from: Data(#"{"columns": 3, "rule": true, "tone": "warm"}"#.utf8)
+        )
+        let backward = try decoder.decode(
+            [String: LampDesignRenderer.Value].self, from: Data(#"{"tone": "warm", "rule": true, "columns": 3}"#.utf8)
+        )
+        var reversedTokens: [String: String] = [:]
+        for key in tokens.keys.sorted().reversed() { reversedTokens[key] = tokens[key] }
+        var reversedFiles: [String: String] = [:]
+        for key in files.keys.sorted().reversed() { reversedFiles[key] = files[key] }
+        #expect(mark(settings: forward) == base)
+        #expect(mark(tokens: reversedTokens, settings: backward, files: reversedFiles) == base)
+    }
+
+    /// What the page is served is what is fingerprinted: a file it loads
+    /// changes the fingerprint, and the theme's tokens and the settings
+    /// reach the page.
+    @Test func whatIsServedIsFingerprinted() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        let page = assets.appendingPathComponent("served.html")
+        try """
+        <!doctype html><html><head><link rel="stylesheet" href="kit.css"></head>
+        <body><div id="box" data-lamp-frame="box"></div>
+        <script>document.getElementById("box").style.height = (window.lampSettings.tall ? 600 : 300) + "px";</script>
+        </body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let css = assets.appendingPathComponent("kit.css")
+        try "body { margin: 0; background: var(--lamp-ground); } #box { margin: 100px; height: 300px; }"
+            .write(to: css, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let first = try await session.render(page: page, theme: Self.vespers)
+        #expect(Set(first.served.keys) == ["/served.html", "/kit.css"], "\(first.served)")
+        let again = try await session.render(page: page, theme: Self.vespers)
+        #expect(again.fingerprint == first.fingerprint)
+        let tall = try await session.render(page: page, theme: Self.vespers, settings: ["tall": .bool(true)])
+        #expect(tall.fingerprint != first.fingerprint)
+        #expect(tall.frames.first?.surface.height == 0.5556, "\(tall.frames)")
+        #expect(first.frames.first?.surface.height == 0.2778, "\(first.frames)")
+        let parchment = try await session.render(page: page, theme: .parchment)
+        #expect(parchment.fingerprint != first.fingerprint)
+        try "body { margin: 0; background: var(--lamp-ground); } #box { margin: 120px; height: 300px; }"
+            .write(to: css, atomically: true, encoding: .utf8)
+        let restyled = try await session.render(page: page, theme: Self.vespers)
+        #expect(restyled.fingerprint != first.fingerprint)
+        #expect(restyled.frames.first?.surface.x == 0.0625, "\(restyled.frames)")
+    }
+
+    /// The page is drawn as pinned, and in order: `lamp.ready` asked once
+    /// it has loaded with its picture, `lamp.render(0)` after it, the clock
+    /// standing still, light appearance and no animation. The page says
+    /// what it saw by the height of its frames, which is what Lamp reads.
+    @Test func thePageIsPinnedAndReadiedInOrder() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        let dot = try #require(CGContext(
+            data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )?.makeImage())
+        try png(dot).write(to: assets.appendingPathComponent("dot.png"))
+        let page = assets.appendingPathComponent("pinned.html")
+        try """
+        <!doctype html><html><head><style>
+        body { margin: 0; background: var(--lamp-ground); }
+        div { width: 100px; }
+        @keyframes grow { from { height: 10px; } to { height: 800px; } }
+        #moving { height: 50px; animation: grow 0.001s linear forwards; }
+        #scheme { height: 100px; }
+        @media (prefers-color-scheme: dark) { #scheme { height: 400px; } }
+        </style></head><body>
+        <img id="dot" src="dot.png">
+        <div id="order" data-lamp-frame="order" style="height: 10px"></div>
+        <div id="moving" data-lamp-frame="moving"></div>
+        <div id="scheme" data-lamp-frame="scheme"></div>
+        <script>
+        const seen = [];
+        const dot = document.getElementById("dot");
+        window.lamp = {
+          get ready() {
+            seen.push("ready " + document.readyState + " " + (dot.complete && dot.naturalWidth === 4));
+            return Promise.resolve();
+          },
+          render(t) {
+            seen.push("render " + t);
+            const still = Date.now() === 1767225600000 && new Date().getTime() === 1767225600000 && performance.now() === 0;
+            const right = seen.join("|") === "ready complete true|render 0" && still;
+            document.getElementById("order").style.height = (right ? 300 : 30) + "px";
+          }
+        };
+        </script></body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let design = try await session.render(page: page, theme: Self.vespers)
+        let heights = Dictionary(uniqueKeysWithValues: design.frames.map { ($0.name, $0.surface.height) })
+        #expect(heights["order"] == 0.2778, "ready then drawn, clock still: \(heights)")
+        #expect(heights["moving"] == 0.0463, "no animation: \(heights)")
+        #expect(heights["scheme"] == 0.0926, "light appearance: \(heights)")
+    }
+
+    /// Five draws of each fixture in one session, and five each in a fresh
+    /// one, give the same frames and the same picture, cell by cell, to
+    /// 1/255: the canvas's grain included, from the seeded `Math.random`.
+    @Test func drawsAgreeFreshAndKept() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pages = try DesignFixtures.write(to: root.appendingPathComponent("Assets"))
+        let kept = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { kept.close() }
+        for (name, page) in pages {
+            var draws: [(how: String, design: LampDesignRenderer.Drawn)] = []
+            for index in 0..<5 {
+                draws.append(("kept \(index)", try await kept.render(page: page, theme: Self.vespers)))
+                let fresh = LampDesignRenderer(three: three, options: .waitingOut)
+                draws.append(("fresh \(index)", try await fresh.render(page: page, theme: Self.vespers)))
+                fresh.close()
+            }
+            let first = draws[0].design
+            let firstCells = try await cells(of: first.still)
+            for (how, design) in draws.dropFirst() {
+                #expect(design.frames == first.frames, "\(name) \(how)")
+                #expect(design.fingerprint == first.fingerprint, "\(name) \(how)")
+                let now = try await cells(of: design.still)
+                let difference = zip(firstCells, now).map { abs($0 - $1) }.max() ?? 1
+                #expect(difference <= 1.0 / 255 + 1e-9, "\(name) \(how): cells differ by \(difference * 255)/255")
+            }
+        }
+    }
+
+    /// A page of the ground token alone draws the theme's ground, to
+    /// 2/255, or a still would seam against a wash toward it.
+    @Test func aFlatGroundDrawsTheThemesGround() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/flat.html")
+        try DesignFixtures.flatGround.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let grey = LampPresentationTheme(id: "grey", backgroundColor: "#808080", foregroundColor: "#FFFFFF", accentColor: "#FF8800")
+        // Saturated, where the display's colours and sRGB part most.
+        let blue = LampPresentationTheme(id: "blue", backgroundColor: "#1E6BE5", foregroundColor: "#FFFFFF", accentColor: "#FFC107")
+        for theme in Self.themes + [grey, blue] {
+            let design = try await session.render(page: page, size: .standard, theme: theme)
+            let ground = try #require(LampPresentationColor(hex: theme.backgroundColor))
+            let read = try await cells(of: design.still, columns: 8, rows: 6)
+            for (index, value) in read.enumerated() {
+                let want = [ground.red, ground.green, ground.blue][index % 3]
+                #expect(abs(value - want) <= 2.0 / 255 + 1e-9, "\(theme.id): \(value * 255) for \(want * 255)")
+            }
+        }
+    }
+
+    // MARK: - G1, render time
+
+    static let library = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Lamp Bible/Library", isDirectory: true)
+    /// Library deck 3583373A's writing workspace, whose `Assets` hold its
+    /// 51 canvas pages.
+    static let goldenAssets = library
+        .appendingPathComponent("AgentWorkspaces/Writing/2E56C9D2-E2D0-4229-B3A4-60CC92060E09-915b127efb06e020/Assets")
+
+    /// On asking (`LAMP_DESIGN_GATES=1`), on the owner's Mac only: it reads
+    /// the library, copied out first, and is meant to be measured on a
+    /// quiet machine in Release. Each page, the golden deck's and the
+    /// fixtures, at 1920 × 1080: one cold draw in a session of its own, 3
+    /// to warm up, then 20, each stage timed. It prints what it measures,
+    /// prefixed `G1`, and asserts no time.
+    @Test(
+        .enabled(if: ProcessInfo.processInfo.environment["LAMP_DESIGN_GATES"] == "1"
+            && !ProcessInfo.processInfo.hostName.lowercased().contains("minitail")
+            && FileManager.default.fileExists(atPath: goldenAssets.path)),
+        .timeLimit(.minutes(60))
+    )
+    func timeEveryPage() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        // Copied, never moved or written: the library is only read.
+        for name in try FileManager.default.contentsOfDirectory(atPath: Self.goldenAssets.path)
+        where ["html", "js", "jpg", "png"].contains((name as NSString).pathExtension.lowercased()) {
+            try FileManager.default.copyItem(
+                at: Self.goldenAssets.appendingPathComponent(name), to: assets.appendingPathComponent(name)
+            )
+        }
+        let golden = try FileManager.default.contentsOfDirectory(atPath: assets.path)
+            .filter { $0.hasSuffix(".html") }.sorted().map { assets.appendingPathComponent($0) }
+        let fixtures = try DesignFixtures.write(to: assets).map(\.page)
+        print("G1 pages: \(golden.count) golden, \(fixtures.count) fixtures")
+        var byStage: [String: [Double]] = [:]
+        var pageTimes: [(page: String, median: Double, p90: Double, cold: Double)] = []
+        var colds: [Double] = []
+        var coldStages: [String: [Double]] = [:]
+        let warm = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { warm.close() }
+        func total(_ design: LampDesignRenderer.Drawn) -> Double { design.stages.map(\.seconds).reduce(0, +) }
+        for page in golden + fixtures {
+            let fresh = LampDesignRenderer(three: three, options: .waitingOut)
+            let cold = try await fresh.render(page: page, theme: Self.vespers)
+            fresh.close()
+            colds.append(total(cold))
+            for (stage, seconds) in cold.stages { coldStages[stage, default: []].append(seconds) }
+            for _ in 0..<3 { _ = try await warm.render(page: page, theme: Self.vespers) }
+            var totals: [Double] = []
+            for _ in 0..<20 {
+                let design = try await warm.render(page: page, theme: Self.vespers)
+                totals.append(total(design))
+                for (stage, seconds) in design.stages { byStage[stage, default: []].append(seconds) }
+            }
+            let line = (page.lastPathComponent, Self.median(totals), Self.percentile(totals, 0.9), total(cold))
+            pageTimes.append(line)
+            print(String(format: "G1 page %@ median %.1f ms p90 %.1f ms cold %.1f ms", line.0, line.1 * 1_000, line.2 * 1_000, line.3 * 1_000))
+        }
+        for stage in ["load", "fonts", "images", "ready", "draw", "read", "snapshot", "still", "fingerprint"] {
+            let times = byStage[stage] ?? []
+            print(String(format: "G1 stage %@ median %.2f ms p90 %.2f ms (n %d)", stage, Self.median(times) * 1_000,
+                         Self.percentile(times, 0.9) * 1_000, times.count))
+        }
+        for (stage, times) in coldStages.sorted(by: { $0.key < $1.key }) {
+            print(String(format: "G1 cold stage %@ median %.1f ms max %.1f ms", stage, Self.median(times) * 1_000, (times.max() ?? 0) * 1_000))
+        }
+        let allTotals = pageTimes.map(\.median)
+        print(String(format: "G1 all pages: median of medians %.1f ms; cold median %.1f ms max %.1f ms",
+                     Self.median(allTotals) * 1_000, Self.median(colds) * 1_000, (colds.max() ?? 0) * 1_000))
+        for slow in pageTimes.sorted(by: { $0.p90 > $1.p90 }).prefix(5) {
+            print(String(format: "G1 slowest %@ p90 %.1f ms median %.1f ms", slow.page, slow.p90 * 1_000, slow.median * 1_000))
+        }
+        let worst = pageTimes.map(\.p90).max() ?? 0
+        let tier = worst <= 0.15 ? "within the 150 ms target"
+            : worst <= 0.3 ? "over 150 ms, under 300 ms: no debounce"
+            : worst <= 1 ? "past 300 ms: Studio's re-render is debounced"
+            : "past 1 s: designs render at build time only"
+        print(String(format: "G1 tier: slowest p90 %.1f ms, %@", worst * 1_000, tier))
+        #expect(pageTimes.count == golden.count + fixtures.count)
+    }
+
+    // MARK: - Helpers
+
+    static func median(_ values: [Double]) -> Double { percentile(values, 0.5) }
+
+    /// The nearest-rank percentile.
+    static func percentile(_ values: [Double], _ fraction: Double) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        let rank = Int((fraction * Double(sorted.count)).rounded(.up))
+        return sorted[min(max(rank - 1, 0), sorted.count - 1)]
+    }
+
+    private func png(_ image: CGImage) throws -> Data {
+        try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    }
+
+    /// `image`'s pixels in sRGB, four bytes each, from its top row: read
+    /// off the main actor, which every suite drawing a page shares.
+    private func rgb(of image: CGImage) async throws -> [UInt8] {
+        try await Task.detached { try Self.pixels(of: image) }.value
+    }
+
+    private nonisolated static func pixels(of image: CGImage) throws -> [UInt8] {
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(
+            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return pixels
+    }
+
+    /// The mean of each cell of `image`, read in sRGB, as red, green and
+    /// blue from 0 to 1, row by row.
+    private func cells(of image: CGImage, columns: Int = 48, rows: Int = 27) async throws -> [Double] {
+        try await Task.detached { try Self.means(of: image, columns: columns, rows: rows) }.value
+    }
+
+    private nonisolated static func means(of image: CGImage, columns: Int, rows: Int) throws -> [Double] {
+        let width = image.width, height = image.height
+        let pixels = try Self.pixels(of: image)
+        var means: [Double] = []
+        for row in 0..<rows {
+            for column in 0..<columns {
+                var sums = [0.0, 0.0, 0.0]
+                var count = 0.0
+                for y in (row * height / rows)..<((row + 1) * height / rows) {
+                    for x in (column * width / columns)..<((column + 1) * width / columns) {
+                        let at = (y * width + x) * 4
+                        for channel in 0..<3 { sums[channel] += Double(pixels[at + channel]) }
+                        count += 1
+                    }
+                }
+                means += sums.map { $0 / max(count, 1) / 255 }
+            }
+        }
+        return means
+    }
+}

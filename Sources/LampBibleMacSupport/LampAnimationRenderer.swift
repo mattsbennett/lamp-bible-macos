@@ -754,7 +754,7 @@ public enum LampAnimationRenderer {
     /// `work`'s answer, or `RenderError.timedOut` after `seconds` without
     /// waiting on it further: a promise the page never settles leaves its
     /// call pending for good, and a task group would wait for it.
-    private static func within<Value: Sendable>(
+    static func within<Value: Sendable>(
         _ seconds: Double?,
         _ step: String,
         _ work: @escaping @MainActor () async throws -> Value
@@ -791,7 +791,7 @@ public enum LampAnimationRenderer {
 
     /// Refuses every load but the page's own address, and the data and blob
     /// addresses a page makes for itself.
-    private static func blockEverythingElse() async throws -> WKContentRuleList? {
+    static func blockEverythingElse() async throws -> WKContentRuleList? {
         // One rule a scheme: a content rule's pattern has no alternation.
         let allowed = [scheme, "data", "blob", "about"].map {
             #"{"trigger":{"url-filter":"^\#($0):"},"action":{"type":"ignore-previous-rules"}}"#
@@ -873,7 +873,7 @@ public enum LampAnimationRenderer {
 
     /// Serves the page's folder and Lamp's three.js, and nothing else; and
     /// keeps what the page reports going wrong.
-    private final class SceneFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
+    final class SceneFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
         let folder: URL
         let three: URL
         /// The files of three.js Lamp ships, by npm's path: the only ones
@@ -987,7 +987,7 @@ public enum LampAnimationRenderer {
             return String(html[..<after]) + map + String(html[after...])
         }
 
-        private static func mimeType(_ fileExtension: String) -> String {
+        static func mimeType(_ fileExtension: String) -> String {
             switch fileExtension.lowercased() {
             case "html", "htm": "text/html; charset=utf-8"
             case "js", "mjs": "text/javascript"

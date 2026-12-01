@@ -268,8 +268,11 @@ struct LampAnimationRendererTests {
 
     /// Given a short timeout, so the test proves the giving up without
     /// waiting out the real one; and judged by what was thrown and left, not
-    /// by how long the machine took, which load stretched past any bound.
-    @Test(.timeLimit(.minutes(1)))
+    /// by how long the machine took, which load stretched past any bound:
+    /// under the suite's limit, not a minute of its own, which the full
+    /// suite on a loaded machine took 57 seconds of before the design gates
+    /// came, and more after.
+    @Test
     func aFrameThatNeverFinishesIsGivenUpOnAndLeavesNothing() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -93,6 +93,8 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
         var layout: LampPresentationBackdrop.Treatment?
         var reading: LampPresentationWashReading?
         var theme: LampPresentationTheme
+        /// How each composed frame fitted its words, as the canvas reports.
+        var fits: [LampPresentationFrameFit] = []
 
         var asks: [LampPresentationJudgedAsk] {
             if case .judged(let asks) = judged { return asks }
@@ -268,9 +270,10 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
         var judged = LampPresentationSlideJudgement.unreadable
         var frames: [LampPresentationFrameTreatment] = []
         var layout: LampPresentationBackdrop.Treatment?
+        var fits: [LampPresentationFrameFit] = []
         let canvas = LampPresentationSlideCanvas(
             slide: probed, style: .init(deck: deck), assetURL: assetURL,
-            reportsBackdrop: { layout = $0 }, reportsFrameTreatments: { frames = $0 }
+            reportsBackdrop: { layout = $0 }, reportsFrames: { fits = $0 }, reportsFrameTreatments: { frames = $0 }
         )
         .reportingAsks { judged = $0 }
         let width: CGFloat = deck.aspectRatio == .widescreen ? 1_600 : 1_200
@@ -279,7 +282,7 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
         _ = renderer.cgImage
         return Probe(
             judged: judged, frames: frames, layout: probed.composedPlan == nil ? layout : nil,
-            reading: canvas.washReading(), theme: canvas.judgingTheme
+            reading: canvas.washReading(), theme: canvas.judgingTheme, fits: fits
         )
     }
 }
