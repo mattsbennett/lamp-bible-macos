@@ -41,8 +41,8 @@ public struct CommentaryFrontMatterPlace: Hashable, Sendable {
 
     /// Where a search hit opens in the commentary pane: a front-matter
     /// section, by the hit's `place`, never by its `id`; nil for any other
-    /// hit, which opens as it always has. The block a place names is M4's,
-    /// so a hit opens its section from the top.
+    /// hit, which opens as it always has. Core names no block in a hit's
+    /// place (its anchor is nil), so a hit opens its section from the top.
     public init?(searchHit result: LampModuleSearchResult) {
         guard case .commentaryFrontMatter(let moduleID, let book, let sectionID, _)? = result.place else { return nil }
         self.init(moduleID: moduleID, bookNumber: book, sectionID: sectionID)

@@ -2192,6 +2192,7 @@ struct TranslationReaderView: View, Equatable {
             // whichever translation holds it.
             prepareChapterForStudy(reference: reference)
             workspace.focusVerse(reference)
+            studyPane.verseWasSelected(reference)
             if !Self.keepsVerseTool(studyPane.tool) {
                 studyPane.tool = model.hasPersonalNote(for: reference) || model.hasInstalledNote(for: reference)
                     ? "notes"
@@ -2542,6 +2543,8 @@ struct TranslationReaderView: View, Equatable {
         // the scroll of the next verse chosen from elsewhere in the chapter.
         isSelectingVerseFromReader = reference != workspace.selectedVerseReference
         workspace.focusVerse(reference)
+        // The verse chosen again too, which changes no verse number.
+        studyPane.verseWasSelected(reference)
     }
 
     private func openLexicon(_ lookup: LexiconLookupLink) {

@@ -160,16 +160,20 @@ struct CommentaryFrontMatterPaneTests {
         defer { pane.close() }
         pane.scrollLink.readerDidScroll(to: 45_008_010)
         pane.show(try frontMatter())
-        #expect(pane.top == 0, "front matter opens at its top")
+        // At its top: the text's first line, or the inset above it, as a
+        // resize while the window lays out puts the first line at the edge.
+        let opened = pane.top
+        #expect(opened <= StudyPaneMetrics.contentInset, "front matter opens at its top")
+        #expect(try pane.topOffset() == 0)
 
         var sent: [Int] = []
         let watch = pane.scrollLink.toolAnchors.sink { sent.append($0) }
         defer { watch.cancel() }
         pane.scrollLink.readerAnchors.send(45_008_020)
-        #expect(pane.top == 0)
+        #expect(pane.top == opened)
         pane.coordinator.follow(45_008_001)
         pane.coordinator.follow(45_008_020)
-        #expect(pane.top == 0)
+        #expect(pane.top == opened)
 
         try pane.scroll(to: 1_500)
         let scrolled = pane.top
@@ -198,7 +202,7 @@ struct CommentaryFrontMatterPaneTests {
         pane.coordinator.follow(nil)
         pane.show(chapter)
         pane.show(try frontMatter())
-        #expect(pane.top == 0)
+        #expect(try pane.topOffset() == 0)
         pane.scrollLink.readerDidScroll(to: 45_008_010)
         pane.show(chapter)
         #expect(try pane.topOffset() == atTen)
@@ -262,5 +266,114 @@ struct CommentaryFrontMatterPaneTests {
         await entry.show(moduleID: "ESVSB", bookNumber: nil, read: read)
         #expect(entry.reads == 3)
         #expect(entry.way == nil)
+    }
+    // MARK: Review round 2
+
+    /// Selecting a verse brings the pane back though it is the verse
+    /// already selected, which changes no verse number; clearing the
+    /// selection does not.
+    @Test func reselectingTheSelectedVerseReturnsThePane() {
+        let pane = StudyPaneState()
+        let place = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes")
+        pane.commentaryPlace = place
+        pane.verseWasSelected(nil)
+        #expect(pane.commentaryPlace == place)
+        pane.verseWasSelected(45_008_001)
+        #expect(pane.commentaryPlace == nil)
+        // Again, on the same verse.
+        pane.commentaryPlace = place
+        pane.verseWasSelected(45_008_001)
+        #expect(pane.commentaryPlace == nil)
+    }
+
+    /// A read held until released.
+    private actor Gate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private(set) var arrived = 0
+        func wait() async {
+            arrived += 1
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        func open() {
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    /// A, then B, then A again before the first A's read answers: the
+    /// first read, let go of, neither clears nor overwrites the entry the
+    /// second A read.
+    @Test func onlyTheLatestEntryReadPublishes() async throws {
+        let entry = CommentaryFrontMatterEntry()
+        let gate = Gate()
+        func section(_ title: String) -> LampCommentaryFrontMatterSection {
+            LampCommentaryFrontMatterSection(moduleID: "A", bookNumber: 45, sectionID: "intro", parentSectionID: nil,
+                                             title: title, depth: 0, orderIndex: 0)
+        }
+        let stale = [section("Stale")]
+        let found = [section("Fresh")]
+        let slow: CommentaryFrontMatterEntry.Read = { _, _ in
+            await gate.wait()
+            return stale
+        }
+        let fresh: CommentaryFrontMatterEntry.Read = { moduleID, _ in
+            moduleID == "A" ? found : []
+        }
+        let first = Task { await entry.show(moduleID: "A", bookNumber: 45, read: slow) }
+        while await gate.arrived == 0 { await Task.yield() }
+        first.cancel()
+        await entry.show(moduleID: "B", bookNumber: 45, read: fresh)
+        await entry.show(moduleID: "A", bookNumber: 45, read: fresh)
+        #expect(entry.way?.title == "Fresh")
+        await gate.open()
+        await first.value
+        #expect(entry.way?.title == "Fresh", "the read let go of changed nothing")
+        #expect(entry.book == CommentaryFrontMatterPlace(moduleID: "A", bookNumber: 45))
+
+        // A read let go of while it was the latest is read again.
+        let other = CommentaryFrontMatterEntry()
+        let held = Task { await other.show(moduleID: "A", bookNumber: 45, read: slow) }
+        while await gate.arrived < 2 { await Task.yield() }
+        held.cancel()
+        await gate.open()
+        await held.value
+        #expect(other.way == nil)
+        await other.show(moduleID: "A", bookNumber: 45, read: fresh)
+        #expect(other.way?.title == "Fresh")
+    }
+
+    /// The bar steps through an outline only of the book asked for, by
+    /// bytes: while another book's place is read, it has none.
+    @Test func theBarStepsOnlyThroughTheBookAskedFor() throws {
+        let sections = [
+            LampCommentaryFrontMatterSection(moduleID: "NIC", bookNumber: 45, sectionID: "intro", parentSectionID: nil,
+                                             title: "Introduction", depth: 0, orderIndex: 0),
+            LampCommentaryFrontMatterSection(moduleID: "NIC", bookNumber: 45, sectionID: "themes", parentSectionID: "intro",
+                                             title: "Themes", depth: 1, orderIndex: 1),
+        ]
+        let root = URL(fileURLWithPath: "/nonexistent-library")
+        let load = CommentaryFrontMatterLoad.page(CommentaryFrontMatterPage(
+            place: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes"),
+            contents: LampCommentaryFrontMatterContents(sections: sections),
+            page: LampCommentaryFrontMatterPage(section: sections[1], blocks: [], blocksJSON: "[]"),
+            media: CommentaryModuleMedia(
+                items: [],
+                folders: LampBookMediaFiles.libraryFolders(libraryRootURL: root, moduleID: "NIC", kind: .commentary, otherModulesOfKind: ["NIC"]),
+                libraryRootURL: root
+            )
+        ))
+        // Another section of the same book: the outline steps on.
+        let same = try #require(load.navigation(toward: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "intro")))
+        #expect(same.shownSectionID == "themes")
+        #expect(same.previous?.sectionID == "intro" && same.next == nil)
+        // Another book, or another commentary: none.
+        #expect(load.navigation(toward: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 46, sectionID: "intro")) == nil)
+        #expect(load.navigation(toward: CommentaryFrontMatterPlace(moduleID: "ESVSB", bookNumber: 45, sectionID: "intro")) == nil)
+        let missing = CommentaryFrontMatterLoad.missing(
+            CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "gone"),
+            LampCommentaryFrontMatterContents(sections: sections)
+        )
+        let lost = try #require(missing.navigation(toward: CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "gone")))
+        #expect(lost.shownSectionID == nil && lost.contents.sections.count == 2)
     }
 }

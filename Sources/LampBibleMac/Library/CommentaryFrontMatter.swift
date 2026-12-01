@@ -38,6 +38,40 @@ enum CommentaryFrontMatterLoad: Sendable {
         case .top(_, let contents), .missing(_, let contents): contents
         }
     }
+
+    /// The place it answers.
+    var place: CommentaryFrontMatterPlace {
+        switch self {
+        case .page(let page): page.place
+        case .top(let place, _), .missing(let place, _): place
+        }
+    }
+
+    /// How the pane's bar steps from here: the book's outline, the section
+    /// shown, and the sections before and after it. Nil unless this load's
+    /// commentary and book are `requested`'s, by bytes: while another
+    /// book's place is read, the outline held is the last book's, and its
+    /// section ids opened in the new book an unrelated section or none
+    /// (found by Codex).
+    func navigation(toward requested: CommentaryFrontMatterPlace) -> CommentaryFrontMatterNavigation? {
+        guard place.at(nil) == requested.at(nil) else { return nil }
+        guard case .page(let page) = self else {
+            return CommentaryFrontMatterNavigation(contents: contents, shownSectionID: nil, previous: nil, next: nil)
+        }
+        let shown = page.page.section.sectionID
+        let around = contents.neighbours(of: shown)
+        return CommentaryFrontMatterNavigation(contents: contents, shownSectionID: shown, previous: around.previous, next: around.next)
+    }
+}
+
+/// The front-matter bar's contents menu and its Previous and Next.
+struct CommentaryFrontMatterNavigation {
+    let contents: LampCommentaryFrontMatterContents
+    /// The section shown; nil for the list from the top or a section not
+    /// found.
+    let shownSectionID: String?
+    let previous: LampCommentaryFrontMatterSection?
+    let next: LampCommentaryFrontMatterSection?
 }
 
 enum CommentaryFrontMatterReader {
@@ -288,23 +322,36 @@ final class CommentaryFrontMatterEntry {
         return (title, book.at(contents.entrySectionID))
     }
 
+    /// Which `show` is the latest: only its read may publish or clear what
+    /// this holds. A read let go of, A then B then A again before the first
+    /// A answered, cleared the entry the second A had asked for, and the
+    /// way in was gone until the book changed (found by Codex).
+    @ObservationIgnored private var generation = 0
+
     /// Reads the outline of `bookNumber` in `moduleID` with `read`, unless
-    /// it holds that one already. A read failed is no front matter.
+    /// it holds that one already, read. A read failed is no front matter; a
+    /// read cancelled, as a pane put away cancels it, is read again by the
+    /// next `show`.
     func show(moduleID: String?, bookNumber: Int?, read: Read) async {
         let wanted = moduleID.flatMap { id in bookNumber.map { CommentaryFrontMatterPlace(moduleID: id, bookNumber: $0) } }
-        guard wanted != book else { return }
+        // Held and read: nothing to do. Held but not yet read, the read that
+        // asked for it was let go of, so this one reads it.
+        guard wanted != book || (wanted != nil && contents == nil) else { return }
+        generation += 1
+        let mine = generation
         book = wanted
         contents = nil
         guard let wanted else { return }
         reads += 1
-        let sections = (try? await read(wanted.moduleID, wanted.bookNumber)) ?? []
-        // A later book asked for meanwhile has its own read.
-        guard book == wanted else { return }
-        // Cancelled, as a pane put away is, the next show reads again.
-        guard !Task.isCancelled else {
-            book = nil
-            return
+        let sections: [LampCommentaryFrontMatterSection]?
+        do {
+            sections = try await read(wanted.moduleID, wanted.bookNumber)
+        } catch {
+            sections = Task.isCancelled ? nil : []
         }
+        // A later show has its own read.
+        guard mine == generation else { return }
+        guard let sections, !Task.isCancelled else { return }
         contents = LampCommentaryFrontMatterContents(sections: sections)
     }
 }

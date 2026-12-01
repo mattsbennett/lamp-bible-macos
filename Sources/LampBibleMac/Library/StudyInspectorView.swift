@@ -114,6 +114,16 @@ final class StudyPaneState {
     /// chapter.
     var commentaryPlace: CommentaryFrontMatterPlace?
 
+    /// A verse selected in the reader, whether or not it was the one
+    /// selected already: the commentary pane comes back to the reader's
+    /// chapter (`CommentaryPaneContent.returnsToReader`). Called by the
+    /// selection itself, as choosing the verse already chosen changes no
+    /// verse number for a change handler to see (found by Codex).
+    func verseWasSelected(_ reference: Int?) {
+        guard commentaryPlace != nil, CommentaryPaneContent.returnsToReader(on: .verseSelected(reference)) else { return }
+        commentaryPlace = nil
+    }
+
     /// Takes up a tab's pane. A tab that has never chosen a tool starts on
     /// `defaultTool`, and one saved with a tool since removed — the
     /// translation tab, which side by side replaced — on the commentary.
@@ -3143,7 +3153,7 @@ private struct CommentaryInspectorView: View {
         .task(id: frontMatterRequest) { await loadFrontMatter() }
         // A verse selected in the reader brings the pane back to it.
         .onChange(of: reader.selectedVerseReference) { _, verse in
-            returnToReader(on: .verseSelected(verse))
+            studyPane.verseWasSelected(verse)
         }
         // A tab chosen again shows its chapter's commentary in this update,
         // from the recent ones, rather than the last tab's until it is read.
@@ -3350,11 +3360,11 @@ private struct CommentaryInspectorView: View {
     /// While the pane shows front matter: the way back to the reader's
     /// chapter, the book's contents, and the sections before and after.
     private func frontMatterBar(_ place: CommentaryFrontMatterPlace) -> some View {
-        let load = frontMatter?.load
-        let contents = load?.contents
-        var shownID: String?
-        if case .page(let page)? = load { shownID = page.page.section.sectionID }
-        let around = shownID.flatMap { id in contents.map { $0.neighbours(of: id) } }
+        // Only an outline of the book asked for: while another book's place
+        // is read, the menu and arrows wait for its own.
+        let navigation = frontMatter?.load?.navigation(toward: place)
+        let contents = navigation?.contents
+        let shownID = navigation?.shownSectionID
         return HStack(spacing: 6) {
             Button {
                 returnToReader(on: .back)
@@ -3387,21 +3397,21 @@ private struct CommentaryInspectorView: View {
                 .help("Front matter contents")
             }
 
-            if let around {
+            if let navigation, navigation.shownSectionID != nil {
                 Button {
-                    around.previous.map { open(place.at($0.sectionID)) }
+                    navigation.previous.map { open(place.at($0.sectionID)) }
                 } label: {
                     Image(systemName: "chevron.up")
                 }
-                .disabled(around.previous == nil)
-                .help(around.previous.map { "Previous: \($0.title)" } ?? "Previous section")
+                .disabled(navigation.previous == nil)
+                .help(navigation.previous.map { "Previous: \($0.title)" } ?? "Previous section")
                 Button {
-                    around.next.map { open(place.at($0.sectionID)) }
+                    navigation.next.map { open(place.at($0.sectionID)) }
                 } label: {
                     Image(systemName: "chevron.down")
                 }
-                .disabled(around.next == nil)
-                .help(around.next.map { "Next: \($0.title)" } ?? "Next section")
+                .disabled(navigation.next == nil)
+                .help(navigation.next.map { "Next: \($0.title)" } ?? "Next section")
             }
         }
         .buttonStyle(.lampSecondary)
