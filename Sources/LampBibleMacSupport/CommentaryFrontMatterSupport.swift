@@ -1,4 +1,5 @@
 import Foundation
+import LampCore
 import LampModuleKit
 
 /// A 2.3 commentary's front-matter section as the commentary pane opens it:
@@ -37,6 +38,22 @@ public struct CommentaryFrontMatterPlace: Hashable, Sendable {
     public func at(_ sectionID: String?) -> CommentaryFrontMatterPlace {
         CommentaryFrontMatterPlace(moduleID: moduleID, bookNumber: bookNumber, sectionID: sectionID)
     }
+
+    /// Where a search hit opens in the commentary pane: a front-matter
+    /// section, by the hit's `place`, never by its `id`; nil for any other
+    /// hit, which opens as it always has. The block a place names is M4's,
+    /// so a hit opens its section from the top.
+    public init?(searchHit result: LampModuleSearchResult) {
+        guard case .commentaryFrontMatter(let moduleID, let book, let sectionID, _)? = result.place else { return nil }
+        self.init(moduleID: moduleID, bookNumber: book, sectionID: sectionID)
+    }
+}
+
+/// What every module search the Mac makes asks of core: a commentary's front
+/// matter beside its units (core's 0109). One constant, so Search and the
+/// palette cannot disagree.
+public enum CommentaryFrontMatterSearch {
+    public static let includesFrontMatter = true
 }
 
 /// What the commentary pane shows: a front-matter place it was sent to, or

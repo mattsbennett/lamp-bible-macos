@@ -108,6 +108,8 @@ struct LibraryRootView: View {
     /// whether it opens on the last tabs any window saved or on a fresh one.
     @State private var isResumingReaderSession = false
     @State private var readerSidebar: ReaderSidebar?
+    /// The commentary pane's commentary, which a front-matter hit opens in.
+    @AppStorage("studyInspector.commentaryModuleID") private var preferredCommentaryID = ""
     /// Whether AI features are shown (`AIFeatures`). Off, the reader's chat
     /// has no button, no shortcut and no pane, and no conversation is taken
     /// up or started; the chats on disk are kept for when it is on again.
@@ -2028,6 +2030,8 @@ fileprivate enum LibraryRoute {
     case location(ReaderLocation, placement: CommandPalettePlacement)
     case analysis(String)
     case dictionary(String, word: String?)
+    /// A commentary's front-matter section, in the commentary pane.
+    case commentaryFrontMatter(CommentaryFrontMatterPlace)
     case search(String)
     case section(LibrarySection)
     case book(moduleID: String, sectionID: String?, anchor: String? = nil)
@@ -2076,6 +2080,14 @@ extension LibraryRootView {
             studyPane.tool = "dictionary"
             readerSidebar = .study
             selection = .section(.reader)
+        case .commentaryFrontMatter(let place):
+            // Its commentary made the pane's, then the place set, as the
+            // pane shows a place only in its own commentary.
+            preferredCommentaryID = place.moduleID
+            studyPane.commentaryPlace = place
+            studyPane.tool = "commentary"
+            readerSidebar = .study
+            selection = .section(.reader)
         case .search(let words):
             workspace.requestedSearch = words
         case .section(let section):
@@ -2114,6 +2126,8 @@ extension LibraryRootView {
 
     /// Where a library search result goes, as the Search pane opens it.
     fileprivate func libraryRoute(for result: LampModuleSearchResult, placement: CommandPalettePlacement) -> LibraryRoute {
+        // A commentary's front matter opens by its place, in the pane.
+        if let place = CommentaryFrontMatterPlace(searchHit: result) { return .commentaryFrontMatter(place) }
         switch result.kind {
         case .devotional:
             guard let id = LampSearchResultIdentity.entryID(
@@ -2217,6 +2231,7 @@ extension LibraryRootView {
         let groups = (try? await model.library.searchModulesByKind(
             query: words, kinds: kinds, moduleIDs: searchable,
             preferredTranslationID: kind == nil ? model.readingTranslationID : nil,
+            includesCommentaryFrontMatter: CommentaryFrontMatterSearch.includesFrontMatter,
             limit: kind == nil ? Self.paletteMainPage : Self.paletteKindPage
         )) ?? []
         // Sections in the order Search shelves them, which both apps follow.

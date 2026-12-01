@@ -1486,6 +1486,15 @@ struct UnifiedSearchView: View {
                 }
                 .buttonStyle(.lampSecondary)
                 .controlSize(.small)
+            } else if CommentaryFrontMatterPlace(searchHit: result) != nil {
+                // A commentary's front matter, which has no passage: its
+                // section, in the commentary pane.
+                Button("Open in Commentary", systemImage: "text.book.closed") {
+                    saveSearch()
+                    openKind(result)
+                }
+                .buttonStyle(.lampProminent)
+                .controlSize(.small)
             } else if [.devotional, .plan, .quiz].contains(result.kind) {
                 Button("Open \(result.kind.displayName)", systemImage: icon(for: result.kind)) {
                     saveSearch()

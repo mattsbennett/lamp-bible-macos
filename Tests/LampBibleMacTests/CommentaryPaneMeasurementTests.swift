@@ -36,6 +36,9 @@ import Testing
 ///   blocks, a heading, eight paragraphs and a 6-column, 14-row comparison
 ///   table.
 ///
+/// `measuresSearchingWithFrontMatter` times core's module search with and
+/// without front matter on 27 volumes of it.
+///
 /// `measuresTheFrontMatterReads` times the three library reads a section
 /// opens with (its book's sections, the section, the volume's media) on a
 /// scratch library holding that section among 22 top-level ones, as
@@ -602,6 +605,72 @@ struct CommentaryPaneMeasurementTests {
                 format: "SCALE commentaryFrontMatterEntry run=%d reads=%d entryMs=%.2f sameBookMs=%.3f",
                 run, entry.reads, entryMs, againMs
             ))
+        }
+    }
+    /// Search with and without front matter (core's 0109, which the Mac
+    /// turns on): 27 volumes, one a New Testament book, each with 22
+    /// front-matter sections and a chapter of ten notes, all in the words
+    /// searched. Each search through the library as Search makes it: one
+    /// kind (commentaries, 250) and the page of every kind (60).
+    @Test(.enabled(if: enabled()))
+    func measuresSearchingWithFrontMatter() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-front-matter-search-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true))
+        let books = ["Matthew", "Mark", "Luke", "John", "Acts", "Romans", "1 Corinthians", "2 Corinthians", "Galatians",
+                     "Ephesians", "Philippians", "Colossians", "1 Thessalonians", "2 Thessalonians", "1 Timothy",
+                     "2 Timothy", "Titus", "Philemon", "Hebrews", "James", "1 Peter", "2 Peter", "1 John", "2 John",
+                     "3 John", "Jude", "Revelation"]
+        for (index, book) in books.enumerated() {
+            let number = 40 + index
+            let id = "SCALE_\(number)"
+            let sections = (0..<22).map { section in
+                #"{"id":"s\#(section)","title":"Section \#(section)","blocks":[\#(Self.paragraphBlock(Self.comment(length: 1_200)))]}"#
+            }
+            let verses = (1...10).map { verse in
+                #"{"sv":\#(number * 1_000_000 + 1_000 + verse),"commentary":{"text":"\#(Self.comment(length: 900).text)"}}"#
+            }
+            let volume = #"""
+            {"meta":{"schemaVersion":"2.3","id":"\#(id)","type":"commentary","seriesAbbrev":"SCALE",
+                     "seriesFull":"Scale Notes","title":"Scale Notes on \#(book)"},
+             "book":"\#(book)","bookNumber":\#(number),
+             "frontMatter":{"sections":[\#(sections.joined(separator: ","))]},
+             "chapters":[{"chapter":1,"verses":[\#(verses.joined(separator: ","))]}]}
+            """#
+            let archive = root.appendingPathComponent("\(id).lamp")
+            _ = try LampModuleCompiler().compile(data: Data(volume.utf8), sourceFilename: "\(id).json", destinationURL: archive)
+            _ = try await library.install(from: archive)
+        }
+
+        let clock = ContinuousClock()
+        for words in ["justified", "faith law"] {
+            for includes in [false, true] {
+                var kindMs: [Double] = []
+                var pageMs: [Double] = []
+                var kindHits = 0
+                var frontMatterHits = 0
+                for _ in 1...max(runs, 1) {
+                    var start = clock.now
+                    let hits = try await library.searchModules(
+                        query: words, kinds: [.commentary], includesCommentaryFrontMatter: includes, limit: 250
+                    )
+                    kindMs.append(Self.milliseconds(clock.now - start))
+                    kindHits = hits.count
+                    frontMatterHits = hits.filter { CommentaryFrontMatterPlace(searchHit: $0) != nil }.count
+                    start = clock.now
+                    _ = try await library.searchModulesByKind(query: words, includesCommentaryFrontMatter: includes, limit: 60)
+                    pageMs.append(Self.milliseconds(clock.now - start))
+                }
+                #expect(includes ? frontMatterHits > 0 : frontMatterHits == 0, "front matter found only when asked for")
+                func mean(_ values: [Double]) -> Double { values.reduce(0, +) / Double(max(values.count, 1)) }
+                print(String(
+                    format: "SCALE commentaryFrontMatterSearch words=\"%@\" frontMatter=%@ runs=%d kindHits=%d frontMatterHits=%d kindMs=%.2f (first %.2f) pageMs=%.2f (first %.2f)",
+                    words, includes ? "on" : "off", kindMs.count, kindHits, frontMatterHits,
+                    mean(kindMs), kindMs.first ?? 0, mean(pageMs), pageMs.first ?? 0
+                ))
+            }
         }
     }
 }

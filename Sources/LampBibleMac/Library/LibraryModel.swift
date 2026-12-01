@@ -1178,6 +1178,7 @@ final class LibraryModel: ObservableObject {
                         highlightThemes: highlightThemes,
                         listsHighlights: listsHighlights,
                         devotionalCriteria: devotionalCriteria,
+                        includesCommentaryFrontMatter: CommentaryFrontMatterSearch.includesFrontMatter,
                         limit: 250
                     )
                     kindsWithMore = []
@@ -1198,6 +1199,7 @@ final class LibraryModel: ObservableObject {
                         listsHighlights: listsHighlights,
                         devotionalCriteria: devotionalCriteria,
                         preferredTranslationID: reading,
+                        includesCommentaryFrontMatter: CommentaryFrontMatterSearch.includesFrontMatter,
                         limit: 60
                     )
                     results = groups.flatMap(\.results)
