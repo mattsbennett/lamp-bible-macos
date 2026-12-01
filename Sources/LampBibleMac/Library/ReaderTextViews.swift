@@ -111,8 +111,14 @@ struct ReaderParagraph: Identifiable {
 
 /// The reader and every compact scripture preview use this one grouping rule so
 /// paragraph markers, headings, and poetry produce the same breaks everywhere.
+///
+/// The reader also carries a verse's lines on as the phone does
+/// (`carriesOnLines`): a verse whose first words come before its first line
+/// carries on the paragraph before, and one whose last line is set flush
+/// carries on into the prose after it (`ReaderVerseLayout`). The previews
+/// draw no lines, so they keep each poetry verse a paragraph of its own.
 enum ReaderParagraphPlanner {
-    static func paragraphs(in chapter: LampChapter) -> [ReaderParagraph] {
+    static func paragraphs(in chapter: LampChapter, carriesOnLines: Bool = false) -> [ReaderParagraph] {
         let headingVerses = Set(chapter.headings.map(\.beforeVerse))
         var result: [ReaderParagraph] = []
         var current: [LampVerse] = []
@@ -123,17 +129,40 @@ enum ReaderParagraphPlanner {
             current = []
         }
 
+        guard carriesOnLines else {
+            for verse in chapter.verses {
+                let isPoetry = verse.poetry != nil
+                let followsPoetry = current.last?.poetry != nil
+                let startsParagraph = current.isEmpty
+                    || verse.beginsParagraph
+                    || headingVerses.contains(verse.number)
+                    || isPoetry
+                    || followsPoetry
+                if startsParagraph { flushCurrent() }
+                current.append(verse)
+                if isPoetry { flushCurrent() }
+            }
+            flushCurrent()
+            return result
+        }
+
+        // Where a verse's own lines begin and end: by its lines where it has
+        // lines to draw, else as a verse of poetry or of prose.
+        var endsInPoetry = false
         for verse in chapter.verses {
-            let isPoetry = verse.poetry != nil
-            let followsPoetry = current.last?.poetry != nil
+            let lines = ReaderVerseLayout.carryOn(of: verse)
+            let beginsLine = lines?.beginsLine ?? (verse.poetry != nil)
+            // A verse whose first words carry on the line before is never
+            // parted from it by poetry, only by a paragraph or a heading.
+            let partsAtPoetry = lines?.beginsLine == false ? false : (endsInPoetry || beginsLine)
             let startsParagraph = current.isEmpty
                 || verse.beginsParagraph
                 || headingVerses.contains(verse.number)
-                || isPoetry
-                || followsPoetry
+                || partsAtPoetry
+                || verse.poetry?.stanzaBreak == true
             if startsParagraph { flushCurrent() }
             current.append(verse)
-            if isPoetry { flushCurrent() }
+            endsInPoetry = lines?.endsInPoetryLine ?? (verse.poetry != nil)
         }
         flushCurrent()
         return result
@@ -178,7 +207,7 @@ final class ReaderParagraphAnchorStore {
     func paragraphs(in chapter: LampChapter) -> [ReaderParagraph] {
         let key = "\(chapter.translationID):\(chapter.book.id):\(chapter.number)"
         if let cached = paragraphsByChapter[key] { return cached }
-        let planned = ReaderParagraphPlanner.paragraphs(in: chapter)
+        let planned = ReaderParagraphPlanner.paragraphs(in: chapter, carriesOnLines: true)
         paragraphsByChapter[key] = planned
         return planned
     }

@@ -2628,6 +2628,18 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         }
     }
 
+    /// Where `verse`'s lines begin and end, for carrying a paragraph on
+    /// through it (`ReaderParagraphPlanner`): nil where it has no lines of
+    /// its own that break inside it, as the phone has none for it, when it
+    /// is a verse of poetry or of prose as a whole. A guessed quotation is
+    /// not lines of its own.
+    public static func carryOn(of verse: LampVerse) -> (beginsLine: Bool, endsInPoetryLine: Bool)? {
+        guard let poetry = verse.poetry, poetry.lines != nil else { return nil }
+        let layout = ReaderVerseLayout(offsets: LampVerseOffsets(verse.text), poetry: poetry)
+        guard !layout.lines.isEmpty else { return nil }
+        return (layout.beginsLine, layout.endsInPoetryLine)
+    }
+
     /// The lines a guessed quotation makes, in code points: the quotation
     /// at the verse's indent (at least 1), and the words after it, past the
     /// space after it, flush. Nil where it makes no line inside the verse.
