@@ -88,9 +88,7 @@ enum ReaderChatTurns {
         let configuration = ReaderChatWorkspaceStore.configuration(
             helperExecutableURL: helper,
             libraryRootURL: libraryRootURL,
-            bundledModulesArchiveURL: Bundle.main.url(
-                forResource: "bundled_modules.db", withExtension: "zlib"
-            ),
+            bundledModulesArchiveURL: LampBundledModules.archiveURL,
             policyURL: policyURL(workspace: workspace),
             workspace: workspace
         )

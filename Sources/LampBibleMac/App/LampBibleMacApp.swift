@@ -1644,16 +1644,6 @@ private struct ReaderSettingsView: View {
         .tint(Color.lampAccentMuted)
     }
 
-    private var currentAgentAccessPolicy: LampAgentAccessPolicy {
-        AgentModuleAccessPreferences.policy(
-            isEnabled: agentModuleAccessEnabled,
-            scope: AgentModuleAccessScope(rawValue: agentModuleAccessScope) ?? .enabledModules,
-            includesPersonalContent: agentPersonalContentEnabled,
-            modules: model.modules,
-            hiddenModuleIDs: model.hiddenModuleIDs
-        )
-    }
-
     /// What every outside app's configuration will name, once the launcher is
     /// installed beside the descriptor.
     private var externalAppSetup: LampExternalAppSetup? {
@@ -1804,7 +1794,7 @@ private struct ReaderSettingsView: View {
     /// The archive the bundled modules live in, which both the descriptor and
     /// the health check have to name identically — they are the same library.
     private var bundledModulesArchiveURL: URL? {
-        Bundle.main.url(forResource: "bundled_modules.db", withExtension: "zlib")
+        LampBundledModules.archiveURL
     }
 
     /// Puts the current settings where the helper reads them.
@@ -1812,26 +1802,38 @@ private struct ReaderSettingsView: View {
     /// Silent on failure by design: this runs on every toggle, and a library
     /// that is momentarily unwritable is not something to interrupt someone
     /// changing a setting about. "Test Module Tools" is the button that
-    /// reports, and it writes the same two files first.
+    /// reports. The policy is the library's, written by its one writer
+    /// (record 0110), which turns it off with the AI features.
     private func publishAgentAccess() {
         // With AI features off, nothing is offered to an agent, inside Lamp
         // or out, whatever the switches below say.
-        try? AgentModuleAccessPreferences.publish(
-            aiFeaturesEnabled ? currentAgentAccessPolicy : .disabled,
-            libraryRootURL: model.library.rootURL,
+        AgentModuleAccessPreferences.publishDescriptor(
+            model: model,
             bundledModulesArchiveURL: bundledModulesArchiveURL,
             allowsExternalApps: aiFeaturesEnabled && agentAllowsExternalApps,
             allowsExternalWriting: aiFeaturesEnabled && agentAllowsExternalWriting,
             allowsExternalReadingPlans: aiFeaturesEnabled && agentAllowsExternalReadingPlans,
-            allowsWritingStarts: aiFeaturesEnabled && agentAllowsWritingStarts
+            allowsWritingStarts: aiFeaturesEnabled && agentAllowsWritingStarts,
+            skillsTurnedOff: LampSkillChoices.current().offEverywhere,
+            applicationSupportURL: LampAgentDescriptorStore.defaultApplicationSupportURL()
         )
     }
 
     private func testAgentModuleAccess() {
         agentModuleAccessStatus = "Checking…"
         Task {
+            // The check reads the file the helper reads, so a policy that
+            // could not be written is said, not checked: the old file would
+            // still read as Ready.
+            let policyURL: URL
+            do {
+                policyURL = try model.publishAgentAccessPolicy()
+            } catch {
+                agentModuleAccessStatus = "The access policy couldn't be written: \(error.localizedDescription)"
+                return
+            }
             agentModuleAccessStatus = await AgentModuleAccessPreferences.healthCheck(
-                policy: currentAgentAccessPolicy,
+                policyURL: policyURL,
                 libraryRootURL: model.library.rootURL,
                 bundledModulesArchiveURL: bundledModulesArchiveURL
             )

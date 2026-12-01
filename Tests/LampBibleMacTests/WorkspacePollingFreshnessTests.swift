@@ -66,8 +66,9 @@ struct WorkspacePollingFreshnessTests {
         "prepareWorkspace",
         "refreshWorkspaceMetadata",
         "importPresentationArtifactIfNeeded",
-        "resolveManuscriptNotes",
         "collectTerminalTurns",
+        // The notes are resolved in `LampWorkspaceDeckImport.run`, against
+        // the text this reads from the workspace (record 0110).
         "manuscript",
         // Asked for on every keystroke rather than by the poll, but it runs
         // in the same queue and reads the same live text.

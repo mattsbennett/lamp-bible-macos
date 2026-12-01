@@ -258,12 +258,15 @@ enum LampDeckPreview {
     ///
     /// Images resolve against the deck's own folder first — an agent's `Assets`
     /// directory beside the deck, before Lamp has imported anything — and then
-    /// against `libraryRoot` when one is given.
+    /// against `libraryRoot` when one is given. A quotation that names its
+    /// reference is checked against `scripture`, the agent's library, so only
+    /// a translation its policy permits is read (record 0110).
     static func render(
         deckURL: URL,
         outputDirectory: URL,
         overviewURL: URL?,
         libraryRoot: URL?,
+        scripture: LampAgentLibrary? = nil,
         manuscriptURL: URL?,
         slideNumbers: [Int]?,
         width: Double
@@ -489,7 +492,7 @@ enum LampDeckPreview {
                     notes.append("No file at '\(movie)', so the picture is shown still.")
                 }
             }
-            notes.append(contentsOf: await scriptureNotes(for: slide, libraryRoot: libraryRoot))
+            notes.append(contentsOf: await scriptureNotes(for: slide, library: scripture))
             notes.append(contentsOf: notesProblems[slide.id] ?? [])
             reports.append(SlideReport(
                 index: number,
@@ -642,22 +645,60 @@ enum LampDeckPreview {
     /// translation says — a paraphrase, a remembered wording, a verse off by
     /// one — and nothing else would ever notice. Only blocks that carry a
     /// `scriptureReference` can be checked; the rest are left alone.
+    ///
+    /// Read as `read_passage` reads it, through the agent's library: a
+    /// translation Lamp ships is found as the app finds it, and one the
+    /// policy withholds is not read, in words that do not say whether it is
+    /// installed.
     private static func scriptureNotes(
         for slide: LampPresentationSlide,
-        libraryRoot: URL?
+        library: LampAgentLibrary?
     ) async -> [String] {
-        guard let libraryRoot else { return [] }
-        let library = LampLibrary(rootURL: libraryRoot)
+        guard let library else { return [] }
         var notes: [String] = []
         for block in slide.blocks {
             guard block.kind == .scripture, let reference = block.scriptureReference else {
                 continue
             }
-            guard let chapter = try? await library.chapter(
-                moduleID: reference.translationID,
-                bookNumber: reference.bookNumber,
-                chapterNumber: reference.chapterNumber
-            ) else {
+            // The deck is read unvalidated, so its numbers can be anything.
+            // A verse identifier holds a book of the canon and three digits
+            // each of chapter and verse; anything else would overflow, or
+            // spill into the next field and check another passage.
+            guard LampReferenceParser.chapterCount(ofBook: reference.bookNumber) != nil,
+                  (1...999).contains(reference.chapterNumber),
+                  (1...999).contains(reference.startVerse),
+                  (reference.startVerse...999).contains(reference.endVerse)
+            else {
+                notes.append(
+                    "Book \(reference.bookNumber), chapter \(reference.chapterNumber), verses "
+                        + "\(reference.startVerse)-\(reference.endVerse) is not a passage Lamp can read, "
+                        + "so this quotation was not checked."
+                )
+                continue
+            }
+            let chapter = reference.bookNumber * 1_000_000 + reference.chapterNumber * 1_000
+            let passage: [LampAgentTranslationPassage]
+            do {
+                passage = try await library.readPassage(
+                    reference: LampBibleReferenceFormatter.describeRange(
+                        from: chapter + reference.startVerse,
+                        to: chapter + reference.endVerse
+                    ),
+                    translationIDs: [reference.translationID],
+                    includeHeadings: false
+                )
+            } catch LampAgentError.moduleNotAllowed, LampAgentError.disabled {
+                notes.append(
+                    "\(reference.translationID) is not available to agents, so this quotation was not checked."
+                )
+                continue
+            } catch LampAgentError.itemNotFound {
+                notes.append(
+                    "\(reference.translationID) has no verses "
+                        + "\(reference.startVerse)-\(reference.endVerse) in that chapter."
+                )
+                continue
+            } catch {
                 notes.append(
                     "Could not read \(reference.translationID) "
                         + "\(reference.bookNumber):\(reference.chapterNumber) to check this "
@@ -665,17 +706,17 @@ enum LampDeckPreview {
                 )
                 continue
             }
-            let verses = chapter.verses.filter {
-                $0.number >= reference.startVerse && $0.number <= reference.endVerse
-            }
-            guard !verses.isEmpty else {
+            // Past the verses an agent may read at once the passage comes
+            // back cut short, and comparing that would call a faithful
+            // quotation a misquotation.
+            guard !passage.contains(where: \.wasTruncated) else {
                 notes.append(
-                    "\(reference.translationID) has no verses "
-                        + "\(reference.startVerse)-\(reference.endVerse) in that chapter."
+                    "This quotation is longer than an agent may read of \(reference.translationID) "
+                        + "at once, so it was not checked whole."
                 )
                 continue
             }
-            let installed = comparable(verses.map(\.text).joined(separator: " "))
+            let installed = comparable(passage.flatMap(\.verses).map(\.text).joined(separator: " "))
             let quoted = comparable(block.text)
             if installed != quoted {
                 notes.append(

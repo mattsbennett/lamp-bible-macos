@@ -58,23 +58,9 @@ enum AgentModuleAccessPreferences {
     }
 
     static func accessPolicyURL(libraryRootURL: URL) -> URL {
-        libraryRootURL.deletingLastPathComponent()
-            .appendingPathComponent("AgentAccessPolicy.json")
+        LampAgentAccessPolicyFile.url(libraryRootURL: libraryRootURL)
     }
 
-    @discardableResult
-    static func writePolicy(
-        _ policy: LampAgentAccessPolicy,
-        libraryRootURL: URL
-    ) throws -> URL {
-        let destination = accessPolicyURL(libraryRootURL: libraryRootURL)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        var data = try encoder.encode(policy)
-        data.append(0x0A)
-        try data.write(to: destination, options: .atomic)
-        return destination
-    }
 
     /// The key behind the switch that lets apps other than Lamp use the
     /// library. Off until the user turns it on, and carried in the descriptor
@@ -95,16 +81,16 @@ enum AgentModuleAccessPreferences {
     /// because it is the one way a reader chat can add to the library.
     static let allowsWritingStartsKey = "agent.writingStarts"
 
-    /// Writes the policy, and the descriptor that tells a helper started by
-    /// another app where to find it.
+    /// Writes the descriptor that tells a helper started by another app where
+    /// to find the library and its policy.
     ///
-    /// Both together, because a descriptor naming a policy that was never
-    /// written is worse than having neither: the helper would start, read a
-    /// stale policy, and serve against it. Called whenever any of the
+    /// `policyURL` comes from `LibraryModel.publishAgentAccessPolicy`, which
+    /// has written the policy first: a descriptor naming a policy that was
+    /// never written is worse than having neither, as the helper would start,
+    /// read a stale policy, and serve against it. Called whenever any of the
     /// agent-access settings are applied.
-    @discardableResult
     static func publish(
-        _ policy: LampAgentAccessPolicy,
+        policyURL: URL,
         libraryRootURL: URL,
         bundledModulesArchiveURL: URL?,
         allowsExternalApps: Bool,
@@ -113,8 +99,7 @@ enum AgentModuleAccessPreferences {
         allowsWritingStarts: Bool,
         skillsTurnedOff: Set<String> = LampSkillChoices.current().offEverywhere,
         applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
-    ) throws -> URL {
-        let policyURL = try writePolicy(policy, libraryRootURL: libraryRootURL)
+    ) throws {
         guard let applicationSupportURL else {
             // Nowhere agreed to put it, so an outside app cannot be served.
             // The workspace flow passes its paths explicitly and is unharmed.
@@ -135,7 +120,38 @@ enum AgentModuleAccessPreferences {
             ),
             inApplicationSupport: applicationSupportURL
         )
-        return policyURL
+    }
+
+    /// Publishes the descriptor an outside app's helper starts from, beside a
+    /// policy written now (record 0110). It grants access only with the URL
+    /// `model.publishAgentAccessPolicy()` returned: where that publish failed
+    /// or waits for the modules, a new helper would read an older, maybe
+    /// broader file, so the descriptor goes out with every switch off
+    /// instead. One that grants nothing always goes out.
+    @MainActor
+    static func publishDescriptor(
+        model: LibraryModel,
+        bundledModulesArchiveURL: URL?,
+        allowsExternalApps: Bool,
+        allowsExternalWriting: Bool,
+        allowsExternalReadingPlans: Bool,
+        allowsWritingStarts: Bool,
+        skillsTurnedOff: Set<String>,
+        applicationSupportURL: URL?
+    ) {
+        let written = try? model.publishAgentAccessPolicy()
+        let granted = written != nil
+        try? publish(
+            policyURL: written ?? model.agentAccessPolicyURL,
+            libraryRootURL: model.library.rootURL,
+            bundledModulesArchiveURL: bundledModulesArchiveURL,
+            allowsExternalApps: granted && allowsExternalApps,
+            allowsExternalWriting: granted && allowsExternalWriting,
+            allowsExternalReadingPlans: granted && allowsExternalReadingPlans,
+            allowsWritingStarts: granted && allowsWritingStarts,
+            skillsTurnedOff: skillsTurnedOff,
+            applicationSupportURL: applicationSupportURL
+        )
     }
 
     /// Withdraws what an outside app may read, where it was ever offered:
@@ -143,6 +159,7 @@ enum AgentModuleAccessPreferences {
     /// library closed rather than serve it. Nothing is written for someone
     /// who never set it up.
     static func withdrawIfPublished(
+        policyURL: URL,
         libraryRootURL: URL,
         applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
     ) {
@@ -151,7 +168,7 @@ enum AgentModuleAccessPreferences {
                 atPath: LampAgentDescriptorStore.url(inApplicationSupport: support).path
               ) else { return }
         try? publish(
-            .disabled,
+            policyURL: policyURL,
             libraryRootURL: libraryRootURL,
             bundledModulesArchiveURL: nil,
             allowsExternalApps: false,
@@ -162,42 +179,40 @@ enum AgentModuleAccessPreferences {
         )
     }
 
+    /// Runs the helper against the library's own policy file, as published
+    /// by `LibraryModel`, so the check sees what an agent would; it writes
+    /// nothing itself.
     static func healthCheck(
-        policy: LampAgentAccessPolicy,
+        policyURL: URL,
         libraryRootURL: URL,
         bundledModulesArchiveURL: URL?
     ) async -> String {
         guard let helper = mcpHelperExecutableURL else { return "Helper not installed" }
-        do {
-            let policyURL = try writePolicy(policy, libraryRootURL: libraryRootURL)
-            return await Task.detached(priority: .userInitiated) {
-                let process = Process()
-                let output = Pipe()
-                process.executableURL = helper
-                process.arguments = ["--library-root", libraryRootURL.path]
-                if let bundledModulesArchiveURL {
-                    process.arguments? += ["--bundled-modules-archive", bundledModulesArchiveURL.path]
+        return await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = helper
+            process.arguments = ["--library-root", libraryRootURL.path]
+            if let bundledModulesArchiveURL {
+                process.arguments? += ["--bundled-modules-archive", bundledModulesArchiveURL.path]
+            }
+            process.arguments? += ["--policy", policyURL.path, "--health-check"]
+            process.standardOutput = output
+            process.standardError = output
+            do {
+                try process.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard process.terminationStatus == 0 else {
+                    return String(decoding: data, as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                process.arguments? += ["--policy", policyURL.path, "--health-check"]
-                process.standardOutput = output
-                process.standardError = output
-                do {
-                    try process.run()
-                    let data = output.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    guard process.terminationStatus == 0 else {
-                        return String(decoding: data, as: UTF8.self)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    let result = try JSONDecoder().decode(HealthCheck.self, from: data)
-                    return "Ready — \(result.moduleCount) sources across \(result.moduleKinds.count) kinds"
-                } catch {
-                    return error.localizedDescription
-                }
-            }.value
-        } catch {
-            return error.localizedDescription
-        }
+                let result = try JSONDecoder().decode(HealthCheck.self, from: data)
+                return "Ready — \(result.moduleCount) sources across \(result.moduleKinds.count) kinds"
+            } catch {
+                return error.localizedDescription
+            }
+        }.value
     }
 
     private struct HealthCheck: Decodable {

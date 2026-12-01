@@ -840,9 +840,6 @@ struct DevotionalEditorView: View {
     @AppStorage("devotional.editor.showsDetails") private var showsDetails = true
     @AppStorage("devotional.editor.detailsWidth") private var detailsWidth = 320.0
     @AppStorage("devotional.editor.agentWidth") private var agentWidth = 480.0
-    @AppStorage("agent.moduleAccess.enabled") private var agentModuleAccessEnabled = true
-    @AppStorage("agent.moduleAccess.scope") private var agentModuleAccessScope = AgentModuleAccessScope.enabledModules.rawValue
-    @AppStorage("agent.moduleAccess.personal") private var agentPersonalContentEnabled = false
     @State private var showingAgentWorkspace = false
 
     private static let assistantAsked = NotificationCenter.default.publisher(for: .lampShowWritingAssistant)
@@ -1378,11 +1375,7 @@ struct DevotionalEditorView: View {
                     if showingAgentWorkspace, !isTurnedAway {
                         DevotionalAgentWorkspaceView(
                             libraryRootURL: model.library.rootURL,
-                            bundledModulesArchiveURL: Bundle.main.url(
-                                forResource: "bundled_modules.db",
-                                withExtension: "zlib"
-                            ),
-                            agentAccessPolicy: agentAccessPolicy,
+                            bundledModulesArchiveURL: LampBundledModules.archiveURL,
                             devotionalID: identifier,
                             devotionalTitle: title,
                             draftMarkdown: content,
@@ -4224,15 +4217,6 @@ struct DevotionalEditorView: View {
         )
     }
 
-    private var agentAccessPolicy: LampAgentAccessPolicy {
-        AgentModuleAccessPreferences.policy(
-            isEnabled: agentModuleAccessEnabled,
-            scope: AgentModuleAccessScope(rawValue: agentModuleAccessScope) ?? .enabledModules,
-            includesPersonalContent: agentPersonalContentEnabled,
-            modules: model.modules,
-            hiddenModuleIDs: model.hiddenModuleIDs
-        )
-    }
 
     // MARK: - Editing
 

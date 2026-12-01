@@ -368,12 +368,17 @@ public enum LampPresentationImportStatusStore {
         _ speakerNotes: LampPresentationImportStatus.SpeakerNotes,
         in workspace: URL
     ) -> Bool {
-        guard var status = read(in: workspace),
-              status.speakerNotes != speakerNotes
-        else { return false }
-        status.speakerNotes = speakerNotes
-        write(status, in: workspace)
-        return true
+        // Read, compared and written under the lock the launch sweep takes,
+        // or a status read before the sweep stripped it is written back
+        // whole after (record 0110).
+        LampWorkspacePushLock.withLock {
+            guard var status = read(in: workspace),
+                  status.speakerNotes != speakerNotes
+            else { return false }
+            status.speakerNotes = speakerNotes
+            write(status, in: workspace)
+            return true
+        }
     }
 
     /// Writes the status only when it says something new.
@@ -383,6 +388,15 @@ public enum LampPresentationImportStatusStore {
     /// nothing. `checkedAt` is ignored in the comparison, since it moves every
     /// time by definition.
     public static func writeIfChanged(
+        _ status: LampPresentationImportStatus,
+        in workspace: URL
+    ) {
+        // Read and written under the lock the launch sweep takes, so neither
+        // writes over the other's answer (record 0110).
+        LampWorkspacePushLock.withLock { writeIfChangedLocked(status, in: workspace) }
+    }
+
+    private static func writeIfChangedLocked(
         _ status: LampPresentationImportStatus,
         in workspace: URL
     ) {
@@ -403,6 +417,10 @@ public enum LampPresentationImportStatusStore {
     /// import path: a status that cannot be written must not stop a deck that
     /// otherwise imported fine.
     public static func write(_ status: LampPresentationImportStatus, in workspace: URL) {
+        LampWorkspacePushLock.withLock { writeLocked(status, in: workspace) }
+    }
+
+    private static func writeLocked(_ status: LampPresentationImportStatus, in workspace: URL) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -415,5 +433,181 @@ public enum LampPresentationImportStatusStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(LampPresentationImportStatus.self, from: data)
+    }
+}
+
+/// Takes a writing's deck from its workspace into the library: what the
+/// writing's pane runs each time the agent writes `presentation.lampdeck`.
+///
+/// Two channels reach an agent, and only one of them is this (record 0110):
+///
+/// - **Push.** What Lamp writes into the workspace unasked, the Studio-edits
+///   marker and `presentation-import.json`, carries nothing worked out from a
+///   module. It is a function of the agent's own deck, the writing and
+///   Studio's edits, so no access policy is consulted and nothing in it goes
+///   stale when the policy changes.
+/// - **Pull.** A chart's counts and their diagnostics reach an agent only as
+///   the answer to a call it made (`build_deck`, `--build-deck`), through
+///   `LampAgentLibrary`, under the policy read at that call.
+///
+/// The library's own deck is the reader's, and keeps every value.
+public enum LampWorkspaceDeckImport {
+    public struct Outcome: Sendable {
+        /// The deck as the library now holds it, its charts worked out from
+        /// every translation the reader has.
+        public var deck: LampPresentationDeck
+        public var destination: URL
+        /// What was written to the workspace.
+        public var status: LampPresentationImportStatus
+        /// What working the charts out from the library said: for the
+        /// reader, on screen, and never for a file in the workspace.
+        public var libraryChartIssues: [LampPresentationDeckIssue]
+    }
+
+    /// Imports `artifact`, the bytes of the workspace's deck. `charts` works
+    /// the deck's charts out from the reader's library. Throws where the
+    /// deck is refused or cannot be saved; the caller says so.
+    public static func run(
+        artifact: Data,
+        writingID: String,
+        workspace: URL,
+        manuscript: String,
+        store: LampPresentationDeckStore,
+        now: Date = Date(),
+        charts: (LampPresentationDeck) async -> LampPresentationChartReport
+    ) async throws -> Outcome {
+        var imported = try store.decode(artifact)
+        imported.source = LampPresentationSource(kind: .writing, id: writingID)
+
+        // Notes that follow the manuscript are derived here, against the
+        // writing Lamp already holds, so they are right even when no agent
+        // ran the build command.
+        var speakerNotes: LampPresentationImportStatus.SpeakerNotes?
+        if imported.followsManuscript {
+            let resolution = LampPresentationManuscriptNotes.resolve(deck: imported, manuscript: manuscript)
+            imported = LampPresentationManuscriptNotes.applying(resolution, to: imported)
+            speakerNotes = .init(resolution: resolution, deck: imported)
+        }
+
+        // Images arrive in an `Assets` folder beside the deck, because the
+        // agent cannot write into the library itself.
+        let assets = try store.importAssets(from: workspace, referencedBy: imported)
+
+        // The deck as the agent wrote it, before its charts are worked out:
+        // what the status says is the same whatever the library holds. The
+        // library's copies now, so read by path: what is too big or not for
+        // every device is said here as validate_deck says it.
+        //
+        // Less the warnings about values a chart has yet to be given, which
+        // the library gives it next: "no values yet" on every chart written
+        // as it should be. Those are the warnings the launch sweep takes out
+        // of an earlier Lamp's statuses, so what is written here is never
+        // rewritten by it; the warnings about the chart as written stay.
+        let issues = LampPresentationDeckValidator.validate(
+            imported,
+            assetExists: { assetPath in
+                store.assetURL(forAssetPath: assetPath).map {
+                    FileManager.default.fileExists(atPath: $0.path)
+                } ?? false
+            },
+            videoFacts: { assetPath in
+                store.assetURL(forAssetPath: assetPath).flatMap(LampPresentationVideoFacts.read(at:))
+            }
+        ).filter {
+            !LampPresentationImportStatus.isFromTheLibrary(
+                path: $0.path, severity: $0.severity == .error ? "error" : "warning"
+            )
+        }
+
+        // Charts next, before the deck is saved: an agent writes a chart's
+        // source and never its values, so a deck arriving from a workspace
+        // has empty bars until the library fills them.
+        let worked = await charts(imported)
+        let deck = worked.deck
+        let identity = LampPresentationImportStatus.slideIdentity(
+            importing: deck,
+            over: try? store.deck(id: deck.id)
+        )
+        let destination = try store.save(deck)
+        // What went into the library, not what came out of the workspace:
+        // the two differ by everything Lamp derives, so only this can tell a
+        // later edit in Slide Studio from Lamp's own work.
+        LampPresentationStudioEdits.recordImported(deck, in: workspace)
+
+        let message = LampPresentationImportStatus.importedMessage(
+            title: deck.title,
+            destinationName: destination.lastPathComponent,
+            advisories: issues.filter { $0.severity == .warning }.count
+        )
+        let status = LampPresentationImportStatus(
+            outcome: .imported,
+            checkedAt: now,
+            message: message,
+            deckID: deck.id,
+            deckTitle: deck.title,
+            slideCount: deck.slides.count,
+            slideIdentity: identity,
+            importedAssets: assets.imported,
+            missingAssets: assets.missing,
+            issues: issues.map {
+                .init(
+                    severity: $0.severity == .error ? "error" : "warning",
+                    path: $0.path,
+                    message: $0.message
+                )
+            },
+            speakerNotes: speakerNotes
+        )
+        LampPresentationImportStatusStore.writeIfChanged(status, in: workspace)
+        return Outcome(
+            deck: deck,
+            destination: destination,
+            status: status,
+            libraryChartIssues: worked.issues
+        )
+    }
+}
+
+public extension LampPresentationImportStatus {
+    /// What an import says it did: the same words from the import and from
+    /// the launch sweep's migration of a status an earlier Lamp wrote.
+    static func importedMessage(title: String, destinationName: String, advisories: Int) -> String {
+        advisories == 0
+            ? "Imported \(title) into Slide Studio (\(destinationName))."
+            : "Imported \(title) into Slide Studio with \(advisories) "
+                + "note\(advisories == 1 ? "" : "s") for the agent."
+    }
+
+    /// Whether `issue` is one an earlier Lamp's import took from working the
+    /// charts out from the library, or from validating the deck once they
+    /// were: a warning about a chart as a whole (`chart`), its source, or its
+    /// values. The validator's own warnings about what the agent wrote name a
+    /// field of the source (`chart.source.range`), never the source itself.
+    static func isFromTheLibrary(_ issue: Issue) -> Bool {
+        isFromTheLibrary(path: issue.path, severity: issue.severity)
+    }
+
+    static func isFromTheLibrary(path: String, severity: String) -> Bool {
+        guard severity == "warning" else { return false }
+        return path == "chart" || path.hasSuffix(".chart.source") || path.hasSuffix(".chart.values")
+    }
+
+    /// This status as the push channel may hold it (record 0110): an earlier
+    /// Lamp wrote its import's chart diagnostics here, worked out from the
+    /// library. The import's account of itself stays; those go, and the
+    /// message counts what is left. Nil when there is nothing to take out.
+    func withoutLibraryDiagnostics(destinationName: String) -> LampPresentationImportStatus? {
+        let kept = issues.filter { !Self.isFromTheLibrary($0) }
+        guard kept.count != issues.count else { return nil }
+        var migrated = self
+        migrated.issues = kept
+        if outcome == .imported {
+            migrated.message = Self.importedMessage(
+                title: deckTitle ?? "the deck",
+                destinationName: destinationName,
+                advisories: kept.filter { $0.severity == "warning" }.count
+            )
+        }
+        return migrated
     }
 }

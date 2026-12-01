@@ -35,11 +35,14 @@ struct LampMCPCommand {
                 throw OptionError.missingLibraryRoot
             }
             let policyURL = options.policyURL ?? resolved?.policyURL
-            let policy = try policyURL.map(loadPolicy) ?? LampAgentAccessPolicy()
+            let policy = try policyURL.map(LampAgentAccessPolicyFile.read) ?? LampAgentAccessPolicy()
+            // The bundled modules wherever this helper finds them, and
+            // otherwise those of the app it ships in (record 0110).
             let library = LampAgentLibrary(
                 libraryRootURL: libraryRootURL,
                 bundledModulesArchiveURL: options.bundledModulesArchiveURL
-                    ?? resolved?.bundledModulesArchiveURL,
+                    ?? resolved?.bundledModulesArchiveURL
+                    ?? LampBundledModules.archiveURL,
                 policy: policy
             )
             if let importURL = options.planWritingImportURL {
@@ -100,16 +103,26 @@ struct LampMCPCommand {
         )
     }
 
+    /// The library a deck command reads translations through, when it was
+    /// given one: an agent's, as Lamp's own agent tools read it (record
+    /// 0110), since it is an agent that runs these commands from a shell.
+    private static func deckLibrary(_ options: Options) throws -> LampAgentLibrary? {
+        try options.libraryRootURL.map { root in
+            try LampAgentDeckLibrary.commandLibrary(
+                libraryRoot: root,
+                bundledModulesArchive: options.bundledModulesArchiveURL,
+                policyURL: options.policyURL
+            )
+        }
+    }
+
     /// Derives what a deck can derive — its speaker notes and any missing
     /// identifiers — and says what it could not.
     private static func buildDeck(_ deckURL: URL, options: Options) async throws {
         // A chart's values come from a library, so they are filled in only
-        // when one was named. Without `--library` the report says so rather
-        // than leaving a chart quietly empty.
-        let charts = options.libraryRootURL.map { root -> LampDeckChartWorker in
-            let library = LampLibrary(rootURL: root)
-            return { deck in await library.workingOutCharts(in: deck) }
-        }
+        // when one was named. Without `--library-root` the report says so
+        // rather than leaving a chart quietly empty.
+        let charts = try deckLibrary(options).map(LampAgentDeckLibrary.charts(from:))
         let built = try await LampDeckTools.buildFile(
             deckURL: deckURL,
             manuscriptURL: options.manuscriptURL,
@@ -132,30 +145,13 @@ struct LampMCPCommand {
                     .appendingPathComponent("presentation-preview", isDirectory: true),
             overviewURL: options.overviewURL,
             libraryRoot: options.libraryRootURL,
+            scripture: try deckLibrary(options),
             manuscriptURL: options.manuscriptURL,
             slideNumbers: options.slideNumbers,
             width: options.renderWidth
         )
         FileHandle.standardOutput.write(json)
         FileHandle.standardOutput.write(Data("\n".utf8))
-    }
-
-    /// The access policy, or a refusal that names the file.
-    ///
-    /// `JSONDecoder`'s own description of a missing key is "The data couldn't
-    /// be read because it is missing", which says neither what data nor where
-    /// it was. That was tolerable while every caller passed `--policy` itself
-    /// and knew the path; a helper started from the descriptor does not, and
-    /// nor does the person reading its stderr in another app's log.
-    private static func loadPolicy(from url: URL) throws -> LampAgentAccessPolicy {
-        guard let data = try? Data(contentsOf: url) else {
-            throw OptionError.unreadablePolicy(url, "it could not be opened")
-        }
-        do {
-            return try JSONDecoder().decode(LampAgentAccessPolicy.self, from: data)
-        } catch {
-            throw OptionError.unreadablePolicy(url, error.localizedDescription)
-        }
     }
 }
 
@@ -334,14 +330,13 @@ private enum OptionError: Error, LocalizedError {
     case missingValue(String)
     case invalidValue(String, String)
     case unknown(String)
-    case unreadablePolicy(URL, String)
 
     var errorDescription: String? {
         let usage = """
         Usage: lamp-mcp [--external]
                lamp-mcp --library-root PATH [--bundled-modules-archive PATH] [--policy PATH] [--workspace DIR] [--skills DIR] [--reader-chat ID [--reader-chat-provider NAME]] [--health-check]
-               lamp-mcp --render-deck PATH [--output DIR] [--overview FILE] [--slides 1,3,5] [--width 1600] [--library-root PATH] [--manuscript PATH]
-               lamp-mcp --build-deck PATH --manuscript PATH
+               lamp-mcp --render-deck PATH [--output DIR] [--overview FILE] [--slides 1,3,5] [--width 1600] [--library-root PATH [--bundled-modules-archive PATH] [--policy PATH]] [--manuscript PATH]
+               lamp-mcp --build-deck PATH --manuscript PATH [--library-root PATH [--bundled-modules-archive PATH] [--policy PATH]]
                lamp-mcp --plan-writing-import PATH [--library-root PATH] [--policy PATH]
         """
         switch self {
@@ -350,11 +345,6 @@ private enum OptionError: Error, LocalizedError {
         case .missingValue(let option): return "Missing value for \(option). \(usage)"
         case .invalidValue(let option, let detail): return "Invalid value for \(option). \(detail)"
         case .unknown(let option): return "Unknown option \(option). \(usage)"
-        case .unreadablePolicy(let url, let detail):
-            return """
-            The access policy at \(url.path) could not be read: \(detail) \
-            Re-apply the agent access settings in Lamp to write it again.
-            """
         }
     }
 }

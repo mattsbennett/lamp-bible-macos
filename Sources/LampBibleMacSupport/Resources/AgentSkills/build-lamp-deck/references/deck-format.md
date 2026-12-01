@@ -1591,6 +1591,11 @@ whose `id` is missing, so a slide can be added without inventing identifiers,
 and lists a broken anchor both under that slide's entry in `slides` and by slide
 number in the top-level `slidesWithProblems`.
 
+Given `--library-root` as well, `--build-deck` works out the deck's charts and
+`--render-deck` checks its quotations, both reading the library as Lamp's own
+tools for you read it: the translations Lamp ships are there, and a translation
+the access settings withhold is reported as not available rather than read.
+
 ### Quotations checked against the prose
 
 Every `quotation` block, and every `scripture` block with no

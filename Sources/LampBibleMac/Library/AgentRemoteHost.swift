@@ -756,13 +756,15 @@ final class AgentRemoteHost: ObservableObject {
 
     private func writePolicy(for chat: LampAgentRemoteHosting.Chat, in workspace: URL) throws {
         guard let libraryModel else { return }
-        let policy = ReaderChatTurns.currentAccessPolicy(libraryModel: libraryModel)
         switch chat {
         case .reader:
-            try ReaderChatTurns.writeAccessPolicy(policy, workspace: workspace)
+            try ReaderChatTurns.writeAccessPolicy(
+                ReaderChatTurns.currentAccessPolicy(libraryModel: libraryModel), workspace: workspace
+            )
         case .writing:
-            // Where a writing's helper reads it (`WritingChatTurns.prepare`).
-            _ = try AgentModuleAccessPreferences.writePolicy(policy, libraryRootURL: libraryModel.library.rootURL)
+            // The library's one file, which a writing's helper reads, written
+            // by its one writer.
+            try libraryModel.publishAgentAccessPolicy()
         }
     }
 
@@ -1444,9 +1446,8 @@ final class AgentRemoteHost: ObservableObject {
             writingID: id,
             draft: writing.displayMarkdown,
             context: WritingChatTurns.contextDocument(for: writing),
-            policy: ReaderChatTurns.currentAccessPolicy(libraryModel: libraryModel),
-            libraryRootURL: libraryModel.library.rootURL,
-            bundledModulesArchiveURL: Bundle.main.url(forResource: "bundled_modules.db", withExtension: "zlib")
+            libraryModel: libraryModel,
+            bundledModulesArchiveURL: LampBundledModules.archiveURL
         )
         guard !Task.isCancelled, mayAct(peer), idle() else { return false }
         try await WritingChatTurns.begin(writingID: id, turnID: nil, libraryModel: libraryModel)

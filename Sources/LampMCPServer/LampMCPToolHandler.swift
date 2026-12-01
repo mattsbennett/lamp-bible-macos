@@ -282,26 +282,7 @@ public actor LampMCPToolHandler {
             let built = try await LampDeckTools.build(
                 deckJSON: try deckJSON(arguments),
                 manuscript: arguments["manuscript"]?.stringValue,
-                charts: { [library] deck in
-                    do {
-                        return try await library.workingOutCharts(in: deck)
-                    } catch {
-                        // Said rather than swallowed. A refused policy would
-                        // otherwise look like a deck whose charts are simply
-                        // empty, and the agent would go looking at its own
-                        // chart sources for the fault.
-                        return LampPresentationChartReport(
-                            deck: deck,
-                            issues: [.init(
-                                severity: .warning,
-                                path: "chart",
-                                message: "Lamp did not work out this deck's charts: "
-                                    + error.localizedDescription
-                            )],
-                            changed: false
-                        )
-                    }
-                }
+                charts: LampAgentDeckLibrary.charts(from: library)
             )
             // The deck itself goes back as text beside the report, since a
             // caller with no folder cannot read it off disk afterwards.
@@ -427,6 +408,8 @@ public actor LampMCPToolHandler {
             deckJSON: try deckJSON(arguments),
             manuscript: arguments["manuscript"]?.stringValue,
             libraryRoot: libraryRootURL,
+            // Quotations are read as `read_passage` reads them.
+            scripture: library,
             slideNumbers: slides?.isEmpty == true ? nil : slides,
             width: Double(arguments["width"]?.intValue ?? 1_600),
             workspace: workspaceURL,

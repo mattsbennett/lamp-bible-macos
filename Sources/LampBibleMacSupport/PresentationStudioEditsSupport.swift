@@ -27,11 +27,81 @@ public enum LampPresentationStudioEdits {
             .appendingPathComponent(filename)
     }
 
-    /// Records the deck Lamp has just written into the library.
+    /// Records the deck Lamp has just written into the library, without
+    /// anything worked out from a module: the only way Lamp writes this
+    /// marker into a workspace (record 0110).
+    ///
+    /// The marker sits in the agent's workspace, written unasked. What Lamp
+    /// pushes there is a function of the agent's own deck, the writing and
+    /// Studio's edits; a chart's values, headword and sources reach an agent
+    /// only as the answer to a call it made, under the policy of that call.
+    public static func recordImported(_ deck: LampPresentationDeck, in workspace: URL) {
+        recordWritten(deck.withoutWorkedOutValues, in: workspace)
+    }
+
+    /// Rewrites what an earlier Lamp pushed into every workspace, once at
+    /// launch, as the push channel may hold it (record 0110): each marker
+    /// without its chart values, and each import status without the chart
+    /// diagnostics worked out from the library. A workspace never opened
+    /// again is just where an agent in a shell would still read them.
+    ///
+    /// Each workspace is read and rewritten under the lock an import writes
+    /// under, so the sweep never puts back a marker or a status an import
+    /// replaced between its read and its write. A link anywhere on the way
+    /// (`AgentWorkspaces`, a kind of workspace, a workspace, `.lamp`, the
+    /// files) is passed by: it could lead into another library's workspace.
+    /// `afterReading` is for a test to act between the read and the write.
+    public static func sweepMarkers(
+        libraryRootURL: URL,
+        fileManager: FileManager = .default,
+        afterReading: ((URL) -> Void)? = nil
+    ) {
+        func isPlainFolder(_ url: URL) -> Bool {
+            (try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory
+        }
+        func isNotALink(_ url: URL) -> Bool {
+            (try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) != .typeSymbolicLink
+        }
+        func folders(in folder: URL) -> [URL] {
+            ((try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+                .filter(isPlainFolder)
+        }
+        let workspaces = libraryRootURL.appendingPathComponent("AgentWorkspaces", isDirectory: true)
+        guard isPlainFolder(workspaces) else { return }
+        let decks = LampPresentationDeckStore(rootURL: libraryRootURL)
+        for kind in folders(in: workspaces) {
+            for workspace in folders(in: kind) {
+                let lamp = workspace.appendingPathComponent(".lamp", isDirectory: true)
+                let statusURL = LampPresentationImportStatusStore.url(in: workspace)
+                LampWorkspacePushLock.withLock {
+                    if isPlainFolder(lamp), isNotALink(markerURL(in: workspace)),
+                       let written = lastWritten(in: workspace) {
+                        afterReading?(workspace)
+                        let stripped = written.withoutWorkedOutValues
+                        if stripped != written { recordWritten(stripped, in: workspace) }
+                    }
+                    if isNotALink(statusURL),
+                       let status = LampPresentationImportStatusStore.read(in: workspace),
+                       let migrated = status.withoutLibraryDiagnostics(
+                           destinationName: decks.deckFileURL(for: status.deckID ?? "").lastPathComponent
+                       ) {
+                        LampPresentationImportStatusStore.write(migrated, in: workspace)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes the marker. Internal, so the app can only reach it through
+    /// `recordImported` and `sweepMarkers`.
     ///
     /// Never throws into the import path: a marker that cannot be written
     /// costs a warning, and must not stop a deck that otherwise imported.
-    public static func recordWritten(_ deck: LampPresentationDeck, in workspace: URL) {
+    static func recordWritten(_ deck: LampPresentationDeck, in workspace: URL) {
+        LampWorkspacePushLock.withLock { recordWrittenLocked(deck, in: workspace) }
+    }
+
+    private static func recordWrittenLocked(_ deck: LampPresentationDeck, in workspace: URL) {
         let url = markerURL(in: workspace)
         guard let data = try? LampPresentationDeckStore.encodedUnvalidated(deck) else { return }
         try? FileManager.default.createDirectory(
@@ -79,6 +149,10 @@ public enum LampPresentationStudioEdits {
         changedAt: Date? = nil
     ) -> LampPresentationImportStatus.StudioEdits {
         let notesAreDerived = library.followsManuscript || written.followsManuscript
+        // A chart's values are Lamp's, worked out from the library, and the
+        // marker holds none: the library's own are never an edit.
+        let library = library.withoutWorkedOutValues
+        let written = written.withoutWorkedOutValues
         func comparable(_ slide: LampPresentationSlide) -> LampPresentationSlide {
             guard notesAreDerived else { return slide }
             var slide = slide
@@ -138,5 +212,19 @@ public enum LampPresentationStudioEdits {
         guard let size = (attributes?[.size] as? NSNumber)?.intValue, let modified = attributes?[.modificationDate] as? Date
         else { return nil }
         return Stamp(size: size, modifiedAt: modified)
+    }
+}
+
+/// One lock for what Lamp pushes into a workspace within this process: an
+/// import's marker and status, and the launch sweep's rewrite of both
+/// (record 0110). Recursive, as a status write is made inside its own
+/// compare.
+public enum LampWorkspacePushLock {
+    private static let lock = NSRecursiveLock()
+
+    public static func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
     }
 }

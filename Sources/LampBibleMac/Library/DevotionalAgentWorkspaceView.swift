@@ -1429,7 +1429,6 @@ private struct TerminalCaptureState: Equatable {
 struct DevotionalAgentWorkspaceView: View {
     let libraryRootURL: URL
     let bundledModulesArchiveURL: URL?
-    let agentAccessPolicy: LampAgentAccessPolicy
     let devotionalID: String
     /// What the chat calls the workspace: the writing's title.
     var devotionalTitle: String = ""
@@ -1593,6 +1592,10 @@ struct DevotionalAgentWorkspaceView: View {
     @State private var notifiedTerminalReply: UUID?
     @State private var showingRevisionHistory = false
     @State private var presentationStatus: String?
+    /// What working the last imported deck's charts out from the library
+    /// said, for the reader: on screen only, never in the workspace, which
+    /// holds nothing worked out from a module (record 0110).
+    @State private var libraryChartNotes: [LampPresentationDeckIssue] = []
     /// The last answer about what Slide Studio has changed, and the state of
     /// the library's deck file when it was worked out.
     ///
@@ -1844,9 +1847,6 @@ struct DevotionalAgentWorkspaceView: View {
         .onChange(of: contextDocument) { _, document in
             Task { await synchronizeContext(document) }
         }
-        .onChange(of: agentAccessPolicy) { _, policy in
-            synchronizeAccessPolicy(policy)
-        }
         .onChange(of: dismissedFocus) { _, _ in
             writeEditorFocus(sentFocus, reviewNote: reviewNote)
         }
@@ -2084,6 +2084,12 @@ struct DevotionalAgentWorkspaceView: View {
                 Label(presentationStatus, systemImage: "rectangle.3.group")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            ForEach(Array(libraryChartNotes.enumerated()), id: \.offset) { _, note in
+                Text(Self.chartNoteText(note))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
         }
     }
@@ -2643,8 +2649,7 @@ struct DevotionalAgentWorkspaceView: View {
                 // the text a workspace with no draft yet is created from.
                 draft: work.editorText,
                 context: contextDocument,
-                policy: agentAccessPolicy,
-                libraryRootURL: libraryRootURL,
+                libraryModel: libraryModel,
                 bundledModulesArchiveURL: bundledModulesArchiveURL
             )
             // Awaited, so the pane may have moved to another writing
@@ -2955,17 +2960,6 @@ struct DevotionalAgentWorkspaceView: View {
         }
     }
 
-    private func synchronizeAccessPolicy(_ policy: LampAgentAccessPolicy) {
-        do {
-            _ = try AgentModuleAccessPreferences.writePolicy(
-                policy,
-                libraryRootURL: libraryRootURL
-            )
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
 
     /// Puts the draft back as it was before these turns, and says whether
     /// it could. The deciding is the reconciler's; this is what to do with
@@ -3142,6 +3136,29 @@ struct DevotionalAgentWorkspaceView: View {
         }
     }
 
+    /// An imported deck's charts, worked out from the library as the app
+    /// reads it: with the modules Lamp ships. Told nothing of their archive,
+    /// a library counts none of them, unpacked or not, and the golden deck's
+    /// Sheol chart drew 0 for the KJV and the BSB (record 0110).
+    static func chartsWorkedOut(
+        in deck: LampPresentationDeck,
+        libraryRootURL: URL,
+        bundledModulesArchiveURL: URL?
+    ) async -> LampPresentationChartReport {
+        await LampLibrary(rootURL: libraryRootURL, bundledModulesArchiveURL: bundledModulesArchiveURL)
+            .workingOutCharts(in: deck)
+    }
+
+    /// A chart note as the reader is shown it: which slide's chart, then what
+    /// working it out said.
+    static func chartNoteText(_ issue: LampPresentationDeckIssue) -> String {
+        guard issue.path.hasPrefix("slides["),
+              let slide = Int(issue.path.dropFirst("slides[".count).prefix(while: \.isNumber)) else {
+            return "Charts: \(issue.message)"
+        }
+        return "Slide \(slide + 1) chart: \(issue.message)"
+    }
+
     /// Takes a deck the agent wrote, with the images it delivered beside it,
     /// and records the outcome where the agent can read it.
     ///
@@ -3177,82 +3194,30 @@ struct DevotionalAgentWorkspaceView: View {
                 )
                 return
             }
-            var imported = try store.decode(data)
-            imported.source = LampPresentationSource(kind: .writing, id: devotionalID)
-
-            // Notes that follow the manuscript are derived here, against the
-            // writing Lamp already holds, so they are right even when no agent
-            // ran the build command.
-            let notesSummary = await resolveManuscriptNotes(in: &imported, from: workspace)
-
-            // Charts next, before the deck is saved: an agent writes a chart's
-            // source and never its values, so a deck arriving from a workspace
-            // has empty bars until the library fills them. Done here rather
-            // than left to the build command, which an agent need not have run.
-            let charts = await LampLibrary(rootURL: libraryRootURL)
-                .workingOutCharts(in: imported)
-            imported = charts.deck
-
-            // Images arrive in an `Assets` folder beside the deck, because the
-            // agent cannot write into the library itself.
-            let assets = try store.importAssets(from: workspace, referencedBy: imported)
-            let identity = LampPresentationImportStatus.slideIdentity(
-                importing: imported,
-                over: try? store.deck(id: imported.id)
+            // What reaches the workspace carries nothing worked out from a
+            // module (record 0110); the library's chart notes stay on screen.
+            let outcome = try await LampWorkspaceDeckImport.run(
+                artifact: data,
+                writingID: devotionalID,
+                workspace: workspace,
+                manuscript: await manuscript(in: workspace),
+                store: store,
+                charts: { deck in
+                    await Self.chartsWorkedOut(
+                        in: deck,
+                        libraryRootURL: libraryRootURL,
+                        bundledModulesArchiveURL: bundledModulesArchiveURL
+                    )
+                }
             )
-            let destination = try store.save(imported)
             SlideStudioInbox.shared.deckFilesChanged()
             try await DevotionalAgentWorkspaceStore.markPresentationImported(data, in: workspace)
-            // What went into the library, not what came out of the workspace:
-            // the two differ by everything Lamp derives, so only this can tell
-            // a later edit in Slide Studio from Lamp's own work.
-            LampPresentationStudioEdits.recordWritten(imported, in: workspace)
             studioEditCheck = nil
-
-            // The library's word on the charts goes back with the validator's,
-            // because an agent reading this status is the one who can fix a
-            // chart naming a translation that is not installed.
-            // The library's own copies now, so read by path: what is too big
-            // or not for every device is said here as validate_deck says it.
-            let issues = LampPresentationDeckValidator.validate(
-                imported,
-                assetExists: { assetPath in
-                    store.assetURL(forAssetPath: assetPath).map {
-                        FileManager.default.fileExists(atPath: $0.path)
-                    } ?? false
-                },
-                videoFacts: { assetPath in
-                    store.assetURL(forAssetPath: assetPath).flatMap(LampPresentationVideoFacts.read(at:))
-                }
-            ) + charts.issues
-            let advisory = issues.filter { $0.severity == .warning }
-            presentationStatus = advisory.isEmpty
-                ? "Imported \(imported.title) into Slide Studio (\(destination.lastPathComponent))."
-                : "Imported \(imported.title) into Slide Studio with \(advisory.count) "
-                    + "note\(advisory.count == 1 ? "" : "s") for the agent."
-            LampPresentationImportStatusStore.writeIfChanged(
-                LampPresentationImportStatus(
-                    outcome: .imported,
-                    message: presentationStatus ?? "Imported.",
-                    deckID: imported.id,
-                    deckTitle: imported.title,
-                    slideCount: imported.slides.count,
-                    slideIdentity: identity,
-                    importedAssets: assets.imported,
-                    missingAssets: assets.missing,
-                    issues: issues.map {
-                        .init(
-                            severity: $0.severity == .error ? "error" : "warning",
-                            path: $0.path,
-                            message: $0.message
-                        )
-                    },
-                    speakerNotes: notesSummary
-                ),
-                in: workspace
-            )
+            presentationStatus = outcome.status.message
+            libraryChartNotes = outcome.libraryChartIssues
         } catch {
             presentationStatus = "Deck not imported: \(error.localizedDescription)"
+            libraryChartNotes = []
             var status = LampPresentationImportStatus(
                 issues: presentationIssues(in: error),
                 outcome: .failed,
@@ -3294,23 +3259,6 @@ struct DevotionalAgentWorkspaceView: View {
         let edits = (found?.isEmpty ?? true) ? nil : found
         studioEditCheck = (deckID, stamp, edits)
         return edits
-    }
-
-    /// Derives a manuscript-following deck's notes from the writing, in place.
-    ///
-    /// This is the half a build script cannot do: the notes follow the prose
-    /// whenever it changes, with nobody running anything.
-    private func resolveManuscriptNotes(
-        in deck: inout LampPresentationDeck,
-        from workspace: URL
-    ) async -> LampPresentationImportStatus.SpeakerNotes? {
-        guard deck.followsManuscript else { return nil }
-        let resolution = LampPresentationManuscriptNotes.resolve(
-            deck: deck,
-            manuscript: await manuscript(in: workspace)
-        )
-        deck = LampPresentationManuscriptNotes.applying(resolution, to: deck)
-        return .init(resolution: resolution, deck: deck)
     }
 
     /// The prose a manuscript-following deck's notes are resolved against.

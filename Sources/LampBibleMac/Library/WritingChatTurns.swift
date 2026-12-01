@@ -118,11 +118,14 @@ enum WritingChatTurns {
 
     /// The writing's workspace, set up for an agent and holding the writing
     /// as it is now: its draft, its brief, and the helper that gives the
-    /// agent Lamp's modules under `policy`.
+    /// agent Lamp's modules under the library's policy, which `libraryModel`
+    /// writes first. Where it cannot (a failed write, or modules not yet
+    /// read), this throws rather than start a helper on an older file
+    /// (record 0110).
     ///
     /// On `WritingWorkspaceFiles`, which owns every writer of these files,
     /// so this cannot overlap a skill edit, a context write or a second
-    /// pane's preparation. It writes the policy, the helper's configuration,
+    /// pane's preparation. It writes the helper's configuration,
     /// the skills and the instructions — 25 to 33 ms on a fresh workspace,
     /// measured in Debug — and none of that is safe to interleave: the
     /// skills catalogue is copied, and the instructions and provider
@@ -132,13 +135,14 @@ enum WritingChatTurns {
         writingID: String,
         draft: String,
         context: String,
-        policy: LampAgentAccessPolicy,
-        libraryRootURL: URL,
+        libraryModel: LibraryModel,
         bundledModulesArchiveURL: URL?
     ) async throws -> URL {
-        try prepareNow(
-            writingID: writingID, draft: draft, context: context, policy: policy,
-            libraryRootURL: libraryRootURL, bundledModulesArchiveURL: bundledModulesArchiveURL
+        let policyURL = try await libraryModel.publishAgentAccessPolicy()
+        return try prepareNow(
+            writingID: writingID, draft: draft, context: context,
+            libraryRootURL: await libraryModel.library.rootURL, policyURL: policyURL,
+            bundledModulesArchiveURL: bundledModulesArchiveURL
         )
     }
 
@@ -147,8 +151,8 @@ enum WritingChatTurns {
         writingID: String,
         draft: String,
         context: String,
-        policy: LampAgentAccessPolicy,
         libraryRootURL: URL,
+        policyURL: URL,
         bundledModulesArchiveURL: URL?
     ) throws -> URL {
         guard let helperExecutableURL = AgentModuleAccessPreferences.mcpHelperExecutableURL else {
@@ -156,7 +160,6 @@ enum WritingChatTurns {
                 NSLocalizedDescriptionKey: "The bundled Lamp module helper is unavailable.",
             ])
         }
-        let policyURL = try AgentModuleAccessPreferences.writePolicy(policy, libraryRootURL: libraryRootURL)
         let mcpConfiguration = LampAgentMCPConfiguration(
             helperExecutableURL: helperExecutableURL,
             libraryRootURL: libraryRootURL,
@@ -199,7 +202,7 @@ enum WritingChatTurns {
         return LampAgentMCPConfiguration(
             helperExecutableURL: helperExecutableURL,
             libraryRootURL: libraryRootURL,
-            bundledModulesArchiveURL: Bundle.main.url(forResource: "bundled_modules.db", withExtension: "zlib"),
+            bundledModulesArchiveURL: LampBundledModules.archiveURL,
             policyURL: AgentModuleAccessPreferences.accessPolicyURL(libraryRootURL: libraryRootURL),
             workspaceURL: workspace
         )

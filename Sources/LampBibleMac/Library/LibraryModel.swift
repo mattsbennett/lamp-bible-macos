@@ -311,10 +311,7 @@ final class LibraryModel: ObservableObject {
     ) {
         self.agentApplicationSupportURL = agentApplicationSupportURL
         let resolvedLibrary = library ?? LampLibrary(
-            bundledModulesArchiveURL: Bundle.main.url(
-                forResource: "bundled_modules.db",
-                withExtension: "zlib"
-            )
+            bundledModulesArchiveURL: LampBundledModules.archiveURL
         )
         let settingsRecoveryError: Error?
         do {
@@ -347,6 +344,14 @@ final class LibraryModel: ObservableObject {
         // they changed — Settings, a sync from another device, an older
         // Lamp dropping the key — with or without a window open.
         settleSkillChoices(aiFeaturesEnabled: settleAIFeatures())
+        // Once a launch, every workspace's Studio-edits marker without the
+        // chart counts an earlier Lamp wrote into it (record 0110): a
+        // workspace never opened again is just where an agent in a shell
+        // would read them.
+        let sweptRoot = resolvedLibrary.rootURL
+        Task.detached(priority: .utility) {
+            LampPresentationStudioEdits.sweepMarkers(libraryRootURL: sweptRoot)
+        }
         aiFeaturesObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
         ) { [weak self] _ in
@@ -428,9 +433,13 @@ final class LibraryModel: ObservableObject {
         guard enabled != lastAIFeaturesEnabled else { return enabled }
         let isFirst = lastAIFeaturesEnabled == nil
         lastAIFeaturesEnabled = enabled
+        try? publishAgentAccessPolicy()
+        let policyURL = agentAccessPolicyURL
         if !enabled {
             AgentModuleAccessPreferences.withdrawIfPublished(
-                libraryRootURL: library.rootURL, applicationSupportURL: agentApplicationSupportURL
+                policyURL: policyURL,
+                libraryRootURL: library.rootURL,
+                applicationSupportURL: agentApplicationSupportURL
             )
         } else if !isFirst {
             republishAgentAccess()
@@ -469,6 +478,8 @@ final class LibraryModel: ObservableObject {
             guard let self else { return }
             self.aiSettleTask = nil
             self.settleSkillChoices(aiFeaturesEnabled: self.settleAIFeatures())
+            // A setting of module access may be what changed.
+            try? self.publishAgentAccessPolicy()
         }
     }
 
@@ -495,19 +506,9 @@ final class LibraryModel: ObservableObject {
     /// Offers outside apps what the AI settings allow, as Settings would on
     /// showing its pane: for AI features turned on from somewhere else.
     private func republishAgentAccess() {
-        let accessEnabled = defaults.object(forKey: "agent.moduleAccess.enabled") as? Bool ?? true
-        let scope = defaults.string(forKey: "agent.moduleAccess.scope")
-            .flatMap(AgentModuleAccessScope.init(rawValue:)) ?? .enabledModules
-        try? AgentModuleAccessPreferences.publish(
-            AgentModuleAccessPreferences.policy(
-                isEnabled: accessEnabled,
-                scope: scope,
-                includesPersonalContent: defaults.bool(forKey: "agent.moduleAccess.personal"),
-                modules: modules,
-                hiddenModuleIDs: hiddenModuleIDs
-            ),
-            libraryRootURL: library.rootURL,
-            bundledModulesArchiveURL: Bundle.main.url(forResource: "bundled_modules.db", withExtension: "zlib"),
+        AgentModuleAccessPreferences.publishDescriptor(
+            model: self,
+            bundledModulesArchiveURL: LampBundledModules.archiveURL,
             allowsExternalApps: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalAppsKey),
             allowsExternalWriting: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalWritingKey),
             allowsExternalReadingPlans: defaults.bool(forKey: AgentModuleAccessPreferences.allowsExternalReadingPlansKey),
@@ -517,6 +518,67 @@ final class LibraryModel: ObservableObject {
         )
     }
 
+    /// The access policy every agent of this library reads: a function of
+    /// the AI switch, the module-access settings and the modules, and of
+    /// nothing else (record 0110).
+    var agentAccessPolicy: LampAgentAccessPolicy {
+        guard lastAIFeaturesEnabled == true else { return .disabled }
+        return AgentModuleAccessPreferences.policy(
+            isEnabled: defaults.object(forKey: "agent.moduleAccess.enabled") as? Bool ?? true,
+            scope: defaults.string(forKey: "agent.moduleAccess.scope")
+                .flatMap(AgentModuleAccessScope.init(rawValue:)) ?? .enabledModules,
+            includesPersonalContent: defaults.bool(forKey: "agent.moduleAccess.personal"),
+            modules: modules,
+            hiddenModuleIDs: hiddenModuleIDs
+        )
+    }
+
+    /// Whether the modules have been read once, before which a policy of
+    /// enabled modules would allow none.
+    private var modulesLoaded = false
+
+    /// Where every writing session's helper reads this library's policy.
+    var agentAccessPolicyURL: URL {
+        LampAgentAccessPolicyFile.url(libraryRootURL: library.rootURL)
+    }
+
+    enum AgentAccessPolicyNotPublished: Error, LocalizedError {
+        /// An allowlist of enabled modules, before the modules are read.
+        case waitingForModules
+
+        var errorDescription: String? {
+            "Lamp is still reading the library, so its agent access policy isn't written yet."
+        }
+    }
+
+    /// Writes `agentAccessPolicy` to the library's one policy file, the bytes
+    /// every session's helper reads, and returns where. The only writer of
+    /// that file: called when the hidden modules are resolved (a hide, an
+    /// unhide, the modules read or installed), when a preference changes,
+    /// and when the AI switch settles.
+    ///
+    /// Revocation first: a policy that turns access off is written at once,
+    /// at launch too, since an older file may allow what the settings no
+    /// longer do. Only an allowlist of enabled modules waits for the modules,
+    /// which before they load would allow none (record 0110).
+    ///
+    /// Compared before it is written, so an unchanged policy touches nothing;
+    /// written whole and renamed into place, so a failed write leaves the old
+    /// file as it was, and throws.
+    @discardableResult
+    func publishAgentAccessPolicy() throws -> URL {
+        let url = agentAccessPolicyURL
+        let policy = agentAccessPolicy
+        guard modulesLoaded || !policy.isEnabled || policy.allowedModuleIDs == nil else {
+            throw AgentAccessPolicyNotPublished.waitingForModules
+        }
+        let data = try LampAgentAccessPolicyFile.encoded(policy, libraryRootURL: library.rootURL)
+        if (try? Data(contentsOf: url)) != data {
+            try data.write(to: url, options: .atomic)
+        }
+        return url
+    }
+
     /// Asks the stored hidden list about the modules actually installed.
     private func resolveHiddenModules() {
         let installedIDs = modules.map(\.id)
@@ -524,6 +586,7 @@ final class LibraryModel: ObservableObject {
             LampTranslationID.held($0, among: installedIDs)
         })
         if resolved != hiddenModuleIDs { hiddenModuleIDs = resolved }
+        try? publishAgentAccessPolicy()
     }
 
     func setModuleHidden(_ moduleID: String, hidden: Bool) {
@@ -2038,6 +2101,7 @@ final class LibraryModel: ObservableObject {
                 modules = installed
                 modulesChanged = true
             }
+            modulesLoaded = true
             resolveHiddenModules()
             // The reader's own translation first, and the rest after the
             // reader is up (`loadTheRestOfTheLibrary`). Book names for every

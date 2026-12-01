@@ -411,10 +411,14 @@ public enum LampDeckTools {
     /// names are brought beside it from the workspace first
     /// (`LampWorkspaceFiles.bringIn`). Without, it is drawn alone, and every
     /// file it names reads as missing.
+    ///
+    /// Quotations are checked against `scripture`, the agent's library, and
+    /// not at all without one.
     public static func render(
         deckJSON: Data,
         manuscript: String?,
         libraryRoot: URL?,
+        scripture: LampAgentLibrary? = nil,
         slideNumbers: [Int]?,
         width: Double,
         workspace: URL? = nil,
@@ -443,6 +447,7 @@ public enum LampDeckTools {
                 outputDirectory: output,
                 overviewURL: nil,
                 libraryRoot: libraryRoot,
+                scripture: scripture,
                 manuscriptURL: manuscriptURL,
                 slideNumbers: slideNumbers,
                 width: width
@@ -482,6 +487,7 @@ public enum LampDeckTools {
         outputDirectory: URL,
         overviewURL: URL?,
         libraryRoot: URL?,
+        scripture: LampAgentLibrary? = nil,
         manuscriptURL: URL?,
         slideNumbers: [Int]?,
         width: Double
@@ -492,6 +498,7 @@ public enum LampDeckTools {
                 outputDirectory: outputDirectory,
                 overviewURL: overviewURL,
                 libraryRoot: libraryRoot,
+                scripture: scripture,
                 manuscriptURL: manuscriptURL,
                 slideNumbers: slideNumbers,
                 width: width
