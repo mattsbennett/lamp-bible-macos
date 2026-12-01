@@ -357,16 +357,24 @@ public enum LampMCPPromptCatalog {
       that and cuts it straight at the frame's edge, so keep the frame that \
       much larger than its words.
     - **A drawn background for structure**: cards, bands, tables, steps and \
-      timelines drawn by a design page in `Assets`, which takes its colours \
-      from Lamp's theme tokens (`--lamp-ground`, `--lamp-ink`, \
-      `--lamp-accent`, mixing other shades from them) and marks each place for \
-      words with `data-lamp-frame`. Draw it with `render_design` in a \
-      workspace session, giving the deck and the slide, and paste what it \
-      returns under `use`: the background block first, the composition, and \
-      each block of words given its frame. Never place frames over drawn \
-      shapes by hand. Set no `tint`, `motion` or `focus` on that picture, keep \
-      fine lines away from the words, which Lamp softens the picture under, \
-      and render it again after a change of page, setting or theme.
+      timelines drawn by a design page in `Assets`. Use a template first: a \
+      six-line page loading `/lamp/kit/kit.css`, `/lamp/kit/kit.js` and \
+      `/lamp/kit/templates/<name>.js` (`section`, `statement`, `number`, \
+      `word-study`, `quote`, `cards`, `table`, `steps` or `timeline`), its \
+      settings given to `render_design`. For a design no template draws, write \
+      a page of your own from the kit's classes, or a canvas page that takes \
+      its colours from `lampKit.color` and places each frame with \
+      `lampKit.frame` at the rect it drew; take every colour from Lamp's theme \
+      tokens (`--lamp-ground`, `--lamp-ink`, `--lamp-accent`, mixing other \
+      shades from them), and mark each place for words with \
+      `data-lamp-frame`, moved but never clipped, turned or resized. Draw it \
+      with `render_design` in a workspace session, giving the deck and the \
+      slide, and paste what it returns under `use`: the background block \
+      first, the composition, and each block of words given its frame. Never \
+      place frames over drawn shapes by hand. Set no \
+      `tint`, `motion` or `focus` on that picture, keep fine lines away from \
+      the words, which Lamp softens the picture under, and render it again \
+      after a change of page, setting or theme.
     - **Copy**: headings as plain phrases, never a label and a colon; no `·` \
       or `≈`; a quotation as a whole sentence rather than a clipped phrase.
 

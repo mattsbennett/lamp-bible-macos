@@ -175,24 +175,74 @@ struct DesignToolTests {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AgentSkills/build-lamp-deck")
 
-    /// The deck format's example design page draws through the tool as
-    /// written, its frames and what they take as the format says.
-    @Test func theDeckFormatsExampleDesignDraws() async throws {
+    /// The pages in the deck format's design section draw through the tool
+    /// as written: the template's six-line page reports the `cards`
+    /// template's frames and what they take, and the canvas page the frames
+    /// it places with `lampKit.frame`, each with no note.
+    @Test func theDeckFormatsExampleDesignsDraw() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let guide = try String(contentsOf: Self.skill.appendingPathComponent("references/deck-format.md"), encoding: .utf8)
         let start = try #require(guide.range(of: "### A design behind the slide: `render_design`"))
-        let rest = guide[start.upperBound...]
-        let open = try #require(rest.range(of: "```html\n"))
-        let close = try #require(rest[open.upperBound...].range(of: "```"))
-        try String(rest[open.upperBound..<close.lowerBound])
-            .write(to: fixture.workspace.appendingPathComponent("Assets/example.html"), atomically: true, encoding: .utf8)
-        let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
-            "page": .string("Assets/example.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
-        ]))
-        #expect((drawn["frames"] as? [[String: Any]])?.map { $0["name"] as? String } == ["heading", "card-1", "card-2", "card-3"])
-        #expect(drawn["takes"] as? [String: [String]] == ["heading": ["title"]])
-        #expect((drawn["notes"] as? [String])?.isEmpty == true, "\(drawn["notes"] ?? "")")
+        let end = try #require(guide[start.upperBound...].range(of: "\n### "))
+        var rest = guide[start.upperBound..<end.lowerBound]
+        var pages: [String] = []
+        while let open = rest.range(of: "```html\n"), let close = rest[open.upperBound...].range(of: "```") {
+            pages.append(String(rest[open.upperBound..<close.lowerBound]))
+            rest = rest[close.upperBound...]
+        }
+        #expect(pages.count == 2)
+        func draw(_ page: String, _ name: String) async throws -> [String: Any] {
+            try page.write(to: fixture.workspace.appendingPathComponent("Assets/\(name).html"), atomically: true, encoding: .utf8)
+            return try report(try await fixture.handler.call(name: "render_design", arguments: [
+                "page": .string("Assets/\(name).html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
+            ]))
+        }
+        let template = try await draw(try #require(pages.first), "template")
+        #expect((template["frames"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+            == ["head", "h0", "c0", "h1", "c1", "h2", "c2"])
+        #expect(template["takes"] as? [String: [String]] == [
+            "head": ["title"], "h0": ["subtitle"], "h1": ["subtitle"], "h2": ["subtitle"],
+            "c0": ["scripture", "citation", "body"], "c1": ["scripture", "citation", "body"], "c2": ["scripture", "citation", "body"],
+        ])
+        #expect((template["notes"] as? [String])?.isEmpty == true, "\(template["notes"] ?? "")")
+        #expect((template["settings"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+            == ["columns", "rule", "ground", "glow", "grain"])
+        let canvas = try await draw(try #require(pages.last), "canvas")
+        #expect((canvas["frames"] as? [[String: Any]])?.compactMap { $0["name"] as? String } == ["heading", "card"])
+        #expect((canvas["notes"] as? [String])?.isEmpty == true, "\(canvas["notes"] ?? "")")
+    }
+
+    /// Every template the kit has, and every setting a template offers,
+    /// its own and the ground, glow and grain all take, is named in the deck
+    /// format, as an agent would write it.
+    @Test func everyTemplateAndSettingIsInTheDeckFormat() throws {
+        let format = try String(contentsOf: Self.skill.appendingPathComponent("references/deck-format.md"), encoding: .utf8)
+        let kit = Self.three.deletingLastPathComponent().appendingPathComponent("kit")
+        let templates = try FileManager.default.contentsOfDirectory(atPath: kit.appendingPathComponent("templates").path)
+            .filter { $0.hasSuffix(".js") }.sorted()
+        #expect(templates.count == 9, "\(templates)")
+        let setting = try NSRegularExpression(pattern: #"\{\s*name:\s*"([a-z-]+)",\s*kind:"#)
+        func settings(_ text: String) -> [String] {
+            setting.matches(in: text, range: NSRange(text.startIndex..., in: text)).map {
+                String(text[Range($0.range(at: 1), in: text)!])
+            }
+        }
+        let common = settings(try String(contentsOf: kit.appendingPathComponent("kit.js"), encoding: .utf8))
+        #expect(common == ["ground", "glow", "grain"])
+        for file in templates {
+            let name = String(file.dropLast(3))
+            #expect(format.contains("`\(name)`"), "the deck format doesn't name the template \(name)")
+            let own = settings(try String(contentsOf: kit.appendingPathComponent("templates/\(file)"), encoding: .utf8))
+            for entry in own + common {
+                #expect(format.contains("`\(entry)`"), "the deck format doesn't name \(name)'s setting \(entry)")
+            }
+        }
+        // Every template offers a setting of its own.
+        for file in templates {
+            let own = settings(try String(contentsOf: kit.appendingPathComponent("templates/\(file)"), encoding: .utf8))
+            #expect(!own.isEmpty, "\(file) offers no setting of its own")
+        }
     }
 
     /// The skill, the deck format and the MCP prompt draw a slide's

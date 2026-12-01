@@ -509,15 +509,23 @@ public enum LampMCPToolCatalog {
             name: "render_design",
             description: """
             Draw a design page as a slide's background, with Lamp's own words \
-            set over it in the frames the page leaves for them. Write an HTML \
-            page in the workspace's Assets folder that draws only what lies \
-            behind the words, in the theme's colours: Lamp writes them as CSS \
-            tokens (--lamp-ground, --lamp-ink, --lamp-accent, \
-            --lamp-highlight-<name>, --lamp-face-body, --lamp-face-heading, \
-            --lamp-unit, a 900th of the slide's height) with \
-            window.lampSettings beside them. Mark each place for words with \
+            set over it in the frames the page leaves for them. Start from one \
+            of Lamp's nine templates: a page in the workspace's Assets folder \
+            that loads /lamp/kit/kit.css, /lamp/kit/kit.js and \
+            /lamp/kit/templates/<name>.js (section, statement, number, \
+            word-study, quote, cards, table, steps or timeline), with its \
+            settings given here; each passes in every built-in theme with no \
+            cover needed. Or write a page of your own that draws only what lies \
+            behind the words, from the kit's classes, or on a canvas with \
+            lampKit.ground, lampKit.color and lampKit.frame, in the theme's \
+            colours: Lamp writes them as CSS tokens (--lamp-ground, --lamp-ink, \
+            --lamp-accent, --lamp-highlight-<name>, --lamp-face-body, \
+            --lamp-face-heading, --lamp-unit, a 900th of the slide's height) \
+            with window.lampSettings beside them. Mark each place for words with \
             data-lamp-frame="name", and optionally data-lamp-frame-align, \
-            -anchor, -size and -takes; offer controls in a \
+            -anchor, -size, -scale, -ink (a theme colour's name, never a hex), \
+            -rule and -takes; a frame may be moved, never clipped, turned or \
+            resized. Offer controls in a \
             <script type="application/lamp-settings+json"> schema. Give the \
             theme as a deck (its file in the workspace, and optionally a slide, \
             whose own theme and ground are laid over the deck's; the size \
@@ -533,9 +541,9 @@ public enum LampMCPToolCatalog {
             and composition to paste into the slide. Until Lamp draws a design \
             as its own ground, the still is softened under the words: set no \
             tint, motion or focus on it. The page reads only files in its \
-            folder and Lamp's three.js, under a content security policy (no \
-            eval, workers or network). Needs a session opened on a writing's \
-            workspace.
+            folder, Lamp's kit and Lamp's three.js, under a content security \
+            policy (no eval, workers or network). Needs a session opened on a \
+            writing's workspace.
             """,
             inputSchema: .object([
                 "type": .string("object"),
