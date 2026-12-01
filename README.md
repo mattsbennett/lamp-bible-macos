@@ -15,7 +15,7 @@ This repository intentionally contains Mac-specific application lifecycle and UI
 - Save-panel export with integrity verification, checksums, and Finder reveal
 - Persistent module-native library with integrity-checked `.lamp` installation
 - Translation reader with native book/chapter menus and keyboard navigation
-- Long-form book reader with hierarchical contents, search, rich annotations and footnotes, covers, image/audio media, bookmarks, and synced reading position and typography
+- Long-form book reader with hierarchical contents, search, rich annotations and footnotes, covers, image/audio media, bookmarks, and synced reading position and typography; a book's links to a commentary's notes, and its citations naming one, open the reader at the passage and the commentary pane at the note
 - Rich translation rendering for red-letter text, supplied-word italics, divine names, variants, and poetry layout
 - Full-text scripture search across all translations or a selected translation
 - Search-result deep links with exact verse scrolling and focus treatment; a commentary's front matter is searched too, and a hit opens its section in the commentary pane, as a note's hit opens its note; `lampbible://commentary` links open the reader at the note's passage and the pane at the note

@@ -34,6 +34,7 @@ struct BookReaderRequest: Codable, Hashable {
 
 struct BookModulesView: View {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.readerReferenceActions) private var referenceActions
     @EnvironmentObject private var model: LibraryModel
     @AppStorage("books.showsTableOfContents") private var showsTableOfContents = true
     /// How the book list is grouped: by genre unless the reader chose none.
@@ -598,6 +599,26 @@ struct BookModulesView: View {
     private func openPlace(_ link: LampApplicationLink, otherwise: @escaping @MainActor () -> Void) {
         let lookup = placeLookups.begin()
         guard let route = BookPlaceRoute(link: link, bookIDs: books.map(\.id)) else { return otherwise() }
+        if case .commentary(let link) = route {
+            // A commentary's note or front matter: read by core's resolver,
+            // and where it finds a place, opened in this window's reader and
+            // commentary pane (the owner's call, M4); else `otherwise`, a
+            // see-note citation's preview or a link's web address.
+            let library = model.library
+            let installed = model.commentaries.map(\.id)
+            Task {
+                let destination = try? await CommentaryLinkReader.read(link, installed: installed) {
+                    try await library.resolveCommentaryLink($0)
+                }
+                guard placeLookups.isLatest(lookup) else { return }
+                if case .place? = destination {
+                    referenceActions.openPlace(link)
+                } else {
+                    otherwise()
+                }
+            }
+            return
+        }
         let library = model.library
         Task {
             let opening = await route.opening(
@@ -1580,7 +1601,7 @@ private struct BookSectionReaderView: View {
     /// takes; nil, and the request left, when it is for another section.
     private func takeLanding(_ document: BookSectionReaderDocument) -> BookAnchorLanding? {
         guard let landing = anchorRequest?.landing(
-            inSection: section.id, blocks: BookAnchorIDs.of(document.decoded.blocks)
+            inSection: section.id, blocks: document.decoded.blocks
         ) else { return nil }
         anchorRequest = nil
         return landing

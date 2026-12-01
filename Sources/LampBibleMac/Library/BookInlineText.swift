@@ -64,13 +64,21 @@ struct BookInlineText: View {
         _ url: URL,
         footnotes: [BookReaderFootnote],
         actions: BookLinkActions,
-        preview: (ScriptureAnnotationLink) -> Void,
+        preview: @escaping @MainActor (ScriptureAnnotationLink) -> Void,
         selectFootnote: (BookReaderFootnote) -> Void,
         openWeb: @escaping @MainActor (URL) -> Void
     ) -> OpenURLAction.Result {
         let link = BookTextLink(url: url)
         if case .place(let place, let web) = link {
-            actions.open(place) { if let web { openWeb(web) } }
+            // A see-note citation falls back to its own preview; a link to
+            // its web address.
+            if let web, case .passage(let scripture)? = BookTextLink(url: web) {
+                actions.open(place) {
+                    if let previewPassage = actions.previewPassage { previewPassage(scripture) } else { preview(scripture) }
+                }
+            } else {
+                actions.open(place) { if let web { openWeb(web) } }
+            }
             return .handled
         }
         actions.followed()

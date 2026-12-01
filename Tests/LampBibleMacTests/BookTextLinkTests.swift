@@ -128,18 +128,18 @@ struct BookTextLinkTests {
         LampLinkTarget(kind: "commentary", module: "NIC Gen", startReference: start)
     }
 
-    /// A citation whose annotation names a note links exactly as the same
-    /// citation without one: which note a target means, and what to open
-    /// when there is none, is core's to resolve (step 6), so until the Mac
-    /// takes that (M4) the citation previews its own passage. Whatever the
+    /// A citation whose annotation names a note links to the note, with its
+    /// own preview as the fallback where core's resolver finds no note (the
+    /// owner's call, M4, which flipped M3's plain citation). Whatever the
     /// target: with a unit and an anchor, on a psalm's title (verse 0), or
-    /// in a commentary that is not installed — the styler knows none.
+    /// in a commentary that is not installed, which the resolver reads when
+    /// clicked; the styler knows none.
     @Test(arguments: [
         LampLinkTarget(kind: "commentary", module: "NIC Gen", startReference: 1_001_001, unit: "gen-1", anchor: "n2"),
         LampLinkTarget(kind: "commentary", module: "NIC Ps", startReference: 19_003_000),
         LampLinkTarget(kind: "commentary", module: "Not Installed", startReference: 1_001_003),
     ])
-    func aCitationWithATargetLinksAsTheSameCitationWithout(_ target: LampLinkTarget) throws {
+    func aCitationWithATargetLinksToItsNote(_ target: LampLinkTarget) throws {
         func citation(_ target: LampLinkTarget?) -> AttributedString {
             Self.styled(LampBookAnnotatedText(text: "See Gen 1:3.", annotations: [
                 LampBookAnnotation(type: "scripture", start: 4, end: 11, data: LampBookAnnotationData(
@@ -151,21 +151,22 @@ struct BookTextLinkTests {
         // The target reached the styler: core read it as a note's.
         let range = try #require(with.range(of: "Gen"))
         #expect(with[range].runs.first?.bookScriptureTarget == target)
-        let links = { (text: AttributedString) in text.runs.map { $0.link?.absoluteString } }
-        #expect(links(with) == links(without))
         let passage = try #require(ScriptureAnnotationLink(startReference: 1_001_003, endReference: 1_001_005))
-        #expect(try Self.link(on: "Gen", in: with) == .passage(passage))
+        #expect(try Self.link(on: "Gen", in: without) == .passage(passage))
+        let note = try #require(LampApplicationLink(target: target, containingKind: "book", containingModuleID: "B"))
+        #expect(try Self.link(on: "Gen", in: with) == .place(note, web: BookTextLink.passage(passage).url))
     }
 
-    /// A link to a commentary's passage or front matter opens its web
-    /// address, as a reader that knows no targets would, or is no link when
-    /// it has none (see `aCitationWithATargetLinksAsTheSameCitationWithout`).
+    /// A link to a commentary's passage or front matter is a place, read by
+    /// core's resolver when clicked, with its web address to fall back to
+    /// (M4, which flipped M3's address alone).
     @Test(arguments: [
         LampLinkTarget(kind: "commentary", module: "NIC Gen", startReference: 1_001_001, unit: "gen-1"),
         LampLinkTarget(kind: "commentary", module: "NIC Gen", book: 1, section: "intro", anchor: "a1"),
     ])
-    func aLinkToACommentaryOpensOnlyItsAddress(_ target: LampLinkTarget) throws {
-        #expect(LampApplicationLink(target: target, containingKind: "book", containingModuleID: "B")?.placeURL != nil)
+    func aLinkToACommentaryIsAPlace(_ target: LampLinkTarget) throws {
+        let place = try #require(LampApplicationLink(target: target, containingKind: "book", containingModuleID: "B"))
+        #expect(place.placeURL != nil)
         func link(url: String?) throws -> URL? {
             let text = Self.styled(LampBookAnnotatedText(text: "See the note.", annotations: [
                 LampBookAnnotation(type: "link", start: 8, end: 12, data: LampBookAnnotationData(
@@ -176,8 +177,37 @@ struct BookTextLinkTests {
             #expect(text[range].runs.first?.bookLinkTarget == target)
             return text[range].runs.first?.link
         }
-        #expect(try link(url: "https://example.com/nic?x=1&y=2") == URL(string: "https://example.com/nic?x=1&y=2"))
-        #expect(try link(url: nil) == nil)
+        let web = try #require(URL(string: "https://example.com/nic?x=1&y=2"))
+        #expect(try link(url: web.absoluteString) == BookTextLink.place(place, web: web).url)
+        #expect(try link(url: nil) == BookTextLink.place(place, web: nil).url)
+    }
+
+    /// A see-note citation in a book opens its note where the resolver finds
+    /// it, and else its own preview; a link to a commentary falls back to
+    /// its web address. Through the text's one follow, as a click reaches it.
+    @Test @MainActor func aSeeNoteCitationFallsBackToItsPreview() throws {
+        let passage = try #require(ScriptureAnnotationLink(startReference: 1_001_003))
+        let note = LampApplicationLink.commentaryPassage(
+            moduleID: "NIC Gen", reference: 1_001_003, endReference: nil, suffix: nil, unit: nil, anchor: nil
+        )
+        let web = try #require(URL(string: "https://example.com/n"))
+        var opened: [LampApplicationLink] = []
+        var previewed: [ScriptureAnnotationLink] = []
+        var webs: [URL] = []
+        var actions = BookLinkActions()
+        actions.open = { link, otherwise in
+            opened.append(link)
+            otherwise()
+        }
+        for url in [BookTextLink.place(note, web: BookTextLink.passage(passage).url).url, BookTextLink.place(note, web: web).url] {
+            _ = BookInlineText.follow(
+                try #require(url), footnotes: [], actions: actions,
+                preview: { previewed.append($0) }, selectFootnote: { _ in }, openWeb: { webs.append($0) }
+            )
+        }
+        #expect(opened == [note, note])
+        #expect(previewed == [passage])
+        #expect(webs == [web])
     }
 
     @Test func aCitationWithoutANoteOpensItsPassageAsBefore() throws {
@@ -276,10 +306,13 @@ struct BookTextLinkTests {
             )),
             LampBookAnnotation(type: "footnote", start: 4, end: 7, data: LampBookAnnotationData(footnoteID: "f1")),
         ]))
+        // The citation names a note: its note, its preview the fallback (M4).
         let passage = try #require(ScriptureAnnotationLink(startReference: 1_001_003))
-        #expect(try Self.link(on: "Gen", in: text) == .passage(passage))
+        let note = try #require(LampApplicationLink(target: Self.noteTarget(), containingKind: "book", containingModuleID: Self.awkwardModule))
+        let citation = BookTextLink.place(note, web: BookTextLink.passage(passage).url)
+        #expect(try Self.link(on: "Gen", in: text) == citation)
         #expect(try Self.link(on: "1:3", in: text) == .footnote(id: "f1"))
-        #expect(try Self.link(on: " m", in: text) == .passage(passage))
+        #expect(try Self.link(on: " m", in: text) == citation)
         #expect(try Self.link(on: "ap", in: text).map { if case .place = $0 { true } else { false } } == true)
     }
 

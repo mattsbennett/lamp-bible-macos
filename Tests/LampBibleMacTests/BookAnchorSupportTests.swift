@@ -16,49 +16,45 @@ struct BookAnchorSupportTests {
         )
     }
 
+    /// Core's one walk (`LampBlockAnchor.find`), which replaced the Mac's
+    /// interim `BookAnchor.find` (M4): the same rule, held here by the
+    /// cases it was held by.
     @Test func findsATopLevelBlockByItsID() {
-        let blocks = BookAnchorIDs.of([paragraph(nil), paragraph("intro"), paragraph("fig-2")])
-        #expect(BookAnchor.find("fig-2", in: blocks) == .block(2))
-        #expect(BookAnchor.find("intro", in: blocks) == .block(1))
+        let blocks = [paragraph(nil), paragraph("intro"), paragraph("fig-2")]
+        #expect(LampBlockAnchor.find("fig-2", in: blocks) == LampBlockAnchor(block: 2))
+        #expect(LampBlockAnchor.find("intro", in: blocks) == LampBlockAnchor(block: 1))
     }
 
     @Test func findsAFiguresChildInItsFigure() {
-        let blocks = BookAnchorIDs.of([
-            paragraph("p1"),
-            figure("fig-1", children: [nil, "map-1", "chart-1"]),
-        ])
-        #expect(blocks[1].childIDs == [nil, "map-1", "chart-1"])
-        #expect(BookAnchor.find("map-1", in: blocks) == .child(block: 1, child: 1))
-        #expect(BookAnchor.find("map-1", in: blocks)?.blockIndex == 1)
+        let blocks = [paragraph("p1"), figure("fig-1", children: [nil, "map-1", "chart-1"])]
+        #expect(LampBlockAnchor.find("map-1", in: blocks) == LampBlockAnchor(block: 1, child: 1))
         // The figure itself is a block like any other.
-        #expect(BookAnchor.find("fig-1", in: blocks) == .block(1))
+        #expect(LampBlockAnchor.find("fig-1", in: blocks) == LampBlockAnchor(block: 1))
     }
 
     @Test func findsNothingWhereNoBlockHasTheAnchor() {
-        let blocks = BookAnchorIDs.of([paragraph(nil), figure(nil, children: [nil])])
-        #expect(BookAnchor.find("missing", in: blocks) == nil)
-        // An empty anchor is none, not a match for a block with no id.
-        #expect(BookAnchor.find("", in: blocks) == nil)
-        #expect(BookAnchor.find("x", in: []) == nil)
+        let blocks = [paragraph(nil), figure(nil, children: [nil])]
+        #expect(LampBlockAnchor.find("missing", in: blocks) == nil)
+        #expect(LampBlockAnchor.find("x", in: []) == nil)
+        // An empty anchor opens the section at its top.
+        #expect(BookAnchorRequest(sectionRowID: "row", anchor: "", serial: 1).landing(inSection: "row", blocks: blocks)
+                == BookAnchorLanding(blockIndex: -1, child: nil))
         // By bytes: the same word spelled with a combining accent is
         // another anchor.
-        #expect(BookAnchor.find("Cafe\u{301}", in: [BookAnchorIDs(id: "Caf\u{E9}")]) == nil)
+        #expect(LampBlockAnchor.find("Cafe\u{301}", in: [paragraph("Caf\u{E9}")]) == nil)
     }
 
     @Test func aDuplicatedAnchorFindsTheFirstInTheOrderDrawn() {
-        #expect(BookAnchor.find("x", in: [
-            BookAnchorIDs(id: "a"), BookAnchorIDs(id: "x"), BookAnchorIDs(id: "x"),
-        ]) == .block(1))
+        #expect(LampBlockAnchor.find("x", in: [paragraph("a"), paragraph("x"), paragraph("x")]) == LampBlockAnchor(block: 1))
         // A figure before its own children.
-        #expect(BookAnchor.find("x", in: [BookAnchorIDs(id: "x", childIDs: ["x"])]) == .block(0))
+        #expect(LampBlockAnchor.find("x", in: [figure("x", children: ["x"])]) == LampBlockAnchor(block: 0))
         // An earlier figure's child before a later block.
-        #expect(BookAnchor.find("x", in: [
-            BookAnchorIDs(id: "f", childIDs: ["y", "x", "x"]), BookAnchorIDs(id: "x"),
-        ]) == .child(block: 0, child: 1))
+        #expect(LampBlockAnchor.find("x", in: [figure("f", children: ["y", "x", "x"]), paragraph("x")])
+                == LampBlockAnchor(block: 0, child: 1))
     }
 
     @Test func aRequestLandsOnlyInItsOwnSection() {
-        let blocks = BookAnchorIDs.of([paragraph("p1"), figure("fig-1", children: ["map-1"])])
+        let blocks = [paragraph("p1"), figure("fig-1", children: ["map-1"])]
         let request = BookAnchorRequest(sectionRowID: "row-2", anchor: "p1", serial: 1)
         // Another section's reader leaves it for that section's.
         #expect(request.landing(inSection: "row-1", blocks: blocks) == nil)
@@ -100,10 +96,10 @@ struct BookAnchorSupportTests {
     /// anchors, as `find` tells them apart, so each scrolls to its own: a
     /// scroll id keyed by the `String` took them as one.
     @Test func childrenSpelledAlikeScrollToTheirOwnPlaces() {
-        let blocks = BookAnchorIDs.of([
+        let blocks = [
             figure("fig-1", children: ["Caf\u{E9}"]),
             figure("fig-2", children: [nil, "Cafe\u{301}"]),
-        ])
+        ]
         func child(_ anchor: String) -> BookAnchorChildScrollID? {
             BookAnchorRequest(sectionRowID: "row", anchor: anchor, serial: 1)
                 .landing(inSection: "row", blocks: blocks)?.child
@@ -137,22 +133,19 @@ struct BookAnchorSupportTests {
         ) == nil)
     }
 
-    /// A link to a commentary's passage or front matter opens nothing here,
-    /// even where the commentary's ID is also a book's: which note it means
-    /// is core's to resolve (step 6), and until the Mac takes that (M4) the
-    /// link opens at its web address.
-    @Test func aLinkToACommentaryGoesNowhere() {
-        #expect(BookPlaceRoute(
-            link: .commentaryPassage(
-                moduleID: "ESVSB", reference: 43_003_016, endReference: 43_003_018,
-                suffix: nil, unit: "jn-3-16", anchor: "n1"
-            ),
-            bookIDs: ["ESVSB"]
-        ) == nil)
-        #expect(BookPlaceRoute(
-            link: .commentaryFrontMatter(moduleID: "ESVSB", book: 43, sectionID: "intro", anchor: nil),
-            bookIDs: ["ESVSB"]
-        ) == nil)
+    /// A link to a commentary's passage or front matter is the commentary's,
+    /// even where its ID is also a book's: core's resolver reads it, and the
+    /// reader and commentary pane open it (M4, which flipped M3's "goes
+    /// nowhere"). It opens no book.
+    @Test func aLinkToACommentaryIsTheCommentarys() async {
+        let note = LampApplicationLink.commentaryPassage(
+            moduleID: "ESVSB", reference: 43_003_016, endReference: 43_003_018, suffix: nil, unit: "jn-3-16", anchor: "n1"
+        )
+        let front = LampApplicationLink.commentaryFrontMatter(moduleID: "ESVSB", book: 43, sectionID: "intro", anchor: nil)
+        #expect(BookPlaceRoute(link: note, bookIDs: ["ESVSB"]) == .commentary(note))
+        #expect(BookPlaceRoute(link: front, bookIDs: []) == .commentary(front))
+        let opening = await BookPlaceRoute.commentary(note).opening(sections: { _ in [] })
+        #expect(opening == nil)
     }
 
     private func section(_ sectionID: String, row: String? = nil, in moduleID: String) -> LampBookSection {

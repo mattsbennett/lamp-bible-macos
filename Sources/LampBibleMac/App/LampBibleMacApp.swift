@@ -349,7 +349,13 @@ private struct StandaloneBookReaderView: View {
             owner: ObjectIdentifier(model),
             openInCurrent: { openInReader($0) },
             openInNewTab: { openInReader($0) },
-            opensTabs: false
+            opensTabs: false,
+            // A commentary's place has no reader here: it goes to a library
+            // window through the app's own address, which that window opens
+            // as a link Lamp is opened with.
+            openPlace: { link in
+                if let url = link.placeURL { NSWorkspace.shared.open(url) }
+            }
         ))
     }
 

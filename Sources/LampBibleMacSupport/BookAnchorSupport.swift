@@ -2,67 +2,13 @@ import Foundation
 import LampCore
 import LampModuleKit
 
-// Where a link into a book lands: the block whose `id` is the link's anchor.
-//
-// Interim: core's 6.7 adds one block-id walk for books and commentaries, with
-// the rule `BookAnchor.find` keeps as its spec, and the Mac takes that in its
-// place then (M4).
-
-/// A section's blocks as an anchor is looked for in them: each block's `id`
-/// and its children's, in the order they are drawn. Only ids, so finding a
-/// place does not wait on how a block or a figure's children are drawn.
-public struct BookAnchorIDs: Equatable, Sendable {
-    public let id: String?
-    public let childIDs: [String?]
-
-    public init(id: String?, childIDs: [String?] = []) {
-        self.id = id
-        self.childIDs = childIDs
-    }
-
-    /// Every block of a section, its children being a figure's parts.
-    public static func of(_ blocks: [LampBookContentBlock]) -> [BookAnchorIDs] {
-        blocks.map { BookAnchorIDs(id: $0.id, childIDs: $0.children.map(\.id)) }
-    }
-}
-
-public enum BookAnchor {
-    public enum Place: Equatable, Sendable {
-        /// A block of the section, by its index.
-        case block(Int)
-        /// One of a figure's children: the figure's index and the child's.
-        case child(block: Int, child: Int)
-
-        /// The section's block the place is in.
-        public var blockIndex: Int {
-            switch self {
-            case .block(let index), .child(let index, _): index
-            }
-        }
-    }
-
-    /// Where `anchor` is in a section: the first block, in the order drawn,
-    /// whose `id` it is — a figure before its own children — or nil when no
-    /// block has it, which opens the section at its top. By bytes, as core
-    /// compares a declared ID: `String` equality takes two spellings of
-    /// "Café" as one.
-    public static func find(_ anchor: String, in blocks: [BookAnchorIDs]) -> Place? {
-        let wanted = Array(anchor.utf8)
-        guard !wanted.isEmpty else { return nil }
-        func matches(_ id: String?) -> Bool { id.map { Array($0.utf8) == wanted } ?? false }
-        for (blockIndex, block) in blocks.enumerated() {
-            if matches(block.id) { return .block(blockIndex) }
-            if let child = block.childIDs.firstIndex(where: matches) {
-                return .child(block: blockIndex, child: child)
-            }
-        }
-        return nil
-    }
-}
+// Where a link into a book lands: the block whose `id` is the link's anchor,
+// found by core's one walk over block ids (`LampBlockAnchor.find`), the same
+// for books and commentaries.
 
 /// The scroll id a figure's child is drawn with, so a link to it can scroll
 /// past the figure's title to the child itself. Keyed by the figure's block
-/// and the child's place in it, where `BookAnchor.find` found it, never by
+/// and the child's place in it, where `LampBlockAnchor.find` found it, never by
 /// the child's `id`: SwiftUI hashes that as a `String`, which takes the two
 /// spellings of "Café" as one, so a link to the second landed on the first.
 /// The section's blocks are scrolled to by a bare index, so the two never
@@ -96,19 +42,18 @@ public struct BookAnchorRequest: Equatable, Sendable {
 
     /// Where the reader of section `sectionRowID` lands for this request:
     /// nil when it is for another section, which this one leaves for its
-    /// own reader; otherwise the anchor's block, or the section's header
-    /// (-1) when no block has it.
-    public func landing(inSection sectionRowID: String, blocks: [BookAnchorIDs]) -> BookAnchorLanding? {
+    /// own reader; otherwise the anchor's block (`LampBlockAnchor.find`: the
+    /// first in reading order, a figure before its children, by bytes), or
+    /// the section's header (-1) when no block has it. An empty anchor is
+    /// none.
+    public func landing(inSection sectionRowID: String, blocks: [LampBookContentBlock]) -> BookAnchorLanding? {
         guard sectionRowID == self.sectionRowID else { return nil }
-        guard let place = BookAnchor.find(anchor, in: blocks) else {
+        guard !anchor.isEmpty, let place = LampBlockAnchor.find(anchor, in: blocks) else {
             return BookAnchorLanding(blockIndex: -1, child: nil)
         }
-        switch place {
-        case .block(let index):
-            return BookAnchorLanding(blockIndex: index, child: nil)
-        case .child(let index, let child):
-            return BookAnchorLanding(blockIndex: index, child: BookAnchorChildScrollID(block: index, child: child))
-        }
+        return BookAnchorLanding(
+            blockIndex: place.block, child: place.child.map { BookAnchorChildScrollID(block: place.block, child: $0) }
+        )
     }
 }
 
@@ -162,23 +107,31 @@ public struct BookLandingHold: Equatable, Sendable {
 }
 
 /// Where a link in a book's text that names a place in the app goes, given
-/// the books installed: a book's section. Nil for a place no installed book
-/// has, which the text then opens its own way. A commentary's passage is not
-/// followed until core resolves which note it means (step 6; see
-/// `BookTextLink`).
+/// the books installed: a book's section, or a commentary's note or front
+/// matter. Nil for a book no installed book is, which the text then opens
+/// its own way.
 public enum BookPlaceRoute: Equatable, Sendable {
     /// A book, by the installed module's own ID, and a section in it by its
     /// declared ID, at a block by `anchor`.
     case book(moduleID: String, sectionID: String?, anchor: String?)
+    /// A commentary's note or front matter, or a block in either: read by
+    /// core's resolver, and opened in this window's reader and commentary
+    /// pane (the owner's call, M4) where it finds a place.
+    case commentary(LampApplicationLink)
 
     /// The installed IDs are matched by bytes, and the route names the one
     /// installed rather than the link's spelling, which SQLite would not
-    /// find.
+    /// find. A commentary link is the resolver's to match.
     public init?(link: LampApplicationLink, bookIDs: [String]) {
-        guard case .book(let moduleID?, let sectionID, let anchor) = link,
-              let book = bookIDs.first(where: { sameBytes($0, moduleID) })
-        else { return nil }
-        self = .book(moduleID: book, sectionID: sectionID, anchor: sectionID == nil ? nil : anchor)
+        switch link {
+        case .commentaryPassage, .commentaryFrontMatter:
+            self = .commentary(link)
+        case .book(let moduleID?, let sectionID, let anchor):
+            guard let book = bookIDs.first(where: { sameBytes($0, moduleID) }) else { return nil }
+            self = .book(moduleID: book, sectionID: sectionID, anchor: sectionID == nil ? nil : anchor)
+        default:
+            return nil
+        }
     }
 }
 
@@ -199,11 +152,14 @@ extension BookPlaceRoute {
     /// it was on.
     ///
     /// `sections` reads a book's sections. A read that fails opens nothing.
+    /// A commentary's is no book's, and opens nothing here.
     @MainActor
     public func opening(
         sections: (_ moduleID: String) async throws -> [LampBookSection]
     ) async -> BookPlaceOpening? {
         switch self {
+        case .commentary:
+            return nil
         case .book(let moduleID, nil, _):
             return .book(moduleID: moduleID)
         case .book(let moduleID, let sectionID?, let anchor):

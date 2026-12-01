@@ -456,9 +456,16 @@ struct LibraryRootView: View {
             openInCurrent: { openReferenceInCurrentTab($0) },
             openInNewTab: { openReferenceInNewTab($0) },
             openPlace: { link in
-                // A book's section, from a commentary's link: Books, here.
-                if case .book(let moduleID?, let sectionID, let anchor) = link {
+                switch link {
+                case .book(let moduleID?, let sectionID, let anchor):
+                    // A book's section, from a commentary's link: Books, here.
                     go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
+                case .commentaryPassage, .commentaryFrontMatter:
+                    // A commentary's place, from a book's link: this
+                    // window's reader and commentary pane.
+                    go(to: .commentary(link))
+                default:
+                    break
                 }
             }
         ))
