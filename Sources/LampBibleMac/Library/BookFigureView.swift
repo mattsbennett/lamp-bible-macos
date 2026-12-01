@@ -23,6 +23,7 @@ struct BookFigureView: View {
     let selectFootnote: (BookReaderFootnote) -> Void
     let presentImage: (NSImage, String) -> Void
     @Environment(\.bookAnchorBlockIndex) private var blockIndex
+    @Environment(\.bookFigureChildTop) private var reportChildTop
 
     var body: some View {
         Group {
@@ -87,6 +88,14 @@ struct BookFigureView: View {
             // by the place the anchor was found at.
             if let blockIndex, figure.children[index].id != nil {
                 childView(at: index).id(BookAnchorChildScrollID(block: blockIndex, child: index))
+            } else if let reportChildTop {
+                // Hosted where no scroll view can reach it (the commentary
+                // pane's attachment): where the child stands in the figure,
+                // for its host to scroll to.
+                childView(at: index)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(BookFigureChildTop.space)).minY }) { top in
+                        reportChildTop(index, top)
+                    }
             } else {
                 childView(at: index)
             }

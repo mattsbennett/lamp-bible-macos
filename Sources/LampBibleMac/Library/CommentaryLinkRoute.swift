@@ -53,6 +53,20 @@ enum CommentaryLinkRoute {
         var show: (_ pane: Bool) -> Void
     }
 
+    /// A request begun where its link was clicked, before the link is read:
+    /// the tab it is for and its token in that tab's pane. A newer link
+    /// begun meanwhile overtakes it (Codex, round 4).
+    struct Pending {
+        let tab: Tab
+        let lookup: BookPlaceLookups.Lookup
+    }
+
+    /// Begins a request in the tab on screen now.
+    static func begin(in window: Window) -> Pending {
+        let tab = window.currentTab()
+        return Pending(tab: tab, lookup: tab.pane.beginLink())
+    }
+
     /// Follows `target`: waits for the window to be ready, binds itself to
     /// the tab then on screen, reads the link, and if it is still the latest
     /// link of that tab and that tab still on screen, moves the reader
@@ -65,10 +79,17 @@ enum CommentaryLinkRoute {
     /// token through to the reader moving (Codex, round 3). A link followed
     /// in Books then lands nowhere once another is, or Books is left.
     @discardableResult
-    static func follow(_ target: Target, in window: Window, origin: @escaping () -> Bool = { true }) async -> Bool {
-        await window.ready()
-        let tab = window.currentTab()
-        let lookup = tab.pane.beginLink()
+    ///
+    /// `pending` is a request begun at the click, where the place clicked
+    /// read the link first (Books): its tab and token, carried through, so
+    /// no new token is taken after the read.
+    static func follow(
+        _ target: Target, in window: Window, origin: @escaping () -> Bool = { true }, pending: Pending? = nil
+    ) async -> Bool {
+        if pending == nil { await window.ready() }
+        let begun = pending ?? begin(in: window)
+        let tab = begun.tab
+        let lookup = begun.lookup
         func stillWanted() -> Bool { origin() && tab.pane.isLatestLink(lookup) && window.isCurrent(tab.pane) }
 
         let destination: CommentaryLinkDestination?

@@ -304,7 +304,7 @@ struct CommentaryAwayTests {
         pane.coordinator.openLink = { url, _ in previewed.append(url) }
         pane.coordinator.openPlace = { link, _, isCited, otherwise in
             opened.append(link)
-            cited.append(isCited)
+            cited.append(isCited != nil)
             otherwise()
         }
         pane.show(document)

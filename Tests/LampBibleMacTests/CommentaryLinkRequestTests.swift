@@ -333,6 +333,97 @@ struct CommentaryLinkRequestTests {
         #expect(pane.placeLanding?.place == .note(note))
     }
 
+    // MARK: Codex, round 4
+
+    /// A see-note citation with no note to open previews its own passage in
+    /// the reader's numbering and translation: beside the Septuagint, the
+    /// English Psalm 51:1 is its 50:3. The resolver's passage only where no
+    /// citation gives one.
+    @Test func aCitationsFallbackIsMapped() {
+        let septuagint = CommentaryReaderNumbering(versification: .standard(.septuagint), titleVerses: [])
+        #expect(CommentaryPreview.fallback(cited: (19_051_001, nil), resolved: (19_052_001, nil), in: septuagint, translationID: "LXX")
+                == CommentaryPreviewTarget(start: 19_050_003, end: nil, translationID: "LXX"))
+        #expect(CommentaryPreview.fallback(cited: nil, resolved: (19_051_001, nil), in: septuagint, translationID: "LXX")
+                == CommentaryPreviewTarget(start: 19_050_003, end: nil, translationID: "LXX"))
+        #expect(CommentaryPreview.fallback(cited: nil, resolved: nil, in: septuagint, translationID: "LXX") == nil)
+    }
+
+    /// Books takes the reader tab and its token at the click: a newer link
+    /// begun while Books read the first wins, and the first, handed on
+    /// after, lands nowhere.
+    @Test func booksTakesItsTokenAtTheClick() async {
+        let fake = Fake()
+        let pending = CommentaryLinkRoute.begin(in: fake.window)
+        let newer = CommentaryNotePlace(moduleID: "NIC", bookNumber: 43, chapterNumber: 3, unitID: "love", startReference: 43_003_016)
+        #expect(await CommentaryLinkRoute.follow(.destination(.place(.note(newer))), in: fake.window))
+        #expect(!(await CommentaryLinkRoute.follow(.destination(.place(.note(Self.note))), in: fake.window, pending: pending)))
+        #expect(fake.tab.pane.commentaryPlace == .note(newer), "the newer link stands")
+        // Begun with no link after it, it lands in its own tab.
+        let alone = Fake()
+        let first = CommentaryLinkRoute.begin(in: alone.window)
+        #expect(await CommentaryLinkRoute.follow(.destination(.place(.note(Self.note))), in: alone.window, pending: first))
+        #expect(alone.tab.pane.commentaryPlace == .note(Self.note))
+    }
+
+    /// Every section chosen in the pane, by the contents menu, Previous and
+    /// Next as by an inline link, overtakes a link still being read.
+    @Test func aSectionChosenOvertakesALink() {
+        let pane = StudyPaneState()
+        let lookup = pane.beginLink()
+        pane.showCommentary(CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes"))
+        #expect(!pane.isLinkWanted(lookup))
+    }
+
+    /// A link to the last child of a tall figure lands on that child, where
+    /// the figure's view says it stands, not at the figure's top. Hosted:
+    /// the child's top is set as the view reports it.
+    @Test func aFigureChildIsLandedOn() throws {
+        let long = String(repeating: "The figure shows the temple courts. ", count: 200)
+        let figure = #"""
+        [{"type":"paragraph","content":{"text":"Before the figure."}},
+         {"type":"figure","id":"temple","title":{"text":"The Temple"},"children":[
+           {"type":"paragraph","id":"court","content":{"text":"The court."}},
+           {"type":"paragraph","id":"porch","content":{"text":"The porch."}},
+           {"type":"paragraph","id":"holy","content":{"text":"The holy place."}}]},
+         {"type":"paragraph","content":{"text":"\#(long)"}}]
+        """#
+        let document = CommentaryDocument.build(title: "Ezekiel 40", pages: [LampCommentaryPage(units: [LampCommentaryUnit(
+            unitID: "u", moduleID: "NIC", moduleName: "NIC", bookNumber: 26, chapterNumber: 40,
+            startReference: 26_040_001, endReference: nil, unitType: "verse", level: 2, commentary: "Before the figure.",
+            orderIndex: 1, blocksJSON: figure
+        )])], style: CommentaryTextStyle(fontSize: 15, lineSpacing: 4, typeface: .serif))
+        let holy = CommentaryPlace.note(CommentaryNotePlace(
+            moduleID: "NIC", bookNumber: 26, chapterNumber: 40, unitID: "u", block: LampBlockAnchor(block: 1, child: 2)
+        ))
+        let whole = CommentaryPlace.note(CommentaryNotePlace(
+            moduleID: "NIC", bookNumber: 26, chapterNumber: 40, unitID: "u", block: LampBlockAnchor(block: 1)
+        ))
+        #expect(document.child(of: holy) == 2)
+        #expect(document.child(of: whole) == nil)
+        let offset = try #require(document.location(of: holy))
+        let attachment = try #require(document.text.attribute(.attachment, at: offset, effectiveRange: nil) as? CommentaryBlockAttachment)
+
+        let pane = try Pane()
+        defer { pane.close() }
+        pane.apply(document, sync: nil)
+        let textView = try #require(pane.scrollView.documentView as? NSTextView)
+        let layoutManager = try #require(textView.textLayoutManager)
+        let location = try #require(layoutManager.location(layoutManager.documentRange.location, offsetBy: offset))
+        layoutManager.ensureLayout(for: NSTextRange(location: location))
+        let figureTop = try #require(layoutManager.textLayoutFragment(for: location)).layoutFragmentFrame.minY + textView.textContainerOrigin.y
+
+        attachment.childTops[2] = 400
+        pane.state.showCommentary(holy, homeModuleID: "NIC", shown: [LampVersification.Chapter(book: 26, chapter: 40)])
+        pane.coordinator.land(try #require(pane.state.placeLanding))
+        #expect(abs(pane.scrollView.contentView.bounds.minY - (figureTop + 400 - 6)) < 1, "the child's top, not the figure's")
+
+        // The child's top reported later, as a view reports it once drawn:
+        // the pin moves to it.
+        attachment.childTops[2] = 520
+        pane.coordinator.pinNeedsPlacing()
+        #expect(abs(pane.scrollView.contentView.bounds.minY - (figureTop + 520 - 6)) < 1)
+    }
+
     /// The pane in a window never put on screen.
     @MainActor
     private final class Pane {

@@ -212,6 +212,16 @@ struct CommentaryDocument: @unchecked Sendable {
         }
     }
 
+    /// The figure's child `place` names, where its block is drawn here: what
+    /// the landing scrolls on to within the figure's view.
+    func child(of place: CommentaryPlace) -> Int? {
+        guard location(of: place) != nil else { return nil }
+        switch place {
+        case .note(let note): return note.block?.child
+        case .frontMatter(_, let block): return block?.child
+        }
+    }
+
     /// Where the pane goes to show `place`: a note's row, or its block; a
     /// front-matter section's block, or the section's top. Nil for a place
     /// this document does not draw: another commentary's or book's front
@@ -1293,7 +1303,7 @@ struct CommentaryTextPane: NSViewRepresentable {
     /// where the click was, and what to do where it opens nothing.
     /// `cited`: a see-note citation, whose `otherwise` previews its own
     /// passage, the fallback where no note opens.
-    var openPlace: ((LampApplicationLink, CGRect, _ cited: Bool, @escaping @MainActor () -> Void) -> Void)? = nil
+    var openPlace: ((LampApplicationLink, CGRect, _ cited: ScriptureAnnotationLink?, @escaping @MainActor () -> Void) -> Void)? = nil
     /// Any other link followed, which overtakes a place still being read.
     var followed: (() -> Void)? = nil
     /// The place to land on once (`StudyPaneState.placeLanding`).
@@ -1344,7 +1354,7 @@ struct CommentaryTextPane: NSViewRepresentable {
         /// followed, and every row reported to the reader is mapped back to
         /// a verse it has loaded, or not reported. Nil syncs by verse ids.
         var readerSync: CommentaryReaderSync?
-        var openPlace: ((LampApplicationLink, CGRect, _ cited: Bool, @escaping @MainActor () -> Void) -> Void)?
+        var openPlace: ((LampApplicationLink, CGRect, _ cited: ScriptureAnnotationLink?, @escaping @MainActor () -> Void) -> Void)?
         var followed: (() -> Void)?
 
         private weak var scrollView: CommentaryScrollView?
@@ -1622,6 +1632,13 @@ struct CommentaryTextPane: NSViewRepresentable {
             adopt(target)
         }
 
+        /// A figure's child reported where it stands: a pin on a place is put
+        /// back, now at the child.
+        func pinNeedsPlacing() {
+            guard case .place? = pinnedAnchor else { return }
+            holdPin()
+        }
+
         /// Lands on `landing`'s place, once, in the document up, where it
         /// draws it: a link's note or block, at home or away. Made after the
         /// document is shown, so it takes precedence over the reader's place
@@ -1672,13 +1689,23 @@ struct CommentaryTextPane: NSViewRepresentable {
             guard let document, let textView, let scrollView,
                   let layoutManager = textView.textLayoutManager,
                   let offset else { return }
+            // A link to a figure's child: the figure, then the child within
+            // it, where its view has said where the child stands (Codex,
+            // round 4).
+            var child: Int?
+            if case .place(let place) = pin { child = document.child(of: place) }
             guard let location = layoutManager.location(layoutManager.documentRange.location, offsetBy: offset) else { return }
             layoutManager.ensureLayout(for: NSTextRange(location: location))
             guard let fragment = layoutManager.textLayoutFragment(for: location),
                   let line = fragment.textLineFragments.first else { return }
             let font = document.text.attribute(.font, at: offset, effectiveRange: nil) as? NSFont
             let baseline = fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + line.glyphOrigin.y
-            let y = baseline - (font?.ascender.rounded() ?? 0) - 6 + textView.textContainerOrigin.y
+            var y = baseline - (font?.ascender.rounded() ?? 0) - 6 + textView.textContainerOrigin.y
+            if let child,
+               let attachment = document.text.attribute(.attachment, at: offset, effectiveRange: nil) as? CommentaryBlockAttachment,
+               let top = attachment.childTops[child] {
+                y = fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y + top - 6
+            }
             moveItself {
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(y, 0)))
                 scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -1974,9 +2001,9 @@ struct CommentaryTextPane: NSViewRepresentable {
                     if let web, case .passage(let cited)? = BookTextLink(url: web) {
                         // A see-note citation: its own passage where no
                         // note opens.
-                        openPlace?(place, clickedAt, true) { [weak self] in self?.previewPassage(cited) }
+                        openPlace?(place, clickedAt, cited) { [weak self] in self?.previewPassage(cited) }
                     } else {
-                        openPlace?(place, clickedAt, false) {
+                        openPlace?(place, clickedAt, nil) {
                             if let web { NSWorkspace.shared.open(web) }
                         }
                     }
@@ -2010,7 +2037,7 @@ struct CommentaryTextPane: NSViewRepresentable {
 
         /// A place clicked in a block drawn by a view: opened as one in the
         /// pane's own text is.
-        func openPlace(_ link: LampApplicationLink, cited: Bool = false, otherwise: @escaping @MainActor () -> Void) {
+        func openPlace(_ link: LampApplicationLink, cited: ScriptureAnnotationLink? = nil, otherwise: @escaping @MainActor () -> Void) {
             guard let openPlace else { return otherwise() }
             openPlace(link, pointerRect() ?? .zero, cited, otherwise)
         }

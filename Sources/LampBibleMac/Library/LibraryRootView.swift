@@ -464,7 +464,11 @@ struct LibraryRootView: View {
                     break
                 }
             },
-            followCommentary: { followCommentary($0, origin: $1) }
+            followCommentary: { followCommentary($0, pending: $1, origin: $2) },
+            beginCommentaryLink: {
+                guard model.hasReadLibrary, hasRestoredReaderTabs else { return nil }
+                return CommentaryLinkRoute.begin(in: commentaryLinkWindow)
+            }
         ))
         .onOpenURL { handleOpenURL($0) }
         .confirmationDialog(
@@ -2145,8 +2149,10 @@ extension LibraryRootView {
     /// reader's chapter draws it. The link's commentary is the pane's only
     /// while it is away there: the preference is the picker's alone (the
     /// owner's call, M4).
-    private func followCommentary(_ target: CommentaryLinkRoute.Target, origin: @escaping () -> Bool = { true }) {
-        Task { await CommentaryLinkRoute.follow(target, in: commentaryLinkWindow, origin: origin) }
+    private func followCommentary(
+        _ target: CommentaryLinkRoute.Target, pending: CommentaryLinkRoute.Pending? = nil, origin: @escaping () -> Bool = { true }
+    ) {
+        Task { await CommentaryLinkRoute.follow(target, in: commentaryLinkWindow, origin: origin, pending: pending) }
     }
 
     private var commentaryLinkWindow: CommentaryLinkRoute.Window {

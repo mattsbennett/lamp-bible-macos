@@ -304,6 +304,19 @@ public struct CommentaryPreviewTarget: Equatable, Sendable {
 /// A commentary's passage as a preview shows it: in the numbering of the
 /// translation the preview reads, the reader's (Codex, round 2).
 public enum CommentaryPreview {
+    /// What a link previews where no note opens: a see-note citation's own
+    /// passage (`cited`), else the passage the resolver gives (`resolved`),
+    /// each mapped into the reader's numbering with its translation
+    /// (`target`). A citation's passage is never the target's, and never
+    /// raw English beside a reader numbered otherwise (Codex, round 4).
+    public static func fallback(
+        cited: (start: Int, end: Int?)?, resolved: (start: Int, end: Int?)?,
+        in numbering: CommentaryReaderNumbering?, translationID: String?
+    ) -> CommentaryPreviewTarget? {
+        guard let passage = cited ?? resolved else { return nil }
+        return target(passage.start, through: passage.end, in: numbering, translationID: translationID)
+    }
+
     /// `passage(_:through:in:)` with the translation it is mapped into, the
     /// reader's, `translationID`.
     public static func target(

@@ -60,6 +60,8 @@ struct CommentaryBlockActions {
     var openCitation: @MainActor (LampApplicationLink, ScriptureAnnotationLink, @escaping @MainActor () -> Void) -> Void = { $2() }
     /// Any other link followed in the block.
     var followed: @MainActor () -> Void = {}
+    /// A figure's child's top within the view, each time it changes.
+    var childTopDidChange: @MainActor (Int, CGFloat) -> Void = { _, _ in }
     /// The view's own size, each time it changes: a picture read, a
     /// transcript opened, the pane made wider or narrower.
     var sizeDidChange: (CGSize) -> Void = { _ in }
@@ -115,6 +117,11 @@ final class CommentaryBlockAttachment: NSTextAttachment, @unchecked Sendable {
     /// (a picture read, a transcript opened): one pane's open transcript is
     /// not another's. Keyed by the pane's text layout manager, held weakly.
     private let liveHeights = NSMapTable<NSTextLayoutManager, NSMutableDictionary>.weakToStrongObjects()
+    /// Where each of a figure's children stands within its view, by child
+    /// index, as last drawn: what a link to a child scrolls on to, past the
+    /// figure's top (`LampBlockAnchor.child`). Read and written on the main
+    /// thread.
+    var childTops: [Int: CGFloat] = [:]
 
     /// The height of the view `layoutManager`'s pane draws at `width`, which
     /// it has changed to.
@@ -258,6 +265,8 @@ struct CommentaryBlockView: View {
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
             actions.sizeDidChange(size)
         }
+        .coordinateSpace(.named(BookFigureChildTop.space))
+        .environment(\.bookFigureChildTop, { child, top in actions.childTopDidChange(child, top) })
         .environment(\.bookLinkActions, actions.linkActions)
     }
 }
@@ -294,11 +303,16 @@ final class CommentaryBlockViewProvider: NSTextAttachmentViewProvider {
                     guard let coordinator else { return otherwise() }
                     coordinator.openPlace(link, otherwise: otherwise)
                 },
-                openCitation: { [weak coordinator] link, _, otherwise in
+                openCitation: { [weak coordinator] link, cited, otherwise in
                     guard let coordinator else { return otherwise() }
-                    coordinator.openPlace(link, cited: true, otherwise: otherwise)
+                    coordinator.openPlace(link, cited: cited, otherwise: otherwise)
                 },
                 followed: { [weak coordinator] in coordinator?.followed?() },
+                childTopDidChange: { [weak coordinator] child, top in
+                    guard attachment.childTops[child] != top else { return }
+                    attachment.childTops[child] = top
+                    coordinator?.pinNeedsPlacing()
+                },
                 sizeDidChange: { [weak self] size in
                     self?.viewSizeDidChange(size)
                 }

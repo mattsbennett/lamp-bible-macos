@@ -29,7 +29,13 @@ struct ReaderReferenceActions: Equatable {
     /// one request (`CommentaryLinkRoute`): the pane's Open in Reader, and a
     /// book's link with the destination Books read, its lookup the request's
     /// token (`origin`) to the end.
-    var followCommentary: (CommentaryLinkRoute.Target, _ origin: @escaping () -> Bool) -> Void = { _, _ in }
+    var followCommentary: (
+        CommentaryLinkRoute.Target, _ pending: CommentaryLinkRoute.Pending?, _ origin: @escaping () -> Bool
+    ) -> Void = { _, _, _ in }
+    /// A commentary request begun at a click, before its link is read: the
+    /// tab and token Books carries through its read (Codex, round 4). Nil
+    /// where this window has no reader.
+    var beginCommentaryLink: () -> CommentaryLinkRoute.Pending? = { nil }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
@@ -211,8 +217,12 @@ final class StudyPaneState {
         CommentaryPaneContent.isShown(commentaryPlace, installed: installedCommentaryIDs)
     }
 
-    /// Sends the commentary pane to a front-matter section, from its top.
+    /// Sends the commentary pane to a front-matter section, from its top:
+    /// the one way a section is chosen in the pane (the way in, an inline
+    /// section link, the contents menu, Previous and Next), each a choice
+    /// that overtakes a link still being read (Codex, round 4).
     func showCommentary(_ place: CommentaryFrontMatterPlace) {
+        supersedeLinks()
         commentaryPlace = .frontMatter(place, block: nil)
         commentaryLanding = nil
         placeLanding = nil
@@ -3791,7 +3801,7 @@ private struct CommentaryInspectorView: View {
                     // pane: the reader moves there (leaving a plan reading
                     // that cannot show it), and arriving at a chapter that
                     // draws the note takes the pane home, landed on it.
-                    referenceActions.followCommentary(.destination(.place(.note(note))), { true })
+                    referenceActions.followCommentary(.destination(.place(.note(note))), nil, { true })
                 }
                 .help("Open this note's passage in the reader")
             }
@@ -3815,7 +3825,8 @@ private struct CommentaryInspectorView: View {
     /// passage; where the resolver finds no note it is that passage, not
     /// the target's, that is previewed (Codex, round 3).
     private func openPlace(
-        _ link: LampApplicationLink, at rect: CGRect, cited: Bool = false, otherwise: @escaping @MainActor () -> Void
+        _ link: LampApplicationLink, at rect: CGRect, cited: ScriptureAnnotationLink? = nil,
+        otherwise: @escaping @MainActor () -> Void
     ) {
         // Bound to this tab's pane, whose link it is: Back, another
         // commentary, a verse chosen or a newer link overtakes it, and its
@@ -3841,26 +3852,27 @@ private struct CommentaryInspectorView: View {
                 try await library.resolveCommentaryLink($0)
             }
             guard stillWanted() else { return }
+            /// A passage previewed where no note opens: a see-note
+            /// citation's own, else the one the resolver gives, in the
+            /// reader's numbering and translation (Codex, rounds 2 to 4).
+            @MainActor func previewFallback(_ resolved: (start: Int, end: Int?)?) {
+                guard let shown = CommentaryPreview.fallback(
+                    cited: cited.map { ($0.startReference, $0.endReference) }, resolved: resolved,
+                    in: readerNumbering, translationID: reader.chapter?.translationID
+                ) else { return otherwise() }
+                previewAnchor = rect
+                preview = CommentaryShownPreview(target: shown)
+            }
             switch destination {
             case .place(let place)?:
                 pane.showCommentary(place, homeModuleID: activeModuleID, shown: request.pages, drawn: homeDrawn)
             case .passage(let start, let end)?:
-                // A citation's own passage first. Else the passage in the
-                // numbering of the reader's translation, previewed in that
-                // translation, the two passed together (Codex, rounds 2
-                // and 3). None there: the link's own way.
-                guard !cited,
-                      let shown = CommentaryPreview.target(
-                        start, through: end, in: readerNumbering, translationID: reader.chapter?.translationID
-                      )
-                else { return otherwise() }
-                previewAnchor = rect
-                preview = CommentaryShownPreview(target: shown)
+                previewFallback((start, end))
             case .missingSection(let section)?:
                 // M3's "Section Not Found", under the bar.
                 pane.showCommentary(.frontMatter(section, block: nil), homeModuleID: activeModuleID, shown: request.pages)
             case nil:
-                otherwise()
+                if cited != nil { previewFallback(nil) } else { otherwise() }
             }
         }
     }
@@ -4085,10 +4097,7 @@ private struct CommentaryInspectorView: View {
                 noteAnchor = rect
                 shownNote = CommentaryShownNote(footnote: footnote, document: document)
             },
-            openSection: {
-                studyPane.supersedeLinks()
-                open($0)
-            },
+            openSection: { open($0) },
             readerSync: readerSync,
             openPlace: { link, rect, cited, otherwise in openPlace(link, at: rect, cited: cited, otherwise: otherwise) },
             followed: { studyPane.supersedeLinks() },
@@ -4122,12 +4131,7 @@ private struct CommentaryInspectorView: View {
                     // away.
                     openCitation: { link, cited, _ in
                         shownNote = nil
-                        openPlace(link, at: noteAnchor, cited: true) {
-                            previewAnchor = noteAnchor
-                            preview = CommentaryShownPreview(
-                                link: LampScriptureLink(startReference: cited.startReference, endReference: cited.endReference)
-                            )
-                        }
+                        openPlace(link, at: noteAnchor, cited: cited) {}
                     }
                 ))
             }

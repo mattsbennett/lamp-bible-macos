@@ -606,6 +606,10 @@ struct BookModulesView: View {
             // see-note citation's preview or a link's web address.
             let library = model.library
             let installed = model.commentaries.map(\.id)
+            // The reader tab and its token, taken at the click, carried
+            // through the read: a newer link begun meanwhile wins (Codex,
+            // round 4).
+            let pending = referenceActions.beginCommentaryLink()
             Task {
                 let destination = try? await CommentaryLinkReader.read(link, installed: installed) {
                     try await library.resolveCommentaryLink($0)
@@ -616,7 +620,7 @@ struct BookModulesView: View {
                         // The destination read here, under this lookup, to
                         // the end: no second read under another (Codex,
                         // round 3).
-                        referenceActions.followCommentary(.destination(destination), { placeLookups.isLatest(lookup) })
+                        referenceActions.followCommentary(.destination(destination), pending, { placeLookups.isLatest(lookup) })
                     } else {
                         // The standalone book window has no reader: the
                         // link goes to a library window by the app's own
@@ -2050,4 +2054,13 @@ extension EnvironmentValues {
     /// its children's scroll ids by (`BookAnchorChildScrollID`); nil outside
     /// a section's own blocks.
     @Entry var bookAnchorBlockIndex: Int? = nil
+    /// Where a figure drawn by a host with no scroll view reports each
+    /// child's top, in the host's coordinate space (`BookFigureChildTop`),
+    /// so the host can scroll to one; nil in a book's own section.
+    @Entry var bookFigureChildTop: (@MainActor (_ child: Int, _ top: CGFloat) -> Void)? = nil
+}
+
+/// The coordinate space a figure's children report their tops in.
+enum BookFigureChildTop {
+    static let space = "bookFigureChildTop"
 }
