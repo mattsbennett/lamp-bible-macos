@@ -36,6 +36,10 @@ public final class LampDesignRenderer {
     /// The reader's version, in the fingerprint: a change to what is read
     /// or how changes every fingerprint.
     nonisolated public static let readerVersion = 4
+    /// Where Lamp's design kit is served from on a design's page: its
+    /// stylesheet, its script and its templates (item 7 of the slide design
+    /// layer plan). Design pages only; an animation's page isn't served it.
+    nonisolated public static let kitPath = "/lamp/kit/"
     /// What a setting's value, or a schema's default, may be.
     public enum Value: Codable, Equatable, Sendable {
         case bool(Bool)
@@ -310,13 +314,15 @@ public final class LampDesignRenderer {
     let three: URL
     let options: Options
     /// What a session keeps between drawings, and all it keeps: the content
-    /// rules, compiled once, three.js's manifest, and the WebGPU keep
-    /// script's source. Each drawing has a web view and a server of its own,
+    /// rules, compiled once, the manifests of three.js and of Lamp's kit,
+    /// the files of each it has checked against its manifest, and the
+    /// WebGPU keep script's source. Each drawing has a web view and a server of its own,
     /// torn down however it ends, so nothing of one page reaches the next:
     /// a kept view kept its address, its history, its timers and its late
     /// errors (Codex, round 2 on item 6).
     private var rules: WKContentRuleList?
-    private var threeFiles: DesignThree?
+    private var threeFiles: DesignManifestFiles?
+    private var kitFiles: DesignManifestFiles?
     private var keepWebGPU: String?
     private var busy = false
     nonisolated static let readerWorld = "lamp-design-reader"
@@ -326,7 +332,9 @@ public final class LampDesignRenderer {
     nonisolated static let host = "scene"
 
     /// A session drawing with `three`, Lamp's copy of three.js
-    /// (`LampAnimationRuntime.threeFolderURL`), for a page that imports it.
+    /// (`LampAnimationRuntime.threeFolderURL`), for a page that imports it,
+    /// and with Lamp's kit, the `kit` folder beside it, for a page that
+    /// loads it.
     public init(three: URL, options: Options = Options()) {
         self.three = three
         self.options = options
@@ -337,13 +345,14 @@ public final class LampDesignRenderer {
     public func close() {
         rules = nil
         threeFiles = nil
+        kitFiles = nil
         keepWebGPU = nil
     }
 
     /// Draws `page`, a path in `workspace` under its `Assets` folder, at
     /// `size` in `theme` with `settings`, and reads its frames and settings
-    /// schema. The page is served the files of `Assets` and Lamp's three.js,
-    /// and nothing else (record 0114): `Assets` is opened from the
+    /// schema. The page is served the files of `Assets`, Lamp's three.js and
+    /// Lamp's kit, and nothing else (records 0114 and 0119): `Assets` is opened from the
     /// workspace, following no link, when the drawing starts, and every file
     /// is read through that folder as `LampWorkspaceFiles.openSoleFile`
     /// reaches one.
@@ -391,7 +400,7 @@ public final class LampDesignRenderer {
             try await prepare()
             stage("setup")
         }
-        guard let rules, let threeFiles, let keepWebGPU else { throw RenderError.offlineRulesUnavailable }
+        guard let rules, let threeFiles, let kitFiles, let keepWebGPU else { throw RenderError.offlineRulesUnavailable }
 
         var tokens = Tokens(theme: theme, height: size.height)
         var notes = tokens.notes
@@ -400,7 +409,9 @@ public final class LampDesignRenderer {
         where !Self.isInstalled(typeface) {
             notes.append("The typeface ‘\(typeface)’ isn't on this Mac; the page draws the system's in its place.")
         }
-        let files = DesignFiles(three: threeFiles, assets: assets, head: Self.head(tokens: tokens, settings: settings))
+        let files = DesignFiles(
+            three: threeFiles, kit: kitFiles, assets: assets, head: Self.head(tokens: tokens, settings: settings)
+        )
         let (view, navigation) = Self.view(files: files, rules: rules, keepWebGPU: keepWebGPU, size: size)
         // However the drawing ends: the page unloaded, its handlers gone,
         // its files no longer served, and the view let go.
@@ -542,8 +553,8 @@ public final class LampDesignRenderer {
     /// frames: where a timer of the page's could land.
     @TaskLocal static var afterSnapshot: (@MainActor @Sendable (WKWebView) async -> Void)?
 
-    /// What a session keeps: the rules, compiled once; three's manifest;
-    /// the WebGPU keep script.
+    /// What a session keeps: the rules, compiled once; the manifests of
+    /// three and the kit; the WebGPU keep script.
     private func prepare() async throws {
         guard let keep = LampAnimationRenderer.keepWebGPU(three: three)?.source else {
             throw RenderError.script("Lamp's WebGPU capture is missing from this install; reinstall Lamp.")
@@ -553,8 +564,20 @@ public final class LampDesignRenderer {
             throw RenderError.offlineRulesUnavailable
         }
         self.rules = rules
-        threeFiles = DesignThree(folder: three, manifest: LampAnimationRuntime.manifest(in: three)?.files ?? [:])
+        threeFiles = DesignManifestFiles(
+            named: "three.js", folder: three, manifest: LampAnimationRuntime.manifest(in: three)?.files ?? [:]
+        )
+        let kit = Self.kitFolder(three: three)
+        kitFiles = DesignManifestFiles(
+            named: "kit", folder: kit, manifest: LampAnimationRuntime.manifest(in: kit)?.files ?? [:]
+        )
         keepWebGPU = keep
+    }
+
+    /// Lamp's kit: the `kit` folder beside three's, as `AnimationRuntime`
+    /// ships them both.
+    nonisolated static func kitFolder(three: URL) -> URL {
+        three.deletingLastPathComponent().appendingPathComponent("kit", isDirectory: true)
     }
 
     /// A web view of a drawing's own, serving `files`, at `size`.
@@ -1106,18 +1129,22 @@ private final class DesignNavigation: NSObject, WKNavigationDelegate {
     }
 }
 
-/// Lamp's three.js as a session serves it: each file read once, its bytes
-/// hashed and checked against the manifest's hash, and kept, so every later
-/// drawing serves those bytes, and a file changed on disk is refused rather
-/// than served under the manifest's name for it (Codex, round 3 on item 6).
+/// A set of Lamp's own files a session serves by their manifest: three.js,
+/// and Lamp's kit (record 0119). Each file is read once, its bytes hashed and
+/// checked against the manifest's hash, and kept, so every later drawing
+/// serves those bytes, and a file changed on disk is refused rather than
+/// served under the manifest's name for it (Codex, round 3 on item 6).
 @MainActor
-final class DesignThree {
+final class DesignManifestFiles {
+    /// What the set is, as a refusal names it.
+    let name: String
     let folder: URL
-    /// Lamp's three.js files by npm's path, and the hash its manifest gives.
+    /// The set's files by their path in it, and the hash its manifest gives.
     let manifest: [String: String]
     private var checked: [String: Result<(data: Data, hash: String), DesignFiles.Refusal>] = [:]
 
-    init(folder: URL, manifest: [String: String]) {
+    init(named name: String, folder: URL, manifest: [String: String]) {
+        self.name = name
         self.folder = folder
         self.manifest = manifest
     }
@@ -1130,7 +1157,7 @@ final class DesignThree {
         // kept: the session keeps only Lamp's own files, whatever a page asks
         // for (Codex, round 4 on item 6).
         guard let expected = manifest[relative] else {
-            return .failure(.init(code: .fileDoesNotExist, why: "not one of the three.js files Lamp has"))
+            return .failure(.init(code: .fileDoesNotExist, why: "not one of the \(name) files Lamp has"))
         }
         if let known = checked[relative] { return known }
         let answer: Result<(data: Data, hash: String), DesignFiles.Refusal>
@@ -1140,15 +1167,15 @@ final class DesignThree {
                 ? .success((data, hash))
                 : .failure(.init(code: .cannotDecodeContentData, why: "Lamp's copy differs from its manifest; reinstall Lamp"))
         } else {
-            answer = .failure(.init(code: .fileDoesNotExist, why: "not one of the three.js files Lamp has"))
+            answer = .failure(.init(code: .fileDoesNotExist, why: "not one of the \(name) files Lamp has"))
         }
         checked[relative] = answer
         return answer
     }
 }
 
-/// Serves one drawing's page, the files in the workspace's `Assets`, and
-/// Lamp's three.js, until the drawing ends; and keeps the hash of each file
+/// Serves one drawing's page, the files in the workspace's `Assets`, Lamp's
+/// three.js and Lamp's kit, until the drawing ends; and keeps the hash of each file
 /// served, and what the page reports going wrong. One a drawing.
 ///
 /// Each path is answered once a drawing, a refusal included, and every
@@ -1172,7 +1199,8 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     nonisolated static let mostPaths = 512
     nonisolated static let longestPaths = 64 * 1_024
 
-    let three: DesignThree
+    let three: DesignManifestFiles
+    let kit: DesignManifestFiles
     /// `Assets`, as opened when the drawing started; -1 once it has ended.
     private var assets: Int32
     private let head: String
@@ -1188,8 +1216,9 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     let budget: Int
 
     /// Serves from `assets`, a folder held open, until `end`.
-    init(three: DesignThree, assets: Int32, head: String, budget: Int = DesignFiles.largestDrawing) {
+    init(three: DesignManifestFiles, kit: DesignManifestFiles, assets: Int32, head: String, budget: Int = DesignFiles.largestDrawing) {
         self.three = three
+        self.kit = kit
         self.assets = dup(assets)
         self.head = head
         self.budget = budget
@@ -1251,9 +1280,12 @@ final class DesignFiles: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
             served[path] = hash(line)
             return .success((line, "text/javascript; charset=utf-8"))
         }
-        if path.hasPrefix(LampAnimationRenderer.threeFolderPath) {
-            let relative = String(path.dropFirst(LampAnimationRenderer.threeFolderPath.count))
-            switch three.file(relative) {
+        // Lamp's own files, by their manifests, before `Assets`: a folder
+        // there named `lamp` is never reached at these paths.
+        for (prefix, set) in [(LampAnimationRenderer.threeFolderPath, three), (LampDesignRenderer.kitPath, kit)]
+        where path.hasPrefix(prefix) {
+            let relative = String(path.dropFirst(prefix.count))
+            switch set.file(relative) {
             case .success(let file):
                 served[path] = file.hash
                 return .success((file.data, LampAnimationRenderer.SceneFiles.mimeType((relative as NSString).pathExtension)))

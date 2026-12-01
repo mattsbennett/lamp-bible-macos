@@ -1,0 +1,37 @@
+/* Lamp's design kit (the slide design layer plan's item 7), served to a
+   design page at /lamp/kit/kit.css. It names no colour of its own: every
+   colour is a theme token Lamp writes onto :root (--lamp-ground, --lamp-ink,
+   --lamp-accent, --lamp-highlight-<name>) or one mixed from them here, so a
+   theme change re-colours the page. */
+
+:root {
+  /* What a card or band stands on: the ground, a little toward the ink. */
+  --lamp-surface: color-mix(in srgb, var(--lamp-ink) 6%, var(--lamp-ground));
+  /* A hairline edge or rule: the accent, faint, over whatever is beneath. */
+  --lamp-hairline: oklch(from var(--lamp-accent) l c h / 0.22);
+  /* Quiet words and marks: the ink, toward the ground. */
+  --lamp-quiet: color-mix(in srgb, var(--lamp-ink) 65%, var(--lamp-ground));
+  /* Shade, for a vignette or a shadow: the ground moved away from the ink,
+     toward black under light ink and toward white under dark ink. */
+  --lamp-shade: color-mix(
+    in srgb,
+    oklch(from var(--lamp-ink) clamp(0, (0.5 - l) * 1000, 1) 0 0) 70%,
+    var(--lamp-ground)
+  );
+}
+
+/* The whole slide: the one wrapper whose clip Lamp's frame reader exempts,
+   since it is square and covers the slide, so what it cuts is off the slide.
+   Its padding is the golden deck's margins. */
+.lamp-slide {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6vh 5vw;
+  overflow: hidden;
+  border-radius: 0;
+  background: var(--lamp-ground);
+  color: var(--lamp-ink);
+  font-family: var(--lamp-face-body);
+}

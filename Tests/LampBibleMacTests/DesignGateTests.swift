@@ -422,7 +422,7 @@ struct DesignGateTests {
     /// asks for (Codex, round 4 on item 6).
     @Test func aPathThreeLacksLeavesTheSessionAsItWas() throws {
         let manifest = try #require(LampAnimationRuntime.manifest(in: three)?.files)
-        let session = DesignThree(folder: three, manifest: manifest)
+        let session = DesignManifestFiles(named: "three.js", folder: three, manifest: manifest)
         for path in ["build/nope.js", "examples/jsm/missing/\(UUID().uuidString).js"] {
             guard case .failure = session.file(path) else {
                 Issue.record("\(path) was served")
@@ -499,7 +499,10 @@ struct DesignGateTests {
         try #require(folder >= 0)
         defer { close(folder) }
         let manifest = try #require(LampAnimationRuntime.manifest(in: three)?.files)
-        let files = DesignFiles(three: DesignThree(folder: three, manifest: manifest), assets: folder, head: "", budget: 100)
+        let files = DesignFiles(
+            three: DesignManifestFiles(named: "three.js", folder: three, manifest: manifest),
+            kit: DesignManifestFiles(named: "kit", folder: three, manifest: [:]), assets: folder, head: "", budget: 100
+        )
         defer { files.end() }
         final class Count: @unchecked Sendable { var bytes = 0 }
         func read(_ path: String) -> (refused: Bool, bytes: Int) {
@@ -741,7 +744,7 @@ struct DesignGateTests {
         try await Task.detached { try Self.pixels(of: image) }.value
     }
 
-    private nonisolated static func pixels(of image: CGImage) throws -> [UInt8] {
+    nonisolated static func pixels(of image: CGImage) throws -> [UInt8] {
         let width = image.width, height = image.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
