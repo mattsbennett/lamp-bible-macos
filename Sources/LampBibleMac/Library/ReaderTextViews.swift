@@ -92,14 +92,55 @@ struct ReaderCompanionColumn {
     var apparatus: [Int: LampVerseApparatus] = [:]
 }
 
-/// A translator's note the reader has opened: which verse, and which of that
-/// verse's notes.
-struct ReaderFootnoteKey: Equatable {
-    let verse: Int
-    let index: Int
-    /// The companion whose note it is, or nil for the reading's: side by side,
-    /// each translation can mark notes on one verse, each with letters from a.
-    var companionID: String?
+/// A cross-reference's entry under its verse: its printed words, then a
+/// row for each passage it names, which previews the passage in the
+/// translation it names (`LampTranslationPassage.translationID`), unmapped.
+/// `opensInReader` false gives the preview no Open buttons: a companion's
+/// passage is in the companion's numbering, and opened in the reading's
+/// translation it would name other verses (0090's link rule).
+struct ReaderCrossReferenceEntry: View {
+    let entry: LampVerseCrossReference
+    let opensInReader: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let text = entry.text, !text.isEmpty {
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(entry.references) { passage in
+                ReaderCrossReferencePassage(passage: passage, opensInReader: opensInReader)
+            }
+        }
+    }
+}
+
+/// One passage a cross-reference names, previewed in its own translation.
+private struct ReaderCrossReferencePassage: View {
+    let passage: LampTranslationPassage
+    let opensInReader: Bool
+    @State private var isShowingPreview = false
+    @Environment(\.readerReferenceActions) private var referenceActions
+
+    var body: some View {
+        Button(passage.displayDescription) { isShowingPreview = true }
+            .buttonStyle(.lampText(.lampLink))
+            .font(.callout)
+            .popover(isPresented: $isShowingPreview) {
+                ScriptureReferencePopover(
+                    link: LampScriptureLink(startReference: passage.startReference, endReference: passage.endReference),
+                    contextAmount: .oneVerse,
+                    translationID: passage.translationID
+                )
+                .environment(\.readerReferenceActions, opensInReader ? referenceActions : Self.noActions)
+            }
+    }
+
+    /// No owner: the preview offers no Open buttons.
+    private static let noActions = ReaderReferenceActions(owner: nil, openInCurrent: { _ in }, openInNewTab: { _ in })
 }
 
 struct ReaderParagraph: Identifiable {

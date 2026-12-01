@@ -126,7 +126,7 @@ struct TranslationApparatusLoadTests {
         let verse = LampVerse(id: 43_001_004, number: 4, text: "In him was life, and the life was light", beginsParagraph: false)
         let layout = ReaderVerseLayout(verse: verse, apparatus: fourth)
         #expect(layout.footnotes == [ReaderVerseLayout.Marker(location: 15, index: 1)])
-        #expect(layout.footnoteInsertions().map(\.index) == [0], "numbered 1")
+        #expect(layout.insertions().map(\.label) == ["1"], "numbered 1")
     }
 
     /// Each chapter is read once, however many times it is named, as a

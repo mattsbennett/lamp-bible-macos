@@ -2160,25 +2160,119 @@ public extension LampVerseOffsets {
     }
 }
 
-/// How a translator's notes' numerals are put into a verse's text.
+/// The reader's setting for cross-references' markers, the phone's key and
+/// default: shown until turned off. Footnotes' markers always show.
+public enum ReaderCrossReferenceMarkers {
+    public static let key = "reader.showsCrossReferenceMarkers"
+    public static let defaultValue = true
+}
+
+/// A verse marker's link: the note it opens, by verse, kind and stored
+/// index, and the companion translation whose note it is (nil for the
+/// translation being read). A footnote's is `lamp-bible-footnote://`, a
+/// cross-reference's `lamp-bible-cross-reference://`, each
+/// `<verse>/<index>?in=<companion>`; `TranslationReaderView.handleReaderLink`
+/// reads both.
+public struct ReaderNoteLink: Equatable, Hashable, Sendable {
+    public let verse: Int
+    public let kind: LampVerseLayout.Mark.Kind
+    /// Which of the verse's notes of its kind, as stored.
+    public let index: Int
+    public var companionID: String?
+
+    public init(verse: Int, kind: LampVerseLayout.Mark.Kind, index: Int, companionID: String? = nil) {
+        self.verse = verse
+        self.kind = kind
+        self.index = index
+        self.companionID = companionID
+    }
+
+    public static let footnoteScheme = "lamp-bible-footnote"
+    public static let crossReferenceScheme = "lamp-bible-cross-reference"
+
+    public var url: URL? {
+        var components = URLComponents()
+        components.scheme = kind == .footnote ? Self.footnoteScheme : Self.crossReferenceScheme
+        components.host = String(verse)
+        components.path = "/\(index)"
+        if let companionID {
+            components.queryItems = [URLQueryItem(name: "in", value: companionID)]
+        }
+        return components.url
+    }
+
+    public init?(url: URL) {
+        let kind: LampVerseLayout.Mark.Kind
+        switch url.scheme {
+        case Self.footnoteScheme?: kind = .footnote
+        case Self.crossReferenceScheme?: kind = .crossReference
+        default: return nil
+        }
+        guard let host = url.host, let verse = Int(host), let index = Int(url.lastPathComponent) else { return nil }
+        self.init(
+            verse: verse, kind: kind, index: index,
+            companionID: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "in" }?.value
+        )
+    }
+}
+
+/// The note a marker opens, as the panel under its verse shows it.
+public enum ReaderOpenedNote: Equatable, Sendable {
+    /// A translator's note, with the numeral its marker shows.
+    case footnote(number: Int, LampVerseFootnote)
+    /// A cross-reference, with the label its marker shows (its own, or a
+    /// dagger).
+    case crossReference(label: String, LampVerseCrossReference)
+
+    /// What `link` opens in a verse drawn as `layout`, with `apparatus` its
+    /// notes: nil for a marker not drawn — a cross-reference hidden, a mark
+    /// naming no note — or an index past the verse's notes.
+    public init?(_ link: ReaderNoteLink, apparatus: LampVerseApparatus, layout: ReaderVerseLayout) {
+        guard layout.markers.contains(where: { $0.kind == link.kind && $0.index == link.index }) else { return nil }
+        switch link.kind {
+        case .footnote:
+            guard let number = layout.number(ofFootnote: link.index),
+                  apparatus.footnoteReferences.indices.contains(link.index),
+                  case let id = apparatus.footnoteReferences[link.index].footnoteID,
+                  let note = apparatus.footnotes.first(where: { $0.id == id }) else { return nil }
+            self = .footnote(number: number, note)
+        case .crossReference:
+            guard apparatus.crossReferences.indices.contains(link.index) else { return nil }
+            self = .crossReference(label: layout.label(ofCrossReference: link.index), apparatus.crossReferences[link.index])
+        }
+    }
+}
+
+/// How a verse's markers are put into its text: a translator's note's
+/// numeral and a cross-reference's letter.
 ///
 /// Where each goes is `ReaderVerseLayout`'s, by core's layout: a note counts
 /// code points, a text view UTF-16 units, and the two part company at the
 /// first pointed Hebrew word, the first decomposed accent, the first emoji.
 /// All of it goes through `LampVerseOffsets`.
 public enum LampReaderFootnoteMarks {
-    /// One marker to put in: where it goes in the text, and which of the
-    /// verse's notes it is.
+    /// One marker to put in: where it goes in the text, which of the verse's
+    /// notes it opens, and what it shows.
     public struct Insertion: Equatable, Sendable {
         /// A UTF-16 offset into the text, which is what a text view counts in.
         public let location: Int
-        /// The note's place in the verse's numbering, which decides its
-        /// numeral: 0 is 1.
+        /// A footnote's or a cross-reference's.
+        public let kind: LampVerseLayout.Mark.Kind
+        /// Which of the verse's notes of its kind, as stored: an index into
+        /// its apparatus's `footnoteReferences` or `crossReferences`.
         public let index: Int
+        /// Its place among the verse's markers in the order drawn.
+        public let order: Int
+        /// What it shows: a footnote's numeral, 1, 2, … in the order drawn;
+        /// a cross-reference's printed label, or a dagger.
+        public let label: String
 
-        public init(location: Int, index: Int) {
+        public init(location: Int, kind: LampVerseLayout.Mark.Kind = .footnote, index: Int, order: Int? = nil, label: String? = nil) {
             self.location = location
+            self.kind = kind
             self.index = index
+            self.order = order ?? index
+            self.label = label ?? String(index + 1)
         }
     }
 
@@ -2241,17 +2335,18 @@ public enum LampReaderFootnoteMarks {
         return sized
     }
 
-    /// For each note one of several at its place, the first of them, by
-    /// stored index: the group's numerals share that note's link
-    /// (`ReaderTextMarks.noteLink`). A note alone at its place is not
+    /// For each marker one of several at its place, by its `order`, the
+    /// first of them drawn: the group's markers, footnotes' and
+    /// cross-references' alike, share that one's link
+    /// (`ReaderTextMarks.noteLink`). A marker alone at its place is not
     /// listed and keeps its own link.
-    public static func groupLeads(_ insertions: [Insertion]) -> [Int: Int] {
-        var atPlace: [Int: [Int]] = [:]
-        for insertion in insertions { atPlace[insertion.location, default: []].append(insertion.index) }
-        var leads: [Int: Int] = [:]
-        for indices in atPlace.values where indices.count > 1 {
-            let lead = indices.min()!
-            for index in indices { leads[index] = lead }
+    public static func groupLeads(_ insertions: [Insertion]) -> [Int: Insertion] {
+        var atPlace: [Int: [Insertion]] = [:]
+        for insertion in insertions { atPlace[insertion.location, default: []].append(insertion) }
+        var leads: [Int: Insertion] = [:]
+        for group in atPlace.values where group.count > 1 {
+            let lead = group.min { $0.order < $1.order }!
+            for insertion in group { leads[insertion.order] = lead }
         }
         return leads
     }
@@ -2260,7 +2355,7 @@ public enum LampReaderFootnoteMarks {
     /// with another at its place after it is told so (`followed`), for the
     /// reader to set the two apart (`label(_:attributes:gap:)`), so 1 2 3 4
     /// at one place never read as 1234. `insertions` furthest first, as
-    /// `ReaderVerseLayout.footnoteInsertions(base:)` gives them.
+    /// `ReaderVerseLayout.insertions(base:)` gives them.
     public static func insert(
         _ insertions: [Insertion],
         into text: NSMutableAttributedString,
@@ -2508,14 +2603,17 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         }
     }
 
-    /// A footnote's marker as drawn.
+    /// A footnote's or a cross-reference's marker as drawn.
     public struct Marker: Equatable, Sendable {
+        public let kind: LampVerseLayout.Mark.Kind
         /// The UTF-16 offset in the verse's text it is put in at.
         public let location: Int
-        /// Which of the verse's `footnoteReferences` it is, as stored.
+        /// Which of the verse's notes of its kind it is, as stored: an index
+        /// into `footnoteReferences` or `crossReferences`.
         public let index: Int
 
-        public init(location: Int, index: Int) {
+        public init(kind: LampVerseLayout.Mark.Kind = .footnote, location: Int, index: Int) {
+            self.kind = kind
             self.location = location
             self.index = index
         }
@@ -2532,9 +2630,34 @@ public struct ReaderVerseLayout: Equatable, Sendable {
     /// Whether the verse's last line is a poetry line (indent 1 and up); a
     /// flush line, or prose, carries on into prose after it.
     public let endsInPoetryLine: Bool
-    /// Its footnotes' markers in the order drawn, which is the order they
-    /// are numbered in: the first is 1.
-    public let footnotes: [Marker]
+    /// Its markers in the order drawn: by place, and at one place its
+    /// footnotes before its cross-references, each as stored. Footnotes are
+    /// numbered in this order, the first 1.
+    public let markers: [Marker]
+    /// Each cross-reference's printed label, as stored; nil or empty draws a
+    /// dagger.
+    public let crossReferenceLabels: [String?]
+
+    /// The dagger a cross-reference with no label of its own shows.
+    public static let dagger = "\u{2020}"
+
+    /// Its footnotes' markers in the order drawn.
+    public var footnotes: [Marker] { markers.filter { $0.kind == .footnote } }
+
+    /// A footnote's number, 1 and up, by its stored index; nil for one not
+    /// drawn.
+    public func number(ofFootnote index: Int) -> Int? {
+        footnotes.firstIndex { $0.index == index }.map { $0 + 1 }
+    }
+
+    /// What a cross-reference's marker shows: its printed label, or a dagger.
+    public func label(ofCrossReference index: Int) -> String {
+        Self.label(crossReferenceLabels.indices.contains(index) ? crossReferenceLabels[index] : nil)
+    }
+
+    public static func label(_ printed: String?) -> String {
+        printed.flatMap { $0.isEmpty ? nil : $0 } ?? dagger
+    }
 
     /// The deepest indent drawn: a deeper one is drawn at this one, so a
     /// broken module never asks for a line off the page.
@@ -2553,9 +2676,23 @@ public struct ReaderVerseLayout: Equatable, Sendable {
     /// `verse` laid out with what its translation prints beside it. Its
     /// footnote marks are read in code points, moved there from a Bible
     /// imported while core still counted Characters as the verse's tags
-    /// show (`LampVerseOffsetUnits`, record 0098).
-    public init(verse: LampVerse, apparatus: LampVerseApparatus?, offsets known: LampVerseOffsets? = nil) {
+    /// show (`LampVerseOffsetUnits`, record 0098); its cross-references'
+    /// were written in code points from the first. Cross-references are
+    /// left out before anything is placed unless `showsCrossReferences`, so
+    /// with them hidden the verse is drawn exactly as one with none; and a
+    /// cross-reference with neither a passage nor printed words opens
+    /// nothing, and is neither drawn nor counted.
+    public init(
+        verse: LampVerse, apparatus: LampVerseApparatus?, showsCrossReferences: Bool = true,
+        offsets known: LampVerseOffsets? = nil
+    ) {
         let offsets = known ?? LampVerseOffsets(verse.text)
+        var crossReferenceOffsets: [Int] = []
+        if let apparatus, showsCrossReferences {
+            crossReferenceOffsets = apparatus.crossReferences.map { entry in
+                entry.references.isEmpty && (entry.text ?? "").isEmpty ? -1 : entry.offset
+            }
+        }
         var footnoteOffsets: [Int] = []
         if let apparatus, !apparatus.footnoteReferences.isEmpty {
             let stored = apparatus.footnoteReferences
@@ -2565,14 +2702,21 @@ public struct ReaderVerseLayout: Equatable, Sendable {
             // places it nowhere and the others keep their indices.
             footnoteOffsets = zip(stored, drawn).map { named.contains($0.footnoteID) ? $1 : -1 }
         }
-        self.init(offsets: offsets, poetry: verse.poetry, footnoteOffsets: footnoteOffsets)
+        self.init(
+            offsets: offsets, poetry: verse.poetry, footnoteOffsets: footnoteOffsets,
+            crossReferenceOffsets: crossReferenceOffsets,
+            crossReferenceLabels: apparatus?.crossReferences.map(\.label) ?? []
+        )
     }
 
     /// A verse's text laid out by its `poetry`, its footnote marks at
     /// `footnoteOffsets` (code points, as stored; one outside the text is
     /// left out). With no usable lines, a quotation the reader guesses is
     /// poetry is laid out by lines made from the guess.
-    public init(offsets: LampVerseOffsets, poetry: LampVersePoetry?, footnoteOffsets: [Int] = []) {
+    public init(
+        offsets: LampVerseOffsets, poetry: LampVersePoetry?, footnoteOffsets: [Int] = [],
+        crossReferenceOffsets: [Int] = [], crossReferenceLabels: [String?] = []
+    ) {
         let text = offsets.text
         var lines = poetry?.lines.flatMap { LampVerseLines.usable($0, in: offsets) ? $0 : nil }
         var indent = poetry?.indent ?? 0
@@ -2590,7 +2734,7 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         }
         let runs = LampVerseLayout.runs(
             offsets, lines: lines, indent: indent, stanzaBreak: stanzaBreak,
-            footnoteOffsets: footnoteOffsets
+            footnoteOffsets: footnoteOffsets, crossReferenceOffsets: crossReferenceOffsets
         )
         let scalars = Array(text.unicodeScalars)
         var drawnLines: [Line] = []
@@ -2622,10 +2766,11 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         self.lines = drawnLines
         // A guessed verse ends as a poetry verse did: its own paragraph.
         endsInPoetryLine = guessed || ((drawnLines.last?.indent ?? (beginsLine ? self.indent : 0)) > 0)
-        footnotes = runs.flatMap(\.marks).compactMap { mark in
-            guard mark.kind == .footnote, let location = offsets.utf16Offset(ofScalar: mark.offset) else { return nil }
-            return Marker(location: location, index: mark.index)
+        markers = runs.flatMap(\.marks).compactMap { mark in
+            guard let location = offsets.utf16Offset(ofScalar: mark.offset) else { return nil }
+            return Marker(kind: mark.kind, location: location, index: mark.index)
         }
+        self.crossReferenceLabels = crossReferenceLabels
     }
 
     /// Where `verse`'s lines begin and end, for carrying a paragraph on
@@ -2655,16 +2800,29 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         return lines
     }
 
-    /// The footnotes' markers to put into the verse's text, furthest first
-    /// (`LampReaderFootnoteMarks.insert`), each `index` its place in the
-    /// numbering: the first drawn is 0, numbered 1. `base` is where the
-    /// verse's text starts in the text they go into.
-    public func footnoteInsertions(base: Int = 0) -> [LampReaderFootnoteMarks.Insertion] {
-        footnotes.enumerated()
-            .map { LampReaderFootnoteMarks.Insertion(location: base + $0.element.location, index: $0.offset) }
-            // At one place, the later note first, so the earlier, put in
-            // after it at the same place, stands before it: 1 2 3 4.
-            .sorted { ($0.location, $0.index) > ($1.location, $1.index) }
+    /// The markers to put into the verse's text, furthest first
+    /// (`LampReaderFootnoteMarks.insert`), each with its kind, its stored
+    /// index, its place in the order drawn and what it shows. `base` is
+    /// where the verse's text starts in the text they go into.
+    public func insertions(base: Int = 0) -> [LampReaderFootnoteMarks.Insertion] {
+        var footnoteNumber = 0
+        return markers.enumerated()
+            .map { order, marker in
+                let label: String
+                switch marker.kind {
+                case .footnote:
+                    footnoteNumber += 1
+                    label = String(footnoteNumber)
+                case .crossReference:
+                    label = self.label(ofCrossReference: marker.index)
+                }
+                return LampReaderFootnoteMarks.Insertion(
+                    location: base + marker.location, kind: marker.kind, index: marker.index, order: order, label: label
+                )
+            }
+            // At one place, the later marker first, so the earlier, put in
+            // after it at the same place, stands before it: 1 2 a.
+            .sorted { ($0.location, $0.order) > ($1.location, $1.order) }
     }
 
     /// A line's paragraph style: `base`'s, set in `indent` steps, a wrapped

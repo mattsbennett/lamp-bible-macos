@@ -23,6 +23,9 @@ struct ReaderVerseText {
     var highlights: (_ verse: Int, _ companionID: String?) -> [LampVerseHighlight]
     /// What a verse's translation prints beside it, by companion as above.
     var apparatus: (_ verse: Int, _ companionID: String?) -> LampVerseApparatus?
+    /// Whether cross-references' markers are drawn (the reader's
+    /// Cross-Reference Markers setting). Footnotes' always are.
+    var showsCrossReferences = true
 
     /// Verses run together, each its number and its words, a space between
     /// them, and where each verse's characters are: what one text view of
@@ -94,7 +97,7 @@ struct ReaderVerseText {
         if let base = bodyTextAttributes()[.paragraphStyle] as? NSParagraphStyle {
             layout.draw(into: body, base: base)
         }
-        markingFootnotes(in: body, of: verse, layout: layout, companionID: column.companionID)
+        markingNotes(in: body, of: verse, layout: layout, companionID: column.companionID)
         let whole = NSRange(location: 0, length: body.length)
         body.addAttribute(ReaderTextMarks.verse, value: NSNumber(value: verse.id), range: whole)
         // Where these words begin in the verse, for highlighting them in place.
@@ -110,73 +113,76 @@ struct ReaderVerseText {
     func verseLayout(
         for verse: LampVerse, companionID: String?, offsets: LampVerseOffsets? = nil
     ) -> ReaderVerseLayout {
-        ReaderVerseLayout(verse: verse, apparatus: apparatus(verse.id, companionID), offsets: offsets)
+        ReaderVerseLayout(
+            verse: verse, apparatus: apparatus(verse.id, companionID),
+            showsCrossReferences: showsCrossReferences, offsets: offsets
+        )
     }
 
-    /// Puts a numeral in the verse's text where each translator's note
-    /// belongs, as its layout places it.
+    /// Puts each of the verse's markers in its text where its layout places
+    /// it: a translator's note's numeral, a cross-reference's letter.
     ///
     /// Done to the drawn text rather than inside `styledText`: every offset
     /// the verse carries — its highlights, its red letter, its lines — counts
     /// into the text the translation wrote, and a marker put among them
     /// earlier would move the ones after it. Inserted from the back for the
     /// same reason.
-    func markingFootnotes(
+    func markingNotes(
         in result: NSMutableAttributedString,
         of verse: LampVerse,
         layout: ReaderVerseLayout,
         companionID: String? = nil
     ) {
-        let insertions = layout.footnoteInsertions()
+        let insertions = layout.insertions()
         guard !insertions.isEmpty else { return }
         let size = max(fontSize * 0.64, 11)
-        // Numerals at one place share their first note's link, each naming
+        // Markers at one place share their first one's link, each naming
         // its own (ReaderTextMarks.noteLink), so CoreText keeps them in
-        // one bidi run with the word they follow.
+        // one bidi run with the word they follow (record 0107).
         let leads = LampReaderFootnoteMarks.groupLeads(insertions)
         LampReaderFootnoteMarks.insert(insertions, into: result) { insertion, followed in
-            var attributes = markerTextAttributes(
-                size: size,
-                weight: .bold,
-                // It opens the note, so it reads as a link.
-                color: .lampLink,
-                baselineOffset: max(fontSize * 0.32, 5),
-                apparatus: true
-            )
-            let own = Self.footnoteURL(verse: verse.id, index: insertion.index, companionID: companionID)
-            if let lead = leads[insertion.index] {
-                attributes[.link] = Self.footnoteURL(verse: verse.id, index: lead, companionID: companionID)
+            var attributes = markerAttributes(for: insertion.kind, size: size)
+            let own = Self.noteURL(insertion, verse: verse.id, companionID: companionID)
+            if let lead = leads[insertion.order] {
+                attributes[.link] = Self.noteURL(lead, verse: verse.id, companionID: companionID)
                 attributes[ReaderTextMarks.noteLink] = own
             } else {
                 attributes[.link] = own
             }
             attributes[ReaderTextMarks.apparatus] = true
-            // Another note's numeral after it at this place: set apart by a
-            // figure space after its last digit, as wide as the phone's kern,
+            // Another marker after it at this place: set apart by a figure
+            // space after its last character, as wide as the phone's kern,
             // so 1 2 read as two numbers, not 12, 10 stays 10, and in a
             // Hebrew verse 1 stands right of 2 (LampReaderFootnoteMarks.separator).
             return LampReaderFootnoteMarks.label(
-                Self.footnoteLabel(insertion.index), attributes: attributes, gap: followed ? size * 0.35 : nil
+                insertion.label, attributes: attributes, gap: followed ? size * 0.35 : nil
             )
         }
     }
 
-    /// 1, 2, 3 — a verse's notes numbered in the order their marks stand in
-    /// it (core record 0090).
-    static func footnoteLabel(_ index: Int) -> String {
-        String(index + 1)
+    /// A marker's look: a footnote's numeral raised in the link colour, as
+    /// it opens the note; a cross-reference's label raised, italic, in the
+    /// secondary colour, quieter than the words, as the phone sets it.
+    func markerAttributes(for kind: LampVerseLayout.Mark.Kind, size: CGFloat) -> [NSAttributedString.Key: Any] {
+        switch kind {
+        case .footnote:
+            return markerTextAttributes(
+                size: size, weight: .bold, color: .lampLink,
+                baselineOffset: max(fontSize * 0.32, 5), apparatus: true
+            )
+        case .crossReference:
+            var attributes = markerTextAttributes(
+                size: size, weight: .regular, color: .secondaryLabelColor,
+                baselineOffset: max(fontSize * 0.32, 5)
+            )
+            attributes[.font] = readerFont(size: size, traits: .italicFontMask)
+            return attributes
+        }
     }
 
-    /// A translator's note's link, naming the companion it belongs to.
-    static func footnoteURL(verse: Int, index: Int, companionID: String? = nil) -> URL? {
-        var components = URLComponents()
-        components.scheme = "lamp-bible-footnote"
-        components.host = String(verse)
-        components.path = "/\(index)"
-        if let companionID {
-            components.queryItems = [URLQueryItem(name: "in", value: companionID)]
-        }
-        return components.url
+    /// A marker's link, naming the companion its note belongs to.
+    static func noteURL(_ insertion: LampReaderFootnoteMarks.Insertion, verse: Int, companionID: String?) -> URL? {
+        ReaderNoteLink(verse: verse, kind: insertion.kind, index: insertion.index, companionID: companionID).url
     }
 
     static func verseURL(reference: Int) -> URL? {

@@ -58,7 +58,7 @@ struct VerseCodePointOffsetTests {
     }
 
     private func placed(_ verse: LampVerseOffsets, markedAt offsets: [Int]) -> [LampReaderFootnoteMarks.Insertion] {
-        ReaderVerseLayout(offsets: verse, poetry: nil, footnoteOffsets: offsets).footnoteInsertions()
+        ReaderVerseLayout(offsets: verse, poetry: nil, footnoteOffsets: offsets).insertions()
     }
 
     /// A verse laid out by `lines`.
@@ -113,7 +113,7 @@ struct VerseCodePointOffsetTests {
         let layout = laidOut(fixture.text, lines: lines, markedAt: [fixture.offset])
         let space = fixture.before[..<firstSpace].utf16.count
         #expect(layout.lines == [ReaderVerseLayout.Line(start: space + 1, replacesJoiningSpace: true, indent: 2, stanzaBreak: false)])
-        #expect(scalars(marked(fixture.text, layout.footnoteInsertions()))
+        #expect(scalars(marked(fixture.text, layout.insertions()))
             == scalars(fixture.before + "·" + fixture.after))
     }
 
@@ -130,7 +130,7 @@ struct VerseCodePointOffsetTests {
         let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: lineStart, indent: 1)]
         for stored in [lineStart, fixture.offset] {
             let layout = laidOut(fixture.text, lines: lines, markedAt: [stored])
-            let insertions = layout.footnoteInsertions()
+            let insertions = layout.insertions()
             #expect(insertions.map(\.location) == [fixture.before.utf16.count], "stored at \(stored)")
             #expect(scalars(marked(fixture.text, insertions)) == scalars(fixture.before + "·" + fixture.after))
             // Drawn: the numeral, then the break, then the next line.
@@ -180,12 +180,12 @@ struct VerseCodePointOffsetTests {
         #expect(!LampVerseOffsets(text).isCharacterBoundary(scalar: inside))
         let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: firstWord.unicodeScalars.count + 1, indent: 2)]
         let layout = laidOut(text, lines: lines, markedAt: [inside])
-        #expect(layout.footnoteInsertions().map(\.location) == [firstWord.utf16.count])
-        #expect(scalars(marked(text, layout.footnoteInsertions())) == scalars(firstWord + "·" + rest))
+        #expect(layout.insertions().map(\.location) == [firstWord.utf16.count])
+        #expect(scalars(marked(text, layout.insertions())) == scalars(firstWord + "·" + rest))
 
         // Inside the verse's last Character: after it, at the verse's end.
         let lastInside = text.unicodeScalars.count - 1
-        let whole = laidOut(text, lines: lines, markedAt: [lastInside]).footnoteInsertions()
+        let whole = laidOut(text, lines: lines, markedAt: [lastInside]).insertions()
         #expect(scalars(marked(text, whole)) == scalars(text + "·"))
     }
 
@@ -389,7 +389,7 @@ struct VerseCodePointOffsetTests {
     private func numbered(_ text: String, _ insertions: [LampReaderFootnoteMarks.Insertion]) -> String {
         let result = NSMutableAttributedString(string: text)
         for insertion in insertions {
-            result.insert(NSAttributedString(string: String(insertion.index + 1)), at: insertion.location)
+            result.insert(NSAttributedString(string: insertion.label), at: insertion.location)
         }
         return result.string
     }
@@ -452,8 +452,9 @@ struct VerseCodePointOffsetTests {
 
         let found = placed(offsets, markedAt: marks)
         // Neither drawn nor numbered, as core places them (0090) and the
-        // phone numbers them: the two drawn are 1 and 2.
-        #expect(found.map(\.index) == [1, 0])
+        // phone numbers them: the two drawn, stored 2nd and 4th, are 1 and 2.
+        #expect(found.map(\.index) == [3, 1])
+        #expect(found.map(\.label) == ["2", "1"])
         #expect(scalars(numbered(verse.text, found)) == scalars(verse.before + "1" + verse.after + "2"))
     }
 
@@ -469,7 +470,7 @@ struct VerseCodePointOffsetTests {
         let text = NSMutableAttributedString(string: verse)
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
             LampReaderFootnoteMarks.label(
-                String(insertion.index + 1),
+                insertion.label,
                 attributes: [.link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!],
                 gap: followed ? 4 : nil
             )
@@ -596,7 +597,7 @@ struct VerseCodePointOffsetTests {
         let text = NSMutableAttributedString(string: verse)
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
             LampReaderFootnoteMarks.label(
-                String(insertion.index + 1),
+                insertion.label,
                 attributes: [.link: URL(string: "lamp-bible-footnote://1/\(insertion.index)")!],
                 gap: followed ? 4 : nil
             )

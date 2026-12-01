@@ -78,6 +78,7 @@ struct LibraryRootView: View {
     @AppStorage("reader.lineSpacing") private var lineSpacing = LampTextScale.readerLineSpacing.defaultValue
     @AppStorage("reader.typeface") private var typeface = ProseTypeface.readerDefault
     @AppStorage("reader.layoutMode") private var readerLayoutMode = ReaderLayoutMode.continuousParagraphs
+    @AppStorage(ReaderCrossReferenceMarkers.key) private var showsCrossReferenceMarkers = ReaderCrossReferenceMarkers.defaultValue
     @AppStorage("reader.layoutModeBeforeSideBySide") private var layoutModeBeforeSideBySide =
         ReaderLayoutMode.continuousParagraphs
     @AppStorage("reader.readAloud.rate") private var readAloudRate = 0.5
@@ -1488,6 +1489,11 @@ struct LibraryRootView: View {
                 }
                 .pickerStyle(.inline)
 
+                // Beside Layout, as the phone's View Options has it. Only
+                // cross-references' markers hide; a translator's note's
+                // number always shows.
+                Toggle("Cross-Reference Markers", isOn: $showsCrossReferenceMarkers)
+
                 Divider()
 
                 TextSizeMenuItems(
@@ -1505,7 +1511,8 @@ struct LibraryRootView: View {
                     Text("Bar in the margin — selected verse")
                     Text("Orange note in the margin — your note")
                     Text("Purple book in the margin — study notes")
-                    Text("Blue letter in the text — translator’s note")
+                    Text("Blue number in the text — translator’s note")
+                    Text("Grey letter or † in the text — cross-reference")
                 }
             } label: {
                 Label("Appearance", systemImage: "textformat")
@@ -1514,7 +1521,7 @@ struct LibraryRootView: View {
             .fixedSize()
             .fittingToolbarLabel()
             .accessibilityLabel("Reader Appearance")
-            .help("Choose the reader layout, typeface, and text size, and see what the verse marks mean")
+            .help("Choose the reader layout, typeface, and text size, whether cross-references are marked, and see what the verse marks mean")
 
             // One control, as Music's play button is: a click plays or pauses,
             // and the arrow beside it holds where to start from and stop.

@@ -78,8 +78,12 @@ struct TranslationReaderView: View, Equatable {
     /// chapter at a time after the text is drawn, since most reading never
     /// opens one.
     @State private var chapterApparatus = ReaderHeldApparatus()
-    /// The note the reader has opened, by verse and by its place in that verse.
-    @State private var revealedFootnote: ReaderFootnoteKey?
+    /// The note a marker opened, shown under its verse: a translator's note
+    /// or a cross-reference, by verse, kind and stored index.
+    @State private var revealedNote: ReaderNoteLink?
+    /// Whether cross-references' markers are drawn among the words, as the
+    /// phone's View Options has it; footnotes' always are.
+    @AppStorage(ReaderCrossReferenceMarkers.key) private var showsCrossReferenceMarkers = ReaderCrossReferenceMarkers.defaultValue
     private var showingReaderLocationPicker: Bool {
         get { workspace.isChoosingPassage }
         nonmutating set { workspace.isChoosingPassage = newValue }
@@ -226,6 +230,10 @@ struct TranslationReaderView: View, Equatable {
         .onChange(of: workspace.selectedChapterNumber) { _, _ in readAloud.stop() }
         .onChange(of: planReadingMode) { _, mode in
             if mode == nil { showingPlanQuiz = false }
+        }
+        // Hidden, a cross-reference's marker is gone, and so is its entry.
+        .onChange(of: showsCrossReferenceMarkers) { _, shows in
+            if !shows, revealedNote?.kind == .crossReference { revealedNote = nil }
         }
         .task(id: planReadingChapterRequest) {
             await loadPlanReadingChapters(for: planReadingChapterRequest)
@@ -1409,7 +1417,7 @@ struct TranslationReaderView: View, Equatable {
                             )
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                    revealedFootnoteNote(among: [verse], companionID: column.companionID)
+                    revealedNotePanel(among: [verse], companionID: column.companionID)
                 }
             } else if let id = column.companionID, companionText.columns[id]?.chapters[key] != nil {
                 // Beneath each verse, a translation that leaves the verse out
@@ -1643,39 +1651,54 @@ struct TranslationReaderView: View, Equatable {
                     openLink: { _ = handleReaderLink($0) },
                     openNote: { openVerseNotes(reference: $0) }
                 )
-                revealedFootnoteNote(among: paragraph.verses)
+                revealedNotePanel(among: paragraph.verses)
             }
         }
     }
 
-    /// The opened note, shown under the text that marks it.
+    /// The opened note, shown under the text that marks it: a translator's
+    /// note, or a cross-reference's entry as printed with a row for each
+    /// passage it names.
     ///
     /// Under the verse rather than in a panel elsewhere: a translator's note
     /// says what a word of this verse could also have been, and reading it
-    /// anywhere but beside that word means carrying the sentence there.
+    /// anywhere but beside that word means carrying the sentence there. A
+    /// cross-reference opens in the same place, for the same reason (the
+    /// owner's decision 3).
     @ViewBuilder
-    private func revealedFootnoteNote(among verses: [LampVerse], companionID: String? = nil) -> some View {
-        if let key = revealedFootnote,
-           key.companionID == companionID,
-           let verse = verses.first(where: { $0.id == key.verse }),
-           let data = apparatus(for: key.verse, companionID: companionID),
-           case let marks = verseText.verseLayout(for: verse, companionID: companionID).footnotes,
-           marks.indices.contains(key.index),
-           data.footnoteReferences.indices.contains(marks[key.index].index),
-           case let footnoteID = data.footnoteReferences[marks[key.index].index].footnoteID,
-           let note = data.footnotes.first(where: { $0.id == footnoteID }) {
+    private func revealedNotePanel(among verses: [LampVerse], companionID: String? = nil) -> some View {
+        if let link = revealedNote,
+           link.companionID == companionID,
+           let verse = verses.first(where: { $0.id == link.verse }),
+           let data = apparatus(for: link.verse, companionID: companionID),
+           let note = ReaderOpenedNote(link, apparatus: data, layout: verseText.verseLayout(for: verse, companionID: companionID)) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(ReaderVerseText.footnoteLabel(key.index))
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(nsColor: .lampLink))
-                Text(note.content)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                switch note {
+                case .footnote(let number, let footnote):
+                    Text(String(number))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color(nsColor: .lampLink))
+                    Text(footnote.content)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .crossReference(let label, let entry):
+                    Text(label)
+                        .font(.footnote.italic())
+                        .foregroundStyle(.secondary)
+                    ReaderCrossReferenceEntry(
+                        entry: entry,
+                        // A companion's passages are in its own numbering:
+                        // previewed in it, and not opened in the reading's
+                        // translation, where they would name other verses.
+                        opensInReader: companionID == nil
+                    )
+                    .environmentObject(model)
+                }
                 Spacer(minLength: 0)
                 Button("Close Note", systemImage: "xmark") {
-                    revealedFootnote = nil
+                    revealedNote = nil
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
@@ -1735,7 +1758,8 @@ struct TranslationReaderView: View, Equatable {
                     for: verse, companionID: companionID, reading: chapterApparatus,
                     displaying: displayed, companions: companionText
                 )
-            }
+            },
+            showsCrossReferences: showsCrossReferenceMarkers
         )
     }
 
@@ -1762,7 +1786,7 @@ struct TranslationReaderView: View, Equatable {
     private func renderedVerseText(for verse: LampVerse, column: ReaderVerseColumn = .reading) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             verseLines(for: verse, column: column)
-            revealedFootnoteNote(among: [verse])
+            revealedNotePanel(among: [verse])
         }
     }
 
@@ -2031,7 +2055,7 @@ struct TranslationReaderView: View, Equatable {
         guard let loaded = try? await ReaderApparatusLoader.apparatus(of: chapters, library: model.library),
               !Task.isCancelled else { return }
         chapterApparatus = loaded
-        revealedFootnote = nil
+        revealedNote = nil
     }
 
     /// What a verse's translation prints beside it, the reading's or a
@@ -2050,16 +2074,6 @@ struct TranslationReaderView: View, Equatable {
     ) -> LampVerseApparatus? {
         guard let companionID else { return reading.apparatus(for: verse, in: translationID) }
         return companions.columns[companionID]?.apparatus[verse]
-    }
-
-    private func readerFootnoteKey(from url: URL) -> ReaderFootnoteKey? {
-        guard url.scheme == "lamp-bible-footnote",
-              let host = url.host, let verse = Int(host),
-              let index = Int(url.lastPathComponent)
-        else { return nil }
-        let companionID = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first { $0.name == "in" }?.value
-        return ReaderFootnoteKey(verse: verse, index: index, companionID: companionID)
     }
 
     private func prepareChapterForStudy(reference: Int) {
@@ -2119,16 +2133,16 @@ struct TranslationReaderView: View, Equatable {
 
     private func handleReaderLink(_ url: URL) -> Bool {
         let isReaderLink = readerVerseReference(from: url) != nil
-            || readerFootnoteKey(from: url) != nil
+            || ReaderNoteLink(url: url) != nil
             || LexiconLookupLink(url: url) != nil
         guard isReaderLink else { return false }
         guard linkActivationGate.shouldActivate(url, at: ProcessInfo.processInfo.systemUptime) else {
             return true
         }
 
-        if let footnote = readerFootnoteKey(from: url) {
+        if let note = ReaderNoteLink(url: url) {
             // A second click on the same marker puts the note away again.
-            revealedFootnote = revealedFootnote == footnote ? nil : footnote
+            revealedNote = revealedNote == note ? nil : note
         } else if let reference = readerVerseReference(from: url) {
             openVerseStudy(reference: reference)
         } else if let lookup = LexiconLookupLink(url: url) {

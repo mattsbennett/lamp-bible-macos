@@ -120,7 +120,7 @@ struct ReaderFootnoteMarkTests {
         ReaderVerseLayout(
             offsets: LampVerseOffsets(text), poetry: lines.map { LampVersePoetry(indent: 1, lines: $0) },
             footnoteOffsets: offsets
-        ).footnoteInsertions()
+        ).insertions()
     }
 
     /// "God created …" as a second line, after the space at 16.

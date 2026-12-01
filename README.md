@@ -27,7 +27,7 @@ This repository intentionally contains Mac-specific application lifecycle and UI
 - Editable study-data import from canonical JSON or `.lamp`, with newer-note wins and exact-span highlight deduplication
 - Dictionary search by word, lemma, transliteration, or Strong's key across installed modules
 - One-click Strong's links from translation annotations into installed dictionaries
-- Translator-note badges on annotated verses with direct Verse-inspector routing
+- A translation's notes and cross-references marked in the text, a note by its number and a cross-reference by its letter or †; each opens under its verse, a cross-reference with its passages to preview in its own translation; Appearance ▸ Cross-Reference Markers hides the cross-references' marks
 - Native Today and Reading Plans screens with date navigation, plan selection, and reader deep links
 - Searchable devotional library with scripture deep links
 - Day- and age-specific quizzes with answer reveal and reader deep links

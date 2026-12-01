@@ -59,8 +59,8 @@ struct TranslationVerseLinesTests {
         if let ground { body.addAttribute(.backgroundColor, value: NSColor.yellow, range: ground) }
         let layout = ReaderVerseLayout(verse: verse, apparatus: offsets.isEmpty ? nil : apparatus(notesAt: offsets))
         layout.draw(into: body, base: Self.base)
-        LampReaderFootnoteMarks.insert(layout.footnoteInsertions(), into: body) { insertion, followed in
-            LampReaderFootnoteMarks.label(String(insertion.index + 1), attributes: [
+        LampReaderFootnoteMarks.insert(layout.insertions(), into: body) { insertion, followed in
+            LampReaderFootnoteMarks.label(insertion.label, attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold),
                 .paragraphStyle: Self.base, ReaderTextMarks.apparatus: true,
                 .link: URL(string: "lamp-bible-footnote://\(Self.reference)/\(insertion.index)")!,

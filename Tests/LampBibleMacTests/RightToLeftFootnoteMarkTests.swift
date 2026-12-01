@@ -48,7 +48,7 @@ struct RightToLeftFootnoteMarkTests {
         _ insertion: LampReaderFootnoteMarks.Insertion, followed: Bool, verse: Int, lead: Int?
     ) -> NSAttributedString {
         LampReaderFootnoteMarks.label(
-            String(insertion.index + 1), attributes: attributes(insertion.index, verse: verse, lead: lead),
+            insertion.label, attributes: attributes(insertion.index, verse: verse, lead: lead),
             gap: followed ? Self.gapWidth : nil
         )
     }
@@ -60,14 +60,14 @@ struct RightToLeftFootnoteMarkTests {
         let leads = LampReaderFootnoteMarks.groupLeads(insertions)
         let text = NSMutableAttributedString(string: verse, attributes: [.font: NSFont.systemFont(ofSize: 20)])
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
-            numeral(insertion, followed: followed, verse: reference, lead: leads[insertion.index])
+            numeral(insertion, followed: followed, verse: reference, lead: leads[insertion.order]?.index)
         }
         return text
     }
 
     /// Where the reader puts a verse's note markers (`ReaderVerseLayout`).
     private func placed(_ verse: LampVerseOffsets, markedAt offsets: [Int]) -> [LampReaderFootnoteMarks.Insertion] {
-        ReaderVerseLayout(offsets: verse, poetry: nil, footnoteOffsets: offsets).footnoteInsertions()
+        ReaderVerseLayout(offsets: verse, poetry: nil, footnoteOffsets: offsets).insertions()
     }
 
     /// A verse's words as the reader draws them: its notes marked, each
@@ -273,12 +273,12 @@ struct RightToLeftFootnoteMarkTests {
             poetry: LampVersePoetry(indent: 1, lines: [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: lineStart, indent: 2)]),
             footnoteOffsets: [lineStart, lineStart]
         )
-        let insertions = verseLayout.footnoteInsertions()
+        let insertions = verseLayout.insertions()
         let leads = LampReaderFootnoteMarks.groupLeads(insertions)
         let text = NSMutableAttributedString(string: verse, attributes: [.font: NSFont.systemFont(ofSize: 20)])
         verseLayout.draw(into: text, base: NSParagraphStyle.default)
         LampReaderFootnoteMarks.insert(insertions, into: text) { insertion, followed in
-            numeral(insertion, followed: followed, verse: 9_009_001, lead: leads[insertion.index])
+            numeral(insertion, followed: followed, verse: 9_009_001, lead: leads[insertion.order]?.index)
         }
         ReaderVerseLayout.settleParagraphs(in: text)
         #expect(text.string == hebrew + "1" + gap + "2\n" + second)
