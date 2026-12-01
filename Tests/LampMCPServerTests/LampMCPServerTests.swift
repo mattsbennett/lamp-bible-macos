@@ -28,28 +28,34 @@ struct LampMCPServerTests {
         #expect(LampMCPToolCatalog.tools.count == 18)
         #expect(LampMCPToolCatalog.deckTools(workspace: false).count == 5)
         #expect(LampMCPToolCatalog.deckTools(workspace: true).count == 5)
-        #expect(LampMCPToolCatalog.animationTools.count == 2)
+        #expect(LampMCPToolCatalog.animationTools.count == 3)
         // They write into a workspace, so only a session with one is offered them.
         #expect(!LampMCPToolCatalog.tools(workspace: false).contains { $0.name == "render_animation" })
         #expect(!LampMCPToolCatalog.tools(workspace: false).contains { $0.name == "prepare_video" })
+        #expect(!LampMCPToolCatalog.tools(workspace: false).contains { $0.name == "render_design" })
         #expect(LampMCPToolCatalog.tools(workspace: true).contains { $0.name == "prepare_video" })
         #expect(LampMCPToolCatalog.writingTools.count == 2)
         #expect(LampMCPToolCatalog.writeTools.count == 3)
         #expect(LampMCPToolCatalog.writingImportTools.count == 3)
         // Both read-only: chats are read, never changed.
         #expect(LampMCPToolCatalog.chatTools.count == 2)
-        #expect(all.count == 36)
+        #expect(all.count == 37)
         #expect(Set(all.map(\.name)).count == all.count)
 
         // import_writings asks Lamp to show files for review, and what the
         // person accepts can replace a writing's text, so it says it writes.
-        // render_animation and prepare_video write a video and still into the workspace.
-        let writing = Set(LampMCPToolCatalog.writeTools.map(\.name)).union(["import_writings", "render_animation", "prepare_video"])
-        #expect(writing == ["write_writing_draft", "add_reading_plan", "start_writing", "import_writings", "render_animation", "prepare_video"])
+        // render_animation and prepare_video write a video and still into the
+        // workspace, and render_design a still.
+        let writing = Set(LampMCPToolCatalog.writeTools.map(\.name))
+            .union(["import_writings", "render_animation", "prepare_video", "render_design"])
+        #expect(writing == [
+            "write_writing_draft", "add_reading_plan", "start_writing", "import_writings", "render_animation", "prepare_video",
+            "render_design",
+        ])
         // Only these take anything away; Codex asks before a destructive
         // tool unless told Lamp's are approved.
         #expect(Set(all.filter { $0.annotations.destructiveHint == true }.map(\.name))
-            == ["write_writing_draft", "import_writings", "render_animation", "prepare_video"])
+            == ["write_writing_draft", "import_writings", "render_animation", "prepare_video", "render_design"])
         for tool in all {
             if writing.contains(tool.name) {
                 #expect(

@@ -837,7 +837,7 @@ public enum LampAnimationRenderer {
         return buffer
     }
 
-    private static func jpeg(_ image: CGImage, width: Int, height: Int, quality: Double) throws -> Data {
+    static func jpeg(_ image: CGImage, width: Int, height: Int, quality: Double) throws -> Data {
         guard let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue

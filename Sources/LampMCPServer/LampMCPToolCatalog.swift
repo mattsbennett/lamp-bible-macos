@@ -506,6 +506,68 @@ public enum LampMCPToolCatalog {
             )
         ),
         Tool(
+            name: "render_design",
+            description: """
+            Draw a design page as a slide's background, with Lamp's own words \
+            set over it in the frames the page leaves for them. Write an HTML \
+            page in the workspace's Assets folder that draws only what lies \
+            behind the words, in the theme's colours: Lamp writes them as CSS \
+            tokens (--lamp-ground, --lamp-ink, --lamp-accent, \
+            --lamp-highlight-<name>, --lamp-face-body, --lamp-face-heading, \
+            --lamp-unit, a 900th of the slide's height) with \
+            window.lampSettings beside them. Mark each place for words with \
+            data-lamp-frame="name", and optionally data-lamp-frame-align, \
+            -anchor, -size and -takes; offer controls in a \
+            <script type="application/lamp-settings+json"> schema. Give the \
+            theme as a deck (its file in the workspace, and optionally a slide, \
+            whose own theme and ground are laid over the deck's; the size \
+            follows the deck's aspect) or as a theme (widescreen). Lamp draws \
+            the page once it has loaded, its fonts and pictures are ready and \
+            window.lamp?.ready has settled, calling window.lamp.render(0) if it \
+            has one, and writes the still beside the page, named after the page \
+            and what was drawn (Assets/name-1a2b3c4d.jpg). It never writes the \
+            deck. Returns frames (each frame's rect for the words, with surface, \
+            what the page drew for them to stand on), takes, the page's \
+            settings, applied (what window.lampSettings held), with (a \
+            fingerprint of what drew it), notes, and use: the background block \
+            and composition to paste into the slide. Until Lamp draws a design \
+            as its own ground, the still is softened under the words: set no \
+            tint, motion or focus on it. The page reads only files in its \
+            folder and Lamp's three.js, under a content security policy (no \
+            eval, workers or network). Needs a session opened on a writing's \
+            workspace.
+            """,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "page": string("The page, relative to the workspace, under Assets, such as Assets/cards.html."),
+                    "deck": string("The deck file, relative to the workspace, such as presentation.lampdeck: its theme, and its aspect for the size. Give this or theme."),
+                    "slide": integer("With deck: the slide, from 1, whose own theme and ground are laid over the deck's."),
+                    "theme": .object([
+                        "type": .string("object"),
+                        "description": .string("A theme as a deck writes one: backgroundColor, foregroundColor and accentColor as #RRGGBB, and optionally typeface, headingTypeface and highlights. Give this or deck."),
+                    ]),
+                    "settings": .object([
+                        "type": .string("object"),
+                        "description": .string("What window.lampSettings holds: each a name of letters, digits, dashes or underscores, and a value that is true or false, a number or text."),
+                    ]),
+                ]),
+                "additionalProperties": .bool(false),
+                "required": .array([.string("page")]),
+                "anyOf": .array([
+                    .object(["required": .array([.string("deck")])]),
+                    .object(["required": .array([.string("theme")])]),
+                ]),
+            ]),
+            annotations: .init(
+                readOnlyHint: false,
+                // It replaces an earlier still of the same name.
+                destructiveHint: true,
+                idempotentHint: true,
+                openWorldHint: false
+            )
+        ),
+        Tool(
             name: "prepare_video",
             description: """
             Bring in a video you made yourself, with any tool (Blender, Manim, \

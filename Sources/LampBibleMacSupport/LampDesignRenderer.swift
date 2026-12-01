@@ -118,6 +118,11 @@ public final class LampDesignRenderer {
         public var max: Double?
         public var step: Double?
         public var choices: [String]?
+
+        /// As a schema writes it: `default`.
+        private enum CodingKeys: String, CodingKey {
+            case name, kind, label, defaultValue = "default", min, max, step, choices
+        }
     }
 
     /// The theme as the page reads it: CSS custom properties on `:root`.

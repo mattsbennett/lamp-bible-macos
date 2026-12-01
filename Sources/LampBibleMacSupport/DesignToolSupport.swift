@@ -1,0 +1,257 @@
+import CoreGraphics
+import Foundation
+import LampCore
+
+/// `render_design` and `lamp-mcp --render-design` (record 0115): a design
+/// page drawn in a deck's theme, or a theme given, its still written beside
+/// the page, and what to paste into the deck returned. One function for
+/// both, so the tool and the command can't disagree.
+///
+/// It writes the still alone, named by its bytes, as `render_animation`
+/// names what it draws. It never writes the deck: the deck tools stay
+/// read-only (record 0102), and the agent pastes `use` in itself.
+public enum LampDesignTool {
+    /// Where the theme comes from.
+    public enum Source: Sendable, Equatable {
+        /// The deck file at this path in the workspace, and the slide whose
+        /// own theme is laid over the deck's, numbered from 1; the deck's
+        /// own where no slide is given. The size follows the deck's aspect.
+        case deck(path: String, slide: Int?)
+        /// A theme given whole, drawn widescreen.
+        case theme(LampPresentationTheme)
+    }
+
+    public struct Request: Sendable, Equatable {
+        /// The page, relative to the workspace, under `Assets`.
+        public var page: String
+        public var source: Source
+        /// What `window.lampSettings` holds.
+        public var settings: [String: LampDesignRenderer.Value]
+
+        public init(page: String, source: Source, settings: [String: LampDesignRenderer.Value] = [:]) {
+            self.page = page
+            self.source = source
+            self.settings = settings
+        }
+    }
+
+    public enum ToolError: Error, LocalizedError, Equatable {
+        case badSetting(String)
+        case badTheme(String)
+        case stillNotWritten(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .badSetting(let detail): "A setting can't be given to the page: \(detail)"
+            case .badTheme(let detail):
+                "The theme isn't one Lamp can read: \(detail). Give backgroundColor, foregroundColor and accentColor as "
+                    + "#RRGGBB, and optionally typeface, headingTypeface and highlights."
+            case .stillNotWritten(let detail): "The still could not be written beside the page: \(detail)"
+            }
+        }
+    }
+
+    /// A frame as the page reported it: where its words go, the content
+    /// box, and what the page drew for them to stand on, the border box.
+    public struct ReportFrame: Encodable, Sendable, Equatable {
+        public var name: String
+        public var x: Double
+        public var y: Double
+        public var width: Double
+        public var height: Double
+        public var align: String?
+        public var anchor: String?
+        public var size: Double?
+        public var surface: LampDesignRenderer.Rect
+    }
+
+    /// What to paste into the deck.
+    public struct Use: Encodable, Sendable {
+        /// The picture behind the slide: the still.
+        public var background: LampPresentationBlock
+        /// The slide's composition: the frames, each its content box.
+        public var composition: LampPresentationComposition
+        public var note: String
+    }
+
+    public struct Report: Encodable, Sendable {
+        public var still: String
+        public var width: Int
+        public var height: Int
+        public var frames: [ReportFrame]
+        /// The kinds of block each frame is meant for, as the page lists
+        /// them: beside the frames, since a deck's frame has no such field.
+        public var takes: [String: [String]]
+        /// The page's controls, from its settings schema.
+        public var settings: [LampDesignRenderer.Setting]
+        /// What `window.lampSettings` held.
+        public var applied: [String: LampDesignRenderer.Value]
+        /// What drew it: the fingerprint of the inputs (record 0114's page,
+        /// files, theme, settings and size).
+        public var with: String
+        public var notes: [String]
+        public var use: Use
+    }
+
+    public struct Result: Sendable {
+        public var report: Report
+        /// `report`, as JSON.
+        public var json: Data
+        /// The still at a size to look at, as JPEG.
+        public var sample: Data
+    }
+
+    /// Draws `request` with `session`, writes the still beside the page in
+    /// `workspace`, and says what was drawn and how to use it.
+    @MainActor
+    public static func render(
+        _ request: Request, in workspace: URL, session: LampDesignRenderer
+    ) async throws -> Result {
+        let applied = try checkedSettings(request.settings)
+        let (theme, size) = try theme(for: request.source, in: workspace)
+        let drawn = try await session.render(
+            page: request.page, in: workspace, size: size, theme: theme, settings: applied
+        )
+        let still = try write(drawn.still, besidePage: request.page, in: workspace, size: size)
+        var notes = drawn.notes
+        let offered = Set(drawn.settings.map(\.name))
+        for name in applied.keys.sorted() where !offered.contains(name) {
+            notes.append("The page offers no setting ‘\(name)’; it was given to the page all the same.")
+        }
+        let frames = drawn.frames.map { frame in
+            ReportFrame(
+                name: frame.name, x: frame.content.x, y: frame.content.y, width: frame.content.width,
+                height: frame.content.height, align: frame.align, anchor: frame.anchor, size: frame.size,
+                surface: frame.surface
+            )
+        }
+        let report = Report(
+            still: still, width: size.width, height: size.height, frames: frames,
+            takes: Dictionary(uniqueKeysWithValues: drawn.frames.compactMap { frame in frame.takes.map { (frame.name, $0) } }),
+            settings: drawn.settings, applied: applied, with: drawn.fingerprint,
+            notes: LampDesignRenderer.bounded(notes),
+            use: Use(
+                background: LampPresentationBlock(kind: .image, assetPath: still, altText: "", placement: .background),
+                composition: LampPresentationComposition(frames: frames.map { frame in
+                    LampPresentationFrame(
+                        name: frame.name, x: frame.x, y: frame.y, width: frame.width, height: frame.height,
+                        align: frame.align, anchor: frame.anchor, size: frame.size
+                    )
+                }),
+                note: useNote
+            )
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let sample = try LampAnimationRenderer.jpeg(drawn.still, width: 640, height: 640 * size.height / size.width, quality: 0.8)
+        return Result(report: report, json: try encoder.encode(report), sample: sample)
+    }
+
+    static let useNote = """
+    Put background first in the slide's blocks, with altText saying what the design shows, and composition as the \
+    slide's composition; give each block of words the frame it goes in (takes says what each frame is meant for). \
+    The words stay Lamp's own, set inside each frame's rect; surface is what the page drew for them to stand on. \
+    Until Lamp draws a design as its own ground, the still is an ordinary picture behind the slide, softened under \
+    the words: set no tint, motion or focus on it, each of which would move or change it off its frames. The \
+    still's name changes whenever the picture does: render again after changing the page, a setting or the theme, \
+    and write the new name into the deck.
+    """
+
+    /// `settings` as the page may be given them: at most
+    /// `LampDesignRenderer.mostSettings`, each named as a frame is, a number
+    /// finite, and text no longer than `LampDesignRenderer.longestAttribute`.
+    static func checkedSettings(
+        _ settings: [String: LampDesignRenderer.Value]
+    ) throws -> [String: LampDesignRenderer.Value] {
+        guard settings.count <= LampDesignRenderer.mostSettings else {
+            throw ToolError.badSetting("give at most \(LampDesignRenderer.mostSettings), not \(settings.count).")
+        }
+        for (name, value) in settings {
+            guard name.range(of: LampDesignRenderer.namePattern, options: .regularExpression) != nil else {
+                throw ToolError.badSetting("‘\(name.prefix(40))’ isn't a name of 1 to 40 letters, digits, dashes or underscores.")
+            }
+            switch value {
+            case .number(let number) where !number.isFinite:
+                throw ToolError.badSetting("‘\(name)’ isn't a finite number.")
+            case .text(let text) where text.count > LampDesignRenderer.longestAttribute:
+                throw ToolError.badSetting("‘\(name)’ is over \(LampDesignRenderer.longestAttribute) characters.")
+            default: continue
+            }
+        }
+        return settings
+    }
+
+    /// The theme and size to draw in: a deck's, its slide's own theme laid
+    /// over it and the slide's own ground where it has them, at the deck's
+    /// aspect; or a theme given, widescreen.
+    static func theme(
+        for source: Source, in workspace: URL
+    ) throws -> (LampPresentationTheme, LampDesignRenderer.Size) {
+        switch source {
+        case .theme(let theme):
+            return (theme, .widescreen)
+        case .deck(let path, let number):
+            let deck: LampPresentationDeck
+            do {
+                deck = try LampPresentationDeckStore.decodeUnvalidated(try LampDeckTools.deckFile(path, in: workspace))
+            } catch let refusal as LampDeckTools.DeckFileRefusal {
+                throw refusal
+            } catch {
+                throw LampDeckTools.ToolError.undecodableDeck(error.localizedDescription)
+            }
+            let size: LampDesignRenderer.Size = deck.aspectRatio == .widescreen ? .widescreen : .standard
+            guard let number else { return (deck.theme, size) }
+            guard deck.slides.indices.contains(number - 1) else {
+                throw LampDeckTools.ToolError.noSuchSlide(number, deck.slides.count)
+            }
+            let slide = deck.slides[number - 1]
+            var theme = slide.drawnTheme(over: deck.theme)
+            if let ground = slide.backgroundColor, LampPresentationColor(hex: ground) != nil {
+                theme.backgroundColor = ground
+            }
+            return (theme, size)
+        }
+    }
+
+    /// A theme from its JSON: a deck theme's shape, its `id` optional.
+    public static func theme(fromJSON data: Data) throws -> LampPresentationTheme {
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw ToolError.badTheme("it isn't a JSON object")
+        }
+        if object["id"] == nil { object["id"] = "design" }
+        do {
+            return try JSONDecoder().decode(
+                LampPresentationTheme.self, from: try JSONSerialization.data(withJSONObject: object)
+            )
+        } catch {
+            throw ToolError.badTheme(error.localizedDescription)
+        }
+    }
+
+    /// Writes `image` as a JPEG beside the page, named after the page and
+    /// the first eight hex digits of the JPEG's SHA-256, through the page's
+    /// folder reached from the workspace with no step a link; returns its
+    /// path in the workspace.
+    @MainActor
+    static func write(
+        _ image: CGImage, besidePage page: String, in workspace: URL, size: LampDesignRenderer.Size
+    ) throws -> String {
+        let folderPath = (page as NSString).deletingLastPathComponent
+        let stem = ((page as NSString).lastPathComponent as NSString).deletingPathExtension
+        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard root >= 0 else { throw ToolError.stillNotWritten("the workspace can't be opened") }
+        defer { close(root) }
+        guard let folder = try? LampWorkspaceFiles.openPlainFolder(folderPath, in: root) else {
+            throw ToolError.stillNotWritten("the page's folder isn't reached without a link")
+        }
+        defer { close(folder) }
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try LampAnimationRenderer.jpeg(image, width: size.width, height: size.height, quality: 0.9)
+            .write(to: scratch, options: .atomic)
+        let name = "\(stem)-\(try LampAnimationRenderer.fingerprint(of: scratch)).jpg"
+        try LampAnimationRenderer.publish([(scratch, name)], in: folder)
+        return folderPath.isEmpty ? name : "\(folderPath)/\(name)"
+    }
+}

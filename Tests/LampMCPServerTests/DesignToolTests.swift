@@ -1,0 +1,182 @@
+import AppKit
+import Foundation
+@testable import LampBibleMacSupport
+import LampCore
+import MCP
+@testable import LampMCPServer
+import Testing
+
+/// `render_design` (record 0115): a design page drawn in a deck's slide's
+/// theme, or a theme given, its still written beside the page and nothing
+/// else written, and what to paste into the deck returned.
+@Suite(.serialized, .timeLimit(.minutes(5)))
+struct DesignToolTests {
+    /// A deck at 4:3 whose second slide sets its own accent and ground.
+    private static let deck = """
+    {"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c0","title":"Design","aspectRatio":"standard",
+     "theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},
+     "slides":[
+      {"id":"s1","layout":"title","isHidden":false,"speakerNotes":"","blocks":[{"id":"b1","kind":"title","text":"One"}]},
+      {"id":"s2","layout":"title","isHidden":false,"speakerNotes":"","backgroundColor":"#204060",
+       "theme":{"accentColor":"#123456"},"blocks":[{"id":"b2","kind":"title","text":"Two"}]}]}
+    """
+
+    /// Frames whose heights say what the page was given: `accent` 300
+    /// pixels where the accent is the second slide's, `ground` where the
+    /// ground is; and one named as Lamp doesn't keep.
+    private static let page = """
+    <!doctype html><html><head>
+    <script type="application/lamp-settings+json">[{"name": "columns", "kind": "count", "default": 3}]</script>
+    </head><body style="margin: 0; background: var(--lamp-ground)">
+    <div id="accent" data-lamp-frame="accent" data-lamp-frame-takes="title" style="height: 100px; padding: 10px"></div>
+    <div id="ground" data-lamp-frame="ground" style="height: 100px"></div>
+    <div data-lamp-frame="two words" style="height: 100px"></div>
+    <script>
+    const token = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    if (token("--lamp-accent") === "#123456") document.getElementById("accent").style.height = "300px";
+    if (token("--lamp-ground") === "#204060") document.getElementById("ground").style.height = "300px";
+    </script></body></html>
+    """
+
+    private struct Fixture {
+        var root: URL
+        var workspace: URL
+        var handler: LampMCPToolHandler
+    }
+
+    private func fixture(workspace hasWorkspace: Bool = true) throws -> Fixture {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-design-tool-\(UUID().uuidString)", isDirectory: true)
+        let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        try Data(Self.deck.utf8).write(to: workspace.appendingPathComponent("presentation.lampdeck"))
+        try Data(Self.page.utf8).write(to: workspace.appendingPathComponent("Assets/cards.html"))
+        return Fixture(root: root, workspace: workspace, handler: LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: root), workspaceURL: hasWorkspace ? workspace : nil
+        ))
+    }
+
+    private func report(_ result: CallTool.Result) throws -> [String: Any] {
+        let text = result.content.compactMap { if case .text(let text, _, _) = $0 { text } else { nil } }.joined()
+        return try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    /// Drawn in the second slide's own accent and ground, at the deck's 4:3,
+    /// with the settings given: the still alone is written, beside the page
+    /// and named by its bytes, and the deck is left as it was. What comes
+    /// back pastes into the deck, `takes` beside the frames.
+    @Test func aDesignDrawsInItsSlidesThemeAndWritesOnlyItsStill() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let deckBefore = try Data(contentsOf: fixture.workspace.appendingPathComponent("presentation.lampdeck"))
+        let arguments: [String: Value] = [
+            "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"), "slide": .int(2),
+            "settings": .object(["columns": .int(2), "tone": .string("warm")]),
+        ]
+        let result = try await fixture.handler.call(name: "render_design", arguments: arguments)
+        #expect(result.content.contains { if case .image = $0 { true } else { false } })
+        let drawn = try report(result)
+
+        let still = try #require(drawn["still"] as? String)
+        #expect(still.range(of: #"^Assets/cards-[0-9a-f]{8}\.jpg$"#, options: .regularExpression) != nil, "\(still)")
+        let assets = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+        #expect(Set(assets) == ["cards.html", (still as NSString).lastPathComponent], "\(assets)")
+        #expect(try Data(contentsOf: fixture.workspace.appendingPathComponent("presentation.lampdeck")) == deckBefore)
+        let picture = try #require(NSBitmapImageRep(data: Data(contentsOf: fixture.workspace.appendingPathComponent(still))))
+        #expect(picture.pixelsWide == 1_440 && picture.pixelsHigh == 1_080)
+        #expect(drawn["width"] as? Int == 1_440 && drawn["height"] as? Int == 1_080)
+
+        let frames = try #require(drawn["frames"] as? [[String: Any]])
+        #expect(frames.map { $0["name"] as? String } == ["accent", "ground"])
+        let accent = try #require(frames.first)
+        // 300 pixels of content inside 10 of padding, in the slide's accent.
+        #expect(accent["height"] as? Double == 0.2778)
+        #expect((accent["surface"] as? [String: Any])?["height"] as? Double == 0.2963)
+        #expect(frames.last?["height"] as? Double == 0.2778, "the slide's own ground: \(frames)")
+        #expect(drawn["takes"] as? [String: [String]] == ["accent": ["title"]])
+        #expect((drawn["applied"] as? [String: Any])?["tone"] as? String == "warm")
+        #expect(((drawn["settings"] as? [[String: Any]])?.first)?["default"] as? Double == 3)
+        #expect((drawn["with"] as? String)?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil)
+        let notes = try #require(drawn["notes"] as? [String])
+        #expect(notes.contains { $0.contains("‘two words’") }, "\(notes)")
+        #expect(notes.contains { $0.contains("no setting ‘tone’") }, "\(notes)")
+
+        // What `use` holds pastes into a deck as it is.
+        let use = try #require(drawn["use"] as? [String: Any])
+        let background = try JSONDecoder().decode(
+            LampPresentationBlock.self, from: JSONSerialization.data(withJSONObject: try #require(use["background"]))
+        )
+        #expect(background.assetPath == still && background.placement == .background && background.kind == .image)
+        let composition = try JSONDecoder().decode(
+            LampPresentationComposition.self, from: JSONSerialization.data(withJSONObject: try #require(use["composition"]))
+        )
+        #expect(composition.drawnFrames.map(\.name) == ["accent", "ground"])
+        #expect(composition.frames.first?.height == 0.2778)
+
+        // The same inputs draw the same still, under the same name.
+        let again = try report(try await fixture.handler.call(name: "render_design", arguments: arguments))
+        #expect(again["still"] as? String == still)
+        #expect(again["with"] as? String == drawn["with"] as? String)
+    }
+
+    /// A theme given draws widescreen in it; the deck's own theme is drawn
+    /// where no slide is named.
+    @Test func aThemeGivenDrawsWidescreenAndADeckWithNoSlideItsOwn() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let themed = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/cards.html"),
+            "theme": .object([
+                "backgroundColor": .string("#204060"), "foregroundColor": .string("#FFFFFF"), "accentColor": .string("#123456"),
+            ]),
+        ]))
+        #expect(themed["width"] as? Int == 1_920)
+        #expect((themed["frames"] as? [[String: Any]])?.map { $0["height"] as? Double } == [0.2778, 0.2778])
+        let decks = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"),
+        ]))
+        #expect((decks["frames"] as? [[String: Any]])?.map { $0["height"] as? Double } == [0.0926, 0.0926])
+    }
+
+    /// What can't be drawn is refused before anything is written.
+    @Test func whatCantBeDrawnIsRefused() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let page: [String: Value] = ["page": .string("Assets/cards.html")]
+        let theme: Value = .object([
+            "backgroundColor": .string("#000000"), "foregroundColor": .string("#FFFFFF"), "accentColor": .string("#FF0000"),
+        ])
+        let deck: Value = .string("presentation.lampdeck")
+        for (label, arguments) in [
+            ("neither", page),
+            ("both", page.merging(["deck": deck, "theme": theme]) { $1 }),
+            ("a slide with a theme", page.merging(["theme": theme, "slide": .int(1)]) { $1 }),
+            ("a theme that isn't one", page.merging(["theme": .object(["accentColor": .string("#FF0000")])]) { $1 }),
+            ("settings that aren't an object", page.merging(["theme": theme, "settings": .string("x")]) { $1 }),
+        ] as [(String, [String: Value])] {
+            do {
+                _ = try await fixture.handler.call(name: "render_design", arguments: arguments)
+                Issue.record("\(label) was drawn")
+            } catch is LampMCPToolError {
+            } catch is LampDesignTool.ToolError {}
+        }
+        await #expect(throws: LampDesignTool.ToolError.self) {
+            try await fixture.handler.call(name: "render_design", arguments: page.merging([
+                "theme": theme, "settings": .object(["two words": .bool(true)]),
+            ]) { $1 })
+        }
+        await #expect(throws: LampDeckTools.ToolError.noSuchSlide(3, 2)) {
+            try await fixture.handler.call(name: "render_design", arguments: page.merging(["deck": deck, "slide": .int(3)]) { $1 })
+        }
+        await #expect(throws: LampDesignRenderer.RenderError.notAPage("cards.html")) {
+            try await fixture.handler.call(name: "render_design", arguments: ["page": .string("cards.html"), "theme": theme])
+        }
+        let none = try self.fixture(workspace: false)
+        defer { try? FileManager.default.removeItem(at: none.root) }
+        await #expect(throws: LampMCPToolError.animationNeedsWorkspace) {
+            try await none.handler.call(name: "render_design", arguments: page.merging(["theme": theme]) { $1 })
+        }
+        let assets = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+        #expect(assets == ["cards.html"], "\(assets)")
+    }
+}

@@ -22,6 +22,9 @@ public actor LampMCPToolHandler {
     /// The agent workspace this session serves, when it has one. Only the
     /// writing's own history is reachable, and only to read.
     private let workspaceURL: URL?
+    /// The design session `render_design` draws with, made on its first
+    /// call and kept, so later designs draw warm.
+    private var designSession: LampDesignRenderer?
     /// Where `read_skill` finds the session's skills when it has no
     /// workspace: a reader chat's own folder.
     private let skillsURL: URL?
@@ -319,6 +322,9 @@ public actor LampMCPToolHandler {
         case "render_animation":
             return try await renderAnimation(arguments)
 
+        case "render_design":
+            return try await renderDesign(arguments)
+
         case "prepare_video":
             return try await prepareVideo(arguments)
 
@@ -451,6 +457,62 @@ public actor LampMCPToolHandler {
             ),
             isError: false
         )
+    }
+
+    /// Draws a design page as a slide's background, writes its still beside
+    /// the page, and returns its frames and what to paste into the deck
+    /// (record 0115), through `LampDesignTool`, as `--render-design` does.
+    private func renderDesign(_ arguments: [String: Value]) async throws -> CallTool.Result {
+        guard let workspaceURL else { throw LampMCPToolError.animationNeedsWorkspace }
+        let page = try requiredString("page", in: arguments)
+        let source: LampDesignTool.Source
+        switch (arguments["deck"]?.stringValue, arguments["theme"]) {
+        case let (deck?, nil):
+            source = .deck(path: deck, slide: arguments["slide"]?.intValue)
+        case let (nil, theme?):
+            guard arguments["slide"] == nil else {
+                throw LampMCPToolError.invalidArgument("slide", "A slide is chosen from a deck; give deck with it, or no slide.")
+            }
+            guard case .object = theme else {
+                throw LampMCPToolError.invalidArgument("theme", "Give the theme as an object, as a deck writes one.")
+            }
+            source = .theme(try LampDesignTool.theme(fromJSON: try JSONEncoder().encode(theme)))
+        case (_?, _?):
+            throw LampMCPToolError.invalidArgument("theme", "Give a deck or a theme to draw in, not both.")
+        case (nil, nil):
+            throw LampMCPToolError.invalidArgument("deck", "Give a deck, the deck file in the workspace, or a theme to draw in.")
+        }
+        var settings: [String: LampDesignRenderer.Value] = [:]
+        if let given = arguments["settings"] {
+            guard case .object(let fields) = given else {
+                throw LampMCPToolError.invalidArgument("settings", "Give settings as an object of names and values.")
+            }
+            for (name, value) in fields {
+                switch value {
+                case .bool(let flag): settings[name] = .bool(flag)
+                case .int(let number): settings[name] = .number(Double(number))
+                case .double(let number): settings[name] = .number(number)
+                case .string(let text): settings[name] = .text(text)
+                default:
+                    throw LampMCPToolError.invalidArgument("settings", "‘\(name.prefix(40))’ is to be true or false, a number or text.")
+                }
+            }
+        }
+        guard let three = LampAnimationRuntime.threeFolderURL else { throw LampMCPToolError.noAnimationRuntime }
+        // One session for the helper's life, so a second design draws warm.
+        let session: LampDesignRenderer
+        if let designSession {
+            session = designSession
+        } else {
+            session = await MainActor.run { LampDesignRenderer(three: three) }
+            designSession = session
+        }
+        let request = LampDesignTool.Request(page: page, source: source, settings: settings)
+        let drawn = try await LampDesignTool.render(request, in: workspaceURL, session: session)
+        return CallTool.Result(content: [
+            .text(text: String(decoding: drawn.json, as: UTF8.self), annotations: nil, _meta: nil),
+            .image(data: drawn.sample.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil),
+        ], structuredContent: Value?.some(try structuredContent(from: drawn.json)), isError: false)
     }
 
     /// Draws an agent's animation page to a looping video and its still,
