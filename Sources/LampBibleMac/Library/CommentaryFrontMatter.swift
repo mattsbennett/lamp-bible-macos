@@ -111,9 +111,12 @@ extension CommentaryDocument {
             hasher.combine(0)
             contents = page.contents
             hasher.combine(LampExactID(page.page.section.sectionID))
-            hasher.combine(page.page.section.title)
+            hasher.combine(LampExactID(page.page.section.title))
+            // By its bytes: Swift's hashing takes a composed and a
+            // decomposed spelling for one, and a web link's address in
+            // either is another address (found by Codex).
             if let json = page.page.blocksJSON {
-                hasher.combine(json)
+                hasher.combine(LampExactID(json))
             } else {
                 // A page made without its stored blocks: their encoding.
                 let encoder = JSONEncoder()
@@ -132,7 +135,7 @@ extension CommentaryDocument {
         for section in contents.sections {
             hasher.combine(LampExactID(section.sectionID))
             hasher.combine(section.parentSectionID.map(LampExactID.init))
-            hasher.combine(section.title)
+            hasher.combine(LampExactID(section.title))
             hasher.combine(section.depth)
             hasher.combine(section.orderIndex)
         }
@@ -240,13 +243,21 @@ extension CommentaryTextWriter {
         )
     }
 
-    /// A link to a front-matter section, set in `depth` steps.
+    /// The most steps a section's link is set in: six, 132 points, leaves a
+    /// link deeper still room to draw in the inspector at its narrowest,
+    /// 332 points inside its insets. At depth 16 the indent took all of it
+    /// and the link drew nothing (found by Codex).
+    static let deepestSectionIndent = 6
+
+    /// A link to a front-matter section, set in `depth` steps, at most
+    /// `deepestSectionIndent`.
     func sectionLink(_ title: String, mark: CommentarySectionMark, depth: Int) -> NSAttributedString {
         let font = proseFont(size: fontSize)
+        let indent = CGFloat(min(depth, Self.deepestSectionIndent)) * Self.listStep
         return NSAttributedString(string: LampBidiNumbers.holdingLeftToRight(title), attributes: [
             .font: font,
             .foregroundColor: NSColor.lampLink,
-            .paragraphStyle: paragraphStyle(font: font, spaced: false, headIndent: CGFloat(depth) * Self.listStep),
+            .paragraphStyle: paragraphStyle(font: font, spaced: false, headIndent: indent),
             .link: CommentarySectionMark.url,
             .lampCommentarySection: mark,
         ])

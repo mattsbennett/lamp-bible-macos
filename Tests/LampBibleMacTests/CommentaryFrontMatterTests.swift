@@ -297,4 +297,62 @@ struct CommentaryFrontMatterTests {
         #expect(try await fixture.library.commentaryFrontMatterBooks(moduleID: "OLD_John").isEmpty)
         #expect(try await fixture.library.commentaryFrontMatterBooks(moduleID: "FMX_John") == [43])
     }
+    // MARK: Review round 1
+
+    /// A page made of `sections`, the first shown, its blocks `json`.
+    private func load(_ sections: [LampCommentaryFrontMatterSection], json: String) -> CommentaryFrontMatterLoad {
+        let root = URL(fileURLWithPath: "/nonexistent-library")
+        return .page(CommentaryFrontMatterPage(
+            place: CommentaryFrontMatterPlace(moduleID: "FMX_John", bookNumber: 43, sectionID: sections[0].sectionID),
+            contents: LampCommentaryFrontMatterContents(sections: sections),
+            page: LampCommentaryFrontMatterPage(
+                section: sections[0],
+                blocks: LampPortableBookJSON.decodeArray(json, as: LampBookContentBlock.self).items,
+                blocksJSON: json
+            ),
+            media: CommentaryModuleMedia(
+                items: [],
+                folders: LampBookMediaFiles.libraryFolders(libraryRootURL: root, moduleID: "FMX_John", kind: .commentary, otherModulesOfKind: ["FMX_John"]),
+                libraryRootURL: root
+            )
+        ))
+    }
+
+    private func section(_ id: String, parent: String?, depth: Int) -> LampCommentaryFrontMatterSection {
+        LampCommentaryFrontMatterSection(moduleID: "FMX_John", bookNumber: 43, sectionID: id, parentSectionID: parent,
+                                         title: "Section \(id)", depth: depth, orderIndex: depth)
+    }
+
+    /// Blocks whose stored text differs only in its Unicode form, as a web
+    /// link's address composed or decomposed, are another document.
+    @Test func blocksDifferingOnlyInUnicodeFormAreAnotherDocument() throws {
+        func json(_ path: String) -> String {
+            #"[{"type":"paragraph","content":{"text":"See the caf\#(path).","annotations":[{"type":"link","start":8,"end":12,"data":{"url":"https://example.org/caf\#(path)"}}]}}]"#
+        }
+        let composed = json("\u{E9}")
+        let decomposed = json("e\u{301}")
+        #expect(composed == decomposed, "Swift takes them for one")
+        let sections = [section("intro", parent: nil, depth: 0)]
+        #expect(CommentaryDocument.contentFingerprint(of: load(sections, json: composed))
+            != CommentaryDocument.contentFingerprint(of: load(sections, json: decomposed)))
+        #expect(try document(load(sections, json: composed)).key != document(load(sections, json: decomposed)).key)
+    }
+
+    /// A section sixteen deep is still set in no further than six steps, so
+    /// it has room to draw in the inspector at its narrowest.
+    @Test func aDeepSectionsLinkKeepsRoomToDraw() throws {
+        var sections = [section("s0", parent: nil, depth: 0)]
+        for depth in 1...16 { sections.append(section("s\(depth)", parent: "s\(depth - 1)", depth: depth)) }
+        let document = try document(load(sections, json: #"[{"type":"paragraph","content":{"text":"Top."}}]"#))
+        let links = sectionLinks(in: document)
+        try #require(links.count == 16)
+        func indent(_ location: Int) -> CGFloat {
+            (document.text.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? -1
+        }
+        // s1 is one below the page; s16 is fifteen.
+        #expect(indent(links[5].0) > indent(links[4].0))
+        let deepest = indent(links[15].0)
+        #expect(deepest == indent(links[6].0))
+        #expect(deepest <= 364 - 2 * StudyPaneMetrics.contentInset - 150, "room for a title at the inspector's narrowest")
+    }
 }
