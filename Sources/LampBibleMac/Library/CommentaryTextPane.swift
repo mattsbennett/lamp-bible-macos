@@ -64,6 +64,10 @@ struct CommentaryDocument: @unchecked Sendable {
     }
 
     static func contentFingerprint(of pages: [LampCommentaryPage]) -> Int {
+        // Each text by its bytes: Swift's hashing takes a composed and a
+        // decomposed spelling for one, and a web address or a picture's
+        // file in either is another (found by Codex in M3's front matter).
+        func bytes(_ text: String?) -> LampExactID? { text.map(LampExactID.init) }
         var hasher = Hasher()
         for page in pages {
             hasher.combine(page.units.count)
@@ -71,28 +75,28 @@ struct CommentaryDocument: @unchecked Sendable {
                 // Ids byte for byte, as core's outline looks them up: a
                 // parent spelled composed or decomposed is another parent.
                 hasher.combine(LampExactID(unit.id))
-                hasher.combine(unit.moduleName)
+                hasher.combine(bytes(unit.moduleName))
                 hasher.combine(unit.orderIndex)
                 hasher.combine(unit.level)
                 hasher.combine(unit.parentID.map(LampExactID.init))
                 hasher.combine(unit.hasChildren)
                 // The stored blocks, not `hasBlocks`, which decodes them.
-                hasher.combine(unit.blocksJSON)
-                hasher.combine(unit.title)
-                hasher.combine(unit.introduction)
-                hasher.combine(unit.translation)
-                hasher.combine(unit.commentary)
-                hasher.combine(unit.footnotes)
+                hasher.combine(bytes(unit.blocksJSON))
+                hasher.combine(bytes(unit.title))
+                hasher.combine(bytes(unit.introduction))
+                hasher.combine(bytes(unit.translation))
+                hasher.combine(bytes(unit.commentary))
+                hasher.combine(bytes(unit.footnotes))
                 // Its notes as stored, which a unit drawn by its blocks
                 // numbers and draws one by one.
-                hasher.combine(unit.footnotesJSON)
+                hasher.combine(bytes(unit.footnotesJSON))
                 hasher.combine(unit.startReference)
                 hasher.combine(unit.endReference)
                 // What its label is made of, with the title and verses.
-                hasher.combine(unit.unitType)
-                hasher.combine(unit.suffix)
+                hasher.combine(bytes(unit.unitType))
+                hasher.combine(bytes(unit.suffix))
                 for link in unit.scriptureLinks {
-                    hasher.combine(link.text)
+                    hasher.combine(bytes(link.text))
                     hasher.combine(link.startReference)
                     hasher.combine(link.endReference)
                 }
@@ -102,7 +106,7 @@ struct CommentaryDocument: @unchecked Sendable {
                 hasher.combine(LampExactID(ancestor.id))
                 hasher.combine(ancestor.bookNumber)
                 hasher.combine(ancestor.parentID.map(LampExactID.init))
-                hasher.combine(ancestor.title)
+                hasher.combine(bytes(ancestor.title))
                 hasher.combine(ancestor.level)
                 hasher.combine(ancestor.orderIndex)
             }

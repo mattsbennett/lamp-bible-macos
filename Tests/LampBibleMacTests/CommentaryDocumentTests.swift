@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import LampBibleMacSupport
 import LampCore
+import LampModuleKit
 import Testing
 @testable import LampBibleMac
 
@@ -819,5 +820,42 @@ struct CommentaryDocumentTests {
         scrollLink.readerAnchors.send(45_008_010)
         #expect(scrollView.contentView.bounds.minY > scrolled)
         coordinator.detach()
+    }
+    /// What a chapter is keyed by is its words' bytes: a note, its stored
+    /// blocks or a picture's file spelled composed or decomposed is another
+    /// chapter, which Swift's hashing of a `String` took for the same one
+    /// (found by Codex in M3's front matter).
+    @Test func textsDifferingOnlyInUnicodeFormAreAnotherChapter() throws {
+        let composed = "caf\u{E9}"
+        let decomposed = "cafe\u{301}"
+        #expect(composed == decomposed, "Swift takes them for one")
+        func fingerprint(_ word: String) -> Int {
+            CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [
+                unit("a", start: 45_008_001, order: 1, commentary: "At the \(word)."),
+            ])])
+        }
+        #expect(fingerprint(composed) != fingerprint(decomposed))
+        func blocks(_ word: String) -> Int {
+            CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [LampCommentaryUnit(
+                unitID: "a", moduleID: "NIC", moduleName: "NIC", bookNumber: 45, chapterNumber: 8,
+                startReference: 45_008_001, endReference: nil, unitType: "block", level: 1, orderIndex: 1,
+                blocksJSON: #"[{"type":"paragraph","content":{"text":"See \#(word)","annotations":[{"type":"link","start":4,"end":8,"data":{"url":"https://example.org/\#(word)"}}]}}]"#
+            )])])
+        }
+        #expect(blocks(composed) != blocks(decomposed))
+        func media(_ word: String) throws -> Int {
+            let item = try JSONDecoder().decode(LampBookMedia.self, from: Data(#"""
+            {"id":"m","type":"image","filename":"\#(word).png","mimeType":"image/png"}
+            """#.utf8))
+            let root = URL(fileURLWithPath: "/nonexistent-library")
+            return CommentaryDocument.contentFingerprint(of: [LampCommentaryPage(units: [
+                unit("a", start: 45_008_001, order: 1, commentary: "A map."),
+            ])], media: ["NIC": CommentaryModuleMedia(
+                items: [item],
+                folders: LampBookMediaFiles.libraryFolders(libraryRootURL: root, moduleID: "NIC", kind: .commentary, otherModulesOfKind: ["NIC"]),
+                libraryRootURL: root
+            )])
+        }
+        #expect(try media(composed) != media(decomposed))
     }
 }

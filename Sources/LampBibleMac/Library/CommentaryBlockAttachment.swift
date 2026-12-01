@@ -25,17 +25,19 @@ struct CommentaryModuleMedia: Equatable, Sendable {
 
     /// Everything about it that is drawn, for the chapter's fingerprint: a
     /// picture's file, size and words, and the folders it is read from.
+    /// Its words by their bytes, as two spellings of one file name are two
+    /// files.
     func hash(into hasher: inout Hasher) {
         hasher.combine(items.count)
         for item in items {
             hasher.combine(LampExactID(item.id))
-            hasher.combine(item.type)
-            hasher.combine(item.filename)
+            hasher.combine(LampExactID(item.type))
+            hasher.combine(LampExactID(item.filename))
             hasher.combine(item.width)
             hasher.combine(item.height)
             hasher.combine(item.duration)
-            hasher.combine(item.alt)
-            hasher.combine(item.transcription)
+            hasher.combine(item.alt.map(LampExactID.init))
+            hasher.combine(item.transcription.map(LampExactID.init))
             hasher.combine(item.waveform)
         }
         hasher.combine(folders.read)
