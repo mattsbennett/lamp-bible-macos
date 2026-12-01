@@ -34,8 +34,9 @@ import WebKit
 @MainActor
 public final class LampDesignRenderer {
     /// The reader's version, in the fingerprint: a change to what is read
-    /// or how changes every fingerprint.
-    nonisolated public static let readerVersion = 4
+    /// or how changes every fingerprint. 5 reads a frame's scale, ink and
+    /// rule (record 0120).
+    nonisolated public static let readerVersion = 5
     /// Where Lamp's design kit is served from on a design's page: its
     /// stylesheet, its script and its templates (item 7 of the slide design
     /// layer plan). Design pages only; an animation's page isn't served it.
@@ -103,6 +104,14 @@ public final class LampDesignRenderer {
         public var align: String?
         public var anchor: String?
         public var size: Double?
+        /// A title's size over the frame's prose, from 1 to 3.5: the
+        /// composition frame's `type.scale`.
+        public var scale: Double?
+        /// The words' colour, by a theme colour's name: `foreground`,
+        /// `accent` or one of the theme's highlights, never a hex.
+        public var ink: String?
+        /// A bar beside the words: an edge and a weight.
+        public var rule: LampPresentationFrameRule?
         /// The kinds of block the page means the frame for, as it lists them.
         public var takes: [String]?
         /// Where the words go: the element's content box.
@@ -505,7 +514,7 @@ public final class LampDesignRenderer {
         guard let read, read.utf8.count <= Self.largestReport,
               let report = try? JSONDecoder().decode(Report.self, from: Data(read.utf8))
         else { throw RenderError.unreadable("frames") }
-        let (frames, frameNotes) = Self.frames(from: report)
+        let (frames, frameNotes) = Self.frames(from: report, highlights: Set(tokens.highlights.keys))
         notes += frameNotes
         var settingsSchema: [Setting] = []
         if report.schemaCut == true || report.schema != nil {
@@ -820,6 +829,7 @@ public final class LampDesignRenderer {
       const said = name => cut(element.getAttribute("data-lamp-frame" + name));
       frames.push({
         name: said(""), align: said("-align"), anchor: said("-anchor"), size: said("-size"), takes: said("-takes"),
+        scale: said("-scale"), ink: said("-ink"), rule: said("-rule"),
         changed: changed(element),
         surface: edges(box.left, box.top, box.right, box.bottom),
         content: edges(
@@ -854,6 +864,9 @@ public final class LampDesignRenderer {
             var align: String?
             var anchor: String?
             var size: String?
+            var scale: String?
+            var ink: String?
+            var rule: String?
             var takes: String?
             var changed: String?
             var content: Edges
@@ -872,9 +885,11 @@ public final class LampDesignRenderer {
     /// out: a name not of letters, digits, dashes and underscores, or one
     /// given before; a frame turned, flipped or resized; one that core
     /// wouldn't draw, with no room for words or past the slide; and any past
-    /// `mostFrames`. An alignment, anchor, size or list of block kinds Lamp
-    /// can't read is dropped from its frame, which is kept.
-    static func frames(from report: Report) -> (frames: [Frame], notes: [String]) {
+    /// `mostFrames`. An alignment, anchor, size, scale, ink, rule or list of
+    /// block kinds Lamp can't read is dropped from its frame, which is kept.
+    /// An ink is a theme colour's name, `foreground`, `accent` or one of
+    /// `highlights`, so the words follow the theme; a hex is refused.
+    static func frames(from report: Report, highlights: Set<String> = []) -> (frames: [Frame], notes: [String]) {
         var frames: [Frame] = []
         var notes: [String] = []
         var seen = Set<String>()
@@ -941,6 +956,34 @@ public final class LampDesignRenderer {
                     notes.append("The frame ‘\(name)’ asks a size of ‘\(given.prefix(20))’; a size runs from 14 to 160 design units.")
                 }
             }
+            var scale: Double?
+            if let given = read.scale {
+                if let value = Double(given), value.isFinite, LampPresentationResolvedType.scales.contains(value) {
+                    scale = value
+                } else {
+                    notes.append("The frame ‘\(name)’ asks a scale of ‘\(given.prefix(20))’; a title's scale over the prose runs from 1 to 3.5.")
+                }
+            }
+            var ink: String?
+            if let given = read.ink {
+                if given == "foreground" || given == "accent" || highlights.contains(given) {
+                    ink = given
+                } else if given.hasPrefix("#") {
+                    notes.append("The frame ‘\(name)’ asks ink ‘\(given.prefix(20))’; a design's ink names a theme colour, "
+                        + "never a hex, so its words follow the theme: foreground, accent or a highlight's name.")
+                } else {
+                    notes.append("The frame ‘\(name)’ asks ink ‘\(given.prefix(20))’, which isn't foreground, accent or one of "
+                        + "the theme's highlights; Lamp chooses its ink.")
+                }
+            }
+            var rule: LampPresentationFrameRule?
+            if let given = read.rule {
+                rule = Self.rule(given)
+                if rule == nil {
+                    notes.append("The frame ‘\(name)’ asks a rule of ‘\(given.prefix(20))’; a rule is an edge (leading, top "
+                        + "or bottom) and, if given, a weight from 1 to 16 design units, such as ‘leading 8’.")
+                }
+            }
             var takes: [String]?
             if let given = read.takes {
                 let kinds = given.split { $0 == " " || $0 == "," }.map(String.init)
@@ -951,10 +994,21 @@ public final class LampDesignRenderer {
                 }
             }
             frames.append(Frame(
-                name: name, align: align, anchor: anchor, size: points, takes: takes, content: content, surface: surface
+                name: name, align: align, anchor: anchor, size: points, scale: scale, ink: ink, rule: rule, takes: takes,
+                content: content, surface: surface
             ))
         }
         return (frames, notes)
+    }
+
+    /// A rule as a page writes it, `data-lamp-frame-rule="leading 8"`: an
+    /// edge, and a weight in design units if given. Nil for anything else.
+    static func rule(_ text: String) -> LampPresentationFrameRule? {
+        let parts = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard (1...2).contains(parts.count), LampPresentationFrameRule.Edge(rawValue: parts[0]) != nil else { return nil }
+        guard parts.count == 2 else { return LampPresentationFrameRule(edge: parts[0]) }
+        guard let weight = Double(parts[1]), weight.isFinite, LampPresentationFrameRule.weights.contains(weight) else { return nil }
+        return LampPresentationFrameRule(edge: parts[0], weight: weight)
     }
 
     /// `edges`, in pixels of a page `width` by `height`, as a rect of slide

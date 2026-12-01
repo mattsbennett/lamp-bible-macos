@@ -73,6 +73,11 @@ public enum LampDesignTool {
         public var align: String?
         public var anchor: String?
         public var size: Double?
+        /// A title's size over the prose, ink by a theme colour's name, and
+        /// a rule, as the page gives them (record 0120).
+        public var scale: Double?
+        public var ink: String?
+        public var rule: LampPresentationFrameRule?
         public var surface: LampDesignRenderer.Rect
     }
 
@@ -146,7 +151,7 @@ public enum LampDesignTool {
             ReportFrame(
                 name: frame.name, x: frame.content.x, y: frame.content.y, width: frame.content.width,
                 height: frame.content.height, align: frame.align, anchor: frame.anchor, size: frame.size,
-                surface: frame.surface
+                scale: frame.scale, ink: frame.ink, rule: frame.rule, surface: frame.surface
             )
         }
         let report = Report(
@@ -159,7 +164,8 @@ public enum LampDesignTool {
                 composition: LampPresentationComposition(frames: frames.map { frame in
                     LampPresentationFrame(
                         name: frame.name, x: frame.x, y: frame.y, width: frame.width, height: frame.height,
-                        align: frame.align, anchor: frame.anchor, size: frame.size
+                        align: frame.align, anchor: frame.anchor, size: frame.size, ink: frame.ink, rule: frame.rule,
+                        type: frame.scale.map { LampPresentationTypeTokens(scale: $0) }
                     )
                 }),
                 note: useNote

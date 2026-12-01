@@ -28,7 +28,8 @@ struct DesignToolTests {
     <!doctype html><html><head>
     <script type="application/lamp-settings+json">[{"name": "columns", "kind": "count", "default": 3}]</script>
     </head><body style="margin: 0; background: var(--lamp-ground)">
-    <div id="accent" data-lamp-frame="accent" data-lamp-frame-takes="title" style="height: 100px; padding: 10px"></div>
+    <div id="accent" data-lamp-frame="accent" data-lamp-frame-takes="title" data-lamp-frame-scale="2.5"
+      data-lamp-frame-ink="accent" data-lamp-frame-rule="leading 8" style="height: 100px; padding: 10px"></div>
     <div id="ground" data-lamp-frame="ground" style="height: 100px"></div>
     <div data-lamp-frame="two words" style="height: 100px"></div>
     <script>
@@ -113,6 +114,15 @@ struct DesignToolTests {
         )
         #expect(composition.drawnFrames.map(\.name) == ["accent", "ground"])
         #expect(composition.frames.first?.height == 0.2777)
+        // A frame's scale, ink and rule, as the page gives them, in the
+        // composition's own fields (record 0118); none on a frame that
+        // gives none.
+        #expect(composition.frames.first?.type?.scale == 2.5, "\(composition.frames)")
+        #expect(composition.frames.first?.ink == "accent")
+        #expect(composition.frames.first?.rule == LampPresentationFrameRule(edge: "leading", weight: 8))
+        #expect(composition.frames.last?.type == nil && composition.frames.last?.ink == nil && composition.frames.last?.rule == nil)
+        #expect(accent["scale"] as? Double == 2.5 && accent["ink"] as? String == "accent")
+        #expect((accent["rule"] as? [String: Any])?["edge"] as? String == "leading")
 
         // The same inputs draw the same still, under the same name.
         let again = try report(try await fixture.handler.call(name: "render_design", arguments: arguments))

@@ -270,4 +270,92 @@ struct DesignKitTests {
             }
         }
     }
+
+    // MARK: - A frame's scale, ink and rule
+
+    /// A report of frames as the reader returns it, each with the given
+    /// attributes, side by side across the slide.
+    private static func report(_ frames: [[String: String]]) throws -> LampDesignRenderer.Report {
+        var read: [[String: Any]] = []
+        for (index, attributes) in frames.enumerated() {
+            let left = Double(index) * 60
+            var frame: [String: Any] = [
+                "content": ["left": left + 10, "top": 10, "right": left + 50, "bottom": 50],
+                "surface": ["left": left, "top": 0, "right": left + 60, "bottom": 60],
+            ]
+            for (key, value) in attributes { frame[key] = value }
+            read.append(frame)
+        }
+        let json: [String: Any] = ["width": 1_920, "height": 1_080, "frames": read, "elements": read.count]
+        return try JSONDecoder().decode(LampDesignRenderer.Report.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    /// Each frame keeps the scale, ink and rule its page gives where Lamp
+    /// can read them; a value it can't is dropped from its frame, which is
+    /// kept, with a note naming the frame.
+    @Test func framesKeepTheirScaleInkAndRule() throws {
+        let (frames, notes) = LampDesignRenderer.frames(from: try Self.report([
+            ["name": "title", "scale": "2.5", "ink": "accent", "rule": "leading 8"],
+            ["name": "least", "scale": "1", "ink": "foreground", "rule": "top"],
+            ["name": "most", "scale": "3.5", "ink": "gold", "rule": "bottom 16"],
+            ["name": "plain"],
+            ["name": "big", "scale": "3.6"],
+            ["name": "small", "scale": "0.9"],
+            ["name": "word", "scale": "large"],
+            ["name": "ground", "ink": "background"],
+            ["name": "unknown", "ink": "Gold"],
+            ["name": "side", "rule": "left 8"],
+            ["name": "heavy", "rule": "leading 17"],
+            ["name": "twice", "rule": "leading 8 9"],
+            ["name": "empty", "rule": ""],
+        ]), highlights: ["gold"])
+        let byName = Dictionary(uniqueKeysWithValues: frames.map { ($0.name, $0) })
+        #expect(frames.count == 13, "\(frames.map(\.name))")
+        #expect(byName["title"]?.scale == 2.5 && byName["title"]?.ink == "accent")
+        #expect(byName["title"]?.rule == LampPresentationFrameRule(edge: "leading", weight: 8))
+        #expect(byName["least"]?.scale == 1 && byName["least"]?.ink == "foreground")
+        #expect(byName["least"]?.rule == LampPresentationFrameRule(edge: "top"))
+        #expect(byName["most"]?.scale == 3.5 && byName["most"]?.ink == "gold")
+        #expect(byName["most"]?.rule == LampPresentationFrameRule(edge: "bottom", weight: 16))
+        let plain = try #require(byName["plain"])
+        #expect(plain.scale == nil && plain.ink == nil && plain.rule == nil)
+        for name in ["big", "small", "word"] {
+            #expect(byName[name]?.scale == nil, "\(name)")
+        }
+        for name in ["ground", "unknown"] {
+            #expect(byName[name]?.ink == nil, "\(name)")
+        }
+        for name in ["side", "heavy", "twice", "empty"] {
+            #expect(byName[name]?.rule == nil, "\(name)")
+        }
+        for name in ["big", "small", "word", "ground", "unknown", "side", "heavy", "twice", "empty"] {
+            #expect(notes.filter { $0.contains("‘\(name)’") }.count == 1, "\(name): \(notes)")
+        }
+        #expect(notes.count == 9, "\(notes)")
+    }
+
+    /// A frame's ink names a theme colour, never a hex, so a design's words
+    /// follow the theme it is drawn in: a hex is refused with a note saying
+    /// so, even one that is the theme's own accent, and the frame is kept.
+    /// Read from a page drawn, as `render_design` reads one.
+    @Test func aHexInkIsRefused() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/inked.html")
+        try """
+        <!doctype html><html><body style="margin: 0">
+        <div data-lamp-frame="hex" data-lamp-frame-ink="\(LampPresentationTheme.vespers.accentColor)" style="height: 200px"></div>
+        <div data-lamp-frame="named" data-lamp-frame-ink="accent" data-lamp-frame-scale="2" data-lamp-frame-rule="leading 8"
+          style="height: 200px"></div>
+        </body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let drawn = try await session.render(file: page, theme: .vespers)
+        #expect(drawn.frames.map(\.name) == ["hex", "named"])
+        #expect(drawn.frames.first?.ink == nil)
+        #expect(drawn.notes.contains { $0.contains("‘hex’") && $0.contains("never a hex") }, "\(drawn.notes)")
+        #expect(drawn.frames.last?.ink == "accent" && drawn.frames.last?.scale == 2)
+        #expect(drawn.frames.last?.rule == LampPresentationFrameRule(edge: "leading", weight: 8))
+    }
 }
