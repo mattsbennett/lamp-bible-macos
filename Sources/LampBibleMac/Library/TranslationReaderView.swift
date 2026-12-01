@@ -249,6 +249,10 @@ struct TranslationReaderView: View, Equatable {
                     preferredCommentaryID: preferredCommentaryID,
                     installedCommentaryIDs: model.commentaries.map(\.id)
                   ) else { return }
+            // As a verse's number does: a later chapter of a plan's several
+            // becomes the reader's, so the commentary is that chapter's
+            // (found by Codex).
+            prepareChapterForStudy(reference: reference)
             selectVerseFromReader(reference)
         }
         .onAppear { highlighter.actions = highlighterActions }
@@ -2324,8 +2328,7 @@ struct TranslationReaderView: View, Equatable {
     }
 
     private func prepareChapterForStudy(reference: Int) {
-        guard workspace.chapter?.verses.contains(where: { $0.id == reference }) != true else { return }
-        workspace.openReference(reference)
+        workspace.openChapter(holding: reference)
     }
 
     private func readerVerseURL(reference: Int) -> URL? {

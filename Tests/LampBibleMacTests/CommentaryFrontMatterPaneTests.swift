@@ -607,6 +607,31 @@ struct CommentaryFrontMatterPaneTests {
         view.didClickPlainly(at: NSNotFound)
         #expect(chosen == [43_003_016], "a number, a note's letter, a companion's line or nothing chooses no verse")
     }
+
+    // MARK: Review round 5
+
+    /// A verse chosen for study in a chapter the reader is not on, a plan's
+    /// later one, opens that chapter, which the commentary then reads.
+    @Test func aVerseChosenInAnotherChapterOpensIt() {
+        let workspace = ReaderWorkspace()
+        workspace.openChapter(holding: 45_009_015)
+        #expect(workspace.selectedBookNumber == 45)
+        #expect(workspace.selectedChapterNumber == 9)
+        #expect(workspace.selectedVerseReference == 45_009_015)
+    }
+
+    /// Add Note on A while front matter shows queues a landing on A; a verse
+    /// B chosen after, with no place left to clear, takes it away, so
+    /// Commentary follows the reader, never A.
+    @Test func aLaterVerseChosenClearsAWaitingLanding() {
+        let pane = StudyPaneState()
+        pane.showCommentary(CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 45, sectionID: "themes"))
+        #expect(pane.returnToReader(because: .verseChosen(45_008_001), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(pane.commentaryLanding == 45_008_001)
+        #expect(!pane.returnToReader(because: .verseChosen(45_008_020), preferredCommentaryID: "NIC", installedCommentaryIDs: ["NIC"]))
+        #expect(pane.commentaryLanding == nil)
+        #expect(pane.takeCommentaryLanding(inChapterOf: 45_008_001) == nil)
+    }
 }
 
 extension CommentaryFrontMatterEntry {

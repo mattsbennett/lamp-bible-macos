@@ -136,7 +136,13 @@ final class StudyPaneState {
     func returnToReader(
         because reason: CommentaryReturnReason, preferredCommentaryID: String, installedCommentaryIDs: [String]
     ) -> Bool {
-        guard commentaryPlace != nil else { return false }
+        guard commentaryPlace != nil else {
+            // Not away: a verse chosen now is where the reader is, and a
+            // landing still waiting from an earlier choice (one whose tool
+            // was Notes, say) is not where to go (found by Codex).
+            if case .verseChosen = reason { commentaryLanding = nil }
+            return false
+        }
         let showing = CommentaryPaneContent.showsFrontMatter(
             commentaryPlace, preferred: preferredCommentaryID, installed: installedCommentaryIDs
         )

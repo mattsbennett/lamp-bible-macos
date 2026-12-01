@@ -206,6 +206,14 @@ final class ReaderWorkspace: ObservableObject {
         loadBooksAndChapter()
     }
 
+    /// Opens the chapter holding `reference` unless it is the chapter open:
+    /// a verse chosen for study in a plan's later chapter makes that chapter
+    /// the reader's, which the study tools follow.
+    func openChapter(holding reference: Int) {
+        guard chapter?.verses.contains(where: { $0.id == reference }) != true else { return }
+        openReference(reference)
+    }
+
     /// Chooses a verse within the chapter already open.
     func focusVerse(_ reference: Int?) {
         selectedVerseReference = reference
