@@ -99,11 +99,19 @@ public enum CommentaryPaneContent: Equatable, Sendable {
     }
 
     /// Whether the pane at home shows `note`: it is in the commentary
-    /// `homeModuleID` names, by bytes, filed under one of the chapters
-    /// `shown`.
-    public static func isHome(_ note: CommentaryNotePlace, homeModuleID: String?, shown: [LampVersification.Chapter]) -> Bool {
-        guard let chapter = note.chapterNumber, let homeModuleID,
-              LampExactID(homeModuleID) == LampExactID(note.moduleID) else { return false }
+    /// `homeModuleID` names, by bytes, and the home document draws it
+    /// (`drawn`: its `location(of:)` is found). The pages of the chapters
+    /// another numbering covers are read with the passages earlier chapters
+    /// start, so the Russian Romans 14, showing the English 14 and 16, can
+    /// draw a note filed under 15 (Codex, round 2). Where no home document
+    /// for the reader's chapter is up yet (`drawn` nil), the note's filed
+    /// chapter among those `shown` stands in, until one is.
+    public static func isHome(
+        _ note: CommentaryNotePlace, homeModuleID: String?, shown: [LampVersification.Chapter], drawn: Bool? = nil
+    ) -> Bool {
+        guard let homeModuleID, LampExactID(homeModuleID) == LampExactID(note.moduleID) else { return false }
+        if let drawn { return drawn }
+        guard let chapter = note.chapterNumber else { return false }
         return shown.contains(LampVersification.Chapter(book: note.bookNumber, chapter: chapter))
     }
 

@@ -14,6 +14,18 @@ struct CommentaryOpeningTests {
         CommentaryReaderNumbering(versification: .standard(scheme), titleVerses: titles)
     }
 
+    /// Every chapter `scheme` numbers: a translation holding the whole
+    /// Bible.
+    static func whole(_ scheme: LampVersification.Scheme) -> [Int: Int] {
+        LampVersification.standard(scheme).verseCounts.mapValues { $0.keys.max() ?? 0 }
+    }
+
+    private static func open(
+        _ destination: CommentaryLinkDestination, _ scheme: LampVersification.Scheme, titles: Set<Int> = []
+    ) -> CommentaryLinkOpening {
+        CommentaryLinkOpening.opening(for: destination, numbering: numbering(scheme, titles: titles), chapterCounts: whole(scheme))
+    }
+
     private static func note(start: Int, end: Int? = nil, chapter: Int) -> CommentaryNotePlace {
         CommentaryNotePlace(
             moduleID: "NIC", bookNumber: start / 1_000_000, chapterNumber: chapter, unitID: "n",
@@ -27,29 +39,27 @@ struct CommentaryOpeningTests {
     /// 51's title as its 50:1–2.
     @Test func aPsalmTitleOpensItsRowOrItsFirstVerse() {
         let title = CommentaryLinkDestination.place(.note(Self.note(start: 19_003_000, chapter: 3)))
-        #expect(CommentaryLinkOpening.opening(for: title, numbering: Self.numbering(.english, titles: [19_003_000]))
-                == CommentaryLinkOpening(readerAt: 19_003_000, place: .note(Self.note(start: 19_003_000, chapter: 3))))
-        #expect(CommentaryLinkOpening.opening(for: title, numbering: Self.numbering(.english)).readerAt == 19_003_001)
+        #expect(Self.open(title, .english, titles: [19_003_000])
+                == CommentaryLinkOpening(move: .open(19_003_000), place: .note(Self.note(start: 19_003_000, chapter: 3))))
+        #expect(Self.open(title, .english).readerAt == 19_003_001)
         let fiftyOne = CommentaryLinkDestination.place(.note(Self.note(start: 19_051_000, chapter: 51)))
-        #expect(CommentaryLinkOpening.opening(for: fiftyOne, numbering: Self.numbering(.septuagint)).readerAt == 19_050_001)
+        #expect(Self.open(fiftyOne, .septuagint).readerAt == 19_050_001)
         // A passage alone opens the same way, and moves no pane.
-        #expect(CommentaryLinkOpening.opening(for: .passage(reference: 19_003_000, endReference: nil), numbering: Self.numbering(.english))
-                == CommentaryLinkOpening(readerAt: 19_003_001, place: nil))
+        #expect(Self.open(.passage(reference: 19_003_000, endReference: nil), .english)
+                == CommentaryLinkOpening(move: .open(19_003_001), place: nil))
     }
 
     /// A passage the translation lacks moves the reader nowhere: the
     /// Septuagint has no Genesis 35:21. The note still opens in the pane.
     @Test func aPassageTheTranslationLacksStaysPut() {
         let lacking = CommentaryLinkDestination.place(.note(Self.note(start: 1_035_021, chapter: 35)))
-        let opening = CommentaryLinkOpening.opening(for: lacking, numbering: Self.numbering(.septuagint))
+        let opening = Self.open(lacking, .septuagint)
         #expect(opening.readerAt == nil)
         #expect(opening.place == .note(Self.note(start: 1_035_021, chapter: 35)))
-        #expect(CommentaryLinkOpening.opening(for: .passage(reference: 1_035_021, endReference: nil), numbering: Self.numbering(.septuagint))
-                == CommentaryLinkOpening(readerAt: nil, place: nil))
+        #expect(Self.open(.passage(reference: 1_035_021, endReference: nil), .septuagint) == CommentaryLinkOpening(move: .stay, place: nil))
         // Front matter and a missing section move no reader.
         let section = CommentaryFrontMatterPlace(moduleID: "NIC", bookNumber: 43, sectionID: "intro")
-        #expect(CommentaryLinkOpening.opening(for: .missingSection(section), numbering: Self.numbering(.english))
-                == CommentaryLinkOpening(readerAt: nil, place: .frontMatter(section, block: nil)))
+        #expect(Self.open(.missingSection(section), .english) == CommentaryLinkOpening(move: .stay, place: .frontMatter(section, block: nil)))
     }
 
     /// Outside links, read as Lamp is opened with them, on a scratch
@@ -83,7 +93,7 @@ struct CommentaryOpeningTests {
             guard let destination = try await CommentaryLinkReader.read(link, installed: ["OPN_John"], resolve: {
                 try await library.resolveCommentaryLink($0)
             }) else { return nil }
-            return CommentaryLinkOpening.opening(for: destination, numbering: Self.numbering(.english))
+            return CommentaryLinkOpening.opening(for: destination, numbering: Self.numbering(.english), chapterCounts: Self.whole(.english))
         }
         let note = try #require(try await open("lampbible://commentary?module=OPN_John&sv=43003016&ev=43003018&unit=love"))
         #expect(note.readerAt == 43_003_016)
@@ -94,10 +104,10 @@ struct CommentaryOpeningTests {
         #expect(place.chapterNumber == 3 && place.startReference == 43_003_016)
         let front = try #require(try await open("lampbible://commentary?module=OPN_John&book=43&section=intro"))
         #expect(front == CommentaryLinkOpening(
-            readerAt: nil, place: .frontMatter(CommentaryFrontMatterPlace(moduleID: "OPN_John", bookNumber: 43, sectionID: "intro"), block: nil)
+            move: .stay, place: .frontMatter(CommentaryFrontMatterPlace(moduleID: "OPN_John", bookNumber: 43, sectionID: "intro"), block: nil)
         ))
         #expect(try await open("lampbible://commentary?module=GONE&sv=43003016&ev=43003018")
-                == CommentaryLinkOpening(readerAt: 43_003_016, place: nil))
+                == CommentaryLinkOpening(move: .open(43_003_016), place: nil))
         #expect(try await open("lampbible://commentary?module=GONE&book=43&section=intro") == nil)
 
         // Search's hit on the note opens it by its place.

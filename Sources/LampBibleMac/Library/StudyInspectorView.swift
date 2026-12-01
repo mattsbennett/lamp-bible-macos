@@ -25,6 +25,9 @@ struct ReaderReferenceActions: Equatable {
     /// A link to a place elsewhere in the app, opened in this window: a
     /// book's section, in Books (the owner's call, M4).
     var openPlace: (LampApplicationLink) -> Void = { _ in }
+    /// A commentary link followed through this window's reader and pane, as
+    /// one request (`CommentaryLinkRoute`): the pane's Open in Reader.
+    var followCommentary: (CommentaryLinkRoute.Target) -> Void = { _ in }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
@@ -128,6 +131,28 @@ final class StudyPaneState {
     /// landing in the document already up is made at once.
     private(set) var placeLanding: CommentaryPlaceLanding?
     @ObservationIgnored private var landingSerial = 0
+    /// The commentary links this tab's pane is following (Codex, round 2):
+    /// each one followed (`beginLink`), from the pane, its bar or from
+    /// outside, overtakes any still being read, and so does a return to the
+    /// reader for a reason of the person's (Back, another commentary, a
+    /// verse chosen) or another kind of link followed (`supersedeLinks`).
+    /// One overtaken lands nowhere.
+    @ObservationIgnored private var linkLookups = BookPlaceLookups()
+
+    /// A commentary link begun in this tab: it overtakes the ones before.
+    func beginLink() -> BookPlaceLookups.Lookup {
+        linkLookups.begin()
+    }
+
+    /// Whether `link` is still the latest followed in this tab.
+    func isLatestLink(_ link: BookPlaceLookups.Lookup) -> Bool {
+        linkLookups.isLatest(link)
+    }
+
+    /// Any link still being read lands nowhere.
+    func supersedeLinks() {
+        linkLookups.supersede()
+    }
 
     /// Takes the commentary pane back from a place to the reader's chapter,
     /// for `reason`: the one way it ends "away", called by each thing that
@@ -148,6 +173,9 @@ final class StudyPaneState {
     func returnToReader(
         because reason: CommentaryReturnReason, installedCommentaryIDs: [String]
     ) -> Bool {
+        // The person left the place: a link still being read is not where
+        // to go (Codex, round 2). The reader arriving is a link's own end.
+        if reason != .readerArrived { supersedeLinks() }
         guard let place = commentaryPlace else {
             // Not away: a verse chosen now is where the reader is, and a
             // landing still waiting from an earlier choice (one whose tool
@@ -185,9 +213,16 @@ final class StudyPaneState {
     /// home, where the note is in a chapter the reader's shows, in the
     /// commentary `homeModuleID` (the pane then still follows the reader);
     /// else away, at the note's page or the section.
-    func showCommentary(_ place: CommentaryPlace, homeModuleID: String?, shown: [LampVersification.Chapter]) {
+    ///
+    /// `drawn` says whether the home document up for the reader's chapter
+    /// draws a note, nil where none is up (`CommentaryPaneContent.isHome`).
+    func showCommentary(
+        _ place: CommentaryPlace, homeModuleID: String?, shown: [LampVersification.Chapter],
+        drawn: (CommentaryNotePlace) -> Bool? = { _ in nil }
+    ) {
         commentaryLanding = nil
-        if case .note(let note) = place, CommentaryPaneContent.isHome(note, homeModuleID: homeModuleID, shown: shown) {
+        if case .note(let note) = place,
+           CommentaryPaneContent.isHome(note, homeModuleID: homeModuleID, shown: shown, drawn: drawn(note)) {
             commentaryPlace = nil
         } else {
             commentaryPlace = place
@@ -199,9 +234,12 @@ final class StudyPaneState {
     /// `homeModuleID`: away at a note those chapters show, the pane goes
     /// home and lands on it (`CommentaryReturnReason.readerArrived`).
     @discardableResult
-    func readerShows(_ shown: [LampVersification.Chapter], homeModuleID: String?, installedCommentaryIDs: [String]) -> Bool {
+    func readerShows(
+        _ shown: [LampVersification.Chapter], homeModuleID: String?, installedCommentaryIDs: [String],
+        drawn: (CommentaryNotePlace) -> Bool? = { _ in nil }
+    ) -> Bool {
         guard case .note(let note)? = commentaryPlace,
-              CommentaryPaneContent.isHome(note, homeModuleID: homeModuleID, shown: shown) else { return false }
+              CommentaryPaneContent.isHome(note, homeModuleID: homeModuleID, shown: shown, drawn: drawn(note)) else { return false }
         return returnToReader(because: .readerArrived, installedCommentaryIDs: installedCommentaryIDs)
     }
 
@@ -3293,9 +3331,9 @@ private struct CommentaryInspectorView: View {
     @State private var frontMatter: CommentaryFrontMatterShown?
     /// The note's page last read while away, kept up while the next is read.
     @State private var away: CommentaryAwayShown?
-    /// The links followed in the pane: the last one clicked wins, and a
-    /// place still being read when another link is followed opens nothing.
-    @State private var placeLookups = BookPlaceLookups()
+    /// The request `pages` were read for: the home document is the reader's
+    /// chapter's only while it is the request up.
+    @State private var pagesRequest: CommentaryChapterRequest?
 
     /// The commentary the pane shows: a place's while away, else the one
     /// the preference names (`activeModuleID`).
@@ -3435,7 +3473,19 @@ private struct CommentaryInspectorView: View {
         // Search, a book) is at home where the reader's chapter shows it.
         .onChange(of: studyPane.commentaryPlace) { _, _ in
             guard !request.awaitsNumbering else { return }
-            studyPane.readerShows(request.pages, homeModuleID: request.moduleID, installedCommentaryIDs: model.commentaries.map(\.id))
+            studyPane.readerShows(
+                request.pages, homeModuleID: request.moduleID, installedCommentaryIDs: model.commentaries.map(\.id),
+                drawn: homeDrawn
+            )
+        }
+        // The reader's chapter's document, built after the reader arrived:
+        // a note it draws is at home (Codex, round 2).
+        .onChange(of: document?.key) { _, _ in
+            guard !request.awaitsNumbering else { return }
+            studyPane.readerShows(
+                request.pages, homeModuleID: request.moduleID, installedCommentaryIDs: model.commentaries.map(\.id),
+                drawn: homeDrawn
+            )
         }
         // The reader's numbering, read once a translation and revision.
         .task(id: numberingKey) {
@@ -3463,7 +3513,8 @@ private struct CommentaryInspectorView: View {
             // is away at takes it home, landed on the note (the owner's call).
             if !request.awaitsNumbering {
                 studyPane.readerShows(
-                    request.pages, homeModuleID: request.moduleID, installedCommentaryIDs: model.commentaries.map(\.id)
+                    request.pages, homeModuleID: request.moduleID, installedCommentaryIDs: model.commentaries.map(\.id),
+                    drawn: homeDrawn
                 )
             }
             guard let recent = studyPane.recents.value(for: request, as: CommentaryRead.self) else {
@@ -3475,6 +3526,7 @@ private struct CommentaryInspectorView: View {
             unitsTitle = contextDescription
             unitsContent = recent.content
             unitsReader = request.readerChapter
+            pagesRequest = request
             errorMessage = nil
             isLoading = false
             shownRequest = request
@@ -3509,6 +3561,7 @@ private struct CommentaryInspectorView: View {
                 unitsTitle = title
                 unitsContent = read.content
                 unitsReader = request.readerChapter
+                pagesRequest = request
                 studyPane.recents.keep(read, for: request)
             } catch {
                 errorMessage = error.localizedDescription
@@ -3696,9 +3749,12 @@ private struct CommentaryInspectorView: View {
     /// the pane is, and Open in Reader, where the reader's translation has
     /// the note's passage (`readerOpens`).
     private func awayBar(_ note: CommentaryNotePlace) -> some View {
-        let opening = note.startReference.flatMap { start in
-            readerNumbering?.opens(start, through: note.endReference)
-        }
+        // Offered by the one rule a link moves the reader by: where the
+        // reader's translation holds the passage (Codex, round 2).
+        let chapterCounts = Dictionary(reader.books.map { ($0.id, $0.chapterCount) }, uniquingKeysWith: { first, _ in first })
+        let offered = note.startReference.map { start in
+            readerNumbering?.readerMove(start, through: note.endReference, chapterCounts: chapterCounts) ?? .stay
+        } ?? .stay
         return HStack(spacing: 6) {
             Button {
                 studyPane.returnToReader(because: .back, installedCommentaryIDs: model.commentaries.map(\.id))
@@ -3717,11 +3773,13 @@ private struct CommentaryInspectorView: View {
 
             Spacer(minLength: 0)
 
-            if let opening {
+            if offered != .stay {
                 Button("Open in Reader") {
-                    // The reader moves there; arriving at a chapter that
-                    // shows the note takes the pane home, landed on it.
-                    reader.openReference(opening.start, translationID: reader.chapter?.translationID)
+                    // One request, as any commentary link from outside the
+                    // pane: the reader moves there (leaving a plan reading
+                    // that cannot show it), and arriving at a chapter that
+                    // draws the note takes the pane home, landed on it.
+                    referenceActions.followCommentary(.destination(.place(.note(note))))
                 }
                 .help("Open this note's passage in the reader")
             }
@@ -3741,32 +3799,56 @@ private struct CommentaryInspectorView: View {
     /// web address. The last link followed wins: one still being read when
     /// another is followed opens nothing.
     private func openPlace(_ link: LampApplicationLink, at rect: CGRect, otherwise: @escaping @MainActor () -> Void) {
-        let lookup = placeLookups.begin()
-        if case .book(let moduleID?, _, _) = link {
-            let installed = model.modules.contains { $0.kind == .book && LampExactID($0.id) == LampExactID(moduleID) }
-            installed ? referenceActions.openPlace(link) : otherwise()
+        // Bound to this tab's pane, whose link it is: Back, another
+        // commentary, a verse chosen or a newer link overtakes it.
+        let pane = studyPane
+        let lookup = pane.beginLink()
+        let library = model.library
+        if case .book = link {
+            // Books only where the book still has the section; else the
+            // link's web address (Codex, round 2).
+            let bookIDs = model.modules.filter { $0.kind == .book }.map(\.id)
+            Task {
+                let opens = await CommentaryBookLink.opens(link, bookIDs: bookIDs) { try await library.bookSections(moduleID: $0) }
+                guard pane.isLatestLink(lookup) else { return }
+                opens ? referenceActions.openPlace(link) : otherwise()
+            }
             return
         }
-        let library = model.library
         let installed = model.commentaries.map(\.id)
         Task {
             let destination = try? await CommentaryLinkReader.read(link, installed: installed) {
                 try await library.resolveCommentaryLink($0)
             }
-            guard placeLookups.isLatest(lookup) else { return }
+            guard pane.isLatestLink(lookup) else { return }
             switch destination {
             case .place(let place)?:
-                studyPane.showCommentary(place, homeModuleID: activeModuleID, shown: request.pages)
+                pane.showCommentary(place, homeModuleID: activeModuleID, shown: request.pages, drawn: homeDrawn)
             case .passage(let start, let end)?:
+                // In the numbering of the translation the preview reads
+                // (the reader's): the Septuagint previews the English
+                // Psalm 51 as its 50 (Codex, round 2). None there: the link's
+                // own way.
+                guard let shown = CommentaryPreview.passage(start, through: end, in: readerNumbering) else { return otherwise() }
                 previewAnchor = rect
-                previewLink = LampScriptureLink(startReference: start, endReference: end)
+                previewLink = LampScriptureLink(startReference: shown.start, endReference: shown.end)
             case .missingSection(let section)?:
                 // M3's "Section Not Found", under the bar.
-                studyPane.showCommentary(.frontMatter(section, block: nil), homeModuleID: activeModuleID, shown: request.pages)
+                pane.showCommentary(.frontMatter(section, block: nil), homeModuleID: activeModuleID, shown: request.pages)
             case nil:
                 otherwise()
             }
         }
+    }
+
+    /// Whether the home document up for the reader's chapter draws `note`;
+    /// nil where none for that chapter is up yet (`CommentaryPaneContent.isHome`).
+    private func homeDrawn(_ note: CommentaryNotePlace) -> Bool? {
+        guard !request.awaitsNumbering, pagesRequest == request else { return nil }
+        if units.isEmpty { return false }
+        guard let home = CommentaryDocumentCache.document(for: documentKey) ?? (document?.key == documentKey ? document : nil)
+        else { return nil }
+        return home.location(of: .note(note)) != nil
     }
 
     /// The way into the reader's book's front matter, above its chapter's
@@ -3967,7 +4049,7 @@ private struct CommentaryInspectorView: View {
             scrollLink: scrollLink,
             pane: studyPane,
             openLink: { url, rect in
-                placeLookups.supersede()
+                studyPane.supersedeLinks()
                 guard let link = LampScriptureLink(previewURL: url) else { return }
                 previewAnchor = rect
                 previewLink = link
@@ -3980,12 +4062,12 @@ private struct CommentaryInspectorView: View {
                 shownNote = CommentaryShownNote(footnote: footnote, document: document)
             },
             openSection: {
-                placeLookups.supersede()
+                studyPane.supersedeLinks()
                 open($0)
             },
             readerSync: readerSync,
             openPlace: { link, rect, otherwise in openPlace(link, at: rect, otherwise: otherwise) },
-            followed: { placeLookups.supersede() },
+            followed: { studyPane.supersedeLinks() },
             landing: studyPane.placeLanding
         )
         // On a view of its own, so it and the reference preview
@@ -4011,7 +4093,7 @@ private struct CommentaryInspectorView: View {
                         shownNote = nil
                         openPlace(link, at: noteAnchor, otherwise: otherwise)
                     },
-                    followed: { placeLookups.supersede() }
+                    followed: { studyPane.supersedeLinks() }
                 ))
             }
         }

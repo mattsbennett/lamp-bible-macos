@@ -1310,15 +1310,9 @@ struct CommentaryTextPane: NSViewRepresentable {
         coordinator.presentImage = presentImage
         coordinator.showNote = showNote
         coordinator.openSection = openSection
-        let syncChanged = coordinator.update(readerSync: readerSync)
-        // The selected verse first, so a chapter shown before the reader has
-        // reported a position still opens at it.
-        coordinator.follow(focusedReference)
         coordinator.openPlace = openPlace
         coordinator.followed = followed
-        coordinator.show(document)
-        if syncChanged { coordinator.readerSyncDidChange() }
-        coordinator.land(landing)
+        coordinator.apply(document: document, readerSync: readerSync, focusedReference: focusedReference, landing: landing)
     }
 
     static func dismantleNSView(_ scrollView: CommentaryScrollView, coordinator: Coordinator) {
@@ -1483,8 +1477,30 @@ struct CommentaryTextPane: NSViewRepresentable {
 
         // MARK: Content
 
-        func show(_ document: CommentaryDocument) {
-            guard document.key != self.document?.key, let textView, let scrollView else { return }
+        /// One update's document, sync, selected verse and landing, in their
+        /// order: the sync taken up, the selected verse followed, the
+        /// document shown, then, for a sync that changed with the same
+        /// document up, the reader's place again, and last the landing. A
+        /// new document already opened by the new sync, and at any landing
+        /// it took (the verse a return chose), is not placed again: that
+        /// lost the chosen verse (Codex, round 2).
+        func apply(
+            document: CommentaryDocument, readerSync: CommentaryReaderSync?, focusedReference: Int?,
+            landing: CommentaryPlaceLanding?
+        ) {
+            let syncChanged = update(readerSync: readerSync)
+            // The selected verse first, so a chapter shown before the reader
+            // has reported a position still opens at it.
+            follow(focusedReference)
+            let shownNew = show(document)
+            if syncChanged, !shownNew { readerSyncDidChange() }
+            land(landing)
+        }
+
+        /// Shows `document`; whether it was another than the one up.
+        @discardableResult
+        func show(_ document: CommentaryDocument) -> Bool {
+            guard document.key != self.document?.key, let textView, let scrollView else { return false }
             let sameChapter = self.document.map {
                 $0.key.title == document.key.title && $0.key.unitIDs == document.key.unitIDs
                     && $0.key.frontMatter == document.key.frontMatter && $0.key.away == document.key.away
@@ -1511,6 +1527,7 @@ struct CommentaryTextPane: NSViewRepresentable {
                 adoptReaderPosition()
             }
             layOutAhead(throughEnd: true)
+            return true
         }
 
         /// A newly shown chapter starts where the reader is, not at its own

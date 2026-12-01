@@ -46,6 +46,34 @@ public struct CommentaryReaderNumbering: Sendable {
         LampVersification.readerOpens(start, through: end, in: versification, holds: { titleVerses.contains($0) })
     }
 
+    /// Where the reader moves for a passage Lamp names, English `start`
+    /// through `end`: the one rule for whether Open in Reader is offered and
+    /// whether a link moves the reader (Codex, round 2).
+    ///
+    /// - The translation's numbering must have a verse for it
+    ///   (`opens(_:through:)`, core's `readerOpens`), and the translation
+    ///   must hold that verse's book and chapter (`chapterCounts`, its
+    ///   books' chapter counts as `LampLibrary.translationBooks` reads
+    ///   them): an English-numbered New Testament has no Genesis. Else
+    ///   `.stay`; the note still opens in the pane.
+    /// - A plan reading on screen (`planReadings`, its readings' ranges in
+    ///   the reader's numbering) that holds no reading with the verse cannot
+    ///   show it: the reader leaves plan mode first (`.leavePlanAndOpen`),
+    ///   as Exit Plan Mode does. A reading that holds it is moved to, as
+    ///   any move within a plan is.
+    public func readerMove(
+        _ start: Int, through end: Int? = nil, chapterCounts: [Int: Int], planReadings: [ClosedRange<Int>]? = nil
+    ) -> CommentaryReaderMove {
+        guard let verse = opens(start, through: end)?.start,
+              let chapters = chapterCounts[verse / 1_000_000], chapters >= 1,
+              (1...chapters).contains(verse / 1_000 % 1_000)
+        else { return .stay }
+        if let planReadings, !planReadings.contains(where: { $0.contains(verse) }) {
+            return .leavePlanAndOpen(verse)
+        }
+        return .open(verse)
+    }
+
     /// How the pane's verse sync crosses between the reader's numbering and
     /// the commentary's at `chapter` of `book`; nil where every verse there
     /// is its own English counterpart both ways, so the pane syncs by verse
@@ -65,6 +93,26 @@ public struct CommentaryReaderNumbering: Sendable {
             return mapping
         }
         return nil
+    }
+}
+
+/// What a commentary link does to the reader (`CommentaryReaderNumbering.readerMove`).
+public enum CommentaryReaderMove: Equatable, Sendable {
+    /// The reader stays where it is: its translation has no verse for the
+    /// passage.
+    case stay
+    /// The reader opens at this verse, in its own numbering.
+    case open(Int)
+    /// A plan reading on screen cannot show the verse: the reader leaves
+    /// plan mode, then opens at it.
+    case leavePlanAndOpen(Int)
+
+    /// The verse the reader opens at, if it moves.
+    public var verse: Int? {
+        switch self {
+        case .stay: nil
+        case .open(let verse), .leavePlanAndOpen(let verse): verse
+        }
     }
 }
 
@@ -236,5 +284,20 @@ public struct CommentaryChapterRequest: Hashable, Sendable {
     public var readerChapter: LampVersification.Chapter? {
         guard covering != nil, let bookNumber, let chapterNumber else { return nil }
         return LampVersification.Chapter(book: bookNumber, chapter: chapterNumber)
+    }
+}
+
+/// A commentary's passage as a preview shows it: in the numbering of the
+/// translation the preview reads, the reader's (Codex, round 2).
+public enum CommentaryPreview {
+    /// English `start` through `end` as `numbering` opens them
+    /// (`readerOpens`): the Septuagint previews the English Psalm 51:1 as
+    /// its 50:3. Nil where that translation has no verse for it. With no
+    /// numbering read yet, the passage as Lamp names it.
+    public static func passage(
+        _ start: Int, through end: Int?, in numbering: CommentaryReaderNumbering?
+    ) -> (start: Int, end: Int?)? {
+        guard let numbering else { return (start, end) }
+        return numbering.opens(start, through: end).map { ($0.start, $0.end) }
     }
 }

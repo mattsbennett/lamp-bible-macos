@@ -123,38 +123,49 @@ public enum CommentaryLinkDestination: Hashable, Sendable {
 /// reader moves to the passage, where the reader's translation has it, and
 /// the pane goes to the place.
 public struct CommentaryLinkOpening: Equatable, Sendable {
-    /// The verse the reader opens at, in its own numbering (`readerOpens`);
-    /// nil, the reader staying where it is, where the translation has no
-    /// verse for the passage, or none is named.
-    public let readerAt: Int?
+    /// What the reader does (`CommentaryReaderNumbering.readerMove`).
+    public let move: CommentaryReaderMove
     /// Where the commentary pane goes; nil for a passage alone.
     public let place: CommentaryPlace?
 
-    public init(readerAt: Int?, place: CommentaryPlace?) {
-        self.readerAt = readerAt
+    public init(move: CommentaryReaderMove, place: CommentaryPlace?) {
+        self.move = move
         self.place = place
     }
 
+    /// The verse the reader opens at, in its own numbering; nil where it
+    /// stays where it is.
+    public var readerAt: Int? { move.verse }
+
     /// The opening for `destination` (`CommentaryLinkReader.read`) beside a
-    /// reader numbered by `numbering`:
+    /// reader numbered by `numbering`, whose translation holds the chapters
+    /// `chapterCounts` gives, with a plan reading's ranges on screen or
+    /// none:
     ///
-    /// - a note: the reader at its passage, the pane at the note, landed on
-    ///   it once the reader's chapter shows it;
+    /// - a note: the reader at its passage where it can show it
+    ///   (`readerMove`), and the pane at the note, landed on once the
+    ///   reader's chapter draws it, whether or not the reader moves;
     /// - front matter: the pane there, the reader where it is;
     /// - a passage (no note found, or a commentary not installed): the
-    ///   reader there;
+    ///   reader there, where it can show it;
     /// - a missing section: the pane's "Section Not Found".
-    public static func opening(for destination: CommentaryLinkDestination, numbering: CommentaryReaderNumbering) -> CommentaryLinkOpening {
+    public static func opening(
+        for destination: CommentaryLinkDestination, numbering: CommentaryReaderNumbering,
+        chapterCounts: [Int: Int], planReadings: [ClosedRange<Int>]? = nil
+    ) -> CommentaryLinkOpening {
+        func move(_ start: Int?, _ end: Int?) -> CommentaryReaderMove {
+            guard let start else { return .stay }
+            return numbering.readerMove(start, through: end, chapterCounts: chapterCounts, planReadings: planReadings)
+        }
         switch destination {
         case .place(.note(let note)):
-            let at = note.startReference.flatMap { numbering.opens($0, through: note.endReference)?.start }
-            return CommentaryLinkOpening(readerAt: at, place: .note(note))
+            return CommentaryLinkOpening(move: move(note.startReference, note.endReference), place: .note(note))
         case .place(let place):
-            return CommentaryLinkOpening(readerAt: nil, place: place)
+            return CommentaryLinkOpening(move: .stay, place: place)
         case .passage(let reference, let endReference):
-            return CommentaryLinkOpening(readerAt: numbering.opens(reference, through: endReference)?.start, place: nil)
+            return CommentaryLinkOpening(move: move(reference, endReference), place: nil)
         case .missingSection(let section):
-            return CommentaryLinkOpening(readerAt: nil, place: .frontMatter(section, block: nil))
+            return CommentaryLinkOpening(move: .stay, place: .frontMatter(section, block: nil))
         }
     }
 
