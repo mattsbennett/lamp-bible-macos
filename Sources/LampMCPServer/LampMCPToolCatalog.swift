@@ -537,10 +537,10 @@ public enum LampMCPToolCatalog {
             deck. Returns frames (each frame's rect for the words, with surface, \
             what the page drew for them to stand on), takes, the page's \
             settings, applied (what window.lampSettings held), with (a \
-            fingerprint of what drew it), notes, and use: the background block \
-            and composition to paste into the slide. Until Lamp draws a design \
-            as its own ground, the still is softened under the words: set no \
-            tint, motion or focus on it. The page reads only files in its \
+            fingerprint of what drew it), notes, and use: the slide's design \
+            and composition to paste into it, and a background block for an \
+            older Lamp where the page drew no frames. Lamp draws the still as \
+            the slide's ground, as the page drew it. The page reads only files in its \
             folder, Lamp's kit and Lamp's three.js, under a content security \
             policy (no eval, workers or network). Needs a session opened on a \
             writing's workspace.

@@ -206,22 +206,29 @@ struct DesignTemplateTests {
         let still = "Assets/still-\(index).png"
         index += 1
         try png(design.still).write(to: root.appendingPathComponent(still))
-        var blocks = [LampPresentationBlock(id: "behind", kind: .image, assetPath: still, altText: "Design", placement: .background)]
+        var blocks: [LampPresentationBlock] = []
         for frame in design.frames {
             for (number, words) in Self.words(template, frame: frame.name).enumerated() {
                 blocks.append(LampPresentationBlock(id: "\(frame.name)-\(number)", kind: words.kind, text: words.text, frame: frame.name))
             }
         }
-        let slide = LampPresentationSlide(
-            layout: .blank, blocks: blocks,
-            composition: LampPresentationComposition(frames: design.frames.map { frame in
-                LampPresentationFrame(
-                    name: frame.name, x: frame.content.x, y: frame.content.y, width: frame.content.width,
-                    height: frame.content.height, align: frame.align, anchor: frame.anchor, size: frame.size,
-                    ink: frame.ink, rule: frame.rule, type: frame.scale.map { LampPresentationTypeTokens(scale: $0) }
-                )
-            })
+        let composition = LampPresentationComposition(frames: design.frames.map { frame in
+            LampPresentationFrame(
+                name: frame.name, x: frame.content.x, y: frame.content.y, width: frame.content.width,
+                height: frame.content.height, align: frame.align, anchor: frame.anchor, size: frame.size,
+                ink: frame.ink, rule: frame.rule, type: frame.scale.map { LampPresentationTypeTokens(scale: $0) }
+            )
+        })
+        // The still as `use` gives it (core record 0127): the slide's
+        // design, written by core's one writer, drawn and judged unsoftened
+        // (core record 0128), with no background block, the page having
+        // drawn frames.
+        var slide = LampPresentationSlide(layout: .blank, blocks: blocks, composition: composition)
+        slide.write(
+            design: .init(page: "Assets/\(template).html", still: still, drawn: .init(with: design.fingerprint, frames: composition.frames)),
+            altText: "Design"
         )
+        #expect(!slide.blocks.contains { $0.isBackground } && slide.plan.background?.assetPath == still, "\(label)")
         let deck = LampPresentationDeck(title: "Templates", aspectRatio: aspect, theme: theme, slides: [slide])
         let probe = LampWashSolve.probe(slide: slide, wash: nil, deck: deck, measuresFits: true) { block in
             block.assetPath.map { root.appendingPathComponent($0) }

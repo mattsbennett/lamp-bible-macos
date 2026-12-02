@@ -81,13 +81,31 @@ public enum LampDesignTool {
         public var surface: LampDesignRenderer.Rect
     }
 
-    /// What to paste into the deck.
+    /// What to paste into the deck: the slide's design, its composition,
+    /// and a background block for a Lamp that doesn't know designs, written
+    /// by core's one writer (`LampPresentationSlide.write(design:altText:)`,
+    /// core record 0127), which gives one only where the page drew no
+    /// frames.
     public struct Use: Encodable, Sendable {
-        /// The picture behind the slide: the still.
-        public var background: LampPresentationBlock
+        /// The slide's design: the page and what it was given, the still,
+        /// and what drew it, its frames among it.
+        public var design: LampPresentationSlideDesign
         /// The slide's composition: the frames, each its content box.
         public var composition: LampPresentationComposition
+        /// The picture behind the slide for an older Lamp: the still, only
+        /// where the page drew no frames; nil, and left out, where it did.
+        public var background: LampPresentationBlock?
         public var note: String
+
+        /// `design`, `composition` and the background core writes for them.
+        init(design: LampPresentationSlideDesign, composition: LampPresentationComposition) {
+            var slide = LampPresentationSlide(layout: .blank, composition: composition)
+            slide.write(design: design, altText: "")
+            self.design = design
+            self.composition = composition
+            self.background = slide.blocks.first { $0.isBackground }
+            self.note = background == nil ? LampDesignTool.framedNote : LampDesignTool.framelessNote
+        }
     }
 
     public struct Report: Encodable, Sendable {
@@ -159,17 +177,28 @@ public enum LampDesignTool {
             takes: Dictionary(uniqueKeysWithValues: drawn.frames.compactMap { frame in frame.takes.map { (frame.name, $0) } }),
             settings: drawn.settings, applied: applied, with: drawn.fingerprint,
             notes: LampDesignRenderer.bounded(notes),
-            use: Use(
-                background: LampPresentationBlock(kind: .image, assetPath: still, altText: "", placement: .background),
-                composition: LampPresentationComposition(frames: frames.map { frame in
+            use: {
+                let composition = LampPresentationComposition(frames: frames.map { frame in
                     LampPresentationFrame(
                         name: frame.name, x: frame.x, y: frame.y, width: frame.width, height: frame.height,
                         align: frame.align, anchor: frame.anchor, size: frame.size, ink: frame.ink, rule: frame.rule,
                         type: frame.scale.map { LampPresentationTypeTokens(scale: $0) }
                     )
-                }),
-                note: useNote
-            )
+                })
+                let design = LampPresentationSlideDesign(
+                    page: request.page,
+                    settings: applied.mapValues { value -> LampPresentationSlideDesign.Setting in
+                        switch value {
+                        case .bool(let on): .bool(on)
+                        case .number(let number): .number(number)
+                        case .text(let text): .text(text)
+                        }
+                    },
+                    still: still,
+                    drawn: .init(with: drawn.fingerprint, frames: composition.frames)
+                )
+                return Use(design: design, composition: composition)
+            }()
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -177,14 +206,25 @@ public enum LampDesignTool {
         return Result(report: report, json: try encoder.encode(report), sample: sample)
     }
 
-    static let useNote = """
-    Put background first in the slide's blocks, with altText saying what the design shows, and composition as the \
-    slide's composition; give each block of words the frame it goes in (takes says what each frame is meant for). \
-    The words stay Lamp's own, set inside each frame's rect; surface is what the page drew for them to stand on. \
-    Until Lamp draws a design as its own ground, the still is an ordinary picture behind the slide, softened under \
-    the words: set no tint, motion or focus on it, each of which would move or change it off its frames. The \
-    still's name changes whenever the picture does: render again after changing the page, a setting or the theme, \
-    and write the new name into the deck.
+    /// `use`'s note where the page drew frames.
+    static let framedNote = """
+    Set design as the slide's design and composition as its composition, and give each block of words the frame it \
+    goes in (takes says what each frame is meant for). Lamp draws the still as the slide's ground, as the page drew \
+    it, nothing softened, tinted or washed, and sets its own words inside each frame's rect; surface is what the page \
+    drew for them to stand on. There is no background block: a Lamp that doesn't know designs would lay its \
+    layout's words over the cards drawn for the frames. \(stillNote)
+    """
+
+    /// `use`'s note where the page drew no frames.
+    static let framelessNote = """
+    Set design as the slide's design, and put background first in the slide's blocks, with altText saying what the \
+    design shows: a Lamp that doesn't know designs draws it. Lamp draws the still as the slide's ground, as the page \
+    drew it, nothing softened, tinted or washed. \(stillNote)
+    """
+
+    private static let stillNote = """
+    The still's name changes whenever the picture does: render again after changing the page, a setting or the \
+    theme, and write the new design into the deck.
     """
 
     /// `settings` as the page may be given them: at most

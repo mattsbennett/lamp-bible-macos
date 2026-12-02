@@ -103,15 +103,26 @@ struct DesignToolTests {
         #expect(notes.contains { $0.contains("‘two words’") }, "\(notes)")
         #expect(notes.contains { $0.contains("no setting ‘tone’") }, "\(notes)")
 
-        // What `use` holds pastes into a deck as it is.
+        // What `use` holds pastes into a deck as it is: the design, written
+        // by core's one writer, and no background block, since the page
+        // drew frames (core record 0127).
         let use = try #require(drawn["use"] as? [String: Any])
-        let background = try JSONDecoder().decode(
-            LampPresentationBlock.self, from: JSONSerialization.data(withJSONObject: try #require(use["background"]))
+        #expect(use["background"] == nil)
+        let design = try JSONDecoder().decode(
+            LampPresentationSlideDesign.self, from: JSONSerialization.data(withJSONObject: try #require(use["design"]))
         )
-        #expect(background.assetPath == still && background.placement == .background && background.kind == .image)
+        #expect(design.page == "Assets/cards.html" && design.still == still && design.drawnStill == still)
+        #expect(design.settings == ["columns": .number(2), "tone": .text("warm")])
+        #expect(design.drawn?.with == drawn["with"] as? String)
+        #expect(design.unreadable.isEmpty)
         let composition = try JSONDecoder().decode(
             LampPresentationComposition.self, from: JSONSerialization.data(withJSONObject: try #require(use["composition"]))
         )
+        #expect(design.drawn?.frames == composition.frames)
+        // Pasted into a slide, it draws the still behind the frames' words.
+        var pasted = LampPresentationSlide(layout: .blank, blocks: [.init(kind: .title, text: "Words", frame: "accent")], composition: composition)
+        pasted.design = design
+        #expect(pasted.plan.background?.assetPath == still)
         #expect(composition.drawnFrames.map(\.name) == ["accent", "ground"])
         #expect(composition.frames.first?.height == 0.2777)
         // A frame's scale, ink and rule, as the page gives them, in the
@@ -132,6 +143,31 @@ struct DesignToolTests {
 
     /// A theme given draws widescreen in it; the deck's own theme is drawn
     /// where no slide is named.
+    /// A page that draws no frames is used with a background block naming
+    /// its still, first, for a Lamp that doesn't know designs (core record
+    /// 0127), and a design whose drawn frames are none.
+    @Test func aDesignWithNoFramesIsUsedWithABackgroundForAnOlderLamp() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try #"<!doctype html><html><body style="margin: 0; background: #335"></body></html>"#
+            .write(to: fixture.workspace.appendingPathComponent("Assets/plain.html"), atomically: true, encoding: .utf8)
+        let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/plain.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
+        ]))
+        let still = try #require(drawn["still"] as? String)
+        let use = try #require(drawn["use"] as? [String: Any])
+        let background = try JSONDecoder().decode(
+            LampPresentationBlock.self, from: JSONSerialization.data(withJSONObject: try #require(use["background"]))
+        )
+        #expect(background.assetPath == still && background.isBackground && background.kind == .image)
+        #expect(background.tint == nil && background.wash == nil && background.focus == nil && background.motion == nil)
+        let design = try JSONDecoder().decode(
+            LampPresentationSlideDesign.self, from: JSONSerialization.data(withJSONObject: try #require(use["design"]))
+        )
+        #expect(design.still == still && design.drawn?.frames == [] && !design.drewFrames)
+        #expect((use["note"] as? String)?.contains("put background first") == true)
+    }
+
     @Test func aThemeGivenDrawsWidescreenAndADeckWithNoSlideItsOwn() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
