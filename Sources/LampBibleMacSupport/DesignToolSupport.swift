@@ -366,7 +366,10 @@ public enum LampDesignTool {
         // settings are drawn once a call, so a deck of one template, or one
         // page that never readies, costs one drawing, not one a slide
         // (Codex, round 7 on item 8).
-        var drawnBefore: [String: String?] = [:]
+        // Keyed by the inputs' exact bytes: two settings Swift's `String`
+        // holds equal, `é` composed and decomposed, are two drawings to a
+        // fingerprint that hashes bytes (Codex, round 8 on item 8).
+        var drawnBefore: [Data: String?] = [:]
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         for number in numbers where deck.slides.indices.contains(number - 1) {
@@ -389,10 +392,11 @@ public enum LampDesignTool {
                 }
             }
             guard let applied = try? checkedSettings(settings) else { continue }
-            let key = [
-                page, (try? encoder.encode(theme)).map { String(decoding: $0, as: UTF8.self) } ?? "",
-                "\(size)", (try? encoder.encode(applied)).map { String(decoding: $0, as: UTF8.self) } ?? "",
-            ].joined(separator: "\u{1F}")
+            var key = Data(page.utf8)
+            for part in [(try? encoder.encode(theme)) ?? Data(), Data("\(size)".utf8), (try? encoder.encode(applied)) ?? Data()] {
+                key.append(0x1F)
+                key.append(part)
+            }
             let fingerprint: String?
             if let known = drawnBefore[key] {
                 fingerprint = known

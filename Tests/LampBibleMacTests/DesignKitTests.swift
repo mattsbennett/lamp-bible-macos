@@ -943,6 +943,33 @@ struct DesignKitTests {
         #expect(Set(notes.keys) == [1, 2, 3, 4], "\(notes)")
     }
 
+    /// Settings Swift's `String` holds equal but whose bytes differ, `é`
+    /// composed and decomposed, are drawn apart: the fingerprint hashes
+    /// bytes (Codex, round 8 on item 8).
+    @Test func theStaleCheckKeysDrawingsByTheirBytes() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.kitPage("lampKit.ground({ grain: 0 });")
+            .write(to: root.appendingPathComponent("Assets/one.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        var composed = LampPresentationSlideDesign(page: "Assets/one.html", still: "Assets/one-0.jpg", drawn: .init(with: "w"))
+        composed.settings = ["title": .text("caf\u{E9}")]
+        var decomposed = composed
+        decomposed.settings = ["title": .text("cafe\u{301}")]
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .title, blocks: [.init(kind: .title, text: "One")], design: composed),
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Two")], design: decomposed),
+        ])
+        final class Asked: @unchecked Sendable { var times = 0 }
+        let asked = Asked()
+        _ = try await LampDesignTool.staleNotes(in: deck, numbers: [1, 2], workspace: root, session: {
+            asked.times += 1
+            return session
+        })
+        #expect(asked.times == 2, "drawn \(asked.times) times")
+    }
+
     /// The lit ground is lit from the tokens: without grain, each pixel is
     /// the ground with the accent's glow from a light above the top left,
     /// then the vignette's shade toward the edges, as computed here from
