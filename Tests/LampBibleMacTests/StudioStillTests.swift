@@ -48,8 +48,31 @@ struct StudioStillTests {
         #expect(written == path)
         #expect(try Data(contentsOf: workspace.appendingPathComponent(written)) == bytes)
 
-        // Written again: the same file, one of it.
+        // Written again: the same file, left as it was, one of it.
+        let held = try FileManager.default.attributesOfItem(atPath: assets.appendingPathComponent(name).path)[.systemFileNumber]
         #expect(try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets) == path)
         #expect(try FileManager.default.contentsOfDirectory(atPath: assets.path).filter { !$0.hasPrefix(".") } == [name])
+        #expect(try FileManager.default.attributesOfItem(atPath: assets.appendingPathComponent(name).path)[.systemFileNumber] as? Int
+            == held as? Int)
+    }
+
+    /// Another picture already under the still's name, eight hex digits
+    /// shared, is never written over: the still takes sixteen (Codex, on
+    /// item 10's fourth commit).
+    @Test func aStillNeverWritesOverAnotherPicture() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-studio-still-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try Self.picture()
+        let size = LampDesignRenderer.Size(width: 320, height: 180)
+        let bytes = try LampDesignTool.stillJPEG(image, size: size)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let assets = root.appendingPathComponent("Assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        let other = Data("another picture".utf8)
+        try other.write(to: assets.appendingPathComponent("cards-\(digest.prefix(8)).jpg"))
+        let path = try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets)
+        #expect(path == "Assets/cards-\(digest.prefix(16)).jpg")
+        #expect(try Data(contentsOf: assets.appendingPathComponent("cards-\(digest.prefix(8)).jpg")) == other)
+        #expect(try Data(contentsOf: root.appendingPathComponent(path)) == bytes)
     }
 }

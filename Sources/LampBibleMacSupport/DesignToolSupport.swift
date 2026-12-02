@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import LampCore
 
@@ -611,6 +612,13 @@ public enum LampDesignTool {
     /// and one name for both (the slide design layer plan's item 10).
     /// `checking` runs once the still is named, before it is placed, and
     /// may refuse. Returns its name.
+    ///
+    /// A still is never written over another: a file already there under
+    /// its name with the same bytes is the still, and one with other bytes,
+    /// eight hex digits being shared by two pictures, is left alone and the
+    /// still named by sixteen, then by all of them. A deck's picture is the
+    /// same file at its path for good, and sync trusts it to be (core record
+    /// 0007; Codex, on item 10's fourth commit).
     @MainActor
     static func writeStill(
         _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
@@ -619,11 +627,36 @@ public enum LampDesignTool {
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: scratch) }
-        try stillJPEG(image, size: size).write(to: scratch, options: .atomic)
-        let name = "\(stem)-\(try LampAnimationRenderer.fingerprint(of: scratch)).jpg"
+        let bytes = try stillJPEG(image, size: size)
+        try bytes.write(to: scratch, options: .atomic)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         try checking()
-        try LampAnimationRenderer.publish([(scratch, name)], in: folder)
-        return name
+        for digits in [8, 16, digest.count] {
+            let name = "\(stem)-\(digest.prefix(digits)).jpg"
+            switch existing(name, in: folder) {
+            case .some(let held) where held == bytes:
+                return name
+            case .some:
+                continue
+            case .none:
+                try LampAnimationRenderer.publish([(scratch, name)], in: folder)
+                return name
+            }
+        }
+        throw ToolError.stillNotWritten("another file holds every name this still could take")
+    }
+
+    /// The bytes of the plain file `name` in `folder`, or nil where there
+    /// is none; something else there, not a plain file, reads as different
+    /// bytes, so is never written over.
+    private static func existing(_ name: String, in folder: Int32) -> Data? {
+        var status = stat()
+        guard fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+        guard (status.st_mode & S_IFMT) == S_IFREG else { return Data([0]) }
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard file >= 0 else { return Data([0]) }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        return (try? handle.readToEnd()) ?? Data()
     }
 }
 
