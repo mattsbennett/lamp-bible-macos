@@ -481,8 +481,16 @@ enum LampDeckPreview {
             // A composed slide draws the picture behind it and the one a
             // frame holds (record 0080); one it leaves out is said to be left
             // out, not drawn as a placeholder.
+            // A design's still that isn't here: the slide draws its ground,
+            // not a placeholder, whether or not a block names the still or
+            // the slide is composed (Codex, round 6 on item 8).
+            let still = slide.design?.drawnStill
+            if let still, !present(still) {
+                notes.append("No file at '\(still)', the design's still, so the slide draws its ground behind "
+                    + "the words.")
+            }
             let pictures = composed.map { [$0.background, $0.heldPicture].compactMap { $0 } } ?? slide.blocks
-            for block in pictures where block.kind == .image {
+            for block in pictures where block.kind == .image && (still == nil || block.assetPath != still) {
                 if let assetPath = block.assetPath, LampPresentationDeckValidator.isSafeAssetPath(assetPath),
                    !present(assetPath) {
                     // A held picture's placeholder takes only the room its

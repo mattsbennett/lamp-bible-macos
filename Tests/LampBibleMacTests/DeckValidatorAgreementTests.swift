@@ -1578,6 +1578,27 @@ struct DeckValidatorAgreementTests {
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }
 
+    /// A still below Assets doesn't sync, so both validators say so, with
+    /// the file there for both, and say nothing of one directly in Assets
+    /// (Codex, round 6 on item 8).
+    @Test func bothValidatorsSayAStillBelowAssetsDoesntSync() throws {
+        func slide(_ index: Int, _ still: String) -> String {
+            #"{"id":"s\#(index)","layout":"title","isHidden":false,"speakerNotes":"","design":{"page":"Assets/p.html","still":"\#(still)","drawn":{"with":"w","frames":[]}},"blocks":[{"id":"t\#(index)","kind":"title","text":"Heading"}]}"#
+        }
+        let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c2","title":"D","aspectRatio":"widescreen","#
+            + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
+            + #""slides":[\#(slide(0, "Assets/sub/deep.png")),\#(slide(1, "Assets/flat.png"))]}"#
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let python = try pythonWarnings(
+            forJSON: Data(json.utf8), files: ["Assets/sub/deep.png": png, "Assets/flat.png": png]
+        ).filter { $0.contains("directly in Assets") }
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        let swift = LampPresentationDeckValidator.validate(deck, assetExists: { _ in true })
+            .filter { $0.severity == .warning && $0.message.contains("directly in Assets") }
+        #expect(python.map { String($0.split(separator: ":").first ?? "") } == ["slides[0].design.still"], "\(python)")
+        #expect(swift.map(\.path) == ["slides[0].design.still"], "\(swift.map(\.message))")
+    }
+
     /// A design's still is checked as Lamp's workspace walk opens it,
     /// following no link: a still that is a link, or under a linked folder,
     /// draws the theme's ground in `render_deck`, so the script says it's
@@ -1673,7 +1694,7 @@ struct DeckValidatorAgreementTests {
                            #"{"id":"side8","kind":"image","text":"","assetPath":"Assets/side.png","altText":"S"\#(clip)}"#]),
             // A number too large for a Double, and 101 flags, each one
             // character to Swift (Codex, round 2 on item 8).
-            slide(9, design: #"{"still":"Assets/s9.png","settings":{"big":1\#(String(repeating: "0", count: 400)),"flags":"\#(String(repeating: "🇺🇸", count: 101))","family":"\#(String(repeating: "👨‍👩‍👧", count: 201))","headshake":"\#(String(repeating: "🙂‍↔️", count: 200))","blackbird":"\#(String(repeating: "🐦‍⬛", count: 201))"}}"#,
+            slide(9, design: #"{"still":"Assets/s9.png","settings":{"big":1\#(String(repeating: "0", count: 400)),"flags":"\#(String(repeating: "🇺🇸", count: 101))","family":"\#(String(repeating: "👨‍👩‍👧", count: 201))","headshake":"\#(String(repeating: "🙂‍↔️", count: 200))","blackbird":"\#(String(repeating: "🐦‍⬛", count: 201))","thai":"\#(String(repeating: "\u{0E19}\u{0E49}\u{0E33}", count: 200))","lao":"\#(String(repeating: "\u{0E99}\u{0EC9}\u{0EB3}", count: 201))"}}"#,
                   blocks: [title("t9")]),
             // Indic conjuncts at the limit, each one character to Swift
             // (GB9c): `क्ष` 200 times, and with a joiner after the virama;
@@ -1698,6 +1719,9 @@ struct DeckValidatorAgreementTests {
             // A title slide drawing a design, with a picture it leaves out
             // and a caption: the caption credits the still.
             #"{"id":"s13","layout":"title","isHidden":false,"speakerNotes":"","design":{"still":"Assets/s13.png","drawn":{"with":"w","frames":[]}},"blocks":[{"id":"t13","kind":"title","text":"Heading"},{"id":"p13","kind":"image","text":"","assetPath":"Assets/p13.png","altText":"P"},{"id":"c13","kind":"caption","text":"Photo: someone"}]}"#,
+            // A still below Assets, which sync doesn't carry (Codex, round 6
+            // on item 8).
+            slide(30, design: #"{"still":"Assets/sub/deep.png","drawn":{"with":"w","frames":[]}}"#, blocks: [title("t30")])
         ]
         let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
             + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
@@ -1715,7 +1739,7 @@ struct DeckValidatorAgreementTests {
             "slides[3].design.still",
             "slides[4].blocks[2]", "slides[4].design", "slides[4].blocks[0]",
             "slides[6].blocks[0]", "slides[6].blocks[1]",
-            "slides[7].design.still",
+            "slides[7].design.still", "slides[14].design.still",
         ]), "\(fromSwift.sorted())")
         #expect(!fromSwift.contains("slides[1].design.settings.b") && !fromSwift.contains("slides[1].design.settings.e"))
         #expect(!fromSwift.contains("slides[5].blocks[2].clip"))

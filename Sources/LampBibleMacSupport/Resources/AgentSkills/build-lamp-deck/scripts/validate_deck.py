@@ -422,6 +422,13 @@ def in_ranges(code: int, ranges) -> bool:
     return False
 
 
+# Letters by general category that are spacing marks to grapheme breaking
+# (Grapheme_Cluster_Break=SpacingMark, GB9a): Thai and Lao SARA AM. Read as
+# letters, `น้ำ` counted two characters where Swift counts one (Codex, round
+# 6 on item 8).
+SPACING_MARK_LETTERS = {0x0E33, 0x0EB3}
+
+
 def grapheme_count(text: str) -> int:
     """How many characters Swift counts in `text` (`String.count`, its
     extended grapheme clusters), for a limit Swift applies, such as a
@@ -452,7 +459,7 @@ def grapheme_count(text: str) -> int:
                 joins = False
             elif ord(previous) in PREPENDS:
                 joins = True
-            elif extends_grapheme(ch):
+            elif extends_grapheme(ch) or code in SPACING_MARK_LETTERS:
                 joins = True
             elif previous == "\u200d" and pictographic and is_pictographic(ch):
                 joins = True
@@ -472,7 +479,7 @@ def grapheme_count(text: str) -> int:
             indicators = 0
         elif is_pictographic(ch):
             pictographic = True
-        elif unicodedata.category(ch) == "Mc" and not in_ranges(code, INCB_EXTENDS):
+        elif (unicodedata.category(ch) == "Mc" or code in SPACING_MARK_LETTERS) and not in_ranges(code, INCB_EXTENDS):
             # A spacing mark isn't an extend: an emoji, then one, then a
             # joiner, joins nothing after it (GB11).
             pictographic = False
@@ -2458,6 +2465,14 @@ def design_warnings(slide: dict, blocks: list, composed, path: str) -> list[str]
             "Give it the still render_design wrote"
         )
     still = design_still(slide)
+    # Sync carries only files directly in Assets: a still deeper down draws
+    # here and is missing on every other device (Codex, round 6 on item 8).
+    if still is not None and not travels_with_its_deck(still):
+        warnings.append(
+            f"{path}.design.still: this still isn't directly in Assets, so it doesn't sync: other devices "
+            "draw the slide as if it had no design. Keep it as render_design writes it, such as "
+            "Assets/steps-3f9a.png"
+        )
     drawn = design.get("drawn")
     frames = drawn.get("frames") if isinstance(drawn, dict) else None
     if still is None or not isinstance(frames, list) or not frames:
@@ -2851,6 +2866,13 @@ def file_is_there(path: Path) -> bool:
         return path.is_file()
     except (OSError, ValueError):
         return False
+
+
+def travels_with_its_deck(path: str) -> bool:
+    """Whether an asset path is one sync carries: a file directly in Assets,
+    as every picture Lamp writes is (Codex, round 6 on item 8)."""
+    parts = path.split("/")
+    return len(parts) == 2 and parts[0] == "Assets" and parts[1] != ""
 
 
 def safe_asset_path(value):

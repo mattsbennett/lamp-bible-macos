@@ -105,6 +105,29 @@ struct DeckToolWorkspaceTests {
         #expect(!notes[0].contains { $0.hasPrefix("No file at") })
     }
 
+    /// A design's still that isn't there is the slide's problem, said as
+    /// the design's still, on a slide composed or not, never as a
+    /// placeholder (Codex, round 6 on item 8).
+    @Test func aMissingDesignStillIsSaidAsTheDesigns() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let design = #""design":{"page":"Assets/p.html","still":"Assets/gone.png","drawn":{"with":"w","frames":[]}}"#
+        let plain = #"{"id":"a","layout":"title","isHidden":false,"speakerNotes":"",\#(design),"blocks":[{"id":"t","kind":"title","text":"Heading"}]}"#
+        let composed = #"{"id":"b","layout":"title-and-body","isHidden":false,"speakerNotes":"","composition":{"frames":[{"name":"f","x":0.1,"y":0.1,"width":0.6,"height":0.3}]},\#(design),"blocks":[{"id":"t2","kind":"title","text":"Heading","frame":"f"},{"id":"old","kind":"image","text":"","assetPath":"Assets/gone.png","altText":"A","placement":"background"}]}"#
+        let deck = ##"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c3","title":"D","aspectRatio":"widescreen","theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"slides":[\##(plain),\##(composed)]}"##
+        let drawn = try await LampDeckTools.render(
+            deckJSON: Data(deck.utf8), manuscript: nil, libraryRoot: nil, slideNumbers: nil, width: 640, workspace: root
+        )
+        let parsed = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        #expect(parsed["slidesWithProblems"] as? [Int] == [1, 2])
+        let notes = try #require(parsed["slides"] as? [[String: Any]]).compactMap { $0["notes"] as? [String] }
+        for slide in notes {
+            #expect(slide.contains("No file at 'Assets/gone.png', the design's still, so the slide draws its ground behind the words."), "\(slide)")
+            #expect(!slide.contains { $0.contains("placeholder") }, "\(slide)")
+        }
+    }
+
     @Test func aFileNamedAsTheDrawingsFolderIsDrawnNotInTheWay() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
