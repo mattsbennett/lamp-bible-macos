@@ -624,39 +624,69 @@ public enum LampDesignTool {
         _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
         checking: () throws -> Void = {}
     ) throws -> String {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
-        defer { try? FileManager.default.removeItem(at: scratch) }
         let bytes = try stillJPEG(image, size: size)
-        try bytes.write(to: scratch, options: .atomic)
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         try checking()
         for digits in [8, 16, digest.count] {
             let name = "\(stem)-\(digest.prefix(digits)).jpg"
-            switch existing(name, in: folder) {
-            case .some(let held) where held == bytes:
+            switch holds(name, bytes, in: folder) {
+            case true?:
                 return name
-            case .some:
+            case false?:
                 continue
-            case .none:
-                try LampAnimationRenderer.publish([(scratch, name)], in: folder)
-                return name
+            case nil:
+                // Placed only where the name is still free: a file another
+                // writer put there meanwhile is never replaced, but read
+                // again (Codex round 2 on item 10's fourth commit).
+                beforePlacingStill?()
+                if try place(bytes, as: name, in: folder) { return name }
+                if holds(name, bytes, in: folder) == true { return name }
             }
         }
         throw ToolError.stillNotWritten("another file holds every name this still could take")
     }
 
-    /// The bytes of the plain file `name` in `folder`, or nil where there
-    /// is none; something else there, not a plain file, reads as different
-    /// bytes, so is never written over.
-    private static func existing(_ name: String, in folder: Int32) -> Data? {
+    /// Run, for tests, once a still's name is found free and before it is
+    /// placed there.
+    @TaskLocal static var beforePlacingStill: (@Sendable () -> Void)?
+
+    /// Whether the file `name` in `folder` holds `bytes`: nil where there is
+    /// none; false where something else is there, a file of other bytes or
+    /// not a plain file. A file of another length is told apart by its
+    /// length, and none is read past `bytes`' length and one more (Codex
+    /// round 2 on item 10's fourth commit).
+    private static func holds(_ name: String, _ bytes: Data, in folder: Int32) -> Bool? {
         var status = stat()
         guard fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
-        guard (status.st_mode & S_IFMT) == S_IFREG else { return Data([0]) }
+        guard (status.st_mode & S_IFMT) == S_IFREG, status.st_size == off_t(bytes.count) else { return false }
         let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard file >= 0 else { return Data([0]) }
+        guard file >= 0 else { return false }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
-        return (try? handle.readToEnd()) ?? Data()
+        return (try? handle.read(upToCount: bytes.count + 1)) == bytes
+    }
+
+    /// Writes `bytes` into `folder` as `name` only if no file is there:
+    /// staged under a name of its own and renamed with `RENAME_EXCL`. True
+    /// where placed; false where the name was taken first.
+    private static func place(_ bytes: Data, as name: String, in folder: Int32) throws -> Bool {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { throw LampAnimationRenderer.RenderError.outputMoved }
+        let staged = ".\(name).\(UUID().uuidString)"
+        let file = openat(folder, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard file >= 0 else { throw ToolError.stillNotWritten(String(cString: strerror(errno))) }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: bytes)
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            unlinkat(folder, staged, 0)
+            throw ToolError.stillNotWritten(error.localizedDescription)
+        }
+        if renameatx_np(folder, staged, folder, name, UInt32(RENAME_EXCL)) == 0 { return true }
+        let failure = errno
+        unlinkat(folder, staged, 0)
+        guard failure == EEXIST else { throw ToolError.stillNotWritten(String(cString: strerror(failure))) }
+        return false
     }
 }
 
