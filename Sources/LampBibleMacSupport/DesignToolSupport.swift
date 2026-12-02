@@ -412,15 +412,49 @@ public enum LampDesignTool {
                     + "as stored; render the deck again with fewer slides to check it."
                 continue
             } else {
+                let renderer: LampDesignRenderer
                 do {
-                    fingerprint = try await session().render(
-                        page: page, in: workspace, size: size, theme: theme, settings: applied
-                    ).fingerprint
+                    renderer = try await session()
                 } catch {
-                    // A page that can't be drawn is said nothing of; a
-                    // cancellation stops the check.
                     if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                    continue
+                }
+                // The drawing races what is left of the budget, so one
+                // begun near its end can't outlast it, waiting for the
+                // renderer or for a page that never readies (Codex, on
+                // round 9's fix). Cut short, the slide is said not checked.
+                enum Outcome: Sendable { case drawn(String), failed, outOfTime }
+                let remaining = budget - (ContinuousClock.now - started)
+                let outcome = try await withThrowingTaskGroup(of: Outcome.self) { group in
+                    group.addTask { @MainActor in
+                        do {
+                            return .drawn(try await renderer.render(
+                                page: page, in: workspace, size: size, theme: theme, settings: applied
+                            ).fingerprint)
+                        } catch {
+                            // A page that can't be drawn is said nothing of;
+                            // a cancellation ends the race.
+                            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                            return .failed
+                        }
+                    }
+                    group.addTask {
+                        try await Task.sleep(for: remaining)
+                        return .outOfTime
+                    }
+                    defer { group.cancelAll() }
+                    return try await group.next() ?? .failed
+                }
+                if Task.isCancelled { throw CancellationError() }
+                switch outcome {
+                case .drawn(let drawn):
+                    fingerprint = drawn
+                case .failed:
                     fingerprint = nil
+                case .outOfTime:
+                    notes[number] = "Lamp ran out of time to check whether this slide's design is stale, so it is "
+                        + "drawn as stored; render the deck again with fewer slides to check it."
+                    continue
                 }
                 drawnBefore[key] = .some(fingerprint)
             }

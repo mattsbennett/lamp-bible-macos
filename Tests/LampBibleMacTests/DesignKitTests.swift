@@ -966,6 +966,27 @@ struct DesignKitTests {
         #expect(notes.keys.sorted() == [1, 2] && notes.values.allSatisfy { $0.contains("ran out of time") }, "\(notes)")
     }
 
+    /// A drawing begun within the budget is cut short where the budget
+    /// ends: a page that never readies is said not checked, not waited on
+    /// (Codex, on round 9's fix). The page can never ready, so the outcome
+    /// doesn't hang on how fast anything runs.
+    @Test func aDrawingInFlightStopsAtTheBudget() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "<!doctype html><script>window.lamp = { ready: new Promise(() => {}) };</script>"
+            .write(to: root.appendingPathComponent("Assets/never.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let design = LampPresentationSlideDesign(page: "Assets/never.html", still: "Assets/never-0.jpg", drawn: .init(with: "w"))
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .title, blocks: [.init(kind: .title, text: "One")], design: design),
+        ])
+        let notes = try await LampDesignTool.staleNotes(
+            in: deck, numbers: [1], workspace: root, budget: .milliseconds(300), session: { session }
+        )
+        #expect(notes[1]?.contains("ran out of time") == true, "\(notes)")
+    }
+
     /// Settings Swift's `String` holds equal but whose bytes differ, `é`
     /// composed and decomposed, are drawn apart: the fingerprint hashes
     /// bytes (Codex, round 8 on item 8).
