@@ -24,7 +24,10 @@ struct StudioDesignerTests {
     }
 
     static func request(_ columns: Double, writes: Bool = true) -> LampStudioDesigner.Request {
-        .init(slideID: "s", page: page, settings: ["columns": .number(columns)], theme: .vespers, size: .widescreen, writes: writes)
+        .init(
+            deckID: "d", slideID: "s", page: page, settings: ["columns": .number(columns)], theme: .vespers, size: .widescreen,
+            writes: writes
+        )
     }
 
     @Test func aDrawingIsWrittenIntoTheLibraryAndHandedBack() async throws {
@@ -72,5 +75,33 @@ struct StudioDesignerTests {
         #expect(designer.schemas[Self.page]?.isEmpty == false)
         #expect(landed.drawings.isEmpty && designer.timings.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: assets.path))
+    }
+
+    /// A drawing lands only in the deck it was asked in, and nowhere once
+    /// what was asked is forgotten, as an undo forgets it; and the slide's
+    /// drawing is seen the moment it is asked (Codex, on item 10's fifth
+    /// commit).
+    @Test func aDrawingLandsOnlyWhereItWasAsked() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        var seen = false
+        withObservationTracking { _ = designer.isDrawing("s") } onChange: { seen = true }
+        designer.ask(Self.request(2))
+        #expect(seen && designer.isDrawing("s"))
+        await designer.settled()
+        #expect(!designer.isDrawing("s"))
+        let (drawing, request) = try #require(landed.drawings.first)
+        let slide = LampPresentationSlide(id: "s", layout: .titleAndBody, blocks: [.init(kind: .title, text: "T")])
+        var deck = LampPresentationDeck(title: "D", theme: .vespers, slides: [slide])
+        deck.id = "d"
+        var other = deck
+        other.id = "e"
+        #expect(designer.applying(drawing, for: request, to: deck, altText: "A") != nil)
+        #expect(designer.applying(drawing, for: request, to: other, altText: "A") == nil)
+        designer.forgetAll()
+        #expect(designer.applying(drawing, for: request, to: deck, altText: "A") == nil)
     }
 }

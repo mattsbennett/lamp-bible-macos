@@ -430,12 +430,9 @@ struct SlideStudioView: View {
             return renderer
         }
         made.landed = { [weak made] drawing, request in
-            guard let made, let current = deck, let asked = made.asked[drawing.slideID],
+            guard let made, let current = deck,
                   let slide = current.slides.first(where: { $0.id == drawing.slideID }),
-                  let edited = LampStudioDesign.applying(
-                      drawing, to: current, asking: asked.page, settings: asked.settings,
-                      altText: Self.designAltText(of: slide)
-                  )
+                  let edited = made.applying(drawing, for: request, to: current, altText: Self.designAltText(of: slide))
             else { return }
             if let interaction = request.interaction { history.noteInteraction(interaction) }
             deck = edited
@@ -671,7 +668,16 @@ struct SlideStudioView: View {
             if !isLoading { inbox.note(decks) }
         }
         .task { if designer == nil { designer = makeDesigner() } }
+        // The designer's callback holds this window's state: let go with
+        // the window (Codex, on item 10's fifth commit).
+        .onDisappear {
+            designer?.landed = nil
+            designer = nil
+        }
         .onChange(of: deck) { previousDeck, updatedDeck in
+            // An undo, a redo or another deck: what was asked of a design no
+            // longer stands, so a drawing still to land lands nowhere.
+            if isRestoring || previousDeck?.id != updatedDeck?.id { designer?.forgetAll() }
             if let previousDeck, !isRestoring, previousDeck.id == updatedDeck?.id {
                 // Only an edit to the deck on screen. Changing deck is a move,
                 // not something to undo, and `applySelection` clears the
@@ -4964,7 +4970,7 @@ private struct StudioDesignSettings: View {
     ) -> LampStudioDesigner.Request {
         let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
         return .init(
-            slideID: slide.id, page: page, settings: settings, theme: theme, size: size, writes: writes,
+            deckID: deck.id, slideID: slide.id, page: page, settings: settings, theme: theme, size: size, writes: writes,
             interaction: interaction
         )
     }
@@ -5025,11 +5031,14 @@ private struct StudioDesignSettings: View {
             ))
             .tint(Color.lampAccentMuted)
         case .count:
+            // Shown as drawn, within the page's bounds: a stored count past
+            // them is no number to show (Codex, on item 10's fifth commit).
+            let shown = min(max(number(setting), low), high)
             Stepper(value: Binding(
-                get: { min(max(number(setting), low), high) },
+                get: { shown },
                 set: { set(setting.name, .number($0.rounded()), as: .choice) }
             ), in: low...high, step: max(setting.step ?? 1, 1)) {
-                Text("\(label): \(Int(number(setting)))")
+                Text("\(label): \(Int(shown.rounded()))")
             }
         case .amount:
             VStack(alignment: .leading, spacing: 4) {

@@ -441,6 +441,9 @@ public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
 public final class LampStudioDesigner {
     /// One drawing asked for a slide.
     public struct Request: Equatable, Sendable {
+        /// The deck the slide was in when the drawing was asked: a drawing
+        /// lands only in it (Codex, on item 10's fifth commit).
+        public var deckID: String
         public var slideID: String
         public var page: String
         public var settings: [String: LampPresentationSlideDesign.Setting]
@@ -454,10 +457,11 @@ public final class LampStudioDesigner {
         public var interaction: LampDeckEditHistory.Interaction?
 
         public init(
-            slideID: String, page: String, settings: [String: LampPresentationSlideDesign.Setting],
+            deckID: String, slideID: String, page: String, settings: [String: LampPresentationSlideDesign.Setting],
             theme: LampPresentationTheme, size: LampDesignRenderer.Size, writes: Bool = true,
             interaction: LampDeckEditHistory.Interaction? = nil
         ) {
+            self.deckID = deckID
             self.slideID = slideID
             self.page = page
             self.settings = settings
@@ -480,6 +484,10 @@ public final class LampStudioDesigner {
     public private(set) var timings: [Duration] = []
     /// How many drawings have been drawn, for tests.
     public private(set) var drawn = 0
+    /// The slides with a drawing in flight or waiting, observed, so Studio
+    /// shows one the moment it is asked and drops it the moment it lands
+    /// (Codex, on item 10's fifth commit).
+    public private(set) var drawingSlides: Set<String> = []
     /// Told of each drawing that lands for a request that writes: the
     /// drawing, and the request it answers. Studio writes it into the deck.
     public var landed: ((LampStudioDrawing, Request) -> Void)?
@@ -499,7 +507,26 @@ public final class LampStudioDesigner {
     }
 
     /// Whether the slide has a drawing in flight or waiting.
-    public func isDrawing(_ slideID: String) -> Bool { redraws.isDrawing(slideID) }
+    public func isDrawing(_ slideID: String) -> Bool { drawingSlides.contains(slideID) }
+
+    /// `deck` with `drawing`, the answer to `request`, written into it, or
+    /// nil to leave the deck alone: where the deck isn't the one it was
+    /// asked in, or its slide no longer asks for what was drawn
+    /// (`LampStudioDesign.applying`), as after `forgetAll`.
+    public func applying(
+        _ drawing: LampStudioDrawing, for request: Request, to deck: LampPresentationDeck, altText: String
+    ) -> LampPresentationDeck? {
+        guard deck.id == request.deckID, let asked = asked[drawing.slideID] else { return nil }
+        return LampStudioDesign.applying(drawing, to: deck, asking: asked.page, settings: asked.settings, altText: altText)
+    }
+
+    /// Forgets what every slide asks: a drawing in flight or waiting then
+    /// lands in no deck. For an undo, a redo or another deck, where what
+    /// was asked no longer stands (Codex, on item 10's fifth commit).
+    public func forgetAll() {
+        asked = [:]
+        askedAt = [:]
+    }
 
     /// Asks for `request`: drawn now where its slide has none in flight,
     /// else waiting in place of any that was.
@@ -508,6 +535,7 @@ public final class LampStudioDesigner {
             askedAt[request.slideID] = .now
             asked[request.slideID] = (request.page, request.settings)
         }
+        drawingSlides.insert(request.slideID)
         if let now = redraws.ask(request, for: request.slideID) { start(now) }
     }
 
@@ -518,6 +546,7 @@ public final class LampStudioDesigner {
             askedAt[request.slideID] = now
             asked[request.slideID] = (request.page, request.settings)
         }
+        drawingSlides.formUnion(requests.map(\.slideID))
         for request in redraws.askAll(requests.map { ($0.slideID, $0) }, selected: selected) { start(request) }
     }
 
@@ -526,6 +555,7 @@ public final class LampStudioDesigner {
         askedAt[slideID] = nil
         asked[slideID] = nil
         for request in redraws.forget(slideID) { start(request) }
+        if !redraws.isDrawing(slideID) { drawingSlides.remove(slideID) }
     }
 
     /// Returns once no drawing is running or waiting to start: for tests,
@@ -540,6 +570,7 @@ public final class LampStudioDesigner {
         Task { @MainActor in
             await draw(request)
             for next in redraws.landed(for: request.slideID) { start(next) }
+            if !redraws.isDrawing(request.slideID) { drawingSlides.remove(request.slideID) }
             running -= 1
             if running == 0 {
                 let woken = waiters
