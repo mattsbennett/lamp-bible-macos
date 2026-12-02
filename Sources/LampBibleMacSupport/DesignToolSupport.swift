@@ -350,7 +350,8 @@ public enum LampDesignTool {
     /// `workspace`, in the slide's theme and size with the settings it was
     /// given, writing nothing, a fingerprint other than the design's `with`
     /// says its still no longer is what the page draws; a page that isn't
-    /// there, that the still can't be checked. Slides not in `numbers`, a
+    /// there, that the still can't be checked. A kit page is drawn from the
+    /// kit, so is checked whatever the workspace holds (record 0135). Slides not in `numbers`, a
     /// design with no page or no `with`, and a page that can't be drawn
     /// are said nothing of here: the validators speak of the design's shape.
     /// Nothing is drawn again by itself: the still is drawn as stored.
@@ -384,8 +385,10 @@ public enum LampDesignTool {
             let slide = deck.slides[number - 1]
             guard let design = slide.design, let page = design.page,
                   LampPresentationDeckValidator.isSafeAssetPath(page), let with = design.drawn?.with else { continue }
+            // A kit page is drawn from the kit alone, whatever the
+            // workspace holds (record 0135).
             let file = workspace.appendingPathComponent(page)
-            guard FileManager.default.fileExists(atPath: file.path) else {
+            guard LampDesignRenderer.isKitPage(page) || FileManager.default.fileExists(atPath: file.path) else {
                 notes[number] = "This slide's design was drawn by ‘\(page)’, which isn't in the workspace, so whether "
                     + "its still is current can't be checked; it is drawn as stored."
                 continue

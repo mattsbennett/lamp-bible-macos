@@ -41,6 +41,17 @@ public final class LampDesignRenderer {
     /// stylesheet, its script and its templates (item 7 of the slide design
     /// layer plan). Design pages only; an animation's page isn't served it.
     nonisolated public static let kitPath = "/lamp/kit/"
+    /// Where a design's page names a kit page: `lamp/kit/templates/<name>.html`.
+    nonisolated public static let kitPagePrefix = "lamp/kit/templates/"
+    nonisolated static let kitPagesFolder = "templates/"
+
+    /// Whether `page` names one of the kit's own pages, drawn from the kit
+    /// alone: `lamp/kit/templates/<name>.html`, one name, no other step.
+    nonisolated public static func isKitPage(_ page: String) -> Bool {
+        guard page.hasPrefix(kitPagePrefix) else { return false }
+        let name = page.dropFirst(kitPagePrefix.count)
+        return name.hasSuffix(".html") && !name.contains("/") && !name.hasPrefix(".") && name.count > ".html".count
+    }
     /// What a setting's value, or a schema's default, may be.
     public enum Value: Codable, Equatable, Sendable {
         case bool(Bool)
@@ -403,7 +414,9 @@ public final class LampDesignRenderer {
     /// Lamp's kit, and nothing else (records 0114 and 0119): `Assets` is opened from the
     /// workspace, following no link, when the drawing starts, and every file
     /// is read through that folder as `LampWorkspaceFiles.openSoleFile`
-    /// reaches one.
+    /// reaches one. A kit page, `lamp/kit/templates/<name>.html` that the
+    /// kit's manifest lists, is drawn from the kit alone: no workspace is
+    /// opened, and the folder served as `Assets` is empty (record 0135).
     public func render(
         page: String,
         in workspace: URL,
@@ -414,9 +427,15 @@ public final class LampDesignRenderer {
         guard (128...3_840).contains(size.width), (128...3_840).contains(size.height),
               size.width % 2 == 0, size.height % 2 == 0
         else { throw RenderError.badSize(size.width, size.height) }
-        let inAssets = String(page.dropFirst(Self.assets.count + 1))
-        guard page.hasPrefix(Self.assets + "/"), ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased()),
-              LampPresentationDeckValidator.isSafeAssetPath(page)
+        // A kit page, `lamp/kit/templates/<name>.html`, is drawn from the
+        // kit alone: no workspace is opened and `Assets` is an empty folder,
+        // so it draws the same on any Mac and bakes in nothing of this one's
+        // (record 0135; the slide design layer plan's item 10).
+        let kitPage = Self.isKitPage(page)
+        let inAssets = kitPage ? "" : String(page.dropFirst(Self.assets.count + 1))
+        guard kitPage || (page.hasPrefix(Self.assets + "/")
+                          && ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased())
+                          && LampPresentationDeckValidator.isSafeAssetPath(page))
         else { throw RenderError.notAPage(page) }
         // One drawing at a time, each in its turn: a second waits for the
         // first rather than being refused, so `render_deck`'s stale check
@@ -428,19 +447,27 @@ public final class LampDesignRenderer {
         // waits leaves at once (Codex, round 3 on item 8).
         try await takeTurn()
         defer { passTurn() }
-        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard root >= 0 else { throw RenderError.notAPage(page) }
-        defer { Darwin.close(root) }
-        guard let assets = try? LampWorkspaceFiles.openPlainFolder(Self.assets, in: root) else {
-            throw RenderError.notAPage(page)
+        let assets: Int32
+        if kitPage {
+            assets = open("/var/empty", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard assets >= 0 else { throw RenderError.notAPage(page) }
+        } else {
+            let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard root >= 0 else { throw RenderError.notAPage(page) }
+            defer { Darwin.close(root) }
+            guard let opened = try? LampWorkspaceFiles.openPlainFolder(Self.assets, in: root) else {
+                throw RenderError.notAPage(page)
+            }
+            do {
+                let (file, _) = try LampWorkspaceFiles.openSoleFile(inAssets, in: opened)
+                Darwin.close(file)
+            } catch {
+                Darwin.close(opened)
+                throw RenderError.notAPage(page)
+            }
+            assets = opened
         }
         defer { Darwin.close(assets) }
-        do {
-            let (file, _) = try LampWorkspaceFiles.openSoleFile(inAssets, in: assets)
-            Darwin.close(file)
-        } catch {
-            throw RenderError.notAPage(page)
-        }
 
         var stages: [(stage: String, seconds: Double)] = []
         var clock = ContinuousClock.now
@@ -456,6 +483,10 @@ public final class LampDesignRenderer {
             stage("setup")
         }
         guard let rules, let threeFiles, let kitFiles, let keepWebGPU else { throw RenderError.offlineRulesUnavailable }
+        // A kit page is one the kit's manifest lists.
+        if kitPage, case .failure = kitFiles.file(String(page.dropFirst(Self.kitPagePrefix.count - Self.kitPagesFolder.count))) {
+            throw RenderError.notAPage(page)
+        }
 
         var tokens = Tokens(theme: theme, height: size.height)
         var notes = tokens.notes
@@ -498,7 +529,7 @@ public final class LampDesignRenderer {
             if let code { throw RenderError.webGPUFrameNotKept(LampAnimationRenderer.webGPUFailureText(code)) }
         }
 
-        let relative = inAssets.split(separator: "/").map {
+        let relative = (kitPage ? page : inAssets).split(separator: "/").map {
             $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? String($0)
         }.joined(separator: "/")
         try await step("to load", readyWait) {

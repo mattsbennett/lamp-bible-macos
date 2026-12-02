@@ -1014,6 +1014,73 @@ struct DesignKitTests {
         #expect(asked.times == 2, "drawn \(asked.times) times")
     }
 
+    /// A kit page is drawn from the kit alone, in any workspace or none:
+    /// its fingerprint follows the template and the kit's bytes, not the
+    /// workspace; a page the kit doesn't list, or a path out of it, is
+    /// refused (record 0135; the slide design layer plan's item 10, commit
+    /// 3).
+    @Test func aKitPageIsDrawnFromTheKitAlone() async throws {
+        let empty = try folder()
+        defer { try? FileManager.default.removeItem(at: empty) }
+        let other = try folder()
+        defer { try? FileManager.default.removeItem(at: other) }
+        // A file in one workspace's Assets, named as a kit page asks for one,
+        // which a kit page can't reach.
+        try Data("x".utf8).write(to: other.appendingPathComponent("Assets/cards.js"))
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let here = try await session.render(page: "lamp/kit/templates/cards.html", in: empty, theme: .vespers)
+        let there = try await session.render(page: "lamp/kit/templates/cards.html", in: other, theme: .vespers)
+        #expect(here.fingerprint == there.fingerprint)
+        #expect(!here.frames.isEmpty)
+        let table = try await session.render(page: "lamp/kit/templates/table.html", in: empty, theme: .vespers)
+        #expect(table.fingerprint != here.fingerprint)
+        // Refused as no page before anything is loaded, not failed in
+        // loading: a page the kit's manifest doesn't list among them.
+        for page in ["lamp/kit/templates/none.html", "lamp/kit/templates/../kit.css", "lamp/kit/kit.css"] {
+            do {
+                _ = try await session.render(page: page, in: empty, theme: .vespers)
+                Issue.record("\(page) was drawn")
+            } catch LampDesignRenderer.RenderError.notAPage(let refused) {
+                #expect(refused == page)
+            } catch {
+                Issue.record("\(page): \(error)")
+            }
+        }
+        // A picture setting that climbs out of the kit to where a
+        // workspace's Assets would be served reaches nothing: the word study
+        // drawn so where a picture lies there is drawn as where none does.
+        try Self.writeStripes(to: other.appendingPathComponent("Assets/photo.png"))
+        func outcome(in workspace: URL) async -> String {
+            do {
+                return try await session.render(
+                    page: "lamp/kit/templates/word-study.html", in: workspace, theme: .vespers,
+                    settings: ["picture": .text("../../../photo.png")]
+                ).fingerprint
+            } catch {
+                return "\(error)"
+            }
+        }
+        let reaching = await outcome(in: other)
+        #expect(reaching == (await outcome(in: empty)), "\(reaching)")
+        #expect(LampDesignRenderer.isKitPage("lamp/kit/templates/cards.html"))
+        #expect(!LampDesignRenderer.isKitPage("lamp/kit/templates/sub/cards.html"))
+        #expect(!LampDesignRenderer.isKitPage("Assets/cards.html"))
+    }
+
+    /// The stale check checks a kit design with no page in the workspace:
+    /// drawn from the kit, a fingerprint other than its `with` is stale.
+    @Test func theStaleCheckChecksAKitDesign() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let design = LampPresentationSlideDesign(page: "lamp/kit/templates/quote.html", still: "Assets/quote-0.jpg", drawn: .init(with: "w"))
+        let deck = LampPresentationDeck(title: "D", slides: [.init(layout: .title, blocks: [.init(kind: .title, text: "Q")], design: design)])
+        let notes = try await LampDesignTool.staleNotes(in: deck, numbers: [1], workspace: root, session: { session })
+        #expect(notes[1]?.contains("is stale") == true, "\(notes)")
+    }
+
     /// The lit ground is lit from the tokens: without grain, each pixel is
     /// the ground with the accent's glow from a light above the top left,
     /// then the vignette's shade toward the edges, as computed here from
