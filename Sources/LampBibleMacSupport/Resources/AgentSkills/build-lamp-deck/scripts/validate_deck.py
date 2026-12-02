@@ -958,7 +958,8 @@ def composed_plan(slide: dict, blocks: list):
     if not frames:
         return None
     names = [name for _, name in frames]
-    background = next((index for index, block in enumerate(blocks) if is_background(block)), None)
+    # The picture behind, a design's still among them (record 0127).
+    background = background_index(blocks, design_still(slide))
     # The layout's picture or chart beside the words: the first that isn't
     # behind the slide, on a layout with a place for one.
     side = next(
@@ -1634,11 +1635,12 @@ def layout_reading(slide: dict, blocks: list, composed) -> tuple[str, object, li
     variant = variant if isinstance(variant, str) and VARIANTS.get(variant) is not None and layout in VARIANTS[variant] else None
     reading = [dict(blocks[index], kind=kinds[index]) for index in order]
     background = composed["background"]
-    if background is not None:
+    if background is not None and background != DESIGN_STILL:
         reading.insert(sorted(order + [background]).index(background), blocks[background])
     # A blank slide pairs no citation, setting them all at its foot.
     pairs_nothing = layout == "blank" and any(kinds[index] == "citation" for index in order)
-    if pairs_nothing or any(kind in FRAMED_KINDS for _, kind in undrawn_blocks(layout, reading, variant)):
+    still = design_still(slide)
+    if pairs_nothing or any(kind in FRAMED_KINDS for _, kind in undrawn_blocks(layout, reading, variant, still)):
         layout, variant = "title-and-body", None
         titled = False
         for index in order:
@@ -2078,17 +2080,149 @@ def is_background(block: object) -> bool:
     )
 
 
-def undrawn_blocks(layout: str, blocks: list, variant: object = None) -> list[tuple[int, str]]:
+# The picture behind a slide that draws a design and no block names its
+# still: drawn, but no block's index.
+DESIGN_STILL = -1
+
+
+def design_still(slide: object):
+    """The still a slide's design draws, where its path is safe; else None.
+    Mirrors core's `LampPresentationSlideDesign.drawnStill` (record 0127)."""
+    design = slide.get("design") if isinstance(slide, dict) else None
+    if not isinstance(design, dict):
+        return None
+    still = design.get("still")
+    return still if isinstance(still, str) and safe_asset_path(still) else None
+
+
+def names_still(block: object, still) -> bool:
+    """Whether `block` is a background block naming a design's `still`:
+    drawn as the still, reading none of the block's own picture fields."""
+    return still is not None and is_background(block) and block.get("assetPath") == still
+
+
+def background_index(blocks: list, still=None):
+    """The picture behind the slide, as core's `plan` takes it: with a
+    design's still, the first background block naming it, or `DESIGN_STILL`
+    where none does (record 0127); else the first background block."""
+    if still is not None:
+        return next((index for index, block in enumerate(blocks) if names_still(block, still)), DESIGN_STILL)
+    return next((index for index, block in enumerate(blocks) if is_background(block)), None)
+
+
+DESIGN_FIELDS = (
+    ("page", "a design's page is a file in the workspace's Assets, such as Assets/steps.html; this one isn't, so "
+     "it is left out"),
+    ("still", "a design's still is a file in Assets, such as Assets/steps-3f9a.png; this one isn't, so the slide "
+     "is drawn as if it had no design"),
+    ("settings", "a design's settings are an object of names; these aren't, so they are left out"),
+    ("drawn", "a design's drawn is an object of with and frames; this one isn't, so it is left out"),
+    ("drawn.with", "drawn.with is the fingerprint render_design gave, as text; this one isn't, so it is left out"),
+    ("drawn.frames", "drawn.frames is a list of frames; this one isn't, so it is left out"),
+)
+DESIGN_LONGEST_TEXT = 200
+
+
+def design_unreadable(design: dict) -> set:
+    """The fields of `design` Lamp can't read, by their path, as core reads
+    them leniently (`LampPresentationSlideDesign`): a page or still that
+    isn't a safe asset path, settings that aren't an object or a setting
+    that isn't true or false, a finite number or text of at most 200
+    characters, and a drawn, its with or its frames of the wrong shape."""
+    unreadable = set()
+    for field in ("page", "still"):
+        value = design.get(field)
+        if value is not None and not (isinstance(value, str) and safe_asset_path(value)):
+            unreadable.add(field)
+    settings = design.get("settings")
+    if settings is not None:
+        if not isinstance(settings, dict):
+            unreadable.add("settings")
+        else:
+            for name, value in settings.items():
+                readable = (
+                    isinstance(value, bool)
+                    or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value))
+                    or (isinstance(value, str) and len(characters(value)) <= DESIGN_LONGEST_TEXT)
+                )
+                if not readable:
+                    unreadable.add(f"settings.{name}")
+    drawn = design.get("drawn")
+    if drawn is not None:
+        if not isinstance(drawn, dict):
+            unreadable.add("drawn")
+        else:
+            if drawn.get("with") is not None and not isinstance(drawn.get("with"), str):
+                unreadable.add("drawn.with")
+            if drawn.get("frames") is not None and not isinstance(drawn.get("frames"), list):
+                unreadable.add("drawn.frames")
+    return unreadable
+
+
+def design_warnings(slide: dict, blocks: list, composed, path: str) -> list[str]:
+    """A slide's design's warnings, each where core's validator gives it
+    (`designIssues`, record 0127): one that isn't an object, a field Lamp
+    can't read, a design naming no still, and, where the page drew frames,
+    a background block naming its still and a slide with no composition
+    to set its words in."""
+    design = slide.get("design")
+    if design is None:
+        return []
+    if not isinstance(design, dict):
+        return [
+            f"{path}.design: a slide's design is an object of its page, settings, still and what drew it; this "
+            "one isn't, so the slide is drawn without it"
+        ]
+    warnings = []
+    unreadable = design_unreadable(design)
+    for field, message in DESIGN_FIELDS:
+        if field in unreadable:
+            warnings.append(f"{path}.design.{field}: {message}")
+    for field in sorted(field for field in unreadable if field.startswith("settings.")):
+        warnings.append(
+            f"{path}.design.{field}: a setting is true or false, a number, or text of at most "
+            f"{DESIGN_LONGEST_TEXT} characters; this one isn't, so it is left out"
+        )
+    if design.get("still") is None:
+        warnings.append(
+            f"{path}.design.still: this design names no still, so the slide is drawn as if it had no design. "
+            "Give it the still render_design wrote"
+        )
+    still = design_still(slide)
+    drawn = design.get("drawn")
+    frames = drawn.get("frames") if isinstance(drawn, dict) else None
+    if still is None or not isinstance(frames, list) or not frames:
+        return warnings
+    for index, block in enumerate(blocks):
+        if names_still(block, still):
+            warnings.append(
+                f"{path}.blocks[{index}]: this picture is the design's still, and the design drew frames: a Lamp "
+                "that doesn't know designs draws it behind the layout's words, across cards drawn for the "
+                "frames. Leave it out; the design draws the still"
+            )
+    if composed is None:
+        warnings.append(
+            f"{path}.design: this design drew frames for words, but the slide has no composition to set them "
+            "in: the layout's words lie across what was drawn for the frames. Give the slide the composition "
+            "render_design returned"
+        )
+    return warnings
+
+
+def undrawn_blocks(layout: str, blocks: list, variant: object = None, still=None) -> list[tuple[int, str]]:
     """Indexes and kinds of blocks this layout will not draw.
 
     A picture behind the slide is taken first, on every layout, and the rest
-    is read as if it were not there. A second one is not drawn. With no
-    picture beside the prose, the first caption credits the one behind.
+    is read as if it were not there: a design's `still` where it draws one
+    (record 0127), else the first background block. Another one is not
+    drawn. With no picture beside the prose, the first caption credits the
+    one behind.
     """
+    background = background_index(blocks, still)
     backgrounds = [index for index, block in enumerate(blocks) if is_background(block)]
     rest = [None if is_background(block) else block for block in blocks]
-    undrawn_backgrounds = [(index, "image") for index in backgrounds[1:]]
-    if backgrounds and not any(
+    undrawn_backgrounds = [(index, "image") for index in backgrounds if index != background]
+    if background is not None and not any(
         isinstance(b, dict) and b.get("kind") == "image" for b in rest
     ):
         credit = next(
@@ -3044,6 +3178,9 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             errors.append(f"{path}.blocks: this layout requires content")
         # A slide arranged by its author, in frames its blocks name.
         composed = composed_plan(slide, blocks)
+        # A slide's design (record 0127), every fault a warning. Mirrors
+        # core's `designIssues`.
+        warnings.extend(design_warnings(slide, blocks, composed, path))
         if slide.get("composition") is not None:
             composition_errors, composition_warnings = composition_issues(
                 slide, composed, path, drawn_theme(theme, slide) if isinstance(theme, dict) else theme, theme,
@@ -3065,7 +3202,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 stored_variant if isinstance(stored_variant, str) and VARIANTS.get(stored_variant) is not None
                 and slide.get("layout") in VARIANTS[stored_variant] else None
             )
-            layout_omits = {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, stored_variant)}
+            layout_omits = {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, stored_variant, design_still(slide))}
             for index in composed["ignored"]:
                 refusal = composed["refusals"].get(index)
                 removal = ", or remove the slide's composition, whose layout draws it" if index not in layout_omits else ""
@@ -3083,7 +3220,13 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
         # that has one, of those Lamp can play. Mirrors core.
         # A composed slide plays what it draws: the picture behind it and the
         # one a frame holds (core's record 0069, amended).
+        # A background block naming a design's still is drawn as the still,
+        # which plays nothing (record 0127).
+        media_still = design_still(slide)
+
         def drawn_media(index: int) -> bool:
+            if names_still(blocks[index], media_still):
+                return False
             if composed is None:
                 return True
             held = composed["held"]
@@ -3361,7 +3504,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 and slide.get("layout") in VARIANTS[plain_variant]
                 else None
             )
-            layout_leaves = {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, plain_variant)}
+            layout_leaves = {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, plain_variant, design_still(slide))}
 
             def missing(index: int, field: str, file: str, what: str, otherwise: str) -> str:
                 if composed is not None and index in composed["ignored"]:
@@ -3376,6 +3519,14 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                     )
                 return f"{path}.blocks[{index}].{field}: no file at {file!r}; {otherwise}"
 
+            # A design's still that isn't here draws the slide's ground (record
+            # 0127).
+            still = design_still(slide)
+            if still is not None and not (deck_directory / still).is_file():
+                warnings.append(
+                    f"{path}.design.still: no file at {still!r}; the slide draws its ground behind the words "
+                    "until the design's still is delivered beside the deck"
+                )
             for index, block in enumerate(blocks):
                 if not isinstance(block, dict) or block.get("kind") != "image":
                     continue
@@ -3471,7 +3622,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
                 and slide.get("layout") in VARIANTS[layout_variant]
                 else None
             )
-            for index, kind in undrawn_blocks(slide.get("layout", ""), blocks, drawn_variant):
+            for index, kind in undrawn_blocks(slide.get("layout", ""), blocks, drawn_variant, design_still(slide)):
                 layout = str(slide.get("layout"))
                 warnings.append(
                     f"{path}.blocks[{index}]: A {layout} slide does not draw "

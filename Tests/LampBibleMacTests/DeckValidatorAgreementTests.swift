@@ -1578,6 +1578,78 @@ struct DeckValidatorAgreementTests {
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }
 
+    /// A slide's design (core record 0127), read from the deck's raw JSON:
+    /// one that isn't an object, each field of a shape Lamp can't read, one
+    /// naming no still, a framed one with its still as a block and no
+    /// composition, a still a frame's clip plays beside, pictures behind
+    /// that aren't the still, and stills not delivered. Both validators
+    /// warn in the same places, and Lamp opens the deck.
+    @Test func bothValidatorsReadADesignAlike() throws {
+        let long = String(repeating: "x", count: 201)
+        func slide(_ index: Int, design: String, blocks: [String], composition: String? = nil) -> String {
+            let arranged = composition.map { #""composition":\#($0),"# } ?? ""
+            return #"{"id":"s\#(index)","layout":"title-and-body","isHidden":false,"speakerNotes":"",\#(arranged)"design":\#(design),"blocks":[\#(blocks.joined(separator: ","))]}"#
+        }
+        func title(_ id: String, frame: String? = nil) -> String {
+            #"{"id":"\#(id)","kind":"title","text":"Heading"\#(frame.map { #","frame":"\#($0)""# } ?? "")}"#
+        }
+        func behind(_ id: String, _ path: String, extra: String = "") -> String {
+            #"{"id":"\#(id)","kind":"image","text":"","assetPath":"\#(path)","altText":"A","placement":"background"\#(extra)}"#
+        }
+        let frames = #"[{"name":"f","x":0.1,"y":0.1,"width":0.5,"height":0.3}]"#
+        let composition = #"{"frames":[{"name":"f","x":0.1,"y":0.1,"width":0.4,"height":0.3},{"name":"p","x":0.6,"y":0.1,"width":0.35,"height":0.6}]}"#
+        let clip = #","clip":{"source":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}"#
+        let slides = [
+            slide(0, design: #""steps""#, blocks: [title("t0")]),
+            slide(1, design: #"{"page":3,"still":"../x.png","settings":{"a":[1],"b":true,"c":"\#(long)","d":null,"e":2.5},"drawn":{"with":2,"frames":{}},"later":1}"#,
+                  blocks: [title("t1")]),
+            slide(2, design: #"{"still":"Assets/s2.png","settings":"x","drawn":"y"}"#, blocks: [title("t2")]),
+            slide(3, design: #"{"page":"Assets/p.html","still":null}"#, blocks: [title("t3")]),
+            // Framed, its still also a block, a picture behind that isn't
+            // it, and no composition.
+            slide(4, design: #"{"still":"Assets/s4.png","drawn":{"with":"w","frames":\#(frames)}}"#,
+                  blocks: [behind("other4", "Assets/other.png"), title("t4"), behind("old4", "Assets/s4.png"),
+                           #"{"id":"c4","kind":"caption","text":"Credit"}"#]),
+            // Composed: the still's block carries a clip, and a frame holds
+            // a picture with another, which is the one played.
+            slide(5, design: #"{"still":"Assets/s5.png","drawn":{"with":"w","frames":\#(frames)}}"#,
+                  blocks: [behind("old5", "Assets/s5.png", extra: clip), title("t5", frame: "f"),
+                           #"{"id":"h5","kind":"image","text":"","assetPath":"Assets/h5.png","altText":"H","frame":"p"\#(clip)}"#],
+                  composition: composition),
+            // Composed, no block naming the still: every picture behind is
+            // left out, and the caption credits the still.
+            slide(6, design: #"{"still":"Assets/s6.png","drawn":{"with":"w","frames":[]}}"#,
+                  blocks: [behind("a6", "Assets/a.png"), behind("b6", "Assets/b.png"), title("t6", frame: "f"),
+                           #"{"id":"c6","kind":"caption","text":"Credit"}"#],
+                  composition: composition),
+            // Frameless, its still a block for an old phone: only its file.
+            slide(7, design: #"{"still":"Assets/s7.png","drawn":{"with":"w","frames":[]}}"#,
+                  blocks: [behind("old7", "Assets/s7.png"), title("t7")]),
+        ]
+        let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
+            + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
+            + #""slides":["# + slides.joined(separator: ",") + "]}"
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        let fromPython = try pythonWarningPaths(forJSON: Data(json.utf8))
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        #expect(fromSwift.isSuperset(of: [
+            "slides[0].design",
+            "slides[1].design.page", "slides[1].design.still", "slides[1].design.settings.a",
+            "slides[1].design.settings.c", "slides[1].design.settings.d", "slides[1].design.drawn.with",
+            "slides[1].design.drawn.frames",
+            "slides[2].design.settings", "slides[2].design.drawn", "slides[2].design.still",
+            "slides[3].design.still",
+            "slides[4].blocks[2]", "slides[4].design", "slides[4].blocks[0]",
+            "slides[6].blocks[0]", "slides[6].blocks[1]",
+            "slides[7].design.still",
+        ]), "\(fromSwift.sorted())")
+        #expect(!fromSwift.contains("slides[1].design.settings.b") && !fromSwift.contains("slides[1].design.settings.e"))
+        #expect(!fromSwift.contains("slides[5].blocks[2].clip"))
+        #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
+        #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
+    }
+
     /// Both validators count a comparison's words alike in pointed Hebrew,
     /// whose combining marks no composed form takes in: a column of 500
     /// words is compared, and one of 501 is too long to (record 0105).
