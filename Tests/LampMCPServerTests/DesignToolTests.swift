@@ -333,7 +333,10 @@ struct DesignToolTests {
 
     /// The skill, the deck format and the MCP prompt draw a slide's
     /// structure with `render_design`, frames returned to paste, and no
-    /// longer by hand over a canvas page the theme never reached.
+    /// longer by hand over a canvas page the theme never reached; they paste
+    /// the slide's `design`, which Lamp draws as its ground (core record
+    /// 0127), say a stale one is noted, and no longer speak of a time
+    /// before Lamp drew a design.
     @Test func theDeckGuidanceDrawsStructureWithRenderDesign() throws {
         let skill = try String(contentsOf: Self.skill.appendingPathComponent("SKILL.md"), encoding: .utf8)
         let format = try String(contentsOf: Self.skill.appendingPathComponent("references/deck-format.md"), encoding: .utf8)
@@ -345,7 +348,10 @@ struct DesignToolTests {
             #expect(!text.contains("same fractions"), "\(name)")
         }
         for (name, text) in [("skill", skill), ("format", format), ("prompt", prompt)] {
-            #expect(text.contains("`tint`, `motion` or `focus`"), "\(name)")
+            #expect(text.contains("`design`"), "\(name)")
+            #expect(text.contains("stale"), "\(name)")
+            #expect(!text.localizedCaseInsensitiveContains("until Lamp draws a design"), "\(name)")
+            #expect(!text.contains("softens"), "\(name)")
         }
     }
 

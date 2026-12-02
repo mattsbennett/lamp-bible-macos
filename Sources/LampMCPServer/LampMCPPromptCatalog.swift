@@ -369,12 +369,13 @@ public enum LampMCPPromptCatalog {
       shades from them), and mark each place for words with \
       `data-lamp-frame`, moved but never clipped, turned or resized. Draw it \
       with `render_design` in a workspace session, giving the deck and the \
-      slide, and paste what it returns under `use`: the background block \
-      first, the composition, and each block of words given its frame. Never \
-      place frames over drawn shapes by hand. Set no \
-      `tint`, `motion` or `focus` on that picture, keep fine lines away from \
-      the words, which Lamp softens the picture under, and render it again \
-      after a change of page, setting or theme.
+      slide, and paste what it returns under `use`: its `design` as the \
+      slide's design, the composition, each block of words given its frame, \
+      and a background block first where `use` has one. Never place frames \
+      over drawn shapes by hand. Lamp draws the still as the page drew it, \
+      nothing softened under the words, so keep fine lines away from them; \
+      render it again after a change of page, setting or theme, and act on \
+      `render_deck`'s note of a stale design.
     - **Copy**: headings as plain phrases, never a label and a colon; no `·` \
       or `≈`; a quotation as a whole sentence rather than a clipped phrase.
 

@@ -141,7 +141,9 @@ Every slide has:
 
 It may also have a `composition`, which places its words in frames of your own
 (see "Arranging a slide yourself"), a `backgroundColor` (see "A slide's own
-background"), and a `theme` of its own (see "A slide's own theme").
+background"), a `theme` of its own (see "A slide's own theme"), and a
+`design`, a design page's still as its ground (see "A design behind the
+slide").
 
 Supported layouts:
 
@@ -1224,21 +1226,42 @@ What holds for every design page, a template's or your own:
   1080 or 1440 by 1080. A `theme` in place of the deck draws widescreen, for
   trying a page out.
 - **What comes back.** The still, written beside the page as
-  `Assets/name-1a2b3c4d.jpg`, and `use`: a `background` block naming it and
-  a `composition` of the frames, each with its size, scale, ink and rule.
-  Put the background block first in the slide's blocks and write its
-  `altText`, set the composition, and give each block of words the `frame`
-  it goes in; `takes` says what each frame is for. `frames` gives each
-  frame's rect with its `surface`, `settings` the page's controls, `applied`
-  what it was given, `with` a fingerprint of what drew it, and `notes`
-  anything Lamp left out. Lamp never writes the deck.
-- **Until Lamp draws a design as its own ground**, the still is a picture
-  behind the slide like any other, softened slightly under the words. Set no
-  `tint`, `motion` or `focus` on its block, any of which would move or change
-  it off its frames, and keep hairlines away from where words fall; a `wash`
-  is fine. The still's name changes whenever the picture does: render again
-  after changing the page, a setting or the theme, and write the new name
-  into the deck.
+  `Assets/name-1a2b3c4d.jpg`, and `use`: the slide's `design`, a
+  `composition` of the frames, each with its size, scale, ink and rule, and,
+  only where the page drew no frames, a `background` block naming the still.
+  Set the design as the slide's `design` and the composition as its
+  `composition`, give each block of words the `frame` it goes in (`takes`
+  says what each frame is for), and where there is a background block, put
+  it first in the slide's blocks and write its `altText`. `frames` gives
+  each frame's rect with its `surface`, `settings` the page's controls,
+  `applied` what it was given, `with` a fingerprint of what drew it, and
+  `notes` anything Lamp left out. Lamp never writes the deck.
+- **The slide's `design`.** `{"page", "settings", "still", "drawn": {"with",
+  "frames"}}`: the page that drew it, what it was given, the still, and the
+  fingerprint and frames of the drawing, as `use` gives them; paste it
+  whole. Lamp draws the still as the slide's ground, as the page drew it:
+  nothing is softened under the words, and no `tint`, `wash`, `focus`,
+  `motion` or `video` is read for it, so give it none. Its words are judged
+  over the still as it is, a hairline or grain where words fall included,
+  each cell of the slide by its darkest and lightest pixel. A design that
+  isn't of this shape, a field Lamp can't read, a still that isn't a file in
+  `Assets` or isn't there, and a design with no still are warned of, and the
+  slide is drawn as if it had no design; keys Lamp doesn't know are dropped
+  when it writes the deck. The page stays in the workspace and never syncs:
+  a deck opened on another Mac draws the still as stored.
+- **An older Lamp** doesn't know `design`. Where the page drew no frames, it
+  draws the background block `use` gave, a ground with nothing laid out for
+  frames. Where the page drew frames there is no such block, since an older
+  Lamp would lay its layout's words across the cards drawn for them: it
+  draws the slide on its theme's ground, and both validators warn of a
+  background block naming a framed design's still, and of a framed design
+  on a slide with no composition. Check with `render_deck`'s `plain`.
+- **Stale.** The still's name changes whenever the picture does: render again
+  after changing the page, a file it reads, a setting or the theme, and
+  paste the new `use`. `render_deck`, in the workspace, draws each design's
+  page again without writing and notes a slide whose still is no longer
+  what its page draws, or whose page isn't there. Nothing redraws a design
+  by itself.
 - **What the page may load.** Files in its folder, Lamp's kit and Lamp's
   three.js, under the same content security policy as an animation's page:
   no network, `eval`, workers or WebAssembly, and no link or hard link.
