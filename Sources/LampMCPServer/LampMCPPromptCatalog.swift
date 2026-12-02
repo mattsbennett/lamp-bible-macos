@@ -266,8 +266,9 @@ public enum LampMCPPromptCatalog {
       in a frame it names as words do. A design page drawn with \
       `render_design` returns the frames and the picture behind as `use` to \
       paste. Choose its layout as if there were no composition, since that is \
-      what an older Lamp draws, and check it with `render_deck`'s \
-      `plain: true`. Do not invent unsupported fields. An animation is a video, made with the \
+      what an older Lamp draws; where the deck will be shown on one, such as \
+      an iPhone still on 1.2.1, check it with `render_deck`'s `plain: true`, \
+      and otherwise the check is yours to skip. Do not invent unsupported fields. An animation is a video, made with the \
       `render_animation` tool or with any other tool and brought in with \
       `prepare_video`, in a session opened on a writing's workspace, never a \
       field of the deck.
