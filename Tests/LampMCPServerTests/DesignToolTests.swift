@@ -223,6 +223,65 @@ struct DesignToolTests {
         #expect(try await notes()[2]?.contains { $0.contains("isn't in the workspace") } == true)
     }
 
+    /// A kit page is drawn by render_design from the kit (core record
+    /// 0135), its still written into the workspace's Assets, so a stale kit
+    /// design's redraw works as a workspace page's does; and render_deck
+    /// checks a kit design with no workspace at all, and says where a deck
+    /// names a template this Lamp doesn't have (Codex, on item 10's third
+    /// commit).
+    @Test func aKitDesignIsDrawnAndCheckedWithOrWithoutAWorkspace() async throws {
+        let kit = try fixture()
+        defer { try? FileManager.default.removeItem(at: kit.root) }
+        let drawn = try report(try await kit.handler.call(name: "render_design", arguments: [
+            "page": .string("lamp/kit/templates/quote.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
+        ]))
+        let still = try #require(drawn["still"] as? String)
+        #expect(still.hasPrefix("Assets/quote-") && still.hasSuffix(".jpg"), "\(still)")
+        #expect(FileManager.default.fileExists(atPath: kit.workspace.appendingPathComponent(still).path))
+        let use = try #require(drawn["use"] as? [String: Any])
+        let design = try JSONDecoder().decode(
+            LampPresentationSlideDesign.self, from: JSONSerialization.data(withJSONObject: try #require(use["design"]))
+        )
+        #expect(design.page == "lamp/kit/templates/quote.html" && design.still == still)
+
+        // With no workspace: the current design is said nothing of, a stale
+        // one is, a template the kit lacks is, and a workspace page isn't
+        // checked.
+        let bare = try self.fixture(workspace: false)
+        defer { try? FileManager.default.removeItem(at: bare.root) }
+        var deck = try #require(try JSONSerialization.jsonObject(with: Data(Self.deck.utf8)) as? [String: Any])
+        var slides = try #require(deck["slides"] as? [[String: Any]])
+        func designed(_ slide: [String: Any], _ design: [String: Any]) -> [String: Any] {
+            var slide = slide
+            slide["design"] = design
+            return slide
+        }
+        let current = try JSONSerialization.jsonObject(with: JSONEncoder().encode(design))
+        slides = [
+            designed(slides[0], try #require(current as? [String: Any])),
+            designed(slides[0], ["page": "lamp/kit/templates/quote.html", "still": still, "drawn": ["with": "w"]]),
+            designed(slides[0], ["page": "lamp/kit/templates/missing.html", "still": still, "drawn": ["with": "w"]]),
+            designed(slides[0], ["page": "Assets/cards.html", "still": still, "drawn": ["with": "w"]]),
+        ].enumerated().map { index, slide in
+            var slide = slide
+            slide["id"] = "k\(index)"
+            return slide
+        }
+        deck["slides"] = slides
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: deck), as: UTF8.self)
+        let result = try await bare.handler.call(name: "render_deck", arguments: ["deck": .string(text), "width": .int(320)])
+        guard case .text(let reportText, _, _)? = result.content.first else { throw CancellationError() }
+        let rendered = try #require(try JSONSerialization.jsonObject(with: Data(reportText.utf8)) as? [String: Any])
+        let reports = try #require(rendered["slides"] as? [[String: Any]])
+        let notes = Dictionary(uniqueKeysWithValues: reports.compactMap { slide in
+            (slide["index"] as? Int).map { ($0, (slide["notes"] as? [String]) ?? []) }
+        })
+        #expect(notes[1]?.contains { $0.contains("stale") || $0.contains("can't be checked") } == false, "\(notes)")
+        #expect(notes[2]?.contains { $0.contains("design is stale") } == true, "\(notes)")
+        #expect(notes[3]?.contains { $0.contains("this Lamp's kit doesn't have") } == true, "\(notes)")
+        #expect(notes[4]?.contains { $0.contains("stale") || $0.contains("can't be checked") } == false, "\(notes)")
+    }
+
     @Test func aThemeGivenDrawsWidescreenAndADeckWithNoSlideItsOwn() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

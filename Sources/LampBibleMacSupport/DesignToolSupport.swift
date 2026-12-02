@@ -359,7 +359,7 @@ public enum LampDesignTool {
     /// drawings (Codex, round 3 on item 8).
     @MainActor
     public static func staleNotes(
-        in deck: LampPresentationDeck, numbers: [Int], workspace: URL,
+        in deck: LampPresentationDeck, numbers: [Int], workspace: URL?,
         budget: Duration = .seconds(120), session: () async throws -> LampDesignRenderer
     ) async throws -> [Int: String] {
         var notes: [Int: String] = [:]
@@ -386,12 +386,16 @@ public enum LampDesignTool {
             guard let design = slide.design, let page = design.page,
                   LampPresentationDeckValidator.isSafeAssetPath(page), let with = design.drawn?.with else { continue }
             // A kit page is drawn from the kit alone, whatever the
-            // workspace holds (record 0135).
-            let file = workspace.appendingPathComponent(page)
-            guard LampDesignRenderer.isKitPage(page) || FileManager.default.fileExists(atPath: file.path) else {
-                notes[number] = "This slide's design was drawn by ‘\(page)’, which isn't in the workspace, so whether "
-                    + "its still is current can't be checked; it is drawn as stored."
-                continue
+            // workspace holds, and with none (record 0135; Codex, on item
+            // 10's third commit); a workspace page only in its workspace.
+            let kitPage = LampDesignRenderer.isKitPage(page)
+            if !kitPage {
+                guard let workspace else { continue }
+                guard FileManager.default.fileExists(atPath: workspace.appendingPathComponent(page).path) else {
+                    notes[number] = "This slide's design was drawn by ‘\(page)’, which isn't in the workspace, so whether "
+                        + "its still is current can't be checked; it is drawn as stored."
+                    continue
+                }
             }
             let (theme, size) = theme(of: slide, in: deck)
             let settings = (design.settings ?? [:]).mapValues { setting -> LampDesignRenderer.Value in
@@ -426,14 +430,18 @@ public enum LampDesignTool {
                 // begun near its end can't outlast it, waiting for the
                 // renderer or for a page that never readies (Codex, on
                 // round 9's fix). Cut short, the slide is said not checked.
-                enum Outcome: Sendable { case drawn(String), failed, outOfTime }
+                enum Outcome: Sendable { case drawn(String), failed, noKitPage, outOfTime }
                 let remaining = budget - (ContinuousClock.now - started)
                 let outcome = try await withThrowingTaskGroup(of: Outcome.self) { group in
                     group.addTask { @MainActor in
                         do {
                             return .drawn(try await renderer.render(
-                                page: page, in: workspace, size: size, theme: theme, settings: applied
+                                page: page, in: workspace ?? URL(fileURLWithPath: "/var/empty"), size: size, theme: theme,
+                                settings: applied
                             ).fingerprint)
+                        } catch LampDesignRenderer.RenderError.notAPage where kitPage {
+                            // A template this Lamp's kit doesn't list.
+                            return .noKitPage
                         } catch {
                             // A page that can't be drawn is said nothing of;
                             // a cancellation ends the race.
@@ -454,6 +462,10 @@ public enum LampDesignTool {
                     fingerprint = drawn
                 case .failed:
                     fingerprint = nil
+                case .noKitPage:
+                    notes[number] = "This slide's design was drawn by Lamp's template ‘\(page)’, which this Lamp's kit "
+                        + "doesn't have, so whether its still is current can't be checked; it is drawn as stored."
+                    continue
                 case .outOfTime:
                     notes[number] = "Lamp ran out of time to check whether this slide's design is stale, so it is "
                         + "drawn as stored; render the deck again with fewer slides to check it."
@@ -497,13 +509,17 @@ public enum LampDesignTool {
         let handle: Int32
 
         init(page: String, in workspace: URL) throws {
-            path = (page as NSString).deletingLastPathComponent
+            // A kit page's still goes into the workspace's Assets, where a
+            // design's still is kept (record 0135; Codex, on item 10's third
+            // commit).
+            let kitPage = LampDesignRenderer.isKitPage(page)
+            path = kitPage ? LampDesignRenderer.assets : (page as NSString).deletingLastPathComponent
             let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard root >= 0 else { throw ToolError.stillNotWritten("the workspace can't be opened") }
             defer { close(root) }
             // A page whose folder isn't reached is no page, as the renderer
             // would say.
-            guard page.hasPrefix(LampDesignRenderer.assets + "/"),
+            guard kitPage || page.hasPrefix(LampDesignRenderer.assets + "/"),
                   let handle = try? LampWorkspaceFiles.openPlainFolder(path, in: root)
             else { throw LampDesignRenderer.RenderError.notAPage(page) }
             self.handle = handle

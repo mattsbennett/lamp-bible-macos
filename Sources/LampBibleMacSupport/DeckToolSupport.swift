@@ -440,11 +440,12 @@ public enum LampDeckTools {
                 slideNumbers: slideNumbers,
                 width: width
             )
-            // In a workspace, a design whose page now draws another still
-            // than the one stored is said to be stale (core record 0130); a
-            // plain drawing's deck has none, `withoutComposition` having
-            // taken them out.
-            if let workspace, let designSession,
+            // A design whose page now draws another still than the one
+            // stored is said to be stale (core record 0130): a workspace
+            // page's in its workspace, a kit page's anywhere (0135). A plain
+            // drawing's deck has none, `withoutComposition` having taken
+            // them out.
+            if let designSession,
                let deck = try? LampPresentationDeckStore.decodeUnvalidated(deckJSON) {
                 let stale = try await LampDesignTool.staleNotes(
                     in: deck, numbers: report.slides.map(\.index), workspace: workspace, session: designSession
