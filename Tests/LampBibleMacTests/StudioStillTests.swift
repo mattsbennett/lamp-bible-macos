@@ -24,14 +24,20 @@ struct StudioStillTests {
         return try #require(context.makeImage())
     }
 
-    @Test func studiosStillIsRenderDesignsFileUnderRenderDesignsName() throws {
+    @Test func studiosStillIsRenderDesignsFileUnderRenderDesignsName() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-studio-still-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let image = try Self.picture()
         let size = LampDesignRenderer.Size(width: 320, height: 180)
         // The library's Assets, not there yet: made.
         let assets = root.appendingPathComponent("Presentations/Assets", isDirectory: true)
-        let path = try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets)
+        // Written off the main thread, as Studio's drawings land on it.
+        final class Told: @unchecked Sendable { var onMain: [Bool] = [] }
+        let told = Told()
+        let path = try await LampStudioStill.$writing.withValue({ told.onMain.append($0) }) {
+            try await LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets)
+        }
+        #expect(told.onMain == [false])
         let name = String(path.dropFirst("Assets/".count))
         let bytes = try Data(contentsOf: assets.appendingPathComponent(name))
         #expect(bytes == (try LampDesignTool.stillJPEG(image, size: size)))
@@ -50,7 +56,8 @@ struct StudioStillTests {
         #expect(try Data(contentsOf: workspace.appendingPathComponent(written)) == bytes)
 
         // Written again: the same name, one file, its bytes the same.
-        #expect(try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets) == path)
+        let again = try await LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets)
+        #expect(again == path)
         #expect(try FileManager.default.contentsOfDirectory(atPath: assets.path) == [name])
         #expect(try Data(contentsOf: assets.appendingPathComponent(name)) == bytes)
     }
@@ -98,7 +105,7 @@ struct StudioStillTests {
         let image = try Self.picture()
         let task = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
-            return try LampStudioStill.write(
+            return try await LampStudioStill.write(
                 image, page: "lamp/kit/templates/cards.html", size: .init(width: 320, height: 180), assets: assets
             )
         }

@@ -789,7 +789,7 @@ public enum LampAnimationRenderer {
     /// replaces is set aside, and if any rename fails the earlier ones are
     /// put back. Every step goes by the folder's handle, so no link on the way
     /// is followed, and only a plain file is ever replaced.
-    static func publish(_ files: [(file: URL, name: String)], in folder: Int32) throws {
+    nonisolated static func publish(_ files: [(file: URL, name: String)], in folder: Int32) throws {
         for (_, name) in files {
             guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { throw RenderError.outputMoved }
             var existing = stat()
@@ -912,7 +912,7 @@ public enum LampAnimationRenderer {
         return buffer
     }
 
-    static func jpeg(_ image: CGImage, width: Int, height: Int, quality: Double) throws -> Data {
+    nonisolated static func jpeg(_ image: CGImage, width: Int, height: Int, quality: Double) throws -> Data {
         guard let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue

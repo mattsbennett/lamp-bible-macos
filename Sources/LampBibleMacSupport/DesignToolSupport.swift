@@ -576,8 +576,7 @@ public enum LampDesignTool {
     /// `image` as a design's still is written: a JPEG at the slide's size, at
     /// `stillQuality`. What the template matrix judges, so it judges the
     /// bytes a deck holds (core record 0124, amended).
-    @MainActor
-    static func stillJPEG(_ image: CGImage, size: LampDesignRenderer.Size) throws -> Data {
+    nonisolated static func stillJPEG(_ image: CGImage, size: LampDesignRenderer.Size) throws -> Data {
         try LampAnimationRenderer.jpeg(image, width: size.width, height: size.height, quality: stillQuality)
     }
 
@@ -613,19 +612,21 @@ public enum LampDesignTool {
     /// through the renderer's publisher, which stages it, checks for
     /// cancellation and renames it in, replacing what was there: under a
     /// name that stands for its bytes, that is the same picture (core record
-    /// 0136). Returns its name.
-    @MainActor
-    static func writeStill(
+    /// 0136). Returns its name. Bound to no actor: Studio runs it off the
+    /// main one (`LampStudioStill`).
+    nonisolated static func writeStill(
         _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
         checking: () throws -> Void = {}
     ) throws -> String {
         let bytes = try stillJPEG(image, size: size)
         let name = stillName(stem: stem, bytes: bytes)
-        try checking()
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: scratch) }
         try bytes.write(to: scratch, options: .atomic)
+        // Checked last, just before the still is placed (Codex, on the
+        // fourth commit's ruling).
+        try checking()
         try LampAnimationRenderer.publish([(scratch, name)], in: folder)
         return name
     }
@@ -681,19 +682,33 @@ public enum LampStudioStill {
     /// Writes `image`, drawn from `page` at `size`, into `assets`, the
     /// library's `Assets` folder, making it where it is missing. Returns
     /// the still's path as a deck names it, `Assets/<template>-<16 hex>.jpg`.
-    @MainActor
+    /// Encoded, hashed and written off the main actor, which keeps only the
+    /// drawing (the slide design layer plan's item 10; Codex, on the fourth
+    /// commit's ruling); a cancellation reaches the writing.
     public static func write(
         _ image: CGImage, page: String, size: LampDesignRenderer.Size, assets: URL
-    ) throws -> String {
-        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
-        let folder = open(assets.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard folder >= 0 else {
-            throw LampDesignTool.ToolError.stillNotWritten("the library's Assets folder can't be opened")
+    ) async throws -> String {
+        let told = writing
+        let work = Task.detached(priority: .userInitiated) { () throws -> String in
+            told?(Thread.isMainThread)
+            try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+            let folder = open(assets.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard folder >= 0 else {
+                throw LampDesignTool.ToolError.stillNotWritten("the library's Assets folder can't be opened")
+            }
+            defer { close(folder) }
+            let name = try LampDesignTool.writeStill(image, stem: LampDesignTool.stillStem(of: page), size: size, into: folder)
+            return "\(LampPresentationDeckStore.assetsDirectoryName)/\(name)"
         }
-        defer { close(folder) }
-        let name = try LampDesignTool.writeStill(image, stem: LampDesignTool.stillStem(of: page), size: size, into: folder)
-        return "\(LampPresentationDeckStore.assetsDirectoryName)/\(name)"
+        return try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
+
+    /// Told, for tests, whether a still is being written on the main thread.
+    @TaskLocal static var writing: (@Sendable (Bool) -> Void)?
 }
 
 /// How Studio writes a design into a deck (the slide design layer plan's
