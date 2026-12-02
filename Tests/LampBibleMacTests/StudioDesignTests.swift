@@ -76,6 +76,12 @@ struct StudioDesignTests {
         var standard = deck
         standard.aspectRatio = standard.aspectRatio == .widescreen ? .standard : .widescreen
         #expect(LampStudioDesign.applying(drawing, to: standard, asking: page, settings: settings, altText: "A") == nil)
+        // Asked for the same text, its bytes other: `é` decomposed, which a
+        // page may draw apart from `é` composed (Codex, on commit 1).
+        var composed = drawing
+        composed.settings = ["title": .text("caf\u{E9}")]
+        #expect(LampStudioDesign.applying(composed, to: deck, asking: page, settings: ["title": .text("cafe\u{301}")], altText: "A") == nil)
+        #expect(LampStudioDesign.applying(composed, to: deck, asking: page, settings: ["title": .text("caf\u{E9}")], altText: "A") != nil)
         // The slide gone.
         var emptied = deck
         emptied.slides[0].id = "other"

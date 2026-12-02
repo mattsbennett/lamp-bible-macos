@@ -602,12 +602,12 @@ public enum LampStudioDesign {
         _ drawing: LampStudioDrawing, to deck: LampPresentationDeck,
         asking page: String, settings: [String: LampPresentationSlideDesign.Setting], altText: String
     ) -> LampPresentationDeck? {
-        guard drawing.page == page, drawing.settings == settings,
+        guard sameBytes(drawing.page, page), sameBytes(drawing.settings, settings),
               let index = deck.slides.firstIndex(where: { $0.id == drawing.slideID })
         else { return nil }
         let slide = deck.slides[index]
         let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
-        guard theme == drawing.theme, size == drawing.size else { return nil }
+        guard sameBytes(theme, drawing.theme), size == drawing.size else { return nil }
         var edited = deck
         let frames = mergedFrames(
             page: drawing.frames, drawnBefore: slide.design?.drawn?.frames ?? [],
@@ -622,6 +622,17 @@ public enum LampStudioDesign {
             altText: altText
         )
         return edited
+    }
+
+    /// Whether two inputs are the same bytes, as the page is handed them and
+    /// the fingerprint hashes them: Swift's `String` holds `é` composed and
+    /// decomposed equal, and a page may draw them apart (Codex, on item 10's
+    /// first commit).
+    static func sameBytes<Value: Encodable>(_ a: Value, _ b: Value) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let left = try? encoder.encode(a), let right = try? encoder.encode(b) else { return false }
+        return left == right
     }
 
     /// The slide's frames once a drawing lands: each frame the page drew,
