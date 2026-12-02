@@ -774,6 +774,13 @@ struct SlideStudioFramesTests {
         typealias V = LampPresentationFrameVerdict
         #expect(SlideStudioFrames.lines([V.inkReplaced(asked: "#7A7A7A", drawn: "#F9FAFB")])
             == .init(ink: "Not readable here; Lamp is using #F9FAFB."))
+        // An unknown name, the slide's ink replaced, and the replacement
+        // short too: the name is still said (Codex, round 5 on item 8).
+        #expect(SlideStudioFrames.lines([
+            V.inheritedInkReplaced(inherited: "#7A7A7A", drawn: "#F9FAFB", unknownAsked: "silver"),
+            V.replacedShort(drawn: "#F9FAFB", contrast: 3.64),
+        ]).ink == "‘silver’ isn’t a colour Lamp knows. Not readable here, and nothing in the theme reads better: "
+            + "Lamp’s #F9FAFB reaches only 3.6:1.")
         #expect(SlideStudioFrames.lines([V.inheritedInkReplaced(inherited: "#7A7A7A", drawn: "#F9FAFB", unknownAsked: nil)]).ink
             == "The slide’s ink, #7A7A7A, is not readable here; Lamp is using #F9FAFB.")
         #expect(SlideStudioFrames.lines([V.short(asked: "foreground", drawn: "#F9FAFB", contrast: 4.21, kept: true)]).ink

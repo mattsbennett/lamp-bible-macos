@@ -246,6 +246,9 @@ enum SlideStudioFrames {
         func unknown(_ asked: String?) -> String {
             asked.map { "‘\($0)’ isn’t a colour Lamp knows. " } ?? ""
         }
+        // An unknown ink name said earlier, kept when a later verdict says
+        // the ink drawn falls short too (Codex, round 5 on item 8).
+        var named = ""
         for verdict in verdicts {
             switch verdict {
             case let .inkReplaced(_, drawn):
@@ -255,6 +258,7 @@ enum SlideStudioFrames {
                     ? "Lamp is using \(drawn)."
                     : "Lamp is using the slide’s ink, \(drawn).")
             case let .inheritedInkReplaced(inherited, drawn, asked):
+                named = unknown(asked)
                 lines.ink = unknown(asked)
                     + "The slide’s ink, \(inherited), is not readable here; Lamp is using \(drawn)."
             case let .short(asked, drawn, value, kept):
@@ -269,7 +273,8 @@ enum SlideStudioFrames {
             case .backingReplaced(_, .nothing):
                 lines.backing = "The words don’t read on this colour here; Lamp draws no backing."
             case let .replacedShort(drawn, value):
-                lines.ink = "Not readable here, and nothing in the theme reads better: Lamp’s \(drawn) reaches only "
+                lines.ink = named
+                    + "Not readable here, and nothing in the theme reads better: Lamp’s \(drawn) reaches only "
                     + "\(reach(value)):1."
             case let .ruleShort(value):
                 lines.rule = "The rule reaches only \(reach(value)):1 where it stands, in every colour Lamp has."

@@ -1673,7 +1673,7 @@ struct DeckValidatorAgreementTests {
                            #"{"id":"side8","kind":"image","text":"","assetPath":"Assets/side.png","altText":"S"\#(clip)}"#]),
             // A number too large for a Double, and 101 flags, each one
             // character to Swift (Codex, round 2 on item 8).
-            slide(9, design: #"{"still":"Assets/s9.png","settings":{"big":1\#(String(repeating: "0", count: 400)),"flags":"\#(String(repeating: "🇺🇸", count: 101))","family":"\#(String(repeating: "👨‍👩‍👧", count: 201))"}}"#,
+            slide(9, design: #"{"still":"Assets/s9.png","settings":{"big":1\#(String(repeating: "0", count: 400)),"flags":"\#(String(repeating: "🇺🇸", count: 101))","family":"\#(String(repeating: "👨‍👩‍👧", count: 201))","headshake":"\#(String(repeating: "🙂‍↔️", count: 200))","blackbird":"\#(String(repeating: "🐦‍⬛", count: 201))"}}"#,
                   blocks: [title("t9")]),
             // Indic conjuncts at the limit, each one character to Swift
             // (GB9c): `क्ष` 200 times, and with a joiner after the virama;
