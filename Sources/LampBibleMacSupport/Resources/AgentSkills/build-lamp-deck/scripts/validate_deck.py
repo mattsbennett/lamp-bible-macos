@@ -2809,6 +2809,19 @@ def video_advice(path: str, deck_directory: Path, limit: int, use: str) -> list[
     return advice
 
 
+def still_opens(deck_directory: Path, relative: str) -> bool:
+    """Whether a design's still opens as Lamp's workspace walk opens it:
+    a plain file reached one part at a time, following no link. A still
+    that is a link, or under one, is missing to the preview, which then
+    draws the theme's ground, so it is missing here too (Codex, round 5 on
+    item 8)."""
+    descriptor = open_in_deck(deck_directory, relative)
+    if descriptor is None:
+        return False
+    os.close(descriptor)
+    return True
+
+
 def file_is_there(path: Path) -> bool:
     """Whether `path` is a file beside the deck. One that can't be asked
     of, such as a name longer than the file system takes, isn't there, and
@@ -3797,7 +3810,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
             # A design's still that isn't here draws the slide's ground (record
             # 0127).
             still = design_still(slide)
-            if still is not None and not file_is_there(deck_directory / still):
+            if still is not None and not still_opens(deck_directory, still):
                 warnings.append(
                     f"{path}.design.still: no file at {still!r}; the slide draws its ground behind the words "
                     "until the design's still is delivered beside the deck"

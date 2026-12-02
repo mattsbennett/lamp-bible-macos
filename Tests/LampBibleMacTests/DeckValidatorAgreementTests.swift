@@ -1578,6 +1578,46 @@ struct DeckValidatorAgreementTests {
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }
 
+    /// A design's still is checked as Lamp's workspace walk opens it,
+    /// following no link: a still that is a link, or under a linked folder,
+    /// draws the theme's ground in `render_deck`, so the script says it's
+    /// missing; a plain file beside the deck isn't (Codex, round 5 on item
+    /// 8).
+    @Test func aDesignsStillReachedThroughALinkIsMissing() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let assets = directory.appendingPathComponent("Assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: assets.appendingPathComponent("real.png"))
+        try FileManager.default.createSymbolicLink(
+            at: assets.appendingPathComponent("link.png"), withDestinationURL: assets.appendingPathComponent("real.png")
+        )
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("Linked"), withDestinationURL: assets
+        )
+        func slide(_ index: Int, _ still: String) -> String {
+            #"{"id":"s\#(index)","layout":"title","isHidden":false,"speakerNotes":"","design":{"still":"\#(still)","drawn":{"with":"w","frames":[]}},"blocks":[{"id":"t\#(index)","kind":"title","text":"Heading"}]}"#
+        }
+        let json = #"{"title":"Links","slides":[\#(slide(0, "Assets/real.png")),\#(slide(1, "Assets/link.png")),\#(slide(2, "Linked/real.png"))]}"#
+        let deckURL = directory.appendingPathComponent("presentation.lampdeck")
+        try Data(json.utf8).write(to: deckURL)
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", scriptURL.path, deckURL.path]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        let missing = Set(output.split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix("WARNING ") && $0.contains("design.still: no file") }
+            .compactMap { $0.dropFirst("WARNING ".count).split(separator: ":").first.map(String.init) })
+        #expect(missing == ["slides[1].design.still", "slides[2].design.still"], "\(output)")
+    }
+
     /// A slide's design (core record 0127), read from the deck's raw JSON:
     /// one that isn't an object, each field of a shape Lamp can't read, one
     /// naming no still, a framed one with its still as a block and no
