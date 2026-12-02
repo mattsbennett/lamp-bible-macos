@@ -409,7 +409,8 @@ public enum LampDeckTools {
         slideNumbers: [Int]?,
         width: Double,
         workspace: URL? = nil,
-        plain: Bool = false
+        plain: Bool = false,
+        designSession: (() async throws -> LampDesignRenderer)? = nil
     ) async throws -> RenderResult {
         let deckJSON = plain ? try Self.withoutComposition(deckJSON) : deckJSON
         return try await inScratchDirectory { scratch in
@@ -429,7 +430,7 @@ public enum LampDeckTools {
                 return url
             }
             let output = scratch.appendingPathComponent("preview", isDirectory: true)
-            let report = try await LampDeckPreview.render(
+            var report = try await LampDeckPreview.render(
                 deckURL: deckURL,
                 outputDirectory: output,
                 overviewURL: nil,
@@ -439,6 +440,21 @@ public enum LampDeckTools {
                 slideNumbers: slideNumbers,
                 width: width
             )
+            // In a workspace, a design whose page now draws another still
+            // than the one stored is said to be stale (core record 0130); a
+            // plain drawing's deck has none, `withoutComposition` having
+            // taken them out.
+            if let workspace, let designSession,
+               let deck = try? LampPresentationDeckStore.decodeUnvalidated(deckJSON) {
+                let stale = await LampDesignTool.staleNotes(
+                    in: deck, numbers: report.slides.map(\.index), workspace: workspace, session: designSession
+                )
+                for index in report.slides.indices {
+                    guard let note = stale[report.slides[index].index] else { continue }
+                    report.slides[index].notes.append(note)
+                }
+                report.slidesWithProblems = report.slides.filter { !$0.notes.isEmpty }.map(\.index)
+            }
             var images: [SlideImage] = []
             var unreadable: [Int] = []
             for slide in report.slides {

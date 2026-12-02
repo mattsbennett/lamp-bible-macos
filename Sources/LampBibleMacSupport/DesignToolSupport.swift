@@ -321,13 +321,65 @@ public enum LampDesignTool {
             guard number >= 1, number <= deck.slides.count else {
                 throw LampDeckTools.ToolError.noSuchSlide(number, deck.slides.count)
             }
-            let slide = deck.slides[number - 1]
-            var theme = slide.drawnTheme(over: deck.theme)
-            if let ground = slide.backgroundColor, LampPresentationColor(hex: ground) != nil {
-                theme.backgroundColor = ground
-            }
-            return (theme, size)
+            return theme(of: deck.slides[number - 1], in: deck)
         }
+    }
+
+    /// The theme and size `slide` of `deck` draws a design in: the slide's
+    /// own theme over the deck's, and its own ground.
+    static func theme(
+        of slide: LampPresentationSlide, in deck: LampPresentationDeck
+    ) -> (LampPresentationTheme, LampDesignRenderer.Size) {
+        var theme = slide.drawnTheme(over: deck.theme)
+        if let ground = slide.backgroundColor, LampPresentationColor(hex: ground) != nil {
+            theme.backgroundColor = ground
+        }
+        return (theme, deck.aspectRatio == .widescreen ? .widescreen : .standard)
+    }
+
+    /// What `render_deck` says of each slide whose design is stale (core
+    /// record 0130), by its number from 1: drawn again from its page in
+    /// `workspace`, in the slide's theme and size with the settings it was
+    /// given, writing nothing, a fingerprint other than the design's `with`
+    /// says its still no longer is what the page draws; a page that isn't
+    /// there, that the still can't be checked. Slides not in `numbers`, a
+    /// design with no page or no `with`, and a page that can't be drawn
+    /// are said nothing of here: the validators speak of the design's shape.
+    /// Nothing is drawn again by itself: the still is drawn as stored.
+    @MainActor
+    public static func staleNotes(
+        in deck: LampPresentationDeck, numbers: [Int], workspace: URL, session: () async throws -> LampDesignRenderer
+    ) async -> [Int: String] {
+        var notes: [Int: String] = [:]
+        for number in numbers where deck.slides.indices.contains(number - 1) {
+            let slide = deck.slides[number - 1]
+            guard let design = slide.design, let page = design.page,
+                  LampPresentationDeckValidator.isSafeAssetPath(page), let with = design.drawn?.with else { continue }
+            let file = workspace.appendingPathComponent(page)
+            guard FileManager.default.fileExists(atPath: file.path) else {
+                notes[number] = "This slide's design was drawn by ‘\(page)’, which isn't in the workspace, so whether "
+                    + "its still is current can't be checked; it is drawn as stored."
+                continue
+            }
+            let (theme, size) = theme(of: slide, in: deck)
+            let settings = (design.settings ?? [:]).mapValues { setting -> LampDesignRenderer.Value in
+                switch setting {
+                case .bool(let on): .bool(on)
+                case .number(let number): .number(number)
+                case .text(let text): .text(text)
+                }
+            }
+            guard let applied = try? checkedSettings(settings),
+                  let renderer = try? await session(),
+                  let drawn = try? await renderer.render(page: page, in: workspace, size: size, theme: theme, settings: applied)
+            else { continue }
+            if drawn.fingerprint != with {
+                notes[number] = "This slide's design is stale: its page, a file it reads, its settings or the slide's "
+                    + "theme have changed since its still was drawn. Lamp draws the still as stored; run "
+                    + "render_design on ‘\(page)’ again and paste its use."
+            }
+        }
+        return notes
     }
 
     /// A theme from its JSON: a deck theme's shape, its `id` optional.

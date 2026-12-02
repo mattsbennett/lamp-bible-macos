@@ -168,6 +168,56 @@ struct DesignToolTests {
         #expect((use["note"] as? String)?.contains("put background first") == true)
     }
 
+    /// `render_deck` in a workspace says a design is stale where its page
+    /// now draws another still than the one stored, or isn't there, and
+    /// says nothing of one that is current; it draws the still as stored
+    /// and writes nothing (core record 0130).
+    @Test func renderDeckSaysWhereADesignIsStale() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"), "slide": .int(2),
+            "settings": .object(["columns": .int(2)]),
+        ]))
+        let use = try #require(drawn["use"] as? [String: Any])
+        let deckURL = fixture.workspace.appendingPathComponent("presentation.lampdeck")
+        var deck = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: deckURL)) as? [String: Any])
+        var slides = try #require(deck["slides"] as? [[String: Any]])
+        slides[1]["design"] = use["design"]
+        slides[1]["composition"] = use["composition"]
+        deck["slides"] = slides
+        try JSONSerialization.data(withJSONObject: deck).write(to: deckURL)
+
+        func notes(plain: Bool = false) async throws -> [Int: [String]] {
+            let result = try await fixture.handler.call(name: "render_deck", arguments: [
+                "path": .string("presentation.lampdeck"), "width": .int(320), "plain": .bool(plain),
+            ])
+            // The report is the first text; the pictures' titles follow it.
+            guard case .text(let text, _, _)? = result.content.first else { throw CancellationError() }
+            let rendered = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            let reports = try #require(rendered["slides"] as? [[String: Any]])
+            return Dictionary(uniqueKeysWithValues: reports.compactMap { slide in
+                (slide["index"] as? Int).map { ($0, (slide["notes"] as? [String]) ?? []) }
+            })
+        }
+        let stillBefore = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+        // As drawn: nothing said.
+        #expect(try await notes()[2]?.contains { $0.contains("stale") || $0.contains("isn't in the workspace") } == false)
+        // The page changed: stale, and nothing written.
+        try (Self.page + "<!-- changed -->").write(
+            to: fixture.workspace.appendingPathComponent("Assets/cards.html"), atomically: true, encoding: .utf8
+        )
+        let changed = try await notes()
+        #expect(changed[2]?.contains { $0.contains("design is stale") } == true, "\(changed)")
+        #expect(changed[1]?.contains { $0.contains("stale") } == false)
+        #expect(try await notes(plain: true)[2]?.contains { $0.contains("stale") } == false)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path))
+            == Set(stillBefore))
+        // The page gone: said.
+        try FileManager.default.removeItem(at: fixture.workspace.appendingPathComponent("Assets/cards.html"))
+        #expect(try await notes()[2]?.contains { $0.contains("isn't in the workspace") } == true)
+    }
+
     @Test func aThemeGivenDrawsWidescreenAndADeckWithNoSlideItsOwn() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

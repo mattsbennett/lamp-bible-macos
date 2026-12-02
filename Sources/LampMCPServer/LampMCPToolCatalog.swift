@@ -328,7 +328,10 @@ public enum LampMCPToolCatalog {
             format check cannot see a layout: a block that will not draw, text \
             shrunk to fit, content running off the slide, and a quotation that \
             does not match the installed translation are all invisible until \
-            something is drawn. Look at the pictures, and act on every note.
+            something is drawn. In a workspace, a slide whose design's page now \
+            draws another still than the one stored, or isn't there, is noted \
+            as stale; its still is drawn as stored. Look at the pictures, and \
+            act on every note.
             """,
             properties: [
                 "manuscript": string("Optional manuscript, for checking a slide's notes anchor."),
@@ -340,9 +343,9 @@ public enum LampMCPToolCatalog {
                 "width": integer("Pixel width of each slide. Defaults to 1600."),
                 "plain": boolean(
                     "Draw every slide by its layout, as an app that knows no composition "
-                        + "shows a composed one, and without slide themes or type tokens, "
-                        + "which it doesn't know either. Check a composed or themed slide "
-                        + "this way once: it is what a phone not yet updated draws."
+                        + "shows a composed one, and without slide themes, type tokens or "
+                        + "designs, which it doesn't know either. Check a composed, themed or "
+                        + "designed slide this way once: it is what a phone not yet updated draws."
                 ),
             ].merging(deckArguments(workspace: workspace)) { $1 },
             required: workspace ? [] : ["deck"],

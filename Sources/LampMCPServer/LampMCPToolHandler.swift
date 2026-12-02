@@ -419,7 +419,9 @@ public actor LampMCPToolHandler {
             slideNumbers: slides?.isEmpty == true ? nil : slides,
             width: Double(arguments["width"]?.intValue ?? 1_600),
             workspace: workspaceURL,
-            plain: arguments["plain"]?.boolValue ?? false
+            plain: arguments["plain"]?.boolValue ?? false,
+            // Asked for only where a design is checked (core record 0130).
+            designSession: { [self] in try await self.designRenderer() }
         )
         var content: [Tool.Content] = [
             .text(
@@ -518,29 +520,27 @@ public actor LampMCPToolHandler {
                 }
             }
         }
-        guard let three = LampAnimationRuntime.threeFolderURL else { throw LampMCPToolError.noAnimationRuntime }
-        // One session for the helper's life, so a second design draws warm.
-        let session: LampDesignRenderer
-        if let designSession {
-            session = designSession
-        } else {
-            let made = await MainActor.run { LampDesignRenderer(three: three) }
-            // Another call may have stored one while this one hopped to the
-            // main actor: that one is used, so there is one session
-            // (Codex, round 5 on item 6).
-            if let designSession {
-                session = designSession
-            } else {
-                designSession = made
-                session = made
-            }
-        }
+        let session = try await designRenderer()
         let request = LampDesignTool.Request(page: page, source: source, settings: settings)
         let drawn = try await LampDesignTool.render(request, in: workspaceURL, session: session)
         return CallTool.Result(content: [
             .text(text: String(decoding: drawn.json, as: UTF8.self), annotations: nil, _meta: nil),
             .image(data: drawn.sample.base64EncodedString(), mimeType: "image/jpeg", annotations: nil, _meta: nil),
         ], structuredContent: Value?.some(try structuredContent(from: drawn.json)), isError: false)
+    }
+
+    /// The design renderer, one for the helper's life, so a second design
+    /// draws warm: `render_design`'s, and `render_deck`'s for its stale note.
+    private func designRenderer() async throws -> LampDesignRenderer {
+        guard let three = LampAnimationRuntime.threeFolderURL else { throw LampMCPToolError.noAnimationRuntime }
+        if let designSession { return designSession }
+        let made = await MainActor.run { LampDesignRenderer(three: three) }
+        // Another call may have stored one while this one hopped to the
+        // main actor: that one is used, so there is one session (Codex,
+        // round 5 on item 6).
+        if let designSession { return designSession }
+        designSession = made
+        return made
     }
 
     /// Draws an agent's animation page to a looping video and its still,
