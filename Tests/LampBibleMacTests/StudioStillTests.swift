@@ -75,18 +75,5 @@ struct StudioStillTests {
         #expect(try Data(contentsOf: assets.appendingPathComponent("cards-\(digest.prefix(8)).jpg")) == other)
         #expect(try Data(contentsOf: root.appendingPathComponent(path)) == bytes)
 
-        // Another writer taking the name between its being found free and
-        // the still's placing: its file stays, and the still goes on to a
-        // longer name (Codex round 2 on item 10's fourth commit).
-        let racing = root.appendingPathComponent("Racing", isDirectory: true)
-        try FileManager.default.createDirectory(at: racing, withIntermediateDirectories: true)
-        let taken = racing.appendingPathComponent("cards-\(digest.prefix(8)).jpg")
-        let raced = try LampDesignTool.$beforePlacingStill.withValue({
-            if !FileManager.default.fileExists(atPath: taken.path) { try? other.write(to: taken) }
-        }) {
-            try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: racing)
-        }
-        #expect(raced == "Assets/cards-\(digest.prefix(16)).jpg")
-        #expect(try Data(contentsOf: taken) == other)
     }
 }
