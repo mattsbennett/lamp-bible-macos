@@ -25,9 +25,12 @@ enum SlideStudioPictureChoices {
     /// away while this Mac, drawing the design, showed nothing change
     /// (Codex, round 3 on item 8); drawing the design again replaces it.
     /// A framed design's still named by a block is no fallback, but a
-    /// block the validators warn of, and can be removed.
+    /// block the validators warn of, and can be removed; so is a second
+    /// block naming it, which nothing draws (Codex, round 3 on the Mac's
+    /// item 8): only the first is the fallback, as core's `plan` takes it.
     static func isDesignsFallback(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
-        isDesignsStill(block, on: slide) && slide.design?.drewFrames == false
+        guard isDesignsStill(block, on: slide), slide.design?.drewFrames == false else { return false }
+        return slide.blocks.first { isDesignsStill($0, on: slide) }?.id == block.id
     }
 
     /// A picture or chart a slide drew and an edited slide carries but

@@ -105,7 +105,7 @@ enum LampDeckPreview {
             case let .inkUnknown(asked, drawn, inherited): unknownInk = (asked, drawn, inherited)
             case .inkReplaced, .inheritedInkReplaced: ink = verdict
             case let .backingReplaced(asked, laid): backing = (asked, laid)
-            case .short, .inheritedShort: short = verdict
+            case .short, .inheritedShort, .replacedShort: short = verdict
             case .ruleShort: break
             }
         }
@@ -175,6 +175,9 @@ enum LampDeckPreview {
             notes.append("Frame '\(name)' \(unknown(asked))takes the slide theme's foregroundColor \(inherited), "
                 + "which reaches only \(reach(contrast)):1 here; nothing in the theme reads better, so Lamp "
                 + "kept it. Choose a ground or backing it reads on.")
+        case let .replacedShort(drawn, contrast)?:
+            notes.append("Frame '\(name)''s words reach only \(reach(contrast)):1 in \(drawn) too, at the cover its "
+                + "backing draws; nothing in the theme reads better. Choose a ground or backing its words read on.")
         default:
             break
         }

@@ -238,8 +238,11 @@ def extends_grapheme(ch: str) -> bool:
 
 def is_pictographic(ch: str) -> bool:
     """Close to Unicode's Extended_Pictographic: what a zero-width joiner
-    joins into one emoji (GB11)."""
+    joins into one emoji (GB11). Not a regional indicator or a skin-tone
+    modifier, which are neither."""
     code = ord(ch)
+    if 0x1F1E6 <= code <= 0x1F1FF or 0x1F3FB <= code <= 0x1F3FF:
+        return False
     return (
         0x1F000 <= code <= 0x1FAFF
         or 0x2600 <= code <= 0x27BF
@@ -363,6 +366,27 @@ INCB_EXTENDS = (
 )
 
 
+# Prepend (GB9b): a mark that joins the character after it, as U+0600
+# ARABIC NUMBER SIGN does a digit, unless that is a control. Swift's own,
+# read off `String.count` on macOS 27 as the conjunct classes are (Codex,
+# round 3 on the Mac's item 8).
+PREPENDS = frozenset((
+    0x0600, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x06DD, 0x070F, 0x0890, 0x0891, 0x08E2, 0x0D4E, 0x110BD,
+    0x110CD, 0x111C2, 0x111C3, 0x113D1, 0x1193F, 0x11941, 0x11A84, 0x11A85, 0x11A86, 0x11A87, 0x11A88, 0x11A89,
+    0x11D46, 0x11F02,
+))
+
+
+def is_control(ch: str) -> bool:
+    """Whether `ch` is a control to grapheme breaking (GB4, GB5): CR, LF,
+    another control, a line or paragraph separator, or a format character
+    that neither extends nor prepends."""
+    category = unicodedata.category(ch)
+    return category in ("Cc", "Zl", "Zp") or (
+        category == "Cf" and ord(ch) not in PREPENDS and not extends_grapheme(ch)
+    )
+
+
 def in_ranges(code: int, ranges) -> bool:
     """Whether `code` lies in one of `ranges`, each first and last, sorted."""
     low, high = 0, len(ranges)
@@ -381,11 +405,13 @@ def in_ranges(code: int, ranges) -> bool:
 def grapheme_count(text: str) -> int:
     """How many characters Swift counts in `text` (`String.count`, its
     extended grapheme clusters), for a limit Swift applies, such as a
-    design setting's 200: CR LF as one; a mark, a joiner, an emoji modifier
+    design setting's 200: CR LF as one, and every other control a character
+    of its own (GB4, GB5, `is_control`); a mark, a joiner, an emoji modifier
     or a tag with the character before (`extends_grapheme`); an emoji joined
     by a zero-width joiner to the one before (GB11); regional indicators in
     pairs, one flag each (GB12, GB13); a Hangul syllable's jamo together
-    (GB6 to GB8); and an Indic conjunct's consonants together (GB9c,
+    (GB6 to GB8); a prepended mark with the character after it (GB9b,
+    `PREPENDS`); and an Indic conjunct's consonants together (GB9c,
     `INCB_CONSONANTS`). Unnormalized, as Swift counts. A mark newer than
     Python's Unicode data is counted as its own character here and is one
     with the character before to Swift."""
@@ -401,6 +427,10 @@ def grapheme_count(text: str) -> int:
         joins = False
         if previous is not None:
             if previous == "\r" and ch == "\n":
+                joins = True
+            elif is_control(previous) or is_control(ch):
+                joins = False
+            elif ord(previous) in PREPENDS:
                 joins = True
             elif extends_grapheme(ch):
                 joins = True
@@ -422,6 +452,10 @@ def grapheme_count(text: str) -> int:
             indicators = 0
         elif is_pictographic(ch):
             pictographic = True
+        elif unicodedata.category(ch) == "Mc" and not in_ranges(code, INCB_EXTENDS):
+            # A spacing mark isn't an extend: an emoji, then one, then a
+            # joiner, joins nothing after it (GB11).
+            pictographic = False
         indicators = indicators + 1 if 0x1F1E6 <= code <= 0x1F1FF else 0
         if in_ranges(code, INCB_CONSONANTS):
             conjunct = "consonant"
@@ -2304,8 +2338,16 @@ def design_still(slide: object):
 
 def names_still(block: object, still) -> bool:
     """Whether `block` is a background block naming a design's `still`:
-    drawn as the still, reading none of the block's own picture fields."""
-    return still is not None and is_background(block) and block.get("assetPath") == still
+    drawn as the still, reading none of the block's own picture fields.
+    Compared composed (NFC), as Swift compares strings, so an accented name
+    spelled two ways is one still (Codex, round 3 on the Mac's item 8); the
+    paths themselves are left as written, for finding the file."""
+    if still is None or not is_background(block):
+        return False
+    path = block.get("assetPath")
+    return isinstance(path, str) and isinstance(still, str) and (
+        unicodedata.normalize("NFC", path) == unicodedata.normalize("NFC", still)
+    )
 
 
 def background_index(blocks: list, still=None):
@@ -2422,15 +2464,19 @@ def undrawn_blocks(layout: str, blocks: list, variant: object = None, still=None
     A picture behind the slide is taken first, on every layout, and the rest
     is read as if it were not there: a design's `still` where it draws one
     (record 0127), else the first background block. Another one is not
-    drawn. With no picture beside the prose, the first caption credits the
-    one behind.
+    drawn. Where the layout draws no picture or chart beside the prose, the
+    first caption credits the one behind: one the layout leaves out, as a
+    title slide does, is no picture beside it (Codex, round 3 on the Mac's
+    item 8).
     """
     background = background_index(blocks, still)
     backgrounds = [index for index, block in enumerate(blocks) if is_background(block)]
     rest = [None if is_background(block) else block for block in blocks]
     undrawn_backgrounds = [(index, "image") for index in backgrounds if index != background]
+    left_out = {index for index, _ in undrawn_in_layout(layout, rest, variant)}
     if background is not None and not any(
-        isinstance(b, dict) and b.get("kind") == "image" for b in rest
+        isinstance(b, dict) and b.get("kind") in ("image", "chart") and index not in left_out
+        for index, b in enumerate(rest)
     ):
         credit = next(
             (i for i, b in enumerate(rest) if isinstance(b, dict) and b.get("kind") == "caption"),

@@ -166,6 +166,11 @@ struct DesignToolTests {
         )
         #expect(design.still == still && design.drawn?.frames == [] && !design.drewFrames)
         #expect((use["note"] as? String)?.contains("put background first") == true)
+        // No composition, which the validators would warn of, and the
+        // note says to remove one the previous design gave the slide
+        // (Codex, round 3 on the Mac's item 8).
+        #expect(use["composition"] == nil, "\(use.keys.sorted())")
+        #expect((use["note"] as? String)?.contains("remove it and the frame each block was given") == true)
     }
 
     /// `render_deck` in a workspace says a design is stale where its page

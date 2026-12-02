@@ -1642,6 +1642,22 @@ struct DeckValidatorAgreementTests {
             // item 8).
             slide(10, design: #"{"still":"Assets/s10.png","settings":{"conjunct":"\#(String(repeating: "\u{0915}\u{094D}\u{0937}", count: 200))","joined":"\#(String(repeating: "\u{0915}\u{094D}\u{200D}\u{0937}", count: 200))","over":"\#(String(repeating: "\u{0995}\u{09CD}\u{09B7}", count: 201))","broken":"\#(String(repeating: "\u{0915}\u{093E}\u{094D}\u{0937}", count: 101))"}}"#,
                   blocks: [title("t10")]),
+            // A number sign before a digit, one character to Swift
+            // (GB9b), at the limit and one over (Codex, round 3 on the
+            // Mac's item 8); and, two characters each to Swift, so 202, a
+            // line break then a mark (GB4), a letter with a skin tone and a
+            // joiner, then a man (no emoji before the joiner, GB11), and a man, a spacing mark,
+            // a joiner and a heart (no extend between, GB11).
+            slide(11, design: #"{"still":"Assets/s11.png","settings":{"prepended":"\#(String(repeating: "\u{0600}1", count: 200))","over":"\#(String(repeating: "\u{0600}1", count: 201))","controls":"\#(String(repeating: "\\n\u{0301}", count: 101))","modifier":"\#(String(repeating: "a\u{1F3FB}\u{200D}\u{1F468}", count: 101))","spaced":"\#(String(repeating: "\u{1F468}\u{093E}\u{200D}\u{2764}", count: 101))"}}"#,
+                  blocks: [title("t11")]),
+            // A framed design's still named by a block spelled decomposed:
+            // one still to Swift, so the block is said to be the still's.
+            slide(12, design: #"{"still":"Assets/caf\u00e9.png","drawn":{"with":"w","frames":\#(frames)}}"#,
+                  blocks: [behind("old12", "Assets/cafe\u{0301}.png"), title("t12", frame: "f")],
+                  composition: composition),
+            // A title slide drawing a design, with a picture it leaves out
+            // and a caption: the caption credits the still.
+            #"{"id":"s13","layout":"title","isHidden":false,"speakerNotes":"","design":{"still":"Assets/s13.png","drawn":{"with":"w","frames":[]}},"blocks":[{"id":"t13","kind":"title","text":"Heading"},{"id":"p13","kind":"image","text":"","assetPath":"Assets/p13.png","altText":"P"},{"id":"c13","kind":"caption","text":"Photo: someone"}]}"#,
         ]
         let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
             + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
@@ -1668,6 +1684,12 @@ struct DeckValidatorAgreementTests {
         #expect(!fromSwift.contains("slides[9].design.settings.flags"))
         #expect(!fromSwift.contains("slides[10].design.settings.conjunct") && !fromSwift.contains("slides[10].design.settings.joined"))
         #expect(fromSwift.contains("slides[10].design.settings.over") && fromSwift.contains("slides[10].design.settings.broken"))
+        #expect(!fromSwift.contains("slides[11].design.settings.prepended") && fromSwift.contains("slides[11].design.settings.over"))
+        #expect(["controls", "modifier", "spaced"].allSatisfy { fromSwift.contains("slides[11].design.settings.\($0)") })
+        #expect(fromSwift.contains("slides[12].blocks[0]") && !fromSwift.contains("slides[13].blocks[2]"))
+        let pythonSaid = try pythonWarnings(forJSON: Data(json.utf8))
+        #expect(pythonSaid.contains { $0.hasPrefix("slides[12].blocks[0]:") && $0.contains("this picture is the design's still") },
+                "\(pythonSaid.filter { $0.hasPrefix("slides[12]") })")
         #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }

@@ -74,6 +74,14 @@ struct StudioWashTests {
         #expect(!SlideStudioPictureChoices.isDesignsFallback(Self.behind(), on: slide))
         slide.design = .init(still: "Assets/other.jpg", drawn: .init(with: "w"))
         #expect(!SlideStudioPictureChoices.isDesignsFallback(Self.behind(), on: slide))
+        // A second block naming the still is drawn nowhere, and stays
+        // removable (Codex, round 3 on the Mac's item 8).
+        slide.design = .init(still: "Assets/b.jpg", drawn: .init(with: "w"))
+        var second = Self.behind()
+        second.id = "bg2"
+        slide.blocks.append(second)
+        #expect(SlideStudioPictureChoices.isDesignsFallback(Self.behind(), on: slide))
+        #expect(!SlideStudioPictureChoices.isDesignsFallback(second, on: slide))
     }
 
     @Test func placingAPictureBesideClearsItsWash() {

@@ -90,8 +90,11 @@ public enum LampDesignTool {
         /// The slide's design: the page and what it was given, the still,
         /// and what drew it, its frames among it.
         public var design: LampPresentationSlideDesign
-        /// The slide's composition: the frames, each its content box.
-        public var composition: LampPresentationComposition
+        /// The slide's composition: the frames, each its content box; nil,
+        /// and left out, where the page drew none, since a composition of
+        /// no frames is one the validators warn of (Codex, round 3 on the
+        /// Mac's item 8).
+        public var composition: LampPresentationComposition?
         /// The picture behind the slide for an older Lamp: the still, only
         /// where the page drew no frames; nil, and left out, where it did.
         public var background: LampPresentationBlock?
@@ -102,7 +105,7 @@ public enum LampDesignTool {
             var slide = LampPresentationSlide(layout: .blank, composition: composition)
             slide.write(design: design, altText: "")
             self.design = design
-            self.composition = composition
+            self.composition = composition.frames.isEmpty ? nil : composition
             self.background = slide.blocks.first { $0.isBackground }
             self.note = background == nil ? LampDesignTool.framedNote : LampDesignTool.framelessNote
         }
@@ -219,7 +222,9 @@ public enum LampDesignTool {
     static let framelessNote = """
     Set design as the slide's design, and put background first in the slide's blocks, with altText saying what the \
     design shows: a Lamp that doesn't know designs draws it. Lamp draws the still as the slide's ground, as the page \
-    drew it, nothing softened, tinted or washed. \(stillNote)
+    drew it, nothing softened, tinted or washed. The page drew no frames, so there is no composition: where the \
+    slide's composition came from the design it had before, remove it and the frame each block was given, or its \
+    words stay in frames the page no longer draws. \(stillNote)
     """
 
     private static let stillNote = """

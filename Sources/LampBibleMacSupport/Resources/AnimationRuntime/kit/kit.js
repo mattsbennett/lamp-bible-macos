@@ -89,10 +89,11 @@
      of the slide ([0.12, -0.15]), vignette (0.45), grain (1), seed, canvas.
      The glow, the vignette and the grain are summed in each pixel before it
      is stored, so the grain dithers the gradients rather than lying on
-     banded ones. The grain moves a pixel only away from the ink, as shade
-     does, up to 7/255: no grained pixel is nearer the ink than the ground
-     without grain, so grain never makes the words harder to read. Returns
-     the canvas. */
+     banded ones. The grain moves a pixel only away from the ink, up to
+     7/255: lighter where the pixel without grain is at least as light as
+     the ink, darker where it is darker, each by luminance. No grained pixel
+     is nearer the ink than the ground without grain, so grain never makes
+     the words harder to read. Returns the canvas. */
   function ground(options = {}) {
     const canvas = canvasOver(options.canvas);
     const width = canvas.width, height = canvas.height;
@@ -105,10 +106,19 @@
     const [gr, gg, gb] = channels("ground");
     const [ar, ag, ab] = channels("accent");
     const [sr, sg, sb] = channels("shade");
-    // Shade's rule: shade is 70% of the way from the ground to black under
-    // light ink, or to white under dark ink, so what it is 70% toward says
-    // which way is away from the ink.
-    const away = (sr + sg + sb - 0.3 * (gr + gg + gb)) / 0.7 > 3 * 127.5 ? 1 : -1;
+    // Which way is away from the ink, pixel by pixel: from the ink's
+    // luminance and the pixel's without grain. Shade's own rule chooses by
+    // the ink's lightness alone, which on white took grain toward a mid
+    // grey ink (Codex, round 3 on the Mac's item 8).
+    const linear = new Float64Array(256);
+    for (let i = 0; i < 256; i++) {
+      const c = i / 255;
+      linear[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+    const byte = (v) => Math.max(0, Math.min(255, Math.round(v)));
+    const luminance = (r, g, b) => 0.2126 * linear[byte(r)] + 0.7152 * linear[byte(g)] + 0.0722 * linear[byte(b)];
+    const [ir, ig, ib] = channels("ink");
+    const ink = luminance(ir, ig, ib);
     const context = canvas.getContext("2d");
     const image = context.createImageData(width, height);
     const data = image.data;
@@ -131,7 +141,7 @@
           const edge = vignette * clamp01((d - inner) / (outer - inner));
           r += (sr - r) * edge; g += (sg - g) * edge; b += (sb - b) * edge;
         }
-        const k = grain > 0 ? away * random() * 7 * grain : 0;
+        const k = grain > 0 ? (luminance(r, g, b) >= ink ? 1 : -1) * random() * 7 * grain : 0;
         const at = (y * width + x) * 4;
         data[at] = r + k; data[at + 1] = g + k; data[at + 2] = b + k; data[at + 3] = 255;
       }

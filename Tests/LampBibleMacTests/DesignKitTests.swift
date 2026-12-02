@@ -980,6 +980,37 @@ struct DesignKitTests {
         }
     }
 
+    /// The grain moves each pixel away from the ink by luminance, not by
+    /// the ink's lightness alone (Codex, round 3 on the Mac's item 8): mid
+    /// grey ink, `#747474`, on white, with no glow or vignette, leaves every
+    /// pixel white, where the shade's rule took it toward the ink to
+    /// `#F8F8F8`, 4.40:1. Over a ground darker than the ink, the grain
+    /// darkens.
+    @Test func grainMovesAwayFromTheInkByLuminance() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/flat.html")
+        try Self.kitPage("lampKit.ground({ glow: 0, vignette: 0 });").write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        for (ground, expectLighter) in [("#FFFFFF", true), ("#606060", false)] {
+            let theme = LampPresentationTheme(id: "grey", backgroundColor: ground, foregroundColor: "#747474", accentColor: "#747474")
+            let flat = try #require(LampPresentationColor(hex: ground))
+            let level = [flat.red, flat.green, flat.blue].map { Int(($0 * 255).rounded()) }
+            let read = try await pixels(session.render(file: page, size: .widescreen, theme: theme).still)
+            var inkward = 0, moved = 0
+            for at in 0..<(LampDesignRenderer.Size.widescreen.width * LampDesignRenderer.Size.widescreen.height) {
+                for channel in 0..<3 {
+                    let shift = Int(read[at * 4 + channel]) - level[channel]
+                    if expectLighter ? shift < 0 : shift > 0 { inkward += 1 }
+                    if shift != 0 { moved += 1 }
+                }
+            }
+            #expect(inkward == 0, "\(ground): \(inkward) channels grained toward the ink")
+            if !expectLighter { #expect(moved > 0, "\(ground): no grain") }
+        }
+    }
+
     /// The ground's grain is the kit's own sequence, never `Math.random`: a
     /// page that asks `Math.random` a thousand times before drawing it
     /// draws every pixel as one that asks none, to 1/255. The grain is

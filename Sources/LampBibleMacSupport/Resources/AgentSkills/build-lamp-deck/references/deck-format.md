@@ -1264,7 +1264,9 @@ What holds for every design page, a template's or your own:
   that drawing's still (the page's name and eight hex digits, a `.jpg`
   beside it); then set the new `design`,
   and add a `background` block only where the new `use` gives one, as a
-  design that now draws frames gives none. `render_deck`, in the workspace, draws each design's
+  design that now draws frames gives none. A `use` with no `composition`,
+  for a page that now draws no frames, means the slide's old composition
+  goes too, with each block's `frame`, where the previous design gave it. `render_deck`, in the workspace, draws each design's
   page again without writing and notes a slide whose still is no longer
   what its page draws, or whose page isn't there. Nothing redraws a design
   by itself.

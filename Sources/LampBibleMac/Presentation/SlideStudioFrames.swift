@@ -268,6 +268,9 @@ enum SlideStudioFrames {
                 lines.backing = "The words don’t read on this colour here; Lamp is using \(colour)."
             case .backingReplaced(_, .nothing):
                 lines.backing = "The words don’t read on this colour here; Lamp draws no backing."
+            case let .replacedShort(drawn, value):
+                lines.ink = "Not readable here, and nothing in the theme reads better: Lamp’s \(drawn) reaches only "
+                    + "\(reach(value)):1."
             case let .ruleShort(value):
                 lines.rule = "The rule reaches only \(reach(value)):1 where it stands, in every colour Lamp has."
             }

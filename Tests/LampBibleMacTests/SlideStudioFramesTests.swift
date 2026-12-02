@@ -684,6 +684,22 @@ struct SlideStudioFramesTests {
         ]).count == 2)
     }
 
+    /// An ink replaced by one that is short too, nothing in the theme
+    /// reading at the cover the frame draws, is said to be short as well
+    /// as replaced, in render_deck's notes and Studio's line (core's
+    /// `replacedShort`; Codex, round 4 on item 8).
+    @Test @MainActor func aReplacementThatIsShortTooIsSaid() {
+        typealias V = LampPresentationFrameVerdict
+        let verdicts = [V.inkReplaced(asked: "#555555", drawn: "#000000"), V.replacedShort(drawn: "#000000", contrast: 3.64)]
+        #expect(LampDeckPreview.notes("f", verdicts) == [
+            "Frame 'f' asked for ink #555555, which doesn't read here, so Lamp used #000000.",
+            "Frame 'f''s words reach only 3.6:1 in #000000 too, at the cover its backing draws; nothing in the theme "
+                + "reads better. Choose a ground or backing its words read on.",
+        ])
+        #expect(SlideStudioFrames.lines(verdicts).ink
+            == "Not readable here, and nothing in the theme reads better: Lamp’s #000000 reaches only 3.6:1.")
+    }
+
     /// A shortfall is never written as reaching its target: #F9FAFB on
     /// #747474 is about 4.473:1, said as 4.4, not 4.5, and a rule just under
     /// 3:1 as 2.9, in Studio's lines and render_deck's notes alike.
