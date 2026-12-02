@@ -33,11 +33,12 @@ struct StudioStillTests {
         let assets = root.appendingPathComponent("Presentations/Assets", isDirectory: true)
         let path = try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets)
         let name = String(path.dropFirst("Assets/".count))
-        #expect(path.hasPrefix("Assets/cards-") && path.hasSuffix(".jpg"), "\(path)")
         let bytes = try Data(contentsOf: assets.appendingPathComponent(name))
         #expect(bytes == (try LampDesignTool.stillJPEG(image, size: size)))
-        let hex = SHA256.hash(data: bytes).prefix(4).map { String(format: "%02x", $0) }.joined()
-        #expect(name == "cards-\(hex).jpg")
+        // Sixteen hex digits of the bytes' SHA-256: a name that stands for
+        // them (core record 0136).
+        let hex = SHA256.hash(data: bytes).prefix(8).map { String(format: "%02x", $0) }.joined()
+        #expect(name == "cards-\(hex).jpg", "\(name)")
 
         // render_design's still of a page of the same name: the same name
         // and bytes, beside the page in a workspace's Assets.
@@ -48,32 +49,61 @@ struct StudioStillTests {
         #expect(written == path)
         #expect(try Data(contentsOf: workspace.appendingPathComponent(written)) == bytes)
 
-        // Written again: the same file, left as it was, one of it.
-        let held = try FileManager.default.attributesOfItem(atPath: assets.appendingPathComponent(name).path)[.systemFileNumber]
+        // Written again: the same name, one file, its bytes the same.
         #expect(try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets) == path)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: assets.path).filter { !$0.hasPrefix(".") } == [name])
-        #expect(try FileManager.default.attributesOfItem(atPath: assets.appendingPathComponent(name).path)[.systemFileNumber] as? Int
-            == held as? Int)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: assets.path) == [name])
+        #expect(try Data(contentsOf: assets.appendingPathComponent(name)) == bytes)
     }
 
-    /// Another picture already under the still's name, eight hex digits
-    /// shared, is never written over: the still takes sixteen (Codex, on
-    /// item 10's fourth commit).
-    @Test func aStillNeverWritesOverAnotherPicture() throws {
+    /// A still's name is a pure function of the lowered stem and the bytes:
+    /// a page named in capitals gives a lowercase name, the same as its
+    /// lowercase twin's.
+    @Test func aMixedCaseStemGivesALowercaseName() throws {
+        let bytes = Data("a still".utf8)
+        let name = LampDesignTool.stillName(stem: "Word-Study", bytes: bytes)
+        #expect(name == LampDesignTool.stillName(stem: "word-study", bytes: bytes))
+        #expect(name.hasPrefix("word-study-") && name == name.lowercased(), "\(name)")
+    }
+
+    /// A stem too long for the name is cut at a character, so the name
+    /// stays under 255 bytes and whole characters, and such a still is
+    /// written: staged under a short name of its own (Codex, round 4 on item
+    /// 10's fourth commit).
+    @Test func aLongStemIsCutAtACharacterAndTheStillIsWritten() throws {
+        for stem in [String(repeating: "é", count: 200), String(repeating: "e\u{0301}", count: 150), String(repeating: "a", count: 300)] {
+            let name = LampDesignTool.stillName(stem: stem, bytes: Data("a still".utf8))
+            #expect(name.utf8.count < 255, "\(name.utf8.count)")
+            let kept = String(name.dropLast("-0123456789abcdef.jpg".count))
+            #expect(stem.lowercased().hasPrefix(kept) && !kept.isEmpty)
+            #expect(Set(kept).count == 1, "cut inside a character: \(kept.unicodeScalars.suffix(3))")
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-studio-still-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        let image = try Self.picture()
-        let size = LampDesignRenderer.Size(width: 320, height: 180)
-        let bytes = try LampDesignTool.stillJPEG(image, size: size)
-        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        let assets = root.appendingPathComponent("Assets", isDirectory: true)
-        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
-        let other = Data("another picture".utf8)
-        try other.write(to: assets.appendingPathComponent("cards-\(digest.prefix(8)).jpg"))
-        let path = try LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets)
-        #expect(path == "Assets/cards-\(digest.prefix(16)).jpg")
-        #expect(try Data(contentsOf: assets.appendingPathComponent("cards-\(digest.prefix(8)).jpg")) == other)
-        #expect(try Data(contentsOf: root.appendingPathComponent(path)) == bytes)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let folder = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        #expect(folder >= 0)
+        defer { close(folder) }
+        let name = try LampDesignTool.writeStill(
+            try Self.picture(), stem: String(repeating: "a", count: 300), size: .init(width: 320, height: 180), into: folder
+        )
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [name])
+    }
 
+    /// A write cancelled before its still is placed places nothing, and
+    /// leaves nothing staged.
+    @Test func aCancelledWritePublishesNothing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-studio-still-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets", isDirectory: true)
+        let image = try Self.picture()
+        let task = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try LampStudioStill.write(
+                image, page: "lamp/kit/templates/cards.html", size: .init(width: 320, height: 180), assets: assets
+            )
+        }
+        let result = await task.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: assets.path)) ?? []).isEmpty)
     }
 }

@@ -1265,7 +1265,7 @@ What holds for every design page, a template's or your own:
   paste the new `use`: first remove the background block naming
   the old `design.still`, if the slide has one, or, on a slide drawn by an
   earlier `render_design` with no `design` key, the background block naming
-  that drawing's still (the page's name and eight hex digits, a `.jpg`
+  that drawing's still (the page's name and eight or sixteen hex digits, a `.jpg`
   beside it); then set the new `design`,
   and add a `background` block only where the new `use` gives one, as a
   design that now draws frames gives none. A `use` with no `composition`,

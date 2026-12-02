@@ -232,7 +232,7 @@ public enum LampDesignTool {
     The still's name changes whenever the picture does: render again after changing the page, a setting or the \
     theme. To put the new design on a slide that had one, first remove the background block naming the old \
     `design.still`, if there is one, or, on a slide drawn by an earlier render_design with no `design` key, the \
-    background block naming that drawing's still, the page's name and eight hex digits as a .jpg beside it; then \
+    background block naming that drawing's still, the page's name and eight or sixteen hex digits as a .jpg beside it; then \
     set the new design, and add a background block only where use gives one.
     """
 
@@ -582,8 +582,8 @@ public enum LampDesignTool {
     }
 
     /// Writes `image` as a JPEG into `folder`, the page's, held open since
-    /// the drawing began, named after the page and the first eight hex
-    /// digits of the JPEG's SHA-256 (`writeStill`); only while the page's
+    /// the drawing began, named after the page and the first sixteen hex
+    /// digits of the JPEG's SHA-256 (`writeStill`, core record 0136); only while the page's
     /// path still names that folder. Returns its path in the workspace.
     @MainActor
     static func write(
@@ -604,71 +604,42 @@ public enum LampDesignTool {
         ((page as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 
-    /// Writes `image` as a design's still into the open folder `folder`:
-    /// a JPEG at `size` (`stillJPEG`), named `<stem>-<8 hex>.jpg`, the first
-    /// eight hex digits of its bytes' SHA-256, so a still is named by what
-    /// it is. `render_design` writes its stills so, beside the page, and
-    /// Studio its own, into the library (`LampStudioStill`): one encoder
-    /// and one name for both (the slide design layer plan's item 10).
-    /// `checking` runs once the still is named, before it is placed, and
-    /// may refuse. Returns its name.
-    ///
-    /// A still is never written over another: a file already there under
-    /// its name with the same bytes is the still, and one with other bytes,
-    /// eight hex digits being shared by two pictures, is left alone and the
-    /// still named by sixteen, then by all of them. A deck's picture is the
-    /// same file at its path for good, and sync trusts it to be (core record
-    /// 0007; Codex, on item 10's fourth commit).
+    /// Writes `image` as a design's still into the open folder `folder`: a
+    /// JPEG at `size` (`stillJPEG`), named by `stillName`. `render_design`
+    /// writes its stills so, beside the page, and Studio its own, into the
+    /// library (`LampStudioStill`): one encoder and one name for both (the
+    /// slide design layer plan's item 10). `checking` runs once the still is
+    /// named, before it is placed, and may refuse. It is always placed,
+    /// through the renderer's publisher, which stages it, checks for
+    /// cancellation and renames it in, replacing what was there: under a
+    /// name that stands for its bytes, that is the same picture (core record
+    /// 0136). Returns its name.
     @MainActor
     static func writeStill(
         _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
         checking: () throws -> Void = {}
     ) throws -> String {
         let bytes = try stillJPEG(image, size: size)
-        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let name = stillName(stem: stem, bytes: bytes)
         try checking()
-        for digits in [8, 16, digest.count] {
-            let name = "\(stem)-\(digest.prefix(digits)).jpg"
-            switch holds(name, bytes, in: folder) {
-            case true?:
-                return name
-            case false?:
-                continue
-            case nil:
-                // Placed by the renderer's publisher, which stages it,
-                // checks for cancellation and renames it in. A file another
-                // writer puts under the same name between this check and
-                // that rename would be set aside: a race left, recorded in
-                // core's 0133 (Codex, rounds 2 and 3 on item 10's fourth
-                // commit).
-                let scratch = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
-                defer { try? FileManager.default.removeItem(at: scratch) }
-                try bytes.write(to: scratch, options: .atomic)
-                try LampAnimationRenderer.publish([(scratch, name)], in: folder)
-                return name
-            }
-        }
-        throw ToolError.stillNotWritten("another file holds every name this still could take")
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try bytes.write(to: scratch, options: .atomic)
+        try LampAnimationRenderer.publish([(scratch, name)], in: folder)
+        return name
     }
 
-    /// Whether the file `name` in `folder` holds `bytes`: nil where there is
-    /// none; false where something else is there, a file of other bytes or
-    /// not a plain file. Opened without waiting and checked once open, so a
-    /// pipe put there can't hold the drawing; a file of another length is
-    /// told apart by its length, and none is read past `bytes`' length and
-    /// one more (Codex, rounds 2 and 3 on item 10's fourth commit).
-    private static func holds(_ name: String, _ bytes: Data, in folder: Int32) -> Bool? {
-        var status = stat()
-        guard fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
-        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard file >= 0 else { return false }
-        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
-        var opened = stat()
-        guard fstat(file, &opened) == 0, (opened.st_mode & S_IFMT) == S_IFREG, opened.st_size == off_t(bytes.count) else {
-            return false
-        }
-        return (try? handle.read(upToCount: bytes.count + 1)) == bytes
+    /// A still's name, a pure function of the page's name and the still's
+    /// bytes (core record 0136): `<stem>-<16 hex>.jpg`, the stem lowercased
+    /// and cut at a character so the whole name stays under 255 bytes, and
+    /// the first sixteen hex digits of the bytes' SHA-256, 64 bits, so the
+    /// name stands for the bytes.
+    public static func stillName(stem: String, bytes: Data) -> String {
+        let suffix = "-" + SHA256.hash(data: bytes).prefix(8).map { String(format: "%02x", $0) }.joined() + ".jpg"
+        var lowered = stem.lowercased()
+        while lowered.utf8.count + suffix.utf8.count > 254 { lowered.removeLast() }
+        return lowered + suffix
     }
 }
 
@@ -709,7 +680,7 @@ public struct LampStudioDrawing: Equatable, Sendable {
 public enum LampStudioStill {
     /// Writes `image`, drawn from `page` at `size`, into `assets`, the
     /// library's `Assets` folder, making it where it is missing. Returns
-    /// the still's path as a deck names it, `Assets/<template>-<8 hex>.jpg`.
+    /// the still's path as a deck names it, `Assets/<template>-<16 hex>.jpg`.
     @MainActor
     public static func write(
         _ image: CGImage, page: String, size: LampDesignRenderer.Size, assets: URL

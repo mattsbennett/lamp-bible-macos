@@ -79,7 +79,7 @@ struct DesignToolTests {
         let drawn = try report(result)
 
         let still = try #require(drawn["still"] as? String)
-        #expect(still.range(of: #"^Assets/cards-[0-9a-f]{8}\.jpg$"#, options: .regularExpression) != nil, "\(still)")
+        #expect(still.range(of: #"^Assets/cards-[0-9a-f]{16}\.jpg$"#, options: .regularExpression) != nil, "\(still)")
         let assets = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
         #expect(Set(assets) == ["cards.html", (still as NSString).lastPathComponent], "\(assets)")
         #expect(try Data(contentsOf: fixture.workspace.appendingPathComponent("presentation.lampdeck")) == deckBefore)

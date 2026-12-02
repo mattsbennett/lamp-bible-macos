@@ -807,8 +807,11 @@ public enum LampAnimationRenderer {
             for temporary in staged { unlinkat(folder, temporary, 0) }
         }
         do {
-            for (file, name) in files {
-                let temporary = ".\(name).\(stamp)"
+            // Staged and set aside under short names of their own, so a
+            // name that fits the folder is never made too long to stage
+            // (Codex, round 4 on item 10's fourth commit).
+            for (index, (file, _)) in files.enumerated() {
+                let temporary = ".lamp-\(stamp)-\(index)"
                 let output = openat(folder, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
                 guard output >= 0 else { throw RenderError.writer(String(cString: strerror(errno))) }
                 staged.append(temporary)
@@ -824,7 +827,7 @@ public enum LampAnimationRenderer {
             // nothing.
             try Task.checkCancellation()
             for (index, (_, name)) in files.enumerated() {
-                let backup = ".\(name).\(stamp).old"
+                let backup = ".lamp-\(stamp)-\(index).old"
                 if renameat(folder, name, folder, backup) == 0 {
                     setAside.append((name, backup))
                 } else if errno != ENOENT {
