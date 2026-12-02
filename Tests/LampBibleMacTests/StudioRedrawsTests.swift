@@ -12,9 +12,9 @@ struct StudioRedrawsTests {
         }
         #expect(drawn == [1])
         #expect(redraws.isDrawing("s"))
-        if let next = redraws.landed(for: "s") { drawn.append(next) }
+        drawn += redraws.landed(for: "s")
         #expect(drawn == [1, 10])
-        #expect(redraws.landed(for: "s") == nil)
+        #expect(redraws.landed(for: "s").isEmpty)
         #expect(!redraws.isDrawing("s"))
     }
 
@@ -23,8 +23,8 @@ struct StudioRedrawsTests {
         #expect(redraws.ask("a", for: "s") == "a")
         #expect(redraws.ask("b", for: "s") == nil)
         #expect(redraws.ask("c", for: "s") == nil)
-        #expect(redraws.landed(for: "s") == "c")
-        #expect(redraws.landed(for: "s") == nil)
+        #expect(redraws.landed(for: "s") == ["c"])
+        #expect(redraws.landed(for: "s").isEmpty)
     }
 
     @Test func slidesDrawApartAndAGoneSlideStartsNothing() {
@@ -32,9 +32,9 @@ struct StudioRedrawsTests {
         #expect(redraws.ask("a1", for: "a") == "a1")
         #expect(redraws.ask("b1", for: "b") == "b1")
         #expect(redraws.ask("a2", for: "a") == nil)
-        redraws.forget("a")
-        #expect(redraws.landed(for: "a") == nil)
-        #expect(redraws.landed(for: "b") == nil)
+        #expect(redraws.forget("a").isEmpty)
+        #expect(redraws.landed(for: "a").isEmpty)
+        #expect(redraws.landed(for: "b").isEmpty)
     }
 
     @Test func aThemeEditAsksEveryDesignTheSelectedFirst() {
@@ -45,6 +45,22 @@ struct StudioRedrawsTests {
             [("a", "a1"), ("b", "b1"), ("c", "c1")], selected: "b"
         )
         #expect(started == ["b1", "a1"])
-        #expect(redraws.landed(for: "c") == "c1")
+        #expect(redraws.landed(for: "c") == ["c1"])
+    }
+
+    /// The selected slide already drawing as a theme edit asks for every
+    /// design: its redraw waits for that drawing, and the rest wait with
+    /// it, so its own is still the first to start (Codex, on commit 2).
+    @Test func theSelectedSlideStaysFirstThoughItIsAlreadyDrawing() {
+        var redraws = LampStudioRedraws<String>()
+        #expect(redraws.ask("b0", for: "b") == "b0")
+        #expect(redraws.askAll([("a", "a1"), ("b", "b1"), ("c", "c1")], selected: "b").isEmpty)
+        #expect(redraws.landed(for: "b") == ["b1", "a1", "c1"])
+        // Forgotten instead, the held batch starts without it.
+        var gone = LampStudioRedraws<String>()
+        _ = gone.ask("b0", for: "b")
+        _ = gone.askAll([("a", "a1"), ("b", "b1")], selected: "b")
+        #expect(gone.forget("b") == ["a1"])
+        #expect(gone.landed(for: "b").isEmpty)
     }
 }

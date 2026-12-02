@@ -682,6 +682,10 @@ public enum LampStudioDesign {
 public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
     private var inFlight: [String: Request] = [:]
     private var waiting: [String: Request] = [:]
+    /// A batch held back behind the selected slide's redraw, which waits
+    /// for that slide's drawing in flight, so the selected slide's is still
+    /// the first to start (Codex, on item 10's second commit).
+    private var held: (holder: String, requests: [(slideID: String, request: Request)])?
 
     public init() {}
 
@@ -698,25 +702,44 @@ public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
     }
 
     /// Asks for each of `requests` at once, the slide `selected` first:
-    /// what to draw now, in that order.
+    /// what to draw now, in that order. Where the selected slide is
+    /// already drawing, its redraw waits for that drawing and the rest wait
+    /// with it, starting once it does.
     public mutating func askAll(_ requests: [(slideID: String, request: Request)], selected: String?) -> [Request] {
-        let ordered = requests.filter { $0.slideID == selected } + requests.filter { $0.slideID != selected }
-        return ordered.compactMap { ask($0.request, for: $0.slideID) }
+        let mine = requests.filter { $0.slideID == selected }, others = requests.filter { $0.slideID != selected }
+        if let selected, let first = mine.last, inFlight[selected] != nil {
+            waiting[selected] = first.request
+            held = (selected, (held?.requests ?? []) + others)
+            return []
+        }
+        return (mine + others).compactMap { ask($0.request, for: $0.slideID) }
     }
 
     /// The slide's drawing in flight has landed, applied or not: what to
-    /// draw next for it, its waiting request, if any.
-    public mutating func landed(for slideID: String) -> Request? {
+    /// draw next, in order: its waiting request, if any, then any batch
+    /// held behind it.
+    public mutating func landed(for slideID: String) -> [Request] {
         inFlight[slideID] = nil
-        guard let next = waiting.removeValue(forKey: slideID) else { return nil }
-        inFlight[slideID] = next
-        return next
+        var next: [Request] = []
+        if let waited = waiting.removeValue(forKey: slideID) {
+            inFlight[slideID] = waited
+            next.append(waited)
+        }
+        return next + released(by: slideID)
     }
 
     /// The slide is gone: nothing more is drawn for it, and its drawing in
-    /// flight, when it lands, starts nothing.
-    public mutating func forget(_ slideID: String) {
+    /// flight, when it lands, starts nothing. What to draw now: any batch
+    /// held behind it.
+    public mutating func forget(_ slideID: String) -> [Request] {
         waiting[slideID] = nil
+        return released(by: slideID)
+    }
+
+    private mutating func released(by slideID: String) -> [Request] {
+        guard let batch = held, batch.holder == slideID else { return [] }
+        held = nil
+        return batch.requests.compactMap { ask($0.request, for: $0.slideID) }
     }
 
     /// Whether the slide has a drawing in flight or waiting, for Studio to
