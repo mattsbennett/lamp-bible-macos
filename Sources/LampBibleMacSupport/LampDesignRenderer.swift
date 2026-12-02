@@ -308,6 +308,9 @@ public final class LampDesignRenderer {
         case webGPUFrameNotKept(String)
         /// The page asked for more files than one drawing answers.
         case tooManyFiles
+        /// A kit page the kit lists whose bytes aren't the manifest's (record
+        /// 0135); why, in the manifest's words.
+        case kitPageDamaged(String)
 
         public var errorDescription: String? {
             switch self {
@@ -320,6 +323,7 @@ public final class LampDesignRenderer {
                 "Lamp could not set up the rules that keep the page offline, so it was not drawn."
             case .unreadable(let what): "Lamp could not read the page's \(what)."
             case .webGPUFrameNotKept(let text): text
+            case .kitPageDamaged(let why): "Lamp's template could not be read: \(why)."
             case .tooManyFiles:
                 "The page asked for more than \(DesignFiles.mostPaths) files, or for files whose names come to more "
                     + "than \(DesignFiles.longestPaths / 1_024) KB, in one drawing."
@@ -433,7 +437,12 @@ public final class LampDesignRenderer {
         // (record 0135; the slide design layer plan's item 10).
         let kitPage = Self.isKitPage(page)
         let inAssets = kitPage ? "" : String(page.dropFirst(Self.assets.count + 1))
+        // A workspace page under `lamp/` in Assets is refused: its address
+        // would be the kit's or three.js's, served before Assets, so it
+        // would draw Lamp's file, not its own (Codex round 3 on item 10's
+        // third commit).
         guard kitPage || (page.hasPrefix(Self.assets + "/")
+                          && !inAssets.lowercased().hasPrefix("lamp/")
                           && ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased())
                           && LampPresentationDeckValidator.isSafeAssetPath(page))
         else { throw RenderError.notAPage(page) }
@@ -488,7 +497,7 @@ public final class LampDesignRenderer {
         // any kit file is (Codex, on item 10's third commit).
         if kitPage, case .failure(let refusal) = kitFiles.file(String(page.dropFirst(Self.kitPagePrefix.count - Self.kitPagesFolder.count))) {
             guard refusal.code != .fileDoesNotExist else { throw RenderError.notAPage(page) }
-            throw RenderError.script("Could not load /\(page): \(refusal.why)")
+            throw RenderError.kitPageDamaged(refusal.why)
         }
 
         var tokens = Tokens(theme: theme, height: size.height)

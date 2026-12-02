@@ -378,6 +378,7 @@ public enum LampDesignTool {
         // holds equal, `é` composed and decomposed, are two drawings to a
         // fingerprint that hashes bytes (Codex, round 8 on item 8).
         var drawnBefore: [Data: String?] = [:]
+        var kitTemplateNotes: [String: String] = [:]
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         for number in numbers where deck.slides.indices.contains(number - 1) {
@@ -411,6 +412,14 @@ public enum LampDesignTool {
                 key.append(0x1F)
                 key.append(part)
             }
+            // What a kit template said once is said of every slide naming
+            // it, before the budget is asked: missing or damaged is the
+            // template's, whatever the slide (Codex round 3 on item 10's
+            // third commit).
+            if kitPage, let said = kitTemplateNotes[page] {
+                notes[number] = said
+                continue
+            }
             let fingerprint: String?
             if let known = drawnBefore[key] {
                 fingerprint = known
@@ -430,7 +439,7 @@ public enum LampDesignTool {
                 // begun near its end can't outlast it, waiting for the
                 // renderer or for a page that never readies (Codex, on
                 // round 9's fix). Cut short, the slide is said not checked.
-                enum Outcome: Sendable { case drawn(String), failed, noKitPage, outOfTime }
+                enum Outcome: Sendable { case drawn(String), failed, noKitPage, damagedKitPage(String), outOfTime }
                 let remaining = budget - (ContinuousClock.now - started)
                 let outcome = try await withThrowingTaskGroup(of: Outcome.self) { group in
                     group.addTask { @MainActor in
@@ -442,6 +451,8 @@ public enum LampDesignTool {
                         } catch LampDesignRenderer.RenderError.notAPage where kitPage {
                             // A template this Lamp's kit doesn't list.
                             return .noKitPage
+                        } catch LampDesignRenderer.RenderError.kitPageDamaged(let why) where kitPage {
+                            return .damagedKitPage(why)
                         } catch {
                             // A page that can't be drawn is said nothing of;
                             // a cancellation ends the race.
@@ -465,6 +476,12 @@ public enum LampDesignTool {
                 case .noKitPage:
                     notes[number] = "This slide's design was drawn by Lamp's template ‘\(page)’, which this Lamp's kit "
                         + "doesn't have, so whether its still is current can't be checked; it is drawn as stored."
+                    kitTemplateNotes[page] = notes[number]
+                    continue
+                case .damagedKitPage(let why):
+                    notes[number] = "This slide's design was drawn by Lamp's template ‘\(page)’, which can't be read "
+                        + "here (\(why)), so whether its still is current can't be checked; it is drawn as stored."
+                    kitTemplateNotes[page] = notes[number]
                     continue
                 case .outOfTime:
                     notes[number] = "Lamp ran out of time to check whether this slide's design is stale, so it is "

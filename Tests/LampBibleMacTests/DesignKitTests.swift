@@ -1061,7 +1061,11 @@ struct DesignKitTests {
                 return "\(error)"
             }
         }
+        // Drawn with no picture it draws; asked for the one out of the kit,
+        // it fails to load it in both, as no picture is there to load.
+        _ = try await session.render(page: "lamp/kit/templates/word-study.html", in: other, theme: .vespers)
         let reaching = await outcome(in: other)
+        #expect(reaching.contains("photo.png"), "\(reaching)")
         #expect(reaching == (await outcome(in: empty)), "\(reaching)")
         #expect(LampDesignRenderer.isKitPage("lamp/kit/templates/cards.html"))
         #expect(!LampDesignRenderer.isKitPage("lamp/kit/templates/sub/cards.html"))
@@ -1082,8 +1086,39 @@ struct DesignKitTests {
         do {
             _ = try await session.render(page: "lamp/kit/templates/quote.html", in: root, theme: .vespers)
             Issue.record("drew a damaged kit page")
-        } catch LampDesignRenderer.RenderError.script(let message) {
-            #expect(message.contains("lamp/kit/templates/quote.html") && message.contains("differs from its manifest"), "\(message)")
+        } catch LampDesignRenderer.RenderError.kitPageDamaged(let why) {
+            #expect(why.contains("differs from its manifest"), "\(why)")
+        }
+        // render_deck's stale check says so of every slide naming it, once
+        // drawn, not as a drawing that failed (Codex round 3 on item 10's
+        // third commit).
+        let design = LampPresentationSlideDesign(page: "lamp/kit/templates/quote.html", still: "Assets/quote-0.jpg", drawn: .init(with: "w"))
+        let deck = LampPresentationDeck(title: "D", slides: (0..<3).map { _ in
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Q")], design: design)
+        })
+        final class Drawn: @unchecked Sendable { var times = 0 }
+        let drawn = Drawn()
+        let notes = try await LampDesignTool.staleNotes(in: deck, numbers: [1, 2, 3], workspace: root, session: {
+            drawn.times += 1
+            return session
+        })
+        #expect((1...3).allSatisfy { notes[$0]?.contains("can't be read here") == true }, "\(notes)")
+        #expect(drawn.times == 1)
+    }
+
+    /// A workspace page in Assets under `lamp/` is no page: its address is
+    /// the kit's, which is served first, so it would draw Lamp's template,
+    /// not its own (Codex round 3 on item 10's third commit).
+    @Test func aWorkspacePageUnderLampIsRefused() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Assets/lamp/kit/templates", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Self.kitPage("lampKit.ground();").write(to: folder.appendingPathComponent("cards.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        await #expect(throws: LampDesignRenderer.RenderError.notAPage("Assets/lamp/kit/templates/cards.html")) {
+            _ = try await session.render(page: "Assets/lamp/kit/templates/cards.html", in: root, theme: .vespers)
         }
     }
 
