@@ -943,6 +943,29 @@ struct DesignKitTests {
         #expect(Set(notes.keys) == [1, 2, 3, 4], "\(notes)")
     }
 
+    /// Past its budget the stale check draws nothing more and says which
+    /// slides it didn't check, so render_deck still returns its previews
+    /// (Codex, round 9 on item 8). With none, none is drawn.
+    @Test func theStaleCheckStopsAtItsBudget() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.kitPage("lampKit.ground({ grain: 0 });")
+            .write(to: root.appendingPathComponent("Assets/one.html"), atomically: true, encoding: .utf8)
+        let design = LampPresentationSlideDesign(page: "Assets/one.html", still: "Assets/one-0.jpg", drawn: .init(with: "w"))
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .title, blocks: [.init(kind: .title, text: "One")], design: design),
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Two")], design: design),
+        ])
+        final class Asked: @unchecked Sendable { var times = 0 }
+        let asked = Asked()
+        let notes = try await LampDesignTool.staleNotes(in: deck, numbers: [1, 2], workspace: root, budget: .zero, session: {
+            asked.times += 1
+            return LampDesignRenderer(three: three, options: .waitingOut)
+        })
+        #expect(asked.times == 0)
+        #expect(notes.keys.sorted() == [1, 2] && notes.values.allSatisfy { $0.contains("ran out of time") }, "\(notes)")
+    }
+
     /// Settings Swift's `String` holds equal but whose bytes differ, `é`
     /// composed and decomposed, are drawn apart: the fingerprint hashes
     /// bytes (Codex, round 8 on item 8).

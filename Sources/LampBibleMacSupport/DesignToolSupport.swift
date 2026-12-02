@@ -358,9 +358,16 @@ public enum LampDesignTool {
     /// drawings (Codex, round 3 on item 8).
     @MainActor
     public static func staleNotes(
-        in deck: LampPresentationDeck, numbers: [Int], workspace: URL, session: () async throws -> LampDesignRenderer
+        in deck: LampPresentationDeck, numbers: [Int], workspace: URL,
+        budget: Duration = .seconds(120), session: () async throws -> LampDesignRenderer
     ) async throws -> [Int: String] {
         var notes: [Int: String] = [:]
+        // All the drawing a call may spend: past it, a slide still to be
+        // drawn is said not checked, and the previews already drawn are
+        // returned. Pages that never ready, a slide each, could otherwise
+        // outlast the tool's own time limit and lose every preview (Codex,
+        // round 9 on item 8).
+        let started = ContinuousClock.now
         // What each distinct drawing gave, its fingerprint or nil where the
         // page couldn't be drawn: slides sharing a page, theme, size and
         // settings are drawn once a call, so a deck of one template, or one
@@ -400,6 +407,10 @@ public enum LampDesignTool {
             let fingerprint: String?
             if let known = drawnBefore[key] {
                 fingerprint = known
+            } else if ContinuousClock.now - started >= budget {
+                notes[number] = "Lamp ran out of time to check whether this slide's design is stale, so it is drawn "
+                    + "as stored; render the deck again with fewer slides to check it."
+                continue
             } else {
                 do {
                     fingerprint = try await session().render(
