@@ -389,6 +389,9 @@ struct SlideStudioView: View {
     /// pages, so the window stays live and a second export could otherwise be
     /// started on top of the first.
     @State private var isExportingPDF = false
+    /// Draws the slides' designs again as their settings change (the slide
+    /// design layer plan's item 10), made once the window is up.
+    @State private var designer: LampStudioDesigner?
     /// How the writing splits across the slides, kept rather than worked out
     /// in `body`: splitting it reads the whole writing, and the notes pane
     /// asked on every redraw. Refreshed when what it depends on changes.
@@ -410,6 +413,44 @@ struct SlideStudioView: View {
 
     private var store: LampPresentationDeckStore {
         LampPresentationDeckStore(rootURL: model.library.rootURL)
+    }
+
+    /// Studio's designer: its stills into the library, each drawing that
+    /// lands written into the deck whole while its slide still asks for it
+    /// (core record 0133), as one step of undo per edit, a drag's drawings
+    /// one.
+    private func makeDesigner() -> LampStudioDesigner? {
+        guard let three = LampAnimationRuntime.threeFolderURL else { return nil }
+        final class Session { var renderer: LampDesignRenderer? }
+        let session = Session()
+        let made = LampStudioDesigner(assets: store.assetsDirectoryURL) {
+            if let renderer = session.renderer { return renderer }
+            let renderer = LampDesignRenderer(three: three)
+            session.renderer = renderer
+            return renderer
+        }
+        made.landed = { [weak made] drawing, request in
+            guard let made, let current = deck, let asked = made.asked[drawing.slideID],
+                  let slide = current.slides.first(where: { $0.id == drawing.slideID }),
+                  let edited = LampStudioDesign.applying(
+                      drawing, to: current, asking: asked.page, settings: asked.settings,
+                      altText: Self.designAltText(of: slide)
+                  )
+            else { return }
+            if let interaction = request.interaction { history.noteInteraction(interaction) }
+            deck = edited
+            if let timing = made.timings.last { LampStudioDesignTiming.note(timing, edited: drawing.slideID) }
+        }
+        return made
+    }
+
+    /// What a design's still is said to show, for the block an older Lamp
+    /// draws: the block's own words where it has them, else the slide's
+    /// title.
+    static func designAltText(of slide: LampPresentationSlide) -> String {
+        let named = slide.blocks.first { $0.isBackground && $0.assetPath == slide.design?.still }?.altText
+        if let named, !named.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return named }
+        return slide.blocks.first { $0.kind == .title }?.text ?? "The slide's design"
     }
 
     /// Reads the decks' file dates off the main thread and orders the menu
@@ -629,6 +670,7 @@ struct SlideStudioView: View {
         .onChange(of: decks, initial: true) { _, decks in
             if !isLoading { inbox.note(decks) }
         }
+        .task { if designer == nil { designer = makeDesigner() } }
         .onChange(of: deck) { previousDeck, updatedDeck in
             if let previousDeck, !isRestoring, previousDeck.id == updatedDeck?.id {
                 // Only an edit to the deck on screen. Changing deck is a move,
@@ -1124,6 +1166,15 @@ struct SlideStudioView: View {
                                     deck: deckBinding.wrappedValue.theme,
                                     typefaceMenu: { AnyView(typefaceMenu($0, unset: $1)) }
                                 )
+                            }
+                            if let designer, let page = slideBinding.wrappedValue.design?.page,
+                               LampDesignRenderer.isKitPage(page) {
+                                Divider().padding(.vertical, 18)
+                                StudioInspectorSection("Design") {
+                                    StudioDesignSettings(
+                                        slide: slideBinding.wrappedValue, deck: deckBinding.wrappedValue, designer: designer
+                                    )
+                                }
                             }
                             if slideBinding.wrappedValue.composition != nil {
                                 Divider().padding(.vertical, 18)
@@ -4886,5 +4937,137 @@ private struct StudioClipTimeField: View {
             seconds = value
         }
         text = LampSlideBlockEditor.clipTime(seconds)
+    }
+}
+
+/// A design's settings in Studio (the slide design layer plan's item 10):
+/// a control for each the page offers but a picture, each change asking
+/// for a drawing, which is written into the deck when it lands (core record
+/// 0133). Shown as asked while a drawing is in flight, else as the deck
+/// holds them.
+private struct StudioDesignSettings: View {
+    let slide: LampPresentationSlide
+    let deck: LampPresentationDeck
+    let designer: LampStudioDesigner
+    @State private var drag = UUID().uuidString
+
+    private var page: String { slide.design?.page ?? "" }
+
+    private var settings: [String: LampPresentationSlideDesign.Setting] {
+        if designer.isDrawing(slide.id), let asked = designer.asked[slide.id], asked.page == page { return asked.settings }
+        return slide.design?.settings ?? [:]
+    }
+
+    private func request(
+        _ settings: [String: LampPresentationSlideDesign.Setting], writes: Bool = true,
+        interaction: LampDeckEditHistory.Interaction? = nil
+    ) -> LampStudioDesigner.Request {
+        let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+        return .init(
+            slideID: slide.id, page: page, settings: settings, theme: theme, size: size, writes: writes,
+            interaction: interaction
+        )
+    }
+
+    private func set(_ name: String, _ value: LampPresentationSlideDesign.Setting, as interaction: LampDeckEditHistory.Interaction) {
+        var edited = settings
+        edited[name] = value
+        designer.ask(request(edited, interaction: interaction))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let schema = designer.schemas[page] {
+                let shown = schema.filter { $0.kind != .picture }
+                if shown.isEmpty {
+                    Text("This design has no settings to change.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(shown, id: \.name) { control($0) }
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading the design’s settings…").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if designer.isDrawing(slide.id) {
+                Text("Drawing the design…").font(.caption).foregroundStyle(.secondary)
+            }
+            if let failure = designer.failures[slide.id] {
+                Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        // The page's controls, from a drawing that writes nothing.
+        .task(id: page) {
+            if designer.schemas[page] == nil { designer.ask(request(slide.design?.settings ?? [:], writes: false)) }
+        }
+    }
+
+    private func current(_ setting: LampDesignRenderer.Setting) -> LampPresentationSlideDesign.Setting? {
+        settings[setting.name] ?? setting.defaultValue.flatMap { LampDesignTool.designSettings(of: ["v": $0])["v"] }
+    }
+
+    private func number(_ setting: LampDesignRenderer.Setting) -> Double {
+        if case .number(let value)? = current(setting) { return value }
+        return setting.min ?? 0
+    }
+
+    @ViewBuilder
+    private func control(_ setting: LampDesignRenderer.Setting) -> some View {
+        let label = setting.label ?? setting.name
+        let low = setting.min ?? 0, high = max(setting.max ?? 100, setting.min ?? 0)
+        switch setting.kind {
+        case .toggle:
+            Toggle(label, isOn: Binding(
+                get: { if case .bool(let on)? = current(setting) { on } else { false } },
+                set: { set(setting.name, .bool($0), as: .choice) }
+            ))
+            .tint(Color.lampAccentMuted)
+        case .count:
+            Stepper(value: Binding(
+                get: { min(max(number(setting), low), high) },
+                set: { set(setting.name, .number($0.rounded()), as: .choice) }
+            ), in: low...high, step: max(setting.step ?? 1, 1)) {
+                Text("\(label): \(Int(number(setting)))")
+            }
+        case .amount:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label).font(.callout)
+                Slider(value: Binding(
+                    get: { min(max(number(setting), low), high) },
+                    set: { set(setting.name, .number($0), as: .gesture(drag)) }
+                ), in: low...high) { editing in
+                    // A drag is one step of undo: its drawings share it.
+                    if editing { drag = UUID().uuidString }
+                }
+            }
+        case .choice:
+            Picker(label, selection: Binding(
+                get: { if case .text(let text)? = current(setting) { text } else { setting.choices?.first ?? "" } },
+                set: { set(setting.name, .text($0), as: .choice) }
+            )) {
+                ForEach(setting.choices ?? [], id: \.self) { Text($0).tag($0) }
+            }
+        case .picture:
+            EmptyView()
+        }
+    }
+}
+
+/// Timings of Studio's design edits, for measuring them in the app: each
+/// written to the file `LAMP_STUDIO_TIMING` names, where it names one.
+enum LampStudioDesignTiming {
+    static func note(_ timing: Duration, edited slideID: String) {
+        guard let path = ProcessInfo.processInfo.environment["LAMP_STUDIO_TIMING"] else { return }
+        let seconds = Double(timing.components.seconds) + Double(timing.components.attoseconds) / 1e18
+        let line = "\(Date().timeIntervalSince1970) \(slideID) \(String(format: "%.4f", seconds))\n"
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile()
+            handle.write(Data(line.utf8))
+            try? handle.close()
+        } else {
+            try? Data(line.utf8).write(to: URL(fileURLWithPath: path))
+        }
     }
 }

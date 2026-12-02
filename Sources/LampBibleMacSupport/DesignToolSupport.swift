@@ -11,7 +11,7 @@ import LampCore
 /// It writes the still alone, named by its bytes, as `render_animation`
 /// names what it draws. It never writes the deck: the deck tools stay
 /// read-only (record 0102), and the agent pastes `use` in itself.
-public enum LampDesignTool {
+extension LampDesignTool {
     /// Where the theme comes from.
     public enum Source: Sendable, Equatable {
         /// The deck file at this path in the workspace, and the slide whose
@@ -33,33 +33,6 @@ public enum LampDesignTool {
             self.page = page
             self.source = source
             self.settings = settings
-        }
-    }
-
-    public enum ToolError: Error, LocalizedError, Equatable {
-        case badSetting(String)
-        case badTheme(String)
-        case deckNotAtTop(String)
-        case pageNotInAssets(String)
-        case stillNotWritten(String)
-
-        public var errorDescription: String? {
-            switch self {
-            case .badSetting(let detail): "A setting can't be given to the page: \(detail)"
-            case .badTheme(let detail):
-                "The theme isn't one Lamp can read: \(detail). Give backgroundColor, foregroundColor and accentColor as "
-                    + "#RRGGBB, and optionally typeface, headingTypeface and highlights."
-            case .stillNotWritten(let detail): "The still could not be written beside the page: \(detail)"
-            case .pageNotInAssets(let path):
-                "‘\(path.prefix(200))’ is in a folder inside Assets. A design page sits directly in Assets, so its "
-                    + "still does too: a deck's pictures sync to other devices only from there. Nothing was drawn or "
-                    + "written."
-            case .deckNotAtTop(let path):
-                "‘\(path.prefix(200))’ isn't at the workspace's top. render_design draws for a deck there, such as "
-                    + "presentation.lampdeck, for now: Lamp's deck tools find a subfolder deck's pictures from the "
-                    + "workspace's top and lamp-mcp --render-deck from the deck's own folder, so no one path to the "
-                    + "still serves both. Nothing was drawn or written."
-            }
         }
     }
 
@@ -182,22 +155,10 @@ public enum LampDesignTool {
             settings: drawn.settings, applied: applied, with: drawn.fingerprint,
             notes: LampDesignRenderer.bounded(notes),
             use: {
-                let composition = LampPresentationComposition(frames: frames.map { frame in
-                    LampPresentationFrame(
-                        name: frame.name, x: frame.x, y: frame.y, width: frame.width, height: frame.height,
-                        align: frame.align, anchor: frame.anchor, size: frame.size, ink: frame.ink, rule: frame.rule,
-                        type: frame.scale.map { LampPresentationTypeTokens(scale: $0) }
-                    )
-                })
+                let composition = LampPresentationComposition(frames: deckFrames(of: drawn.frames))
                 let design = LampPresentationSlideDesign(
                     page: request.page,
-                    settings: applied.mapValues { value -> LampPresentationSlideDesign.Setting in
-                        switch value {
-                        case .bool(let on): .bool(on)
-                        case .number(let number): .number(number)
-                        case .text(let text): .text(text)
-                        }
-                    },
+                    settings: designSettings(of: applied),
                     still: still,
                     drawn: .init(with: drawn.fingerprint, frames: composition.frames)
                 )
@@ -236,70 +197,6 @@ public enum LampDesignTool {
     set the new design, and add a background block only where use gives one.
     """
 
-    /// `settings` as the page may be given them: at most
-    /// `LampDesignRenderer.mostSettings`, each named as a frame is, a number
-    /// finite, and text no longer than `LampDesignRenderer.longestAttribute`.
-    static func checkedSettings(
-        _ settings: [String: LampDesignRenderer.Value]
-    ) throws -> [String: LampDesignRenderer.Value] {
-        guard settings.count <= LampDesignRenderer.mostSettings else {
-            throw ToolError.badSetting("give at most \(LampDesignRenderer.mostSettings), not \(settings.count).")
-        }
-        var checked: [String: LampDesignRenderer.Value] = [:]
-        for (name, given) in settings {
-            var value = given
-            // Text five times the limit can't come within it in any
-            // spelling: refused before it is decoded.
-            if case .text(let text) = given, text.utf16.count > 5 * LampDesignRenderer.longestAttribute {
-                throw ToolError.badSetting("‘\(name.prefix(40))’ is over \(LampDesignRenderer.longestAttribute) characters.")
-            }
-            // A data URL in one spelling, whichever way it came: the MCP
-            // SDK reads one as data, the command line keeps its text
-            // (Codex, round 4 on item 6).
-            if case .text(let text) = given, let canonical = canonicalDataURL(text) { value = .text(canonical) }
-            checked[name] = value
-            guard name.range(of: LampDesignRenderer.namePattern, options: .regularExpression) != nil else {
-                throw ToolError.badSetting("‘\(name.prefix(40))’ isn't a name of 1 to 40 letters, digits, dashes or underscores.")
-            }
-            switch value {
-            case .number(let number) where !number.isFinite:
-                throw ToolError.badSetting("‘\(name)’ isn't a finite number.")
-            case .text(let text) where text.count > LampDesignRenderer.longestAttribute:
-                throw ToolError.badSetting("‘\(name)’ is over \(LampDesignRenderer.longestAttribute) characters.")
-            default: continue
-            }
-        }
-        return checked
-    }
-
-    /// `text` as a data URL in one spelling, `data:<type>;base64,<data>`,
-    /// where it is one as the MCP SDK reads one (RFC 2397: a media type,
-    /// then optionally a charset, then optionally `base64`); nil otherwise.
-    static func canonicalDataURL(_ text: String) -> String? {
-        guard text.hasPrefix("data:"), let comma = text.firstIndex(of: ",") else { return nil }
-        let header = text[text.index(text.startIndex, offsetBy: 5)..<comma]
-        let encoded = String(text[text.index(after: comma)...])
-        var parts = header.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
-        let media = parts.isEmpty ? "" : parts.removeFirst()
-        var charset: String?
-        if let first = parts.first, first.hasPrefix("charset="), first.count > "charset=".count {
-            charset = String(first.dropFirst("charset=".count))
-            parts.removeFirst()
-        }
-        if parts.first == "base64" { parts.removeFirst() }
-        guard parts.isEmpty, !media.contains(",") else { return nil }
-        var type = media.isEmpty ? "text/plain" : media
-        if let charset, type.hasPrefix("text/") { type += ";charset=\(charset)" }
-        let data: Data?
-        if text.contains(";base64,") {
-            data = Data(base64Encoded: encoded)
-        } else {
-            data = encoded.removingPercentEncoding?.data(using: .utf8)
-        }
-        guard let data else { return nil }
-        return "data:\(type);base64,\(data.base64EncodedString())"
-    }
-
     /// The theme and size to draw in: a deck's, its slide's own theme laid
     /// over it and the slide's own ground where it has them, at the deck's
     /// aspect; or a theme given, widescreen.
@@ -332,18 +229,6 @@ public enum LampDesignTool {
             }
             return theme(of: deck.slides[number - 1], in: deck)
         }
-    }
-
-    /// The theme and size `slide` of `deck` draws a design in: the slide's
-    /// own theme over the deck's, and its own ground.
-    static func theme(
-        of slide: LampPresentationSlide, in deck: LampPresentationDeck
-    ) -> (LampPresentationTheme, LampDesignRenderer.Size) {
-        var theme = slide.drawnTheme(over: deck.theme)
-        if let ground = slide.backgroundColor, LampPresentationColor(hex: ground) != nil {
-            theme.backgroundColor = ground
-        }
-        return (theme, deck.aspectRatio == .widescreen ? .widescreen : .standard)
     }
 
     /// What `render_deck` says of each slide whose design is stale (core
@@ -400,13 +285,7 @@ public enum LampDesignTool {
                 }
             }
             let (theme, size) = theme(of: slide, in: deck)
-            let settings = (design.settings ?? [:]).mapValues { setting -> LampDesignRenderer.Value in
-                switch setting {
-                case .bool(let on): .bool(on)
-                case .number(let number): .number(number)
-                case .text(let text): .text(text)
-                }
-            }
+            let settings = pageValues(of: design.settings ?? [:])
             guard let applied = try? checkedSettings(settings) else { continue }
             var key = Data(page.utf8)
             for part in [(try? encoder.encode(theme)) ?? Data(), Data("\(size)".utf8), (try? encoder.encode(applied)) ?? Data()] {
@@ -570,16 +449,6 @@ public enum LampDesignTool {
         }
     }
 
-    /// The quality a design's still is written at.
-    static let stillQuality = 0.9
-
-    /// `image` as a design's still is written: a JPEG at the slide's size, at
-    /// `stillQuality`. What the template matrix judges, so it judges the
-    /// bytes a deck holds (core record 0124, amended).
-    nonisolated static func stillJPEG(_ image: CGImage, size: LampDesignRenderer.Size) throws -> Data {
-        try LampAnimationRenderer.jpeg(image, width: size.width, height: size.height, quality: stillQuality)
-    }
-
     /// Writes `image` as a JPEG into `folder`, the page's, held open since
     /// the drawing began, named after the page and the first sixteen hex
     /// digits of the JPEG's SHA-256 (`writeStill`, core record 0136); only while the page's
@@ -597,278 +466,4 @@ public enum LampDesignTool {
         return folder.path.isEmpty ? name : "\(folder.path)/\(name)"
     }
 
-    /// What a still drawn from `page` is named after: the page's own name,
-    /// a kit page's its template's.
-    public static func stillStem(of page: String) -> String {
-        ((page as NSString).lastPathComponent as NSString).deletingPathExtension
-    }
-
-    /// Writes `image` as a design's still into the open folder `folder`: a
-    /// JPEG at `size` (`stillJPEG`), named by `stillName`. `render_design`
-    /// writes its stills so, beside the page, and Studio its own, into the
-    /// library (`LampStudioStill`): one encoder and one name for both (the
-    /// slide design layer plan's item 10). `checking` runs once the still is
-    /// named, before it is placed, and may refuse. It is always placed,
-    /// through the renderer's publisher, which stages it, checks for
-    /// cancellation and renames it in, replacing what was there: under a
-    /// name that stands for its bytes, that is the same picture (core record
-    /// 0136). Returns its name. Bound to no actor: Studio runs it off the
-    /// main one (`LampStudioStill`).
-    nonisolated static func writeStill(
-        _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
-        checking: () throws -> Void = {}
-    ) throws -> String {
-        let bytes = try stillJPEG(image, size: size)
-        let name = stillName(stem: stem, bytes: bytes)
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        try bytes.write(to: scratch, options: .atomic)
-        // Checked last, just before the still is placed (Codex, on the
-        // fourth commit's ruling).
-        try checking()
-        try LampAnimationRenderer.publish([(scratch, name)], in: folder)
-        return name
-    }
-
-    /// A still's name, a pure function of the page's name and the still's
-    /// bytes (core record 0136): `<stem>-<16 hex>.jpg`, the stem lowercased
-    /// and cut at a character so the whole name stays under 255 bytes, and
-    /// the first sixteen hex digits of the bytes' SHA-256, 64 bits, so the
-    /// name stands for the bytes.
-    public static func stillName(stem: String, bytes: Data) -> String {
-        let suffix = "-" + SHA256.hash(data: bytes).prefix(8).map { String(format: "%02x", $0) }.joined() + ".jpg"
-        var lowered = stem.lowercased()
-        while lowered.utf8.count + suffix.utf8.count > 254 { lowered.removeLast() }
-        return lowered + suffix
-    }
-}
-
-/// One drawing of a slide's design, as Studio asked for it and as it came
-/// back: the page, the settings and the look it was drawn for, the still
-/// written, its fingerprint and the frames the page reported. A plain value,
-/// so what happens to the deck when it lands is decided with no WebKit.
-public struct LampStudioDrawing: Equatable, Sendable {
-    public var slideID: String
-    public var page: String
-    public var settings: [String: LampPresentationSlideDesign.Setting]
-    public var theme: LampPresentationTheme
-    public var size: LampDesignRenderer.Size
-    public var still: String
-    public var with: String
-    public var frames: [LampPresentationFrame]
-
-    public init(
-        slideID: String, page: String, settings: [String: LampPresentationSlideDesign.Setting],
-        theme: LampPresentationTheme, size: LampDesignRenderer.Size, still: String, with: String,
-        frames: [LampPresentationFrame]
-    ) {
-        self.slideID = slideID
-        self.page = page
-        self.settings = settings
-        self.theme = theme
-        self.size = size
-        self.still = still
-        self.with = with
-        self.frames = frames
-    }
-}
-
-/// Where Studio writes a design's still (the slide design layer plan's item
-/// 10): into the library's `Presentations/Assets`, where a deck's pictures
-/// are, by `render_design`'s encoder and naming (`LampDesignTool.writeStill`),
-/// so the same drawing is the same file whichever wrote it.
-public enum LampStudioStill {
-    /// Writes `image`, drawn from `page` at `size`, into `assets`, the
-    /// library's `Assets` folder, making it where it is missing. Returns
-    /// the still's path as a deck names it, `Assets/<template>-<16 hex>.jpg`.
-    /// Encoded, hashed and written off the main actor, which keeps only the
-    /// drawing (the slide design layer plan's item 10; Codex, on the fourth
-    /// commit's ruling); a cancellation reaches the writing.
-    public static func write(
-        _ image: CGImage, page: String, size: LampDesignRenderer.Size, assets: URL
-    ) async throws -> String {
-        let told = writing
-        let work = Task.detached(priority: .userInitiated) { () throws -> String in
-            told?(Thread.isMainThread)
-            try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
-            let folder = open(assets.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard folder >= 0 else {
-                throw LampDesignTool.ToolError.stillNotWritten("the library's Assets folder can't be opened")
-            }
-            defer { close(folder) }
-            let name = try LampDesignTool.writeStill(image, stem: LampDesignTool.stillStem(of: page), size: size, into: folder)
-            return "\(LampPresentationDeckStore.assetsDirectoryName)/\(name)"
-        }
-        return try await withTaskCancellationHandler {
-            try await work.value
-        } onCancel: {
-            work.cancel()
-        }
-    }
-
-    /// Told, for tests, whether a still is being written on the main thread.
-    @TaskLocal static var writing: (@Sendable (Bool) -> Void)?
-}
-
-/// How Studio writes a design into a deck (the slide design layer plan's
-/// item 10): whole, once its drawing lands, so the deck only ever holds a
-/// design whose still was drawn from its settings.
-public enum LampStudioDesign {
-    /// `deck` with `drawing` written on its slide, or nil, leaving the deck
-    /// alone, where the slide went or it no longer asks for what was drawn:
-    /// another page or other settings asked (`page`, `settings`, Studio's
-    /// asked value), or a theme, ground or shape other than the one it was
-    /// drawn in. Written through core's `write(design:altText:)`, so a
-    /// frameless drawing gains the old phone's background block and a framed
-    /// one loses it; its frames merged with the slide's (`mergedFrames`).
-    public static func applying(
-        _ drawing: LampStudioDrawing, to deck: LampPresentationDeck,
-        asking page: String, settings: [String: LampPresentationSlideDesign.Setting], altText: String
-    ) -> LampPresentationDeck? {
-        guard sameBytes(drawing.page, page), sameBytes(drawing.settings, settings),
-              let index = deck.slides.firstIndex(where: { $0.id == drawing.slideID })
-        else { return nil }
-        let slide = deck.slides[index]
-        let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
-        guard sameBytes(theme, drawing.theme), size == drawing.size else { return nil }
-        var edited = deck
-        let frames = mergedFrames(
-            page: drawing.frames, drawnBefore: slide.design?.drawn?.frames ?? [],
-            current: slide.composition?.frames ?? []
-        )
-        edited.slides[index].composition = frames.isEmpty ? nil : LampPresentationComposition(frames: frames)
-        edited.slides[index].write(
-            design: LampPresentationSlideDesign(
-                page: drawing.page, settings: drawing.settings.isEmpty ? nil : drawing.settings, still: drawing.still,
-                drawn: .init(with: drawing.with, frames: drawing.frames)
-            ),
-            altText: altText
-        )
-        return edited
-    }
-
-    /// Whether two inputs are the same bytes, as the page is handed them and
-    /// the fingerprint hashes them: Swift's `String` holds `é` composed and
-    /// decomposed equal, and a page may draw them apart (Codex, on item 10's
-    /// first commit).
-    static func sameBytes<Value: Encodable>(_ a: Value, _ b: Value) -> Bool {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let left = try? encoder.encode(a), let right = try? encoder.encode(b) else { return false }
-        return left == right
-    }
-
-    /// The slide's frames once a drawing lands: each frame the page drew,
-    /// at the page's geometry, its other fields the page's unless the
-    /// author changed them since the last drawing (`current` against
-    /// `drawnBefore`), and then the author's; a frame the page drew before
-    /// and no longer does goes; one the author added, which the page never
-    /// drew, stays, after the page's.
-    public static func mergedFrames(
-        page: [LampPresentationFrame], drawnBefore: [LampPresentationFrame], current: [LampPresentationFrame]
-    ) -> [LampPresentationFrame] {
-        func byName(_ frames: [LampPresentationFrame]) -> [String: LampPresentationFrame] {
-            Dictionary(frames.compactMap { frame in frame.trimmedName.map { ($0, frame) } }, uniquingKeysWith: { first, _ in first })
-        }
-        let before = byName(drawnBefore), now = byName(current)
-        var merged: [LampPresentationFrame] = page.map { drawn in
-            guard let name = drawn.trimmedName, let base = before[name], let ours = now[name] else { return drawn }
-            var frame = drawn
-            func keep<Value: Equatable>(_ field: WritableKeyPath<LampPresentationFrame, Value>) {
-                if ours[keyPath: field] != base[keyPath: field] { frame[keyPath: field] = ours[keyPath: field] }
-            }
-            keep(\.align)
-            keep(\.anchor)
-            keep(\.size)
-            keep(\.ink)
-            keep(\.backing)
-            keep(\.rule)
-            keep(\.type)
-            return frame
-        }
-        let drawnNames = Set(page.compactMap(\.trimmedName))
-        merged += current.filter { frame in
-            guard let name = frame.trimmedName else { return false }
-            return !drawnNames.contains(name) && before[name] == nil
-        }
-        return merged
-    }
-}
-
-/// Studio's redraws of its designs, latest wins, with no clock (the slide
-/// design layer plan's item 10): a slide has at most one drawing in flight
-/// and one waiting; a newer ask replaces the one waiting, so a drag of ten
-/// steps draws at most twice, its first and its last. A drawing that lands
-/// starts the slide's waiting one. Asked for every design at once, as a
-/// theme edit asks, the selected slide's comes first. A plain value: what
-/// is drawn when is decided here, and the drawing itself elsewhere.
-public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
-    private var inFlight: [String: Request] = [:]
-    private var waiting: [String: Request] = [:]
-    /// A batch held back behind the selected slide's redraw, which waits
-    /// for that slide's drawing in flight, so the selected slide's is still
-    /// the first to start (Codex, on item 10's second commit).
-    private var held: (holder: String, requests: [(slideID: String, request: Request)])?
-
-    public init() {}
-
-    /// Asks for `request` on slide `slideID`: what to draw now, where none
-    /// is in flight for it; else nil, the request waiting in place of any
-    /// that was.
-    public mutating func ask(_ request: Request, for slideID: String) -> Request? {
-        guard inFlight[slideID] == nil else {
-            waiting[slideID] = request
-            return nil
-        }
-        inFlight[slideID] = request
-        return request
-    }
-
-    /// Asks for each of `requests` at once, the slide `selected` first:
-    /// what to draw now, in that order. Where the selected slide is
-    /// already drawing, its redraw waits for that drawing and the rest wait
-    /// with it, starting once it does.
-    public mutating func askAll(_ requests: [(slideID: String, request: Request)], selected: String?) -> [Request] {
-        let mine = requests.filter { $0.slideID == selected }, others = requests.filter { $0.slideID != selected }
-        if let selected, let first = mine.last, inFlight[selected] != nil {
-            waiting[selected] = first.request
-            held = (selected, (held?.requests ?? []) + others)
-            return []
-        }
-        return (mine + others).compactMap { ask($0.request, for: $0.slideID) }
-    }
-
-    /// The slide's drawing in flight has landed, applied or not: what to
-    /// draw next, in order: its waiting request, if any, then any batch
-    /// held behind it.
-    public mutating func landed(for slideID: String) -> [Request] {
-        inFlight[slideID] = nil
-        var next: [Request] = []
-        if let waited = waiting.removeValue(forKey: slideID) {
-            inFlight[slideID] = waited
-            next.append(waited)
-        }
-        return next + released(by: slideID)
-    }
-
-    /// The slide is gone: nothing more is drawn for it, and its drawing in
-    /// flight, when it lands, starts nothing. What to draw now: any batch
-    /// held behind it.
-    public mutating func forget(_ slideID: String) -> [Request] {
-        waiting[slideID] = nil
-        return released(by: slideID)
-    }
-
-    private mutating func released(by slideID: String) -> [Request] {
-        guard let batch = held, batch.holder == slideID else { return [] }
-        held = nil
-        return batch.requests.compactMap { ask($0.request, for: $0.slideID) }
-    }
-
-    /// Whether the slide has a drawing in flight or waiting, for Studio to
-    /// show that its still is being drawn.
-    public func isDrawing(_ slideID: String) -> Bool {
-        inFlight[slideID] != nil || waiting[slideID] != nil
-    }
 }
