@@ -671,3 +671,57 @@ public enum LampStudioDesign {
         return merged
     }
 }
+
+/// Studio's redraws of its designs, latest wins, with no clock (the slide
+/// design layer plan's item 10): a slide has at most one drawing in flight
+/// and one waiting; a newer ask replaces the one waiting, so a drag of ten
+/// steps draws at most twice, its first and its last. A drawing that lands
+/// starts the slide's waiting one. Asked for every design at once, as a
+/// theme edit asks, the selected slide's comes first. A plain value: what
+/// is drawn when is decided here, and the drawing itself elsewhere.
+public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
+    private var inFlight: [String: Request] = [:]
+    private var waiting: [String: Request] = [:]
+
+    public init() {}
+
+    /// Asks for `request` on slide `slideID`: what to draw now, where none
+    /// is in flight for it; else nil, the request waiting in place of any
+    /// that was.
+    public mutating func ask(_ request: Request, for slideID: String) -> Request? {
+        guard inFlight[slideID] == nil else {
+            waiting[slideID] = request
+            return nil
+        }
+        inFlight[slideID] = request
+        return request
+    }
+
+    /// Asks for each of `requests` at once, the slide `selected` first:
+    /// what to draw now, in that order.
+    public mutating func askAll(_ requests: [(slideID: String, request: Request)], selected: String?) -> [Request] {
+        let ordered = requests.filter { $0.slideID == selected } + requests.filter { $0.slideID != selected }
+        return ordered.compactMap { ask($0.request, for: $0.slideID) }
+    }
+
+    /// The slide's drawing in flight has landed, applied or not: what to
+    /// draw next for it, its waiting request, if any.
+    public mutating func landed(for slideID: String) -> Request? {
+        inFlight[slideID] = nil
+        guard let next = waiting.removeValue(forKey: slideID) else { return nil }
+        inFlight[slideID] = next
+        return next
+    }
+
+    /// The slide is gone: nothing more is drawn for it, and its drawing in
+    /// flight, when it lands, starts nothing.
+    public mutating func forget(_ slideID: String) {
+        waiting[slideID] = nil
+    }
+
+    /// Whether the slide has a drawing in flight or waiting, for Studio to
+    /// show that its still is being drawn.
+    public func isDrawing(_ slideID: String) -> Bool {
+        inFlight[slideID] != nil || waiting[slideID] != nil
+    }
+}
