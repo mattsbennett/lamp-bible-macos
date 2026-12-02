@@ -138,6 +138,9 @@
   // and anything else, such as a canvas, as it is.
   async function load(source) {
     if (source instanceof HTMLImageElement) {
+      // A lazy image out of view, or out of the document, may never start
+      // loading, and its decode would wait for ever: made eager, it loads.
+      if (!source.complete && source.loading === "lazy") source.loading = "eager";
       try {
         await source.decode();
       } catch {

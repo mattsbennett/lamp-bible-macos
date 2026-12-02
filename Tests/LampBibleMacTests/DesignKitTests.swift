@@ -471,6 +471,34 @@ struct DesignKitTests {
         #expect(moved >= 20, "the image wasn't drawn: it was toned before it had loaded")
     }
 
+    /// A lazy image taken out of the document never starts loading, so
+    /// waiting for it to decode would wait for ever: `tone` makes it eager
+    /// first, and it draws. Under `.waitingOut`, so without that the drawing
+    /// hangs until the suite's time limit (Codex, round 4 on item 7).
+    @Test func aLazyImageOutOfTheDocumentIsToned() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Self.writeStripes(to: assets.appendingPathComponent("stripes.png"))
+        let ground = "const canvas = lampKit.ground({ glow: 0, vignette: 0, grain: 0 });"
+        try Self.kitPage(ground).write(to: assets.appendingPathComponent("bare.html"), atomically: true, encoding: .utf8)
+        try Self.kitPage("""
+        \(ground)
+        const image = document.createElement("img");
+        image.loading = "lazy";
+        document.body.appendChild(image);
+        image.src = "stripes.png";
+        image.remove();
+        await lampKit.tone(image, { into: canvas });
+        """).write(to: assets.appendingPathComponent("lazy.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let bare = try await pixels(session.render(file: assets.appendingPathComponent("bare.html"), theme: .vespers).still)
+        let toned = try await pixels(session.render(file: assets.appendingPathComponent("lazy.html"), theme: .vespers).still)
+        let moved = zip(bare, toned).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        #expect(moved >= 20, "the lazy image wasn't drawn")
+    }
+
     /// A layer `tone` returns, drawn into no canvas, takes its alpha too:
     /// at 0 it is clear, so the page drawing it over the ground leaves the
     /// ground as it was (Codex, round 3 on item 7).
