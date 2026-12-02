@@ -840,6 +840,80 @@ struct DesignKitTests {
         #expect(first.fingerprint != drawn.fingerprint)
     }
 
+    /// A drawing cancelled while it waits its turn leaves the queue at once,
+    /// throwing `CancellationError`, while the drawing ahead of it still
+    /// holds the session, and is never drawn (Codex, round 3 on item 8):
+    /// it waited on, holding the turn's place, until the first was done.
+    /// The workspace is opened only once the turn is taken, so one waiting
+    /// holds none of it.
+    @Test func aDrawingCancelledWhileItWaitsLeavesAtOnce() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.kitPage("lampKit.ground({ grain: 0 });")
+            .write(to: root.appendingPathComponent("Assets/one.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        final class Seen: @unchecked Sendable {
+            var second: Task<LampDesignRenderer.Drawn, Error>?
+            var queued = false
+            var waitingOnceCancelled: Int?
+        }
+        let seen = Seen()
+        _ = try await LampDesignRenderer.$afterSnapshot.withValue({ _ in
+            guard seen.second == nil else { return }
+            let second = Task { @MainActor in
+                try await LampDesignRenderer.$afterSnapshot.withValue(nil) {
+                    try await session.render(page: "Assets/one.html", in: root, theme: .vespers)
+                }
+            }
+            seen.second = second
+            // Until it waits; then cancelled, until it has gone, a bounded
+            // number of turns of the main actor, no clock.
+            for _ in 0..<1_000 where session.waitingCount == 0 { await Task.yield() }
+            seen.queued = session.waitingCount == 1
+            second.cancel()
+            for _ in 0..<1_000 where session.waitingCount > 0 { await Task.yield() }
+            seen.waitingOnceCancelled = session.waitingCount
+        }) {
+            try await session.render(page: "Assets/one.html", in: root, theme: .vespers)
+        }
+        #expect(seen.queued)
+        #expect(seen.waitingOnceCancelled == 0, "still waiting while the first held the session")
+        let result = await (try #require(seen.second)).result
+        #expect(throws: CancellationError.self) { try result.get() }
+    }
+
+    /// `render_deck`'s stale check stops when cancelled, asking for no
+    /// more drawings, rather than taking a cancelled drawing as a page that
+    /// can't be drawn and going on to the next slide (Codex, round 3 on
+    /// item 8).
+    @Test func theStaleCheckStopsWhenCancelled() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.kitPage("lampKit.ground({ grain: 0 });")
+            .write(to: root.appendingPathComponent("Assets/one.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let design = LampPresentationSlideDesign(page: "Assets/one.html", still: "Assets/one-0.jpg", drawn: .init(with: "w"))
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .title, blocks: [.init(kind: .title, text: "One")], design: design),
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Two")], design: design),
+        ])
+        final class Asked: @unchecked Sendable { var times = 0 }
+        let asked = Asked()
+        let task = Task { @MainActor in
+            try await LampDesignTool.staleNotes(in: deck, numbers: [1, 2], workspace: root, session: {
+                // Cancelled as the first slide's drawing is asked for.
+                asked.times += 1
+                withUnsafeCurrentTask { $0?.cancel() }
+                return session
+            })
+        }
+        let result = await task.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(asked.times == 1)
+    }
+
     /// The lit ground is lit from the tokens: without grain, each pixel is
     /// the ground with the accent's glow from a light above the top left,
     /// then the vignette's shade toward the edges, as computed here from

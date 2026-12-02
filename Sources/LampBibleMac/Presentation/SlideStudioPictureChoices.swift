@@ -18,6 +18,18 @@ enum SlideStudioPictureChoices {
         return block.isBackground && block.assetPath == still
     }
 
+    /// Whether `block` is the fallback a frameless design's writer put
+    /// first for a Lamp that doesn't know designs (core record 0127): the
+    /// design's still where the page drew no frames. Studio offers it no
+    /// role, frame or removal, which would take an older phone's picture
+    /// away while this Mac, drawing the design, showed nothing change
+    /// (Codex, round 3 on item 8); drawing the design again replaces it.
+    /// A framed design's still named by a block is no fallback, but a
+    /// block the validators warn of, and can be removed.
+    static func isDesignsFallback(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
+        isDesignsStill(block, on: slide) && slide.design?.drewFrames == false
+    }
+
     /// A picture or chart a slide drew and an edited slide carries but
     /// doesn't draw, with what core says of it there.
     struct Loss: Equatable {

@@ -1259,7 +1259,10 @@ What holds for every design page, a template's or your own:
 - **Stale.** The still's name changes whenever the picture does: render again
   after changing the page, a file it reads, a setting or the theme, and
   paste the new `use`: first remove the background block naming
-  the old `design.still`, if the slide has one, then set the new `design`,
+  the old `design.still`, if the slide has one, or, on a slide drawn by an
+  earlier `render_design` with no `design` key, the background block naming
+  that drawing's still (the page's name and eight hex digits, a `.jpg`
+  beside it); then set the new `design`,
   and add a `background` block only where the new `use` gives one, as a
   design that now draws frames gives none. `render_deck`, in the workspace, draws each design's
   page again without writing and notes a slide whose still is no longer

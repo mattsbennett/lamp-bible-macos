@@ -59,6 +59,23 @@ struct StudioWashTests {
         #expect(!SlideStudioPictureChoices.isDesignsStill(Self.behind(), on: slide))
     }
 
+    /// A frameless design's fallback block is offered no role, frame or
+    /// removal: removing it took an older phone's picture away while the
+    /// Mac, drawing the design, showed nothing change (Codex, round 3 on
+    /// item 8). A framed design's still named by a block is no fallback,
+    /// and can be removed; another picture behind is no fallback either.
+    @Test func aFramelessDesignsFallbackCantBeRemovedOrRecast() {
+        var slide = LampPresentationSlide(layout: .title, blocks: [Self.behind(), .init(kind: .title, text: "Grace")])
+        #expect(!SlideStudioPictureChoices.isDesignsFallback(Self.behind(), on: slide))
+        slide.design = .init(still: "Assets/b.jpg", drawn: .init(with: "w"))
+        #expect(SlideStudioPictureChoices.isDesignsFallback(Self.behind(), on: slide))
+        slide.design = .init(still: "Assets/b.jpg", drawn: .init(with: "w", frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.3)]))
+        #expect(SlideStudioPictureChoices.isDesignsStill(Self.behind(), on: slide))
+        #expect(!SlideStudioPictureChoices.isDesignsFallback(Self.behind(), on: slide))
+        slide.design = .init(still: "Assets/other.jpg", drawn: .init(with: "w"))
+        #expect(!SlideStudioPictureChoices.isDesignsFallback(Self.behind(), on: slide))
+    }
+
     @Test func placingAPictureBesideClearsItsWash() {
         var block = Self.behind(wash: 0.4)
         LampStudioWash.place(.background, on: &block)

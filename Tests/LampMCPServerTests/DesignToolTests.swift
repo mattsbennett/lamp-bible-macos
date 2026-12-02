@@ -351,6 +351,9 @@ struct DesignToolTests {
         // set (Codex, round 2 on item 8).
         for (name, text) in [("skill", skill), ("format", format), ("note", LampDesignTool.framedNote), ("frameless note", LampDesignTool.framelessNote)] {
             #expect(text.contains("the old `design.still`"), "\(name)")
+            // A slide drawn before the key, its still in an ordinary
+            // background block, too (Codex, round 3 on item 8).
+            #expect(text.contains("earlier render_design with no `design` key") || text.contains("earlier `render_design` with no `design` key"), "\(name)")
         }
         for (name, text) in [("skill", skill), ("format", format), ("prompt", prompt)] {
             #expect(text.contains("`design`"), "\(name)")

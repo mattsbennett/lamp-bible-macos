@@ -1635,6 +1635,13 @@ struct DeckValidatorAgreementTests {
             // character to Swift (Codex, round 2 on item 8).
             slide(9, design: #"{"still":"Assets/s9.png","settings":{"big":1\#(String(repeating: "0", count: 400)),"flags":"\#(String(repeating: "🇺🇸", count: 101))","family":"\#(String(repeating: "👨‍👩‍👧", count: 201))"}}"#,
                   blocks: [title("t9")]),
+            // Indic conjuncts at the limit, each one character to Swift
+            // (GB9c): `क्ष` 200 times, and with a joiner after the virama;
+            // one over, in Bengali; and a vowel sign before the virama,
+            // which ends the conjunct, so 101 are 202 (Codex, round 3 on
+            // item 8).
+            slide(10, design: #"{"still":"Assets/s10.png","settings":{"conjunct":"\#(String(repeating: "\u{0915}\u{094D}\u{0937}", count: 200))","joined":"\#(String(repeating: "\u{0915}\u{094D}\u{200D}\u{0937}", count: 200))","over":"\#(String(repeating: "\u{0995}\u{09CD}\u{09B7}", count: 201))","broken":"\#(String(repeating: "\u{0915}\u{093E}\u{094D}\u{0937}", count: 101))"}}"#,
+                  blocks: [title("t10")]),
         ]
         let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
             + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
@@ -1659,8 +1666,30 @@ struct DeckValidatorAgreementTests {
         #expect(!fromSwift.contains("slides[8].blocks[2].clip"))
         #expect(fromSwift.contains("slides[9].design.settings.big") && fromSwift.contains("slides[9].design.settings.family"))
         #expect(!fromSwift.contains("slides[9].design.settings.flags"))
+        #expect(!fromSwift.contains("slides[10].design.settings.conjunct") && !fromSwift.contains("slides[10].design.settings.joined"))
+        #expect(fromSwift.contains("slides[10].design.settings.over") && fromSwift.contains("slides[10].design.settings.broken"))
         #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
+    }
+
+    /// A file whose name is longer than the file system takes, a design's
+    /// still or a picture's, is said to be missing, and the check goes on,
+    /// in both validators: asking for it raised an error that stopped the
+    /// script (Codex, round 3 on item 8). Python 3.13 and before raise
+    /// there, as macOS's own does; 3.14's `is_file` answers false.
+    @Test func aNameTooLongToAskOfIsMissingInBothValidators() throws {
+        let long = "Assets/" + String(repeating: "x", count: 256) + ".png"
+        let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c2","title":"D","aspectRatio":"widescreen","#
+            + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
+            + #""slides":[{"id":"s0","layout":"title-and-body","isHidden":false,"speakerNotes":"","design":{"still":"\#(long)","drawn":{"with":"w","frames":[]}},"blocks":[{"id":"t0","kind":"title","text":"Heading"}]},"#
+            + #"{"id":"s1","layout":"title-and-body","isHidden":false,"speakerNotes":"","blocks":[{"id":"p1","kind":"image","text":"","assetPath":"\#(long)","altText":"A"},{"id":"t1","kind":"title","text":"Heading"}]}]}"#
+        let deck = try JSONDecoder().decode(LampPresentationDeck.self, from: Data(json.utf8))
+        // The Assets folder is there, so the name itself is asked of.
+        let warnings = try pythonWarnings(forJSON: Data(json.utf8), files: ["Assets/here.png": Data([0])])
+        let fromPython = Set(warnings.compactMap { $0.split(separator: ":").first.map(String.init) })
+        #expect(fromPython.isSuperset(of: ["slides[0].design.still", "slides[1].blocks[0].assetPath"]), "\(warnings)")
+        let fromSwift = swiftWarningPaths(for: deck)
+        #expect(fromSwift.isSuperset(of: ["slides[0].design.still", "slides[1].blocks[0].assetPath"]), "\(fromSwift.sorted())")
     }
 
     /// Both validators count a comparison's words alike in pointed Hebrew,

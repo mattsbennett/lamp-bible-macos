@@ -1156,6 +1156,7 @@ struct SlideStudioView: View {
                                             // Solved by drawing the slide (record 0111).
                                             washes: SlideStudioWash.offered(block, on: slideBinding.wrappedValue),
                                             isDesignsStill: SlideStudioPictureChoices.isDesignsStill(block, on: slideBinding.wrappedValue),
+                                            isDesignsFallback: SlideStudioPictureChoices.isDesignsFallback(block, on: slideBinding.wrappedValue),
                                             leastWash: {
                                                 // What it was solved for, and the deck as it is
                                                 // once solved, found again by IDs: never through
@@ -2943,6 +2944,10 @@ private struct LampSlideBlockEditor: View {
     /// Whether this block names the still of the design the slide draws
     /// (core record 0127), which is offered no picture controls.
     var isDesignsStill = false
+    /// Whether this block is a frameless design's fallback for an older
+    /// Lamp (`SlideStudioPictureChoices.isDesignsFallback`), offered no
+    /// role, frame or removal.
+    var isDesignsFallback = false
     /// Solves and sets the least wash at which the slide's words need no
     /// cover: two drawings on the main actor, the judging off it. False
     /// where nothing was set.
@@ -2982,54 +2987,63 @@ private struct LampSlideBlockEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                // Including this block's own role even when it is one Studio
-                // cannot add. A picker whose selection has no matching tag
-                // draws blank and can reset the value, which would turn an
-                // agent's chart into a title the moment it was looked at.
-                // The block's role as its heading, a menu that says what it
-                // is: as a bordered pop-up it read as one more form field.
-                Menu {
-                    Picker("Role", selection: $block.kind) {
-                        // On an arranged slide a picture or chart is drawn
-                        // only where Add Content places it, behind the slide
-                        // or in a frame of its own (records 0080 and 0094);
-                        // so a block can't become either there.
-                        // A block that still carries a chart's data may go
-                        // back to being one.
-                        ForEach(LampPresentationBlockKind.authorableHere(including: block.kind).filter {
-                            !(isArranged && ($0 == .chart || $0 == .image) && block.kind != $0
-                                && !($0 == .chart && block.chart != nil))
-                        }) { kind in
-                            // The picture's row named as the heading is, so
-                            // the checked role is the one shown.
-                            Text(kind == block.kind ? block.studioName : kind.displayName).tag(kind)
+            if isDesignsFallback {
+                // Its role as a plain heading: it is the design's, for an
+                // older Lamp, and goes only when the design is drawn again.
+                Text(block.studioName)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .help("Drawn by a Lamp that doesn’t know designs; drawing the design again replaces it")
+            } else {
+                HStack {
+                    // Including this block's own role even when it is one Studio
+                    // cannot add. A picker whose selection has no matching tag
+                    // draws blank and can reset the value, which would turn an
+                    // agent's chart into a title the moment it was looked at.
+                    // The block's role as its heading, a menu that says what it
+                    // is: as a bordered pop-up it read as one more form field.
+                    Menu {
+                        Picker("Role", selection: $block.kind) {
+                            // On an arranged slide a picture or chart is drawn
+                            // only where Add Content places it, behind the slide
+                            // or in a frame of its own (records 0080 and 0094);
+                            // so a block can't become either there.
+                            // A block that still carries a chart's data may go
+                            // back to being one.
+                            ForEach(LampPresentationBlockKind.authorableHere(including: block.kind).filter {
+                                !(isArranged && ($0 == .chart || $0 == .image) && block.kind != $0
+                                    && !($0 == .chart && block.chart != nil))
+                            }) { kind in
+                                // The picture's row named as the heading is, so
+                                // the checked role is the one shown.
+                                Text(kind == block.kind ? block.studioName : kind.displayName).tag(kind)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(block.studioName)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(block.studioName)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("Role")
+                    .accessibilityValue(block.studioName)
+                    .help("What this block is on the slide")
+                    Spacer()
+                    SlideStudioFrameMenu(block: $block)
+                    Button("Remove Content", systemImage: "minus.circle", role: .destructive, action: remove)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("Role")
-                .accessibilityValue(block.studioName)
-                .help("What this block is on the slide")
-                Spacer()
-                SlideStudioFrameMenu(block: $block)
-                Button("Remove Content", systemImage: "minus.circle", role: .destructive, action: remove)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
             }
 
             if block.kind == .image, isDesignsStill {

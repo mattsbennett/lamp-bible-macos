@@ -225,7 +225,9 @@ public enum LampDesignTool {
     private static let stillNote = """
     The still's name changes whenever the picture does: render again after changing the page, a setting or the \
     theme. To put the new design on a slide that had one, first remove the background block naming the old \
-    `design.still`, if there is one, then set the new design, and add a background block only where use gives one.
+    `design.still`, if there is one, or, on a slide drawn by an earlier render_design with no `design` key, the \
+    background block naming that drawing's still, the page's name and eight hex digits as a .jpg beside it; then \
+    set the new design, and add a background block only where use gives one.
     """
 
     /// `settings` as the page may be given them: at most
@@ -347,12 +349,15 @@ public enum LampDesignTool {
     /// design with no page or no `with`, and a page that can't be drawn
     /// are said nothing of here: the validators speak of the design's shape.
     /// Nothing is drawn again by itself: the still is drawn as stored.
+    /// Cancelled, it stops and throws `CancellationError`, asking no more
+    /// drawings (Codex, round 3 on item 8).
     @MainActor
     public static func staleNotes(
         in deck: LampPresentationDeck, numbers: [Int], workspace: URL, session: () async throws -> LampDesignRenderer
-    ) async -> [Int: String] {
+    ) async throws -> [Int: String] {
         var notes: [Int: String] = [:]
         for number in numbers where deck.slides.indices.contains(number - 1) {
+            try Task.checkCancellation()
             let slide = deck.slides[number - 1]
             guard let design = slide.design, let page = design.page,
                   LampPresentationDeckValidator.isSafeAssetPath(page), let with = design.drawn?.with else { continue }
@@ -370,10 +375,16 @@ public enum LampDesignTool {
                 case .text(let text): .text(text)
                 }
             }
-            guard let applied = try? checkedSettings(settings),
-                  let renderer = try? await session(),
-                  let drawn = try? await renderer.render(page: page, in: workspace, size: size, theme: theme, settings: applied)
-            else { continue }
+            guard let applied = try? checkedSettings(settings) else { continue }
+            let drawn: LampDesignRenderer.Drawn
+            do {
+                drawn = try await session().render(page: page, in: workspace, size: size, theme: theme, settings: applied)
+            } catch {
+                // A page that can't be drawn is said nothing of; a
+                // cancellation stops the check.
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                continue
+            }
             if drawn.fingerprint != with {
                 notes[number] = "This slide's design is stale: its page, a file it reads, its settings or the slide's "
                     + "theme have changed since its still was drawn. Lamp draws the still as stored; run "

@@ -446,7 +446,7 @@ public enum LampDeckTools {
             // taken them out.
             if let workspace, let designSession,
                let deck = try? LampPresentationDeckStore.decodeUnvalidated(deckJSON) {
-                let stale = await LampDesignTool.staleNotes(
+                let stale = try await LampDesignTool.staleNotes(
                     in: deck, numbers: report.slides.map(\.index), workspace: workspace, session: designSession
                 )
                 for index in report.slides.indices {

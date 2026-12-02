@@ -335,9 +335,12 @@ public final class LampDesignRenderer {
     private var kitFiles: DesignManifestFiles?
     private var keepWebGPU: String?
     /// Whether a drawing holds the session, and the drawings waiting their
-    /// turn, in the order they asked.
+    /// turn, in the order they asked, each by the number it asked as.
     private var busy = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(number: Int, turn: CheckedContinuation<Void, Error>)] = []
+    private var asked = 0
+    /// How many drawings wait their turn, for tests.
+    var waitingCount: Int { waiting.count }
     nonisolated static let readerWorld = "lamp-design-reader"
     /// The workspace's folder a design's page and its files are in.
     nonisolated static let assets = "Assets"
@@ -351,6 +354,38 @@ public final class LampDesignRenderer {
     public init(three: URL, options: Options = Options()) {
         self.three = three
         self.options = options
+    }
+
+    /// Takes the session's turn: at once where no drawing holds it, else
+    /// once those that asked before have had theirs. A drawing cancelled
+    /// while it waits leaves the queue at once, throwing
+    /// `CancellationError`, and never takes the turn.
+    private func takeTurn() async throws {
+        try Task.checkCancellation()
+        guard busy else {
+            busy = true
+            return
+        }
+        asked += 1
+        let number = asked
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { turn in
+                waiting.append((number, turn))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.leave(number) }
+        }
+    }
+
+    /// The waiting drawing `number`, cancelled, gone from the queue.
+    private func leave(_ number: Int) {
+        guard let index = waiting.firstIndex(where: { $0.number == number }) else { return }
+        waiting.remove(at: index).turn.resume(throwing: CancellationError())
+    }
+
+    /// The turn given to the drawing that has waited longest, or let go.
+    private func passTurn() {
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().turn.resume() }
     }
 
     /// Ends the session, letting go of what it kept. No drawing holds a
@@ -383,6 +418,16 @@ public final class LampDesignRenderer {
         guard page.hasPrefix(Self.assets + "/"), ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased()),
               LampPresentationDeckValidator.isSafeAssetPath(page)
         else { throw RenderError.notAPage(page) }
+        // One drawing at a time, each in its turn: a second waits for the
+        // first rather than being refused, so `render_deck`'s stale check
+        // and `render_design`, sharing the helper's session, give the same
+        // answers whether or not they overlap (Codex, round 2 on item 8).
+        // The turn passes straight to the next waiting, so none is
+        // overtaken. The workspace is opened once the turn is taken, so a
+        // drawing waiting holds nothing of it, and one cancelled while it
+        // waits leaves at once (Codex, round 3 on item 8).
+        try await takeTurn()
+        defer { passTurn() }
         let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard root >= 0 else { throw RenderError.notAPage(page) }
         defer { Darwin.close(root) }
@@ -395,20 +440,6 @@ public final class LampDesignRenderer {
             Darwin.close(file)
         } catch {
             throw RenderError.notAPage(page)
-        }
-        // One drawing at a time, each in its turn: a second waits for the
-        // first rather than being refused, so `render_deck`'s stale check
-        // and `render_design`, sharing the helper's session, give the same
-        // answers whether or not they overlap (Codex, round 2 on item 8).
-        // The turn passes straight to the next waiting, so none is
-        // overtaken.
-        if busy {
-            await withCheckedContinuation { waiting.append($0) }
-        } else {
-            busy = true
-        }
-        defer {
-            if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
         }
 
         var stages: [(stage: String, seconds: Double)] = []
