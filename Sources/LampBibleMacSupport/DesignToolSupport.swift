@@ -556,3 +556,107 @@ public enum LampDesignTool {
         return folder.path.isEmpty ? name : "\(folder.path)/\(name)"
     }
 }
+
+/// One drawing of a slide's design, as Studio asked for it and as it came
+/// back: the page, the settings and the look it was drawn for, the still
+/// written, its fingerprint and the frames the page reported. A plain value,
+/// so what happens to the deck when it lands is decided with no WebKit.
+public struct LampStudioDrawing: Equatable, Sendable {
+    public var slideID: String
+    public var page: String
+    public var settings: [String: LampPresentationSlideDesign.Setting]
+    public var theme: LampPresentationTheme
+    public var size: LampDesignRenderer.Size
+    public var still: String
+    public var with: String
+    public var frames: [LampPresentationFrame]
+
+    public init(
+        slideID: String, page: String, settings: [String: LampPresentationSlideDesign.Setting],
+        theme: LampPresentationTheme, size: LampDesignRenderer.Size, still: String, with: String,
+        frames: [LampPresentationFrame]
+    ) {
+        self.slideID = slideID
+        self.page = page
+        self.settings = settings
+        self.theme = theme
+        self.size = size
+        self.still = still
+        self.with = with
+        self.frames = frames
+    }
+}
+
+/// How Studio writes a design into a deck (the slide design layer plan's
+/// item 10): whole, once its drawing lands, so the deck only ever holds a
+/// design whose still was drawn from its settings.
+public enum LampStudioDesign {
+    /// `deck` with `drawing` written on its slide, or nil, leaving the deck
+    /// alone, where the slide went or it no longer asks for what was drawn:
+    /// another page or other settings asked (`page`, `settings`, Studio's
+    /// asked value), or a theme, ground or shape other than the one it was
+    /// drawn in. Written through core's `write(design:altText:)`, so a
+    /// frameless drawing gains the old phone's background block and a framed
+    /// one loses it; its frames merged with the slide's (`mergedFrames`).
+    public static func applying(
+        _ drawing: LampStudioDrawing, to deck: LampPresentationDeck,
+        asking page: String, settings: [String: LampPresentationSlideDesign.Setting], altText: String
+    ) -> LampPresentationDeck? {
+        guard drawing.page == page, drawing.settings == settings,
+              let index = deck.slides.firstIndex(where: { $0.id == drawing.slideID })
+        else { return nil }
+        let slide = deck.slides[index]
+        let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+        guard theme == drawing.theme, size == drawing.size else { return nil }
+        var edited = deck
+        let frames = mergedFrames(
+            page: drawing.frames, drawnBefore: slide.design?.drawn?.frames ?? [],
+            current: slide.composition?.frames ?? []
+        )
+        edited.slides[index].composition = frames.isEmpty ? nil : LampPresentationComposition(frames: frames)
+        edited.slides[index].write(
+            design: LampPresentationSlideDesign(
+                page: drawing.page, settings: drawing.settings.isEmpty ? nil : drawing.settings, still: drawing.still,
+                drawn: .init(with: drawing.with, frames: drawing.frames)
+            ),
+            altText: altText
+        )
+        return edited
+    }
+
+    /// The slide's frames once a drawing lands: each frame the page drew,
+    /// at the page's geometry, its other fields the page's unless the
+    /// author changed them since the last drawing (`current` against
+    /// `drawnBefore`), and then the author's; a frame the page drew before
+    /// and no longer does goes; one the author added, which the page never
+    /// drew, stays, after the page's.
+    public static func mergedFrames(
+        page: [LampPresentationFrame], drawnBefore: [LampPresentationFrame], current: [LampPresentationFrame]
+    ) -> [LampPresentationFrame] {
+        func byName(_ frames: [LampPresentationFrame]) -> [String: LampPresentationFrame] {
+            Dictionary(frames.compactMap { frame in frame.trimmedName.map { ($0, frame) } }, uniquingKeysWith: { first, _ in first })
+        }
+        let before = byName(drawnBefore), now = byName(current)
+        var merged: [LampPresentationFrame] = page.map { drawn in
+            guard let name = drawn.trimmedName, let base = before[name], let ours = now[name] else { return drawn }
+            var frame = drawn
+            func keep<Value: Equatable>(_ field: WritableKeyPath<LampPresentationFrame, Value>) {
+                if ours[keyPath: field] != base[keyPath: field] { frame[keyPath: field] = ours[keyPath: field] }
+            }
+            keep(\.align)
+            keep(\.anchor)
+            keep(\.size)
+            keep(\.ink)
+            keep(\.backing)
+            keep(\.rule)
+            keep(\.type)
+            return frame
+        }
+        let drawnNames = Set(page.compactMap(\.trimmedName))
+        merged += current.filter { frame in
+            guard let name = frame.trimmedName else { return false }
+            return !drawnNames.contains(name) && before[name] == nil
+        }
+        return merged
+    }
+}
