@@ -344,8 +344,9 @@ public enum LampMCPToolCatalog {
                 "plain": boolean(
                     "Draw every slide by its layout, as an app that knows no composition "
                         + "shows a composed one, and without slide themes, type tokens or "
-                        + "designs, which it doesn't know either. Check a composed, themed or "
-                        + "designed slide this way once: it is what a phone not yet updated draws."
+                        + "designs, which it doesn't know either: what a phone not yet updated "
+                        + "draws. Check this way where the deck will be shown on one; otherwise "
+                        + "the check is yours to skip."
                 ),
             ].merging(deckArguments(workspace: workspace)) { $1 },
             required: workspace ? [] : ["deck"],

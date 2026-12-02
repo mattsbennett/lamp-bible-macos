@@ -315,7 +315,8 @@ Highlights join the deck's by name, and one of the same name takes its place;
   never in it. A phone that doesn't yet know slide themes draws the slide on
   that ground in the deck theme's colours, so choose a ground the deck's
   colours read on too: Lamp warns of one they don't, whatever the slide's
-  theme says. Check it with `render_deck`'s `plain` option.
+  theme says. Where the deck will be shown on such a phone, check it with
+  `render_deck`'s `plain` option.
 - **Its colours are drawn where they read, and the deck's where they don't.**
   On the slide's ground (its own, else the deck's) its `foregroundColor` is
   drawn where it reaches 4.5:1; otherwise the words take whichever of the
@@ -535,8 +536,10 @@ each block the `frame` it is drawn in.
 - **Choose the layout as if there were no composition.** A version of Lamp
   that does not know composition draws the slide by its layout, and so does a
   slide whose frames Lamp can't draw. Pick the layout, and the order of the
-  blocks, that reads well plain, and check it with `render_deck`'s `plain`
-  option. Add nothing for that drawing alone: a composed slide carries only
+  blocks, that reads well plain. Where the deck will be shown on a Lamp that
+  doesn't know composition, such as an iPhone still on 1.2.1, check it with
+  `render_deck`'s `plain` option; otherwise the check is yours to skip. Add
+  nothing for that drawing alone: a composed slide carries only
   what its frames and its picture behind draw, and an arrangement draws a
   picture only where its layout draws that same picture.
 - **Design the picture, place the words.** Panels, gradients, textures, shapes
@@ -1255,7 +1258,8 @@ What holds for every design page, a template's or your own:
   Lamp would lay its layout's words across the cards drawn for them: it
   draws the slide on its theme's ground, and both validators warn of a
   background block naming a framed design's still, and of a framed design
-  on a slide with no composition. Check with `render_deck`'s `plain`.
+  on a slide with no composition. Where the deck will be shown on such a
+  Lamp, check with `render_deck`'s `plain`.
 - **Stale.** The still's name changes whenever the picture does: render again
   after changing the page, a file it reads, a setting or the theme, and
   paste the new `use`: first remove the background block naming
