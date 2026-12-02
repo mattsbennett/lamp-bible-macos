@@ -334,7 +334,12 @@ struct LampAnimationRendererTests {
     /// and stays reachable (`window.pending`), so no stall between the page
     /// and Lamp can let it through, and a loaded machine can only time out
     /// sooner, at loading, which is a timeout too (Codex, round 1 on 0102).
-    @Test(.timeLimit(.minutes(1)))
+    /// The ceiling tested is the half second given; the test's own limit
+    /// only stops a hang, so it is generous: the steps before the first
+    /// wait (compiling the content rules) have none, and in the whole suite
+    /// the main actor is shared with every other drawing, which took one
+    /// run on a loaded machine past a minute (Codex, round 4 on item 8).
+    @Test(.timeLimit(.minutes(10)))
     func aPageGivenLessTimeToGetReadyIsGivenUpOn() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
