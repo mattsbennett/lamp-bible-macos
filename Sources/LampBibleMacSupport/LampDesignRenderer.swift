@@ -484,8 +484,11 @@ public final class LampDesignRenderer {
         }
         guard let rules, let threeFiles, let kitFiles, let keepWebGPU else { throw RenderError.offlineRulesUnavailable }
         // A kit page is one the kit's manifest lists.
-        if kitPage, case .failure = kitFiles.file(String(page.dropFirst(Self.kitPagePrefix.count - Self.kitPagesFolder.count))) {
-            throw RenderError.notAPage(page)
+        // One listed whose bytes differ from it is damaged, and said so as
+        // any kit file is (Codex, on item 10's third commit).
+        if kitPage, case .failure(let refusal) = kitFiles.file(String(page.dropFirst(Self.kitPagePrefix.count - Self.kitPagesFolder.count))) {
+            guard refusal.code != .fileDoesNotExist else { throw RenderError.notAPage(page) }
+            throw RenderError.script("Could not load /\(page): \(refusal.why)")
         }
 
         var tokens = Tokens(theme: theme, height: size.height)

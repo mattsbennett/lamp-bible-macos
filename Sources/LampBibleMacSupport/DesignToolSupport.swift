@@ -475,8 +475,12 @@ public enum LampDesignTool {
             }
             guard let fingerprint else { continue }
             if fingerprint != with {
+                // render_design works only in a writing's workspace: with
+                // none, it is said where to go (Codex, on item 10's third
+                // commit).
                 notes[number] = "This slide's design is stale: its page, a file it reads, its settings or the slide's "
-                    + "theme have changed since its still was drawn. Lamp draws the still as stored; run "
+                    + "theme have changed since its still was drawn. Lamp draws the still as stored; "
+                    + (workspace == nil ? "from a writing's workspace, run " : "run ")
                     + "render_design on ‘\(page)’ again and paste its use."
             }
         }
@@ -519,6 +523,12 @@ public enum LampDesignTool {
             defer { close(root) }
             // A page whose folder isn't reached is no page, as the renderer
             // would say.
+            // A workspace with no Assets yet is given one for a kit page's
+            // still, as a page's own folder holds the page (Codex, on item
+            // 10's third commit); one that is a link is still refused below.
+            if kitPage, mkdirat(root, path, 0o755) != 0, errno != EEXIST {
+                throw ToolError.stillNotWritten("the workspace's Assets folder can't be made")
+            }
             guard kitPage || page.hasPrefix(LampDesignRenderer.assets + "/"),
                   let handle = try? LampWorkspaceFiles.openPlainFolder(path, in: root)
             else { throw LampDesignRenderer.RenderError.notAPage(page) }

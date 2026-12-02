@@ -1068,6 +1068,25 @@ struct DesignKitTests {
         #expect(!LampDesignRenderer.isKitPage("Assets/cards.html"))
     }
 
+    /// A kit page whose bytes differ from the kit's manifest is said to be
+    /// damaged, as any kit file is, not missing (Codex, on item 10's third
+    /// commit).
+    @Test func aDamagedKitPageIsSaidSo() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let copy = try runtimeCopy(in: root)
+        let template = LampDesignRenderer.kitFolder(three: copy).appendingPathComponent("templates/quote.html")
+        try (String(contentsOf: template, encoding: .utf8) + "\n").write(to: template, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: copy, options: .waitingOut)
+        defer { session.close() }
+        do {
+            _ = try await session.render(page: "lamp/kit/templates/quote.html", in: root, theme: .vespers)
+            Issue.record("drew a damaged kit page")
+        } catch LampDesignRenderer.RenderError.script(let message) {
+            #expect(message.contains("lamp/kit/templates/quote.html") && message.contains("differs from its manifest"), "\(message)")
+        }
+    }
+
     /// The stale check checks a kit design with no page in the workspace:
     /// drawn from the kit, a fingerprint other than its `with` is stale.
     @Test func theStaleCheckChecksAKitDesign() async throws {

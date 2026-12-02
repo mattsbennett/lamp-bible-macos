@@ -232,6 +232,8 @@ struct DesignToolTests {
     @Test func aKitDesignIsDrawnAndCheckedWithOrWithoutAWorkspace() async throws {
         let kit = try fixture()
         defer { try? FileManager.default.removeItem(at: kit.root) }
+        // A workspace with no Assets yet: one is made for the still.
+        try FileManager.default.removeItem(at: kit.workspace.appendingPathComponent("Assets"))
         let drawn = try report(try await kit.handler.call(name: "render_design", arguments: [
             "page": .string("lamp/kit/templates/quote.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
         ]))
@@ -277,7 +279,7 @@ struct DesignToolTests {
             (slide["index"] as? Int).map { ($0, (slide["notes"] as? [String]) ?? []) }
         })
         #expect(notes[1]?.contains { $0.contains("stale") || $0.contains("can't be checked") } == false, "\(notes)")
-        #expect(notes[2]?.contains { $0.contains("design is stale") } == true, "\(notes)")
+        #expect(notes[2]?.contains { $0.contains("design is stale") && $0.contains("from a writing's workspace") } == true, "\(notes)")
         #expect(notes[3]?.contains { $0.contains("this Lamp's kit doesn't have") } == true, "\(notes)")
         #expect(notes[4]?.contains { $0.contains("stale") || $0.contains("can't be checked") } == false, "\(notes)")
     }
