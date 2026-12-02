@@ -1135,9 +1135,10 @@ whole slide with the golden deck's margins.
   colour for a canvas (`ground`, `ink`, `accent`, `surface`, `hairline`,
   `quiet`, `shade` or `highlight-<name>`); `lampKit.tone(picture, options)`
   tones a picture to the theme and draws it into a canvas, as a ghost at an
-  `alpha` with `into` the ground's canvas (`to: "accent"` maps it onto the
-  accent; `mode: "wash"` washes it toward the ground instead; `mask: [x, y,
-  radius]` fades it to the ground around a place); and
+  `alpha` with `into` the ground's canvas, or on a canvas of its own over
+  the ground with `into: true` (`to: "accent"` maps it onto the accent;
+  `mode: "wash"` washes it toward the ground instead; `mask: [x, y, radius]`
+  fades the picture out around a place, so what is under it shows); and
   `lampKit.frame(name, rect, options)` places a frame at `rect`,
   `[x, y, width, height]` as fractions of the slide, the rect you drew its
   surface at, with `padding` in design units and its `align`, `anchor`,

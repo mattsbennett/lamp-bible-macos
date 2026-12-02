@@ -552,7 +552,8 @@ public final class LampDesignRenderer {
 
         let served = files.served
         let fingerprint = Self.fingerprint(
-            page: page, size: size, tokens: tokens.properties, settings: settings, files: served
+            page: page, size: size, tokens: tokens.properties, inks: Self.inkColors(of: theme), settings: settings,
+            files: served
         )
         stage("fingerprint")
         return Drawn(
@@ -974,7 +975,7 @@ public final class LampDesignRenderer {
                 } else if given == "background" {
                     notes.append("The frame ‘\(name)’ asks ink ‘background’, the slide's ground, which words never take; "
                         + "Lamp chooses its ink.")
-                } else if given.hasPrefix("#") {
+                } else if Self.isHex(given) {
                     notes.append("The frame ‘\(name)’ asks ink ‘\(given.prefix(20))’; a design's ink names a theme colour, "
                         + "never a hex, so its words follow the theme: foreground, accent or a highlight's name.")
                 } else {
@@ -1011,15 +1012,29 @@ public final class LampDesignRenderer {
     /// one core's `frameColor` resolves to that highlight's own colour, and
     /// that Lamp can read. So not `background`, which core reads as the
     /// slide's ground, nor `foreground` or `accent` where a highlight takes
-    /// those names, nor a name spelt as a hex; and not by the CSS tokens'
-    /// rule, which is the page's, not the deck's.
+    /// those names, nor a name spelt as `#RRGGBB`, which core reads as that
+    /// colour (`#mercy` is a name); and not by the CSS tokens' rule, which
+    /// is the page's, not the deck's.
     nonisolated static func inkHighlights(of theme: LampPresentationTheme) -> Set<String> {
-        Set((theme.highlights ?? [:]).compactMap { name, color in
-            guard name != "background", !name.hasPrefix("#"), theme.frameColor(name) == color,
-                  Tokens.hex(color) != nil
-            else { return nil }
-            return name
-        })
+        Set(inkColors(of: theme).keys)
+    }
+
+    /// `inkHighlights(of:)` with each one's colour as `#RRGGBB`: what the
+    /// frames read from a page follow, so what the fingerprint holds.
+    nonisolated static func inkColors(of theme: LampPresentationTheme) -> [String: String] {
+        var colors: [String: String] = [:]
+        for (name, color) in theme.highlights ?? [:] {
+            guard name != "background", !isHex(name), theme.frameColor(name) == color, let hex = Tokens.hex(color)
+            else { continue }
+            colors[name] = hex
+        }
+        return colors
+    }
+
+    /// `#` and six hex digits, as core's `frameColor` reads a colour given
+    /// as itself; `#mercy` is a name.
+    nonisolated static func isHex(_ value: String) -> Bool {
+        value.range(of: #"^#[0-9A-Fa-f]{6}$"#, options: .regularExpression) != nil
     }
 
     /// A rule as a page writes it, `data-lamp-frame-rule="leading 8"`: an
@@ -1132,13 +1147,14 @@ public final class LampDesignRenderer {
     // MARK: - Fingerprint
 
     /// SHA-256, in hex, of canonical JSON of what drew a design: the
-    /// reader's version, the page's path, the size, the tokens, the settings applied, and
-    /// each file served with its hash. Not Lamp's version, WebKit's, the
+    /// reader's version, the page's path, the size, the tokens, the
+    /// highlights a frame may name as its ink with their colours, the
+    /// settings applied, and each file served with its hash. Not Lamp's version, WebKit's, the
     /// screen's scale or the picture made, so two Macs agree on a deck
     /// neither needs to draw again.
     nonisolated public static func fingerprint(
-        reader: Int = readerVersion, page: String, size: Size, tokens: [String: String], settings: [String: Value],
-        files: [String: String]
+        reader: Int = readerVersion, page: String, size: Size, tokens: [String: String], inks: [String: String] = [:],
+        settings: [String: Value], files: [String: String]
     ) -> String {
         struct Canonical: Encodable {
             var reader: Int
@@ -1148,13 +1164,19 @@ public final class LampDesignRenderer {
             var width: Int
             var height: Int
             var tokens: [String: String]
+            /// The highlights a frame may name as its ink, and their
+            /// colours: the frames read from the page follow them, and not
+            /// every one is a token, such as `call out` (Codex, round 2 on
+            /// item 7).
+            var inks: [String: String]
             var settings: [String: Value]
             var files: [String: String]
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = (try? encoder.encode(Canonical(
-            reader: reader, page: page, width: size.width, height: size.height, tokens: tokens, settings: settings, files: files
+            reader: reader, page: page, width: size.width, height: size.height, tokens: tokens, inks: inks,
+            settings: settings, files: files
         ))) ?? Data()
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }

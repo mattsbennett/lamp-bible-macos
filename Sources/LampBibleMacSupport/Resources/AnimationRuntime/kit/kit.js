@@ -65,9 +65,11 @@
   // The slide's own element: .lamp-slide where the page has one.
   const slide = () => document.querySelector(".lamp-slide") || document.body;
 
-  // A canvas over the whole slide, at its pixels, first in the slide so the
-  // page's structure stands on it.
-  function canvasOver(given) {
+  // A canvas over the whole slide, at its pixels, under the page's
+  // structure: first in the slide, or with above, just over the kit's
+  // canvases already there, such as the lit ground, so a picture toned
+  // onto a canvas of its own shows over the ground.
+  function canvasOver(given, { above = false } = {}) {
     const canvas = given || document.createElement("canvas");
     canvas.width = W();
     canvas.height = H();
@@ -75,7 +77,8 @@
       canvas.className = "lamp-canvas";
       canvas.style.cssText = "position: absolute; inset: 0; width: 100%; height: 100%; display: block;";
       const host = slide();
-      host.insertBefore(canvas, host.firstChild);
+      const below = above ? Array.from(host.children).filter(child => child.classList.contains("lamp-canvas")).pop() : null;
+      host.insertBefore(canvas, below ? below.nextSibling : host.firstChild);
     }
     return canvas;
   }
@@ -146,11 +149,12 @@
      amount, 0 to 1, 0.5 unless given); fit as cover, at fx and fy (0 to 1,
      0.5 unless given) and scale (1); alpha (1); into, a canvas to draw it
      on at that alpha, such as the ground's, for a ghost of the picture; and
-     mask [x, y, radius] as fractions, a radial fade toward the ground over
-     what was drawn. A canvas given as into is drawn on as it is, never
-     resized, so what it holds, such as the lit ground, stays under the
-     picture; into: true draws on a new canvas over the slide. Resolves to
-     the canvas drawn on. */
+     mask [x, y, radius] as fractions, a radial fade of the picture itself
+     around a place, so what it is drawn over shows through there. A canvas
+     given as into is drawn on as it is, never resized, so what it holds,
+     such as the lit ground, stays under the picture; into: true draws on a
+     new canvas over the kit's canvases and under the page's structure.
+     Resolves to the canvas drawn on. */
   async function tone(picture, options = {}) {
     const image = await load(picture);
     const width = W(), height = H();
@@ -181,23 +185,31 @@
       }
     }
     pen.putImageData(pixels, 0, 0);
+    // The fade is the picture's own: it takes the picture out around the
+    // place, on this layer alone, so whatever the picture is drawn over
+    // shows through there, as it does wherever the picture is clear.
+    if (Array.isArray(options.mask)) {
+      const [mx, my, mr] = options.mask.map(Number);
+      const fade = pen.createRadialGradient(mx * width, my * height, 0, mx * width, my * height, mr * width);
+      fade.addColorStop(0, color("ground", 0.92));
+      fade.addColorStop(0.6, color("ground", 0.55));
+      fade.addColorStop(1, color("ground", 0));
+      pen.save();
+      pen.globalCompositeOperation = "destination-out";
+      pen.fillStyle = fade;
+      pen.fillRect(0, 0, width, height);
+      pen.restore();
+    }
     // Resizing a canvas clears it, so a canvas given is drawn on as it is.
-    const target = options.into === true ? canvasOver(null) : options.into || work;
+    const target = options.into === true ? canvasOver(null, { above: true }) : options.into || work;
     if (target !== work) {
+      // One layer, drawn once: where the picture is clear, or faded out,
+      // the canvas keeps what it had.
       const context = target.getContext("2d");
       context.save();
       context.globalAlpha = clamp01(number(options.alpha, 1));
       context.drawImage(work, 0, 0);
       context.restore();
-      if (Array.isArray(options.mask)) {
-        const [mx, my, mr] = options.mask.map(Number);
-        const fade = context.createRadialGradient(mx * width, my * height, 0, mx * width, my * height, mr * width);
-        fade.addColorStop(0, color("ground", 0.92));
-        fade.addColorStop(0.6, color("ground", 0.55));
-        fade.addColorStop(1, color("ground", 0));
-        context.fillStyle = fade;
-        context.fillRect(0, 0, width, height);
-      }
     }
     return target;
   }

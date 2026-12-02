@@ -188,10 +188,12 @@ struct DesignGateTests {
         func mark(
             reader: Int = LampDesignRenderer.readerVersion, page: String = "Assets/cards.html",
             size: LampDesignRenderer.Size = size,
-            tokens: [String: String] = tokens, settings: [String: LampDesignRenderer.Value] = settings,
-            files: [String: String] = files
+            tokens: [String: String] = tokens, inks: [String: String] = [:],
+            settings: [String: LampDesignRenderer.Value] = settings, files: [String: String] = files
         ) -> String {
-            LampDesignRenderer.fingerprint(reader: reader, page: page, size: size, tokens: tokens, settings: settings, files: files)
+            LampDesignRenderer.fingerprint(
+                reader: reader, page: page, size: size, tokens: tokens, inks: inks, settings: settings, files: files
+            )
         }
         let base = mark()
         #expect(base.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil)
@@ -202,6 +204,8 @@ struct DesignGateTests {
             "width": mark(size: .init(width: 1_440, height: 1_080)),
             "height": mark(size: .init(width: 1_920, height: 1_200)),
             "a new token": mark(tokens: tokens.merging(["--lamp-highlight-red": "#FF0000"]) { $1 }),
+            "an ink's highlight": mark(inks: ["call out": "#AA3355"]),
+            "an ink's colour": mark(inks: ["call out": "#AA3356"]),
             "a new setting": mark(settings: settings.merging(["glow": .number(0.2)]) { $1 }),
             "a setting's type": mark(settings: settings.merging(["columns": .text("3")]) { $1 }),
             "a new file": mark(files: files.merging(["/three/build/three.module.js": "c"]) { $1 }),

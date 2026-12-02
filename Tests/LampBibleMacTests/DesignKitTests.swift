@@ -344,8 +344,11 @@ struct DesignKitTests {
         var theme = LampPresentationTheme.vespers
         theme.highlights = [
             "first_covenant": "#AA3355", "background": "#112233", "gold": "#E3C15C", "#ABCDEF": "#ABCDEF", "faded": "grey",
+            "#mercy": "#33AA55",
         ]
-        #expect(LampDesignRenderer.inkHighlights(of: theme) == ["first_covenant", "gold"])
+        // `#mercy` is a name, as core's `frameColor` reads it; `#ABCDEF` is
+        // a colour (Codex, round 2 on item 7).
+        #expect(LampDesignRenderer.inkHighlights(of: theme) == ["first_covenant", "gold", "#mercy"])
         // A highlight named `background` in the ground's own colour, which
         // core's `frameColor` alone would let through: refused by its name.
         var grounded = theme
@@ -354,9 +357,14 @@ struct DesignKitTests {
         #expect(LampDesignRenderer.Tokens(theme: theme, height: 1_080).properties["--lamp-highlight-first_covenant"] == "#AA3355")
         let (frames, notes) = LampDesignRenderer.frames(from: try Self.report([
             ["name": "covenant", "ink": "first_covenant"], ["name": "ground", "ink": "background"],
+            ["name": "mercy", "ink": "#mercy"], ["name": "hex", "ink": "#AABBCC"],
         ]), highlights: LampDesignRenderer.inkHighlights(of: theme))
         #expect(frames.first { $0.name == "covenant" }?.ink == "first_covenant")
         #expect(frames.first { $0.name == "ground" }?.ink == nil)
+        #expect(frames.first { $0.name == "mercy" }?.ink == "#mercy")
+        #expect(frames.first { $0.name == "hex" }?.ink == nil)
+        #expect(notes.contains { $0.contains("‘hex’") && $0.contains("never a hex") }, "\(notes)")
+        #expect(!notes.contains { $0.contains("‘mercy’") }, "\(notes)")
         #expect(notes.contains { $0.contains("‘ground’") && $0.contains("ground, which words never take") }, "\(notes)")
 
         // Drawn: the page reads the highlight's token by its own name, and
@@ -379,6 +387,63 @@ struct DesignKitTests {
         let at = (540 * drawn.still.width + 400) * 4
         #expect(abs(Int(bytes[at]) - 0xAA) <= 3 && abs(Int(bytes[at + 1]) - 0x33) <= 3 && abs(Int(bytes[at + 2]) - 0x55) <= 3,
                 "the highlight's token drew \(bytes[at..<(at + 3)].map { $0 })")
+    }
+
+    /// The fingerprint covers what a frame's ink is read against: a
+    /// highlight whose name is no CSS token's, such as `call out`, changes
+    /// the frames a page reports, so it changes `with` too (Codex, round 2
+    /// on item 7).
+    @Test func aHighlightAFrameNamesIsInTheFingerprint() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/call.html")
+        try """
+        <!doctype html><html><body style="margin: 0">
+        <div data-lamp-frame="call" data-lamp-frame-ink="call out" style="height: 200px"></div>
+        </body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        var called = LampPresentationTheme.vespers
+        called.highlights = ["call out": "#AA3355"]
+        #expect(LampDesignRenderer.Tokens(theme: called, height: 1_080).properties["--lamp-highlight-call out"] == nil)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let plain = try await session.render(file: page, theme: .vespers)
+        let withCall = try await session.render(file: page, theme: called)
+        #expect(plain.frames.first?.ink == nil && withCall.frames.first?.ink == "call out")
+        #expect(plain.fingerprint != withCall.fingerprint, "two compositions under one fingerprint")
+        var recoloured = called
+        recoloured.highlights = ["call out": "#AA3356"]
+        #expect(try await session.render(file: page, theme: recoloured).fingerprint != withCall.fingerprint)
+    }
+
+    /// A picture toned onto a canvas of its own, `into: true`, lies over the
+    /// lit ground drawn before it and under the page's structure placed
+    /// before it: the picture shows where the ground was, and a card stays
+    /// on top (Codex, round 2 on item 7).
+    @Test func aPictureOnACanvasOfItsOwnLiesOverTheGround() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Self.writeStripes(to: assets.appendingPathComponent("stripes.png"))
+        let card = "lampKit.frame(\"card\", [0.1, 0.1, 0.3, 0.3], { class: \"lamp-card\" });"
+        try Self.kitPage("lampKit.ground(); \(card)").write(to: assets.appendingPathComponent("bare.html"), atomically: true, encoding: .utf8)
+        try Self.kitPage("lampKit.ground(); \(card) await lampKit.tone('stripes.png', { into: true });")
+            .write(to: assets.appendingPathComponent("toned.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let bare = try await session.render(file: assets.appendingPathComponent("bare.html"), theme: .vespers)
+        let toned = try await session.render(file: assets.appendingPathComponent("toned.html"), theme: .vespers)
+        let (without, with) = (try await pixels(bare.still), try await pixels(toned.still))
+        let width = bare.still.width
+        func at(_ bytes: [UInt8], _ x: Int, _ y: Int) -> [Int] { (0..<3).map { Int(bytes[(y * width + x) * 4 + $0]) } }
+        let open = zip(at(without, width * 3 / 4, 540), at(with, width * 3 / 4, 540)).map { abs($0 - $1) }.max() ?? 0
+        #expect(open >= 20, "the picture is under the ground")
+        let ground = try #require(LampPresentationColor(hex: LampPresentationTheme.vespers.backgroundColor))
+        let ink = try #require(LampPresentationColor(hex: LampPresentationTheme.vespers.foregroundColor))
+        let surface = ground.under(ink, opacity: 0.06)
+        let inCard = at(with, Int(0.25 * Double(width)), Int(0.25 * 1_080))
+        let want = [surface.red, surface.green, surface.blue].map { Int(($0 * 255).rounded()) }
+        #expect(zip(inCard, want).allSatisfy { abs($0 - $1) <= 3 }, "the card is under the picture: \(inCard), not \(want)")
     }
 
     /// A frame's ink names a theme colour, never a hex, so a design's words

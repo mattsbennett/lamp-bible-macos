@@ -477,8 +477,9 @@ struct DesignTemplateTests {
     /// A picture toned into the word study is ghosted over the lit ground,
     /// not in place of it: where the picture is clear, the ground's glow,
     /// vignette and grain are as they are with no picture, to the pixel;
-    /// where it isn't, the picture is drawn. Its name holds a space and a
-    /// `#`, which the template encodes as a path.
+    /// where it isn't, the picture is drawn, both outside the picture's fade
+    /// around the words and inside it. Its name holds a space and a `#`,
+    /// which the template encodes as a path.
     @Test func aPictureIsGhostedOverTheLitGround() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -520,6 +521,19 @@ struct DesignTemplateTests {
         }
         #expect(strip(0..<(width / 16)) <= 1, "where the picture is clear, the lit ground moved")
         #expect(strip((width - width / 16)..<width) >= 20, "the picture wasn't drawn")
+        // And inside the picture's fade around the words, where it is clear
+        // too: the fade is the picture's, never laid on the ground (Codex,
+        // round 2 on item 7).
+        var inside = 0
+        for y in (height * 3 / 10)..<(height * 7 / 10) {
+            for x in (width / 5)..<(width * 42 / 100) {
+                for channel in 0..<3 {
+                    let at = (y * width + x) * 4 + channel
+                    inside = max(inside, abs(Int(without[at]) - Int(with[at])))
+                }
+            }
+        }
+        #expect(inside <= 1, "inside the fade, where the picture is clear, the lit ground moved by \(inside)/255")
     }
 
     /// A count or an amount given as true or false takes its default, as
