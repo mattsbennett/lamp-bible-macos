@@ -914,6 +914,35 @@ struct DesignKitTests {
         #expect(asked.times == 1)
     }
 
+    /// Slides sharing a page, theme, size and settings are drawn once in a
+    /// stale check, and each is still said stale; one with other settings
+    /// is drawn again (Codex, round 7 on item 8).
+    @Test func theStaleCheckDrawsEachDistinctDesignOnce() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.kitPage("lampKit.ground({ grain: 0 });")
+            .write(to: root.appendingPathComponent("Assets/one.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let design = LampPresentationSlideDesign(page: "Assets/one.html", still: "Assets/one-0.jpg", drawn: .init(with: "w"))
+        var other = design
+        other.settings = ["glow": .number(0.5)]
+        let deck = LampPresentationDeck(title: "D", slides: [
+            .init(layout: .title, blocks: [.init(kind: .title, text: "One")], design: design),
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Two")], design: design),
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Three")], design: design),
+            .init(layout: .title, blocks: [.init(kind: .title, text: "Four")], design: other),
+        ])
+        final class Asked: @unchecked Sendable { var times = 0 }
+        let asked = Asked()
+        let notes = try await LampDesignTool.staleNotes(in: deck, numbers: [1, 2, 3, 4], workspace: root, session: {
+            asked.times += 1
+            return session
+        })
+        #expect(asked.times == 2, "drawn \(asked.times) times")
+        #expect(Set(notes.keys) == [1, 2, 3, 4], "\(notes)")
+    }
+
     /// The lit ground is lit from the tokens: without grain, each pixel is
     /// the ground with the accent's glow from a light above the top left,
     /// then the vignette's shade toward the edges, as computed here from

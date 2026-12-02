@@ -361,6 +361,14 @@ public enum LampDesignTool {
         in deck: LampPresentationDeck, numbers: [Int], workspace: URL, session: () async throws -> LampDesignRenderer
     ) async throws -> [Int: String] {
         var notes: [Int: String] = [:]
+        // What each distinct drawing gave, its fingerprint or nil where the
+        // page couldn't be drawn: slides sharing a page, theme, size and
+        // settings are drawn once a call, so a deck of one template, or one
+        // page that never readies, costs one drawing, not one a slide
+        // (Codex, round 7 on item 8).
+        var drawnBefore: [String: String?] = [:]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         for number in numbers where deck.slides.indices.contains(number - 1) {
             try Task.checkCancellation()
             let slide = deck.slides[number - 1]
@@ -381,16 +389,28 @@ public enum LampDesignTool {
                 }
             }
             guard let applied = try? checkedSettings(settings) else { continue }
-            let drawn: LampDesignRenderer.Drawn
-            do {
-                drawn = try await session().render(page: page, in: workspace, size: size, theme: theme, settings: applied)
-            } catch {
-                // A page that can't be drawn is said nothing of; a
-                // cancellation stops the check.
-                if error is CancellationError || Task.isCancelled { throw CancellationError() }
-                continue
+            let key = [
+                page, (try? encoder.encode(theme)).map { String(decoding: $0, as: UTF8.self) } ?? "",
+                "\(size)", (try? encoder.encode(applied)).map { String(decoding: $0, as: UTF8.self) } ?? "",
+            ].joined(separator: "\u{1F}")
+            let fingerprint: String?
+            if let known = drawnBefore[key] {
+                fingerprint = known
+            } else {
+                do {
+                    fingerprint = try await session().render(
+                        page: page, in: workspace, size: size, theme: theme, settings: applied
+                    ).fingerprint
+                } catch {
+                    // A page that can't be drawn is said nothing of; a
+                    // cancellation stops the check.
+                    if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                    fingerprint = nil
+                }
+                drawnBefore[key] = .some(fingerprint)
             }
-            if drawn.fingerprint != with {
+            guard let fingerprint else { continue }
+            if fingerprint != with {
                 notes[number] = "This slide's design is stale: its page, a file it reads, its settings or the slide's "
                     + "theme have changed since its still was drawn. Lamp draws the still as stored; run "
                     + "render_design on ‘\(page)’ again and paste its use."
