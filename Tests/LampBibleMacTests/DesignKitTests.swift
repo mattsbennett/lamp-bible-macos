@@ -446,6 +446,57 @@ struct DesignKitTests {
         #expect(zip(inCard, want).allSatisfy { abs($0 - $1) <= 3 }, "the card is under the picture: \(inCard), not \(want)")
     }
 
+    /// `tone` waits for an image element whose `src` was just set until it
+    /// is decoded, rather than drawing it with no size: a page that sets
+    /// `src` and tones the image in the same turn gets its picture (Codex,
+    /// round 3 on item 7).
+    @Test func anImageJustGivenItsSourceIsTonedOnceDecoded() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Self.writeStripes(to: assets.appendingPathComponent("stripes.png"))
+        let ground = "const canvas = lampKit.ground({ glow: 0, vignette: 0, grain: 0 });"
+        try Self.kitPage(ground).write(to: assets.appendingPathComponent("bare.html"), atomically: true, encoding: .utf8)
+        try Self.kitPage("""
+        \(ground)
+        const image = new Image();
+        image.src = "stripes.png";
+        await lampKit.tone(image, { into: canvas });
+        """).write(to: assets.appendingPathComponent("image.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let bare = try await pixels(session.render(file: assets.appendingPathComponent("bare.html"), theme: .vespers).still)
+        let toned = try await pixels(session.render(file: assets.appendingPathComponent("image.html"), theme: .vespers).still)
+        let moved = zip(bare, toned).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        #expect(moved >= 20, "the image wasn't drawn: it was toned before it had loaded")
+    }
+
+    /// A layer `tone` returns, drawn into no canvas, takes its alpha too:
+    /// at 0 it is clear, so the page drawing it over the ground leaves the
+    /// ground as it was (Codex, round 3 on item 7).
+    @Test func aLayerToneReturnsTakesItsAlpha() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        try Self.writeStripes(to: assets.appendingPathComponent("stripes.png"))
+        let ground = "const canvas = lampKit.ground({ glow: 0, vignette: 0, grain: 0 });"
+        try Self.kitPage(ground).write(to: assets.appendingPathComponent("bare.html"), atomically: true, encoding: .utf8)
+        for (name, alpha) in [("clear", "0"), ("whole", "1")] {
+            try Self.kitPage("""
+            \(ground)
+            const layer = await lampKit.tone("stripes.png", { alpha: \(alpha) });
+            canvas.getContext("2d").drawImage(layer, 0, 0);
+            """).write(to: assets.appendingPathComponent("\(name).html"), atomically: true, encoding: .utf8)
+        }
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let bare = try await pixels(session.render(file: assets.appendingPathComponent("bare.html"), theme: .vespers).still)
+        let clear = try await pixels(session.render(file: assets.appendingPathComponent("clear.html"), theme: .vespers).still)
+        let whole = try await pixels(session.render(file: assets.appendingPathComponent("whole.html"), theme: .vespers).still)
+        #expect((zip(bare, clear).map { abs(Int($0) - Int($1)) }.max() ?? 255) <= 1, "a layer at alpha 0 drew")
+        #expect((zip(bare, whole).map { abs(Int($0) - Int($1)) }.max() ?? 0) >= 20, "a layer at alpha 1 didn't draw")
+    }
+
     /// A frame's ink names a theme colour, never a hex, so a design's words
     /// follow the theme it is drawn in: a hex is refused with a note saying
     /// so, even one that is the theme's own accent, and the frame is kept.

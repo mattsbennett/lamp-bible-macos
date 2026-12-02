@@ -133,8 +133,19 @@
     return canvas;
   }
 
-  function load(source) {
-    if (typeof source !== "string") return Promise.resolve(source);
+  // A picture to draw: an address loaded, an image element waited for
+  // until it is decoded, since one whose src was just set has no size yet,
+  // and anything else, such as a canvas, as it is.
+  async function load(source) {
+    if (source instanceof HTMLImageElement) {
+      try {
+        await source.decode();
+      } catch {
+        throw new Error("lampKit.tone could not load " + (source.currentSrc || source.src));
+      }
+      return source;
+    }
+    if (typeof source !== "string") return source;
     return new Promise((done, failed) => {
       const image = new Image();
       image.onload = () => done(image);
@@ -143,7 +154,9 @@
     });
   }
 
-  /* A picture toned to the theme. Options: mode, "duotone" (each pixel's
+  /* A picture toned to the theme: an address, an image element (waited for
+     until decoded), or a canvas or other source ready to draw. Options:
+     mode, "duotone" (each pixel's
      luminance mapped from the ground to the ink, or to the accent with
      to: "accent"), or "wash" (the picture mixed toward the ground by
      amount, 0 to 1, 0.5 unless given); fit as cover, at fx and fy (0 to 1,
@@ -154,6 +167,7 @@
      given as into is drawn on as it is, never resized, so what it holds,
      such as the lit ground, stays under the picture; into: true draws on a
      new canvas over the kit's canvases and under the page's structure.
+     Without into, the toned layer itself is returned, at that alpha.
      Resolves to the canvas drawn on. */
   async function tone(picture, options = {}) {
     const image = await load(picture);
@@ -210,6 +224,14 @@
       context.globalAlpha = clamp01(number(options.alpha, 1));
       context.drawImage(work, 0, 0);
       context.restore();
+    } else if (clamp01(number(options.alpha, 1)) < 1) {
+      // The layer returned as it is takes the alpha itself, for the page
+      // to draw where it likes.
+      pen.save();
+      pen.globalCompositeOperation = "destination-in";
+      pen.fillStyle = color("ground", clamp01(number(options.alpha, 1)));
+      pen.fillRect(0, 0, width, height);
+      pen.restore();
     }
     return target;
   }
