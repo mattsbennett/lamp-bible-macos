@@ -811,12 +811,16 @@ struct DesignKitTests {
     /// the ground with the accent's glow from a light above the top left,
     /// then the vignette's shade toward the edges, as computed here from
     /// the theme, to 2/255. Shade is the ground moved away from the ink, so
-    /// Vespers' edges darken and Parchment's lighten.
+    /// Vespers' edges darken and Parchment's lighten. With grain, no pixel
+    /// lies on the ink's side of its value without grain, in any channel:
+    /// darker in Vespers, lighter in Parchment, and there is grain.
     @Test func theLitGroundIsLitFromTheTokens() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let page = root.appendingPathComponent("Assets/lit.html")
         try Self.kitPage("lampKit.ground({ grain: 0 });").write(to: page, atomically: true, encoding: .utf8)
+        let grained = root.appendingPathComponent("Assets/grained.html")
+        try Self.kitPage("lampKit.ground();").write(to: grained, atomically: true, encoding: .utf8)
         let session = LampDesignRenderer(three: three, options: .waitingOut)
         defer { session.close() }
         for (theme, size, away) in [
@@ -844,6 +848,19 @@ struct DesignKitTests {
             }
             let design = try await session.render(file: page, size: size, theme: theme)
             let read = try await pixels(design.still)
+            // Grain only away from the ink: toward black under Vespers'
+            // light ink, toward white under Parchment's dark ink.
+            let withGrain = try await pixels(session.render(file: grained, size: size, theme: theme).still)
+            var inkward = 0, moved = 0
+            for at in 0..<(size.width * size.height) {
+                for channel in 0..<3 {
+                    let shift = Int(withGrain[at * 4 + channel]) - Int(read[at * 4 + channel])
+                    if away == 0 ? shift > 0 : shift < 0 { inkward += 1 }
+                    if abs(shift) >= 2 { moved += 1 }
+                }
+            }
+            #expect(inkward == 0, "\(theme.id): \(inkward) channels grained toward the ink")
+            #expect(moved > size.width * size.height, "\(theme.id): too little grain (\(moved) channels moved)")
             let points = [(10, 10), (size.width / 2, size.height / 2), (size.width - 10, size.height - 10),
                           (Int(0.12 * width), 10), (Int(0.8 * width), Int(0.2 * height)), (Int(0.3 * width), Int(0.7 * height))]
             for (x, y) in points {

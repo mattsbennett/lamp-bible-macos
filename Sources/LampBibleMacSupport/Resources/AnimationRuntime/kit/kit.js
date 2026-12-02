@@ -89,7 +89,10 @@
      of the slide ([0.12, -0.15]), vignette (0.45), grain (1), seed, canvas.
      The glow, the vignette and the grain are summed in each pixel before it
      is stored, so the grain dithers the gradients rather than lying on
-     banded ones. Returns the canvas. */
+     banded ones. The grain moves a pixel only away from the ink, as shade
+     does, up to 7/255: no grained pixel is nearer the ink than the ground
+     without grain, so grain never makes the words harder to read. Returns
+     the canvas. */
   function ground(options = {}) {
     const canvas = canvasOver(options.canvas);
     const width = canvas.width, height = canvas.height;
@@ -102,6 +105,10 @@
     const [gr, gg, gb] = channels("ground");
     const [ar, ag, ab] = channels("accent");
     const [sr, sg, sb] = channels("shade");
+    // Shade's rule: shade is 70% of the way from the ground to black under
+    // light ink, or to white under dark ink, so what it is 70% toward says
+    // which way is away from the ink.
+    const away = (sr + sg + sb - 0.3 * (gr + gg + gb)) / 0.7 > 3 * 127.5 ? 1 : -1;
     const context = canvas.getContext("2d");
     const image = context.createImageData(width, height);
     const data = image.data;
@@ -124,7 +131,7 @@
           const edge = vignette * clamp01((d - inner) / (outer - inner));
           r += (sr - r) * edge; g += (sg - g) * edge; b += (sb - b) * edge;
         }
-        const k = grain > 0 ? (random() - 0.5) * 7 * grain : 0;
+        const k = grain > 0 ? away * random() * 7 * grain : 0;
         const at = (y * width + x) * 4;
         data[at] = r + k; data[at + 1] = g + k; data[at + 2] = b + k; data[at + 3] = 255;
       }
