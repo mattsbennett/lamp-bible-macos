@@ -9,7 +9,11 @@ lampKit.template({
   ],
   async build(settings, page) {
     if (settings.picture) {
-      await page.tone(settings.picture, { into: page.canvas, alpha: 0.35, mask: [0.5, 0.5, 0.42] });
+      // A name in Assets, as a path: each part encoded, so a name with a #
+      // or a space loads. A data or blob address is used as it is.
+      const picture = /^(data|blob):/.test(settings.picture) ? settings.picture
+        : settings.picture.split("/").map(encodeURIComponent).join("/");
+      await page.tone(picture, { into: page.canvas, alpha: 0.35, mask: [0.5, 0.5, 0.42] });
     }
     if (settings.passage) {
       page.frame("w", [0.1, 0.08, 0.8, 0.34], { size: 64, scale: 2.5, align: "center", anchor: "bottom", takes: "title" });

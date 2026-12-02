@@ -4,6 +4,7 @@ import Foundation
 import LampCore
 import LampPresentationUI
 import Testing
+import WebKit
 @testable import LampBibleMacSupport
 
 /// The kit's nine templates (the slide design layer plan's item 7, its fifth
@@ -126,15 +127,79 @@ struct DesignTemplateTests {
     /// drawn by the wash solve's probe, every frame is judged, its words lie
     /// within its surface to half a design unit, none overflows, and none
     /// needs a cover at no wash.
+    /// What a template draws for words to stand on, or lie over, as the
+    /// page marks it with `data-lamp-surface`: each element's rect as
+    /// fractions of the slide, by its mark.
+    typealias Surfaces = [String: LampDesignRenderer.Rect]
+
+    /// The script that reads the marked surfaces, run in the drawing's own
+    /// web view just after its snapshot, where Lamp reads its frames again.
+    static let surfaceReader = """
+    JSON.stringify(Array.from(document.querySelectorAll("[data-lamp-surface]"), element => {
+      const box = element.getBoundingClientRect();
+      return [element.dataset.lampSurface, box.left / innerWidth, box.top / innerHeight,
+              box.width / innerWidth, box.height / innerHeight];
+    }))
+    """
+
+    /// `template` drawn, and the surfaces its page marks, read from the DOM
+    /// the still was taken of.
+    func draw(
+        _ template: String, settings: [String: LampDesignRenderer.Value] = [:], theme: LampPresentationTheme,
+        size: LampDesignRenderer.Size, session: LampDesignRenderer, root: URL
+    ) async throws -> (design: LampDesignRenderer.Drawn, surfaces: Surfaces) {
+        final class Read: @unchecked Sendable { var json: String? }
+        let read = Read()
+        let design = try await LampDesignRenderer.$afterSnapshot.withValue({ view in
+            read.json = try? await view.evaluateJavaScript(Self.surfaceReader) as? String
+        }) {
+            try await session.render(page: "Assets/\(template).html", in: root, size: size, theme: theme, settings: settings)
+        }
+        let json = try #require(read.json, "\(template): its surfaces weren't read")
+        let rows = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[Any]])
+        var surfaces: Surfaces = [:]
+        for row in rows {
+            guard let name = row.first as? String, row.count == 5 else { continue }
+            let numbers = row.dropFirst().compactMap { ($0 as? NSNumber)?.doubleValue }
+            guard numbers.count == 4 else { continue }
+            surfaces[name] = .init(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+        }
+        return (design, surfaces)
+    }
+
+    /// The surface each frame of `template` stands on, by its mark: a card
+    /// under its head and body, a table cell under its own words, a step's
+    /// column under its words. Section, statement, number, word study and
+    /// quote draw no surface under their frames, and steps down the slide
+    /// none either. A timeline's frames lie over their event's dot, checked
+    /// apart.
+    static func standsOn(_ template: String, frame: String, settings: [String: LampDesignRenderer.Value]) -> String? {
+        let index = String(frame.drop { $0.isLetter })
+        switch (template, frame.prefix { $0.isLetter }) {
+        case ("cards", "h"), ("cards", "c"): return "card-\(index)"
+        case ("table", "h"), ("table", "r"): return frame
+        case ("steps", "i"):
+            if case .bool(false) = settings["across"] { return nil }
+            return "step-\(index)"
+        default: return nil
+        }
+    }
+
+    /// The marks `template` should draw with `settings`.
+    static func surfaces(_ template: String, _ settings: [String: LampDesignRenderer.Value]) -> Set<String> {
+        let frames = Self.frames(template, settings)
+        if template == "timeline" { return Set(frames.filter { $0.hasPrefix("y") }.map { "dot-\($0.dropFirst())" }) }
+        return Set(frames.compactMap { standsOn(template, frame: $0, settings: settings) })
+    }
+
     private func check(
         _ template: String, settings: [String: LampDesignRenderer.Value] = [:], theme: LampPresentationTheme,
         aspect: LampPresentationAspectRatio, session: LampDesignRenderer, root: URL, index: inout Int
     ) async throws {
         let label = "\(template) \(settings) \(theme.id) \(aspect.rawValue)"
         let size: LampDesignRenderer.Size = aspect == .widescreen ? .widescreen : .standard
-        let design = try await session.render(
-            page: "Assets/\(template).html", in: root, size: size, theme: theme, settings: settings
-        )
+        let (design, surfaces) = try await draw(template, settings: settings, theme: theme, size: size, session: session, root: root)
+        #expect(Set(surfaces.keys) == Self.surfaces(template, settings), "\(label): marked \(surfaces.keys.sorted())")
         let expected = Self.frames(template, settings)
         #expect(design.frames.map(\.name).sorted() == expected.sorted(), "\(label): \(design.frames.map(\.name))")
         #expect(design.notes.isEmpty, "\(label): \(design.notes)")
@@ -174,13 +239,30 @@ struct DesignTemplateTests {
                 continue
             }
             #expect(!ask.regions.isEmpty, "\(label): \(judged.name) has no words")
-            let surface = frame.surface
-            for region in ask.regions {
-                #expect(
-                    region.minX >= surface.x - slackX && region.maxX <= surface.x + surface.width + slackX
-                        && region.minY >= surface.y - slackY && region.maxY <= surface.y + surface.height + slackY,
-                    "\(label): \(judged.name)'s words at \(region) leave its surface \(surface)"
-                )
+            // Inside the frame's own box, and inside what the template drew
+            // for it to stand on, where it draws one (G2).
+            var under = [("its frame", frame.surface)]
+            if let mark = Self.standsOn(template, frame: judged.name, settings: settings) {
+                if let drawn = surfaces[mark] { under.append((mark, drawn)) } else { Issue.record("\(label): no \(mark)") }
+            }
+            for (what, surface) in under {
+                for region in ask.regions {
+                    #expect(
+                        region.minX >= surface.x - slackX && region.maxX <= surface.x + surface.width + slackX
+                            && region.minY >= surface.y - slackY && region.maxY <= surface.y + surface.height + slackY,
+                        "\(label): \(judged.name)'s words at \(region) leave \(what) \(surface)"
+                    )
+                }
+            }
+            // A timeline's date and words lie over their event's dot: the
+            // dot's middle within the frame, and the words centred on it to
+            // two design units.
+            if template == "timeline", let dot = surfaces["dot-\(judged.name.dropFirst())"] {
+                let middle = dot.x + dot.width / 2
+                let across = aspect == .widescreen ? 1_600.0 : 1_200.0
+                #expect(middle >= frame.surface.x && middle <= frame.surface.x + frame.surface.width, "\(label): \(judged.name)")
+                let words = ask.regions.map(\.minX).min().flatMap { minX in ask.regions.map(\.maxX).max().map { (minX + $0) / 2 } }
+                #expect(words.map { abs($0 - middle) * across <= 2 } == true, "\(label): \(judged.name)'s words at \(words ?? -1), its dot at \(middle)")
             }
         }
         #expect(Set(probe.fits.map(\.name)) == Set(expected), "\(label): fitted \(probe.fits.map(\.name))")
@@ -294,5 +376,174 @@ struct DesignTemplateTests {
         #expect(timeline.frames.filter { $0.name.hasPrefix("y") }.count == 3, "\(timeline.frames.map(\.name))")
         let section = try await session.render(page: "Assets/section.html", in: root, theme: .vespers, settings: ["align": .text("sideways")])
         #expect(section.frames.first { $0.name == "t" }?.align == "center")
+    }
+
+    // MARK: - Surfaces where they are drawn
+
+    /// The surfaces a template marks are where it draws them, read by pixel
+    /// edges as `cardAndBandEdgesAreWhereTheirSurfacesAreRead` reads the
+    /// kit's classes: on a flat ground without grain, in Vespers, three
+    /// pixels inside an edge is the surface and three outside is the
+    /// ground. Cards: each card's four sides. Table: the head band's top and
+    /// outer sides, and a banded row's. Steps: each column's hairline at its
+    /// top. A
+    /// timeline: each dot's middle in the accent.
+    @Test func theMarkedSurfacesAreWhereTheyAreDrawn() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try pages(in: root)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let theme = Self.golden(.vespers)
+        let ground = try #require(LampPresentationColor(hex: theme.backgroundColor))
+        let ink = try #require(LampPresentationColor(hex: theme.foregroundColor))
+        let accent = try #require(LampPresentationColor(hex: theme.accentColor))
+        let surface = ground.under(ink, opacity: 0.06)
+        let band = surface.under(accent, opacity: 0.16)
+        let plain: [String: LampDesignRenderer.Value] = ["ground": .text("flat"), "grain": .number(0)]
+        let size = LampDesignRenderer.Size.widescreen
+        let width = Double(size.width), height = Double(size.height)
+        func probe(_ template: String, _ settings: [String: LampDesignRenderer.Value]) async throws
+            -> (surfaces: Surfaces, at: (Double, Double) -> LampPresentationColor) {
+            let (design, surfaces) = try await draw(template, settings: settings, theme: theme, size: size, session: session, root: root)
+            let bytes = try await Task.detached { [still = design.still] in try DesignGateTests.pixels(of: still) }.value
+            return (surfaces, { x, y in
+                let index = (Int(y.rounded(.down)) * size.width + Int(x.rounded(.down))) * 4
+                return .init(red: Double(bytes[index]) / 255, green: Double(bytes[index + 1]) / 255, blue: Double(bytes[index + 2]) / 255)
+            })
+        }
+        func near(_ color: LampPresentationColor, _ want: LampPresentationColor) -> Bool {
+            max(abs(color.red - want.red), abs(color.green - want.green), abs(color.blue - want.blue)) <= 3.0 / 255 + 1e-9
+        }
+        enum Side { case top, bottom, left, right }
+        func edge(_ label: String, _ rect: LampDesignRenderer.Rect, _ side: Side, inside: LampPresentationColor,
+                  at: (Double, Double) -> LampPresentationColor) {
+            let by = 3.0
+            let left = rect.x * width, right = (rect.x + rect.width) * width
+            let top = rect.y * height, bottom = (rect.y + rect.height) * height
+            let (x, y) = ((left + right) / 2, (top + bottom) / 2)
+            let (into, out): ((Double, Double), (Double, Double)) = switch side {
+            case .top: ((x, top + by), (x, top - 3))
+            case .bottom: ((x, bottom - by), (x, bottom + 3))
+            case .left: ((left + by, y), (left - 3, y))
+            case .right: ((right - by, y), (right + 3, y))
+            }
+            #expect(near(at(into.0, into.1), inside), "\(label) \(side) inside: \(at(into.0, into.1)), not \(inside)")
+            #expect(near(at(out.0, out.1), ground), "\(label) \(side) outside: \(at(out.0, out.1)), not \(ground)")
+        }
+
+        let cards = try await probe("cards", plain.merging(["rule": .bool(false)]) { $1 })
+        #expect(cards.surfaces.count == 3)
+        for (name, rect) in cards.surfaces {
+            for side in [Side.top, .bottom, .left, .right] { edge(name, rect, side, inside: surface, at: cards.at) }
+        }
+
+        let table = try await probe("table", plain)
+        let heads = (0..<3).compactMap { table.surfaces["h\($0)"] }
+        let alternate = (0..<3).compactMap { table.surfaces["r1c\($0)"] }
+        #expect(heads.count == 3 && alternate.count == 3, "\(table.surfaces.keys.sorted())")
+        for (column, rect) in heads.enumerated() { edge("h\(column)", rect, .top, inside: band, at: table.at) }
+        if let first = heads.first, let last = heads.last, let firstRow = alternate.first, let lastRow = alternate.last {
+            edge("h0", first, .left, inside: band, at: table.at)
+            edge("h2", last, .right, inside: band, at: table.at)
+            edge("r1c0", firstRow, .left, inside: surface, at: table.at)
+            edge("r1c2", lastRow, .right, inside: surface, at: table.at)
+        }
+
+        // A step's column is painted only by its hairline, 2.4 pixels at
+        // its top, too thin to read its colour through the snapshot's
+        // resampling: so the line is there a pixel in, clearly off the
+        // ground, and the ground three pixels out and five in, past it.
+        let steps = try await probe("steps", plain)
+        #expect(steps.surfaces.count == 3)
+        for (name, rect) in steps.surfaces {
+            let x = (rect.x + rect.width / 2) * width, top = rect.y * height
+            let line = steps.at(x, top + 1)
+            let off = max(abs(line.red - ground.red), abs(line.green - ground.green), abs(line.blue - ground.blue))
+            #expect(off >= 10.0 / 255, "\(name)'s hairline isn't at its top: \(line)")
+            #expect(near(steps.at(x, top - 3), ground) && near(steps.at(x, top + 5), ground), "\(name) around its hairline")
+        }
+
+        let timeline = try await probe("timeline", plain)
+        #expect(timeline.surfaces.count == 4)
+        for (name, dot) in timeline.surfaces {
+            let middle = timeline.at((dot.x + dot.width / 2) * width, (dot.y + dot.height / 2) * height)
+            #expect(near(middle, accent), "\(name)'s middle: \(middle), not \(accent)")
+        }
+    }
+
+    // MARK: - Settings and pictures
+
+    /// A picture toned into the word study is ghosted over the lit ground,
+    /// not in place of it: where the picture is clear, the ground's glow,
+    /// vignette and grain are as they are with no picture, to the pixel;
+    /// where it isn't, the picture is drawn. Its name holds a space and a
+    /// `#`, which the template encodes as a path.
+    @Test func aPictureIsGhostedOverTheLitGround() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try pages(in: root)
+        // Its left half clear, its right half red, at the slide's shape.
+        let context = try #require(CGContext(
+            data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.clear(CGRect(x: 0, y: 0, width: 64, height: 36))
+        context.setFillColor(red: 1, green: 0.1, blue: 0.1, alpha: 1)
+        context.fill(CGRect(x: 32, y: 0, width: 32, height: 36))
+        try png(try #require(context.makeImage())).write(to: root.appendingPathComponent("Assets/scroll #1.png"))
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let theme = Self.golden(.vespers)
+        let bare = try await session.render(page: "Assets/word-study.html", in: root, theme: theme)
+        let pictured = try await session.render(
+            page: "Assets/word-study.html", in: root, theme: theme, settings: ["picture": .text("scroll #1.png")]
+        )
+        #expect(pictured.served.keys.contains("/scroll #1.png"), "\(pictured.served.keys.sorted())")
+        let (without, with) = try await Task.detached { [bare = bare.still, pictured = pictured.still] in
+            (try DesignGateTests.pixels(of: bare), try DesignGateTests.pixels(of: pictured))
+        }.value
+        let width = bare.still.width, height = bare.still.height
+        // Strips a sixteenth of the slide in from each side, past the
+        // picture's fade to the ground around the words.
+        func strip(_ columns: Range<Int>) -> Int {
+            var most = 0
+            for y in 0..<height {
+                for x in columns {
+                    for channel in 0..<3 {
+                        let at = (y * width + x) * 4 + channel
+                        most = max(most, abs(Int(without[at]) - Int(with[at])))
+                    }
+                }
+            }
+            return most
+        }
+        #expect(strip(0..<(width / 16)) <= 1, "where the picture is clear, the lit ground moved")
+        #expect(strip((width - width / 16)..<width) >= 20, "the picture wasn't drawn")
+    }
+
+    /// A count or an amount given as true or false takes its default, as
+    /// any value it can't use does, rather than 1 or 0: the number template
+    /// with `marks` and `glow` false draws as at its defaults, and with
+    /// `marks` 0 doesn't.
+    @Test func aTrueOrFalseForANumberTakesItsDefault() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try pages(in: root)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let theme = Self.golden(.vespers)
+        let standard = try await session.render(page: "Assets/number.html", in: root, theme: theme)
+        let booleans = try await session.render(
+            page: "Assets/number.html", in: root, theme: theme, settings: ["marks": .bool(false), "glow": .bool(false)]
+        )
+        let none = try await session.render(page: "Assets/number.html", in: root, theme: theme, settings: ["marks": .number(0)])
+        let pixels = try await Task.detached { [a = standard.still, b = booleans.still, c = none.still] in
+            [try DesignGateTests.pixels(of: a), try DesignGateTests.pixels(of: b), try DesignGateTests.pixels(of: c)]
+        }.value
+        let moved = zip(pixels[0], pixels[1]).map { abs(Int($0) - Int($1)) }.max() ?? 255
+        #expect(moved <= 1, "true or false for a number changed the drawing by \(moved)/255")
+        let marks = zip(pixels[0], pixels[2]).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        #expect(marks >= 20, "marks 0 drew as many marks as the default")
     }
 }

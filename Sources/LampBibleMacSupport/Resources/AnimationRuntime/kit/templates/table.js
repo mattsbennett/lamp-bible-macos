@@ -1,5 +1,6 @@
 /* Lamp's table template: a heading over a table whose head row stands on a
-   band, its rows banded where band is on. Each cell is a frame. Frames:
+   band, its rows banded where band is on. Each cell is a frame, and the
+   surface its words stand on, marked data-lamp-surface by its name. Frames:
    head, h0… and r0c0…. */
 lampKit.template({
   settings: [
@@ -15,12 +16,13 @@ lampKit.template({
     for (let column = 0; column < columns; column++) {
       const x = left + column * width;
       page.frame("h" + column, [x, top, width, headHeight],
-        { class: "lamp-cell lamp-head", size: 32, align: column === 0 ? "leading" : "center", anchor: "middle", takes: "subtitle" });
+        { class: "lamp-cell lamp-head", size: 32, align: column === 0 ? "leading" : "center", anchor: "middle", takes: "subtitle" })
+        .dataset.lampSurface = "h" + column;
       for (let row = 0; row < rows; row++) {
         const banded = settings.band && row % 2 === 1;
         page.frame(`r${row}c${column}`, [x, top + headHeight + row * rowHeight, width, rowHeight],
           { class: banded ? "lamp-cell lamp-alt" : "lamp-cell", size: 44, align: column === 0 ? "leading" : "center",
-            anchor: "middle", takes: "body" });
+            anchor: "middle", takes: "body" }).dataset.lampSurface = `r${row}c${column}`;
       }
     }
   },

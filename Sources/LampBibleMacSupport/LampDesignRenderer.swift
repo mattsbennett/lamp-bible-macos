@@ -157,7 +157,8 @@ public final class LampDesignRenderer {
 
         /// `theme`'s tokens on a slide `height` pixels high. A colour Lamp
         /// can't read takes Lamp's dark theme's; a highlight it can't read,
-        /// or named other than by letters, digits and dashes, is left out.
+        /// or named other than by letters, digits, dashes and underscores,
+        /// is left out.
         public init(theme: LampPresentationTheme, height: Int) {
             var notes: [String] = []
             func hex(_ value: String, _ fallback: String, _ name: String) -> String {
@@ -170,7 +171,9 @@ public final class LampDesignRenderer {
             accent = hex(theme.accentColor, LampPresentationTheme.lampDark.accentColor, "accent")
             var highlights: [String: String] = [:]
             for (name, value) in theme.highlights ?? [:] {
-                guard name.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]{0,39}$"#, options: .regularExpression) != nil,
+                // Letters, digits, dashes and underscores: each is a CSS
+                // name's own, so `--lamp-highlight-first_covenant` is one.
+                guard name.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"#, options: .regularExpression) != nil,
                       let color = Self.hex(value)
                 else {
                     notes.append("The highlight ‘\(name.prefix(40))’ isn't given to the page: its name or colour can't be read.")
@@ -514,7 +517,7 @@ public final class LampDesignRenderer {
         guard let read, read.utf8.count <= Self.largestReport,
               let report = try? JSONDecoder().decode(Report.self, from: Data(read.utf8))
         else { throw RenderError.unreadable("frames") }
-        let (frames, frameNotes) = Self.frames(from: report, highlights: Set(tokens.highlights.keys))
+        let (frames, frameNotes) = Self.frames(from: report, highlights: Self.inkHighlights(of: theme))
         notes += frameNotes
         var settingsSchema: [Setting] = []
         if report.schemaCut == true || report.schema != nil {
@@ -968,6 +971,9 @@ public final class LampDesignRenderer {
             if let given = read.ink {
                 if given == "foreground" || given == "accent" || highlights.contains(given) {
                     ink = given
+                } else if given == "background" {
+                    notes.append("The frame ‘\(name)’ asks ink ‘background’, the slide's ground, which words never take; "
+                        + "Lamp chooses its ink.")
                 } else if given.hasPrefix("#") {
                     notes.append("The frame ‘\(name)’ asks ink ‘\(given.prefix(20))’; a design's ink names a theme colour, "
                         + "never a hex, so its words follow the theme: foreground, accent or a highlight's name.")
@@ -999,6 +1005,21 @@ public final class LampDesignRenderer {
             ))
         }
         return (frames, notes)
+    }
+
+    /// The highlights a design's frame may name as its ink, in `theme`: each
+    /// one core's `frameColor` resolves to that highlight's own colour, and
+    /// that Lamp can read. So not `background`, which core reads as the
+    /// slide's ground, nor `foreground` or `accent` where a highlight takes
+    /// those names, nor a name spelt as a hex; and not by the CSS tokens'
+    /// rule, which is the page's, not the deck's.
+    nonisolated static func inkHighlights(of theme: LampPresentationTheme) -> Set<String> {
+        Set((theme.highlights ?? [:]).compactMap { name, color in
+            guard name != "background", !name.hasPrefix("#"), theme.frameColor(name) == color,
+                  Tokens.hex(color) != nil
+            else { return nil }
+            return name
+        })
     }
 
     /// A rule as a page writes it, `data-lamp-frame-rule="leading 8"`: an

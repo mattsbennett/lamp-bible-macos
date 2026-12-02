@@ -25,7 +25,7 @@
     // A token's name after --lamp-: ground, ink, accent, surface, hairline,
     // quiet, shade, or highlight-<name>.
     const token = String(name);
-    if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,60}$/.test(token)) throw new Error("lampKit.color: no token named " + token);
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,60}$/.test(token)) throw new Error("lampKit.color: no token named " + token);
     const a = Number.isFinite(Number(alpha)) ? Math.max(0, Math.min(1, Number(alpha))) : 1;
     probe.style.color = "";
     probe.style.color = `oklch(from var(--lamp-${token}) l c h / calc(alpha * ${a}))`;
@@ -147,7 +147,10 @@
      0.5 unless given) and scale (1); alpha (1); into, a canvas to draw it
      on at that alpha, such as the ground's, for a ghost of the picture; and
      mask [x, y, radius] as fractions, a radial fade toward the ground over
-     what was drawn. Resolves to the canvas drawn on. */
+     what was drawn. A canvas given as into is drawn on as it is, never
+     resized, so what it holds, such as the lit ground, stays under the
+     picture; into: true draws on a new canvas over the slide. Resolves to
+     the canvas drawn on. */
   async function tone(picture, options = {}) {
     const image = await load(picture);
     const width = W(), height = H();
@@ -178,7 +181,8 @@
       }
     }
     pen.putImageData(pixels, 0, 0);
-    const target = options.into ? canvasOver(options.into === true ? null : options.into) : work;
+    // Resizing a canvas clears it, so a canvas given is drawn on as it is.
+    const target = options.into === true ? canvasOver(null) : options.into || work;
     if (target !== work) {
       const context = target.getContext("2d");
       context.save();
@@ -241,6 +245,9 @@
     { name: "grain", kind: "amount", label: "Grain", min: 0, max: 1, step: 0.05, default: 1 },
   ];
 
+  const numeric = value => (typeof value === "number" || (typeof value === "string" && value.trim() !== ""))
+    && Number.isFinite(Number(value));
+
   // What the page was given, read against the schema: each setting its
   // default where it was not given or can't be used, a count a whole number
   // within its range, an amount within its range, a choice one offered.
@@ -253,13 +260,13 @@
         case "toggle":
           value = typeof value === "boolean" ? value : entry.default;
           break;
+        // A number, or a numeral; true, false, null and "" are none, which
+        // Number would make 1 or 0.
         case "count":
-          value = Number.isFinite(Number(value)) && value !== null && value !== ""
-            ? Math.round(Math.max(entry.min, Math.min(entry.max, Number(value)))) : entry.default;
+          value = numeric(value) ? Math.round(Math.max(entry.min, Math.min(entry.max, Number(value)))) : entry.default;
           break;
         case "amount":
-          value = Number.isFinite(Number(value)) && value !== null && value !== ""
-            ? Math.max(entry.min, Math.min(entry.max, Number(value))) : entry.default;
+          value = numeric(value) ? Math.max(entry.min, Math.min(entry.max, Number(value))) : entry.default;
           break;
         case "choice":
           value = entry.choices.includes(value) ? value : entry.default;

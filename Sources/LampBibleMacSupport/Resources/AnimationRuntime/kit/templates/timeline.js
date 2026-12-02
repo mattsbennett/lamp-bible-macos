@@ -1,6 +1,7 @@
 /* Lamp's timeline template: a heading over events along a line, each a
    date and what happened, in a row or, where zigzag is on, above and below
-   the line by turns. Frames: head, y0… and l0…. */
+   the line by turns. Frames: head, y0… and l0…. Each event's dot is marked
+   data-lamp-surface, dot-0 and on, for a check that its frames lie over it. */
 lampKit.template({
   settings: [
     { name: "events", kind: "count", label: "Events", min: 3, max: 8, default: 4 },
@@ -20,6 +21,7 @@ lampKit.template({
       const x = left + index * step;
       const dot = document.createElement("div");
       dot.className = "lamp-dot";
+      dot.dataset.lampSurface = "dot-" + index;
       dot.style.left = `${((x + width / 2 - left) / across) * 100}%`;
       dot.style.top = "50%";
       line.appendChild(dot);

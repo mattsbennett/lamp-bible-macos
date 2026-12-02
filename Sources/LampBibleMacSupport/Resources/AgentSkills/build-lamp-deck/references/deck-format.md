@@ -1178,8 +1178,8 @@ What holds for every design page, a template's or your own:
   and optionally `data-lamp-frame-align` (`leading`, `center`, `trailing`),
   `-anchor` (`top`, `middle`, `bottom`), `-size` (14 to 160 design units),
   `-scale` (a title's size over the prose, 1 to 3.5), `-ink` (`foreground`,
-  `accent` or a highlight's name, never `#RRGGBB`, so the words follow the
-  theme), `-rule` (an edge, `leading`, `top` or `bottom`, and a weight from
+  `accent` or a highlight's name, never `#RRGGBB` or `background`, so the
+  words follow the theme), `-rule` (an edge, `leading`, `top` or `bottom`, and a weight from
   1 to 16, such as `leading 8`) and `-takes` (the kinds of block the frame
   is for, such as `title body`). Lamp reads an element's content box,
   inside its border and padding, as the frame's rect, and its border box as

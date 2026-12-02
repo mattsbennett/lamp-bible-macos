@@ -334,6 +334,53 @@ struct DesignKitTests {
         #expect(notes.count == 9, "\(notes)")
     }
 
+    /// A frame's ink may name any highlight core resolves as that
+    /// highlight (`frameColor`), whatever the CSS tokens' rule: a name with
+    /// an underscore is kept, and its token reaches the page by that name.
+    /// `background` is the slide's ground in core, so it is refused with a
+    /// note even where a highlight takes that name, as is a highlight spelt
+    /// as a hex or of a colour Lamp can't read.
+    @Test func anInkNamesAHighlightAsCoreReadsIt() async throws {
+        var theme = LampPresentationTheme.vespers
+        theme.highlights = [
+            "first_covenant": "#AA3355", "background": "#112233", "gold": "#E3C15C", "#ABCDEF": "#ABCDEF", "faded": "grey",
+        ]
+        #expect(LampDesignRenderer.inkHighlights(of: theme) == ["first_covenant", "gold"])
+        // A highlight named `background` in the ground's own colour, which
+        // core's `frameColor` alone would let through: refused by its name.
+        var grounded = theme
+        grounded.highlights = ["background": theme.backgroundColor, "gold": "#E3C15C"]
+        #expect(LampDesignRenderer.inkHighlights(of: grounded) == ["gold"])
+        #expect(LampDesignRenderer.Tokens(theme: theme, height: 1_080).properties["--lamp-highlight-first_covenant"] == "#AA3355")
+        let (frames, notes) = LampDesignRenderer.frames(from: try Self.report([
+            ["name": "covenant", "ink": "first_covenant"], ["name": "ground", "ink": "background"],
+        ]), highlights: LampDesignRenderer.inkHighlights(of: theme))
+        #expect(frames.first { $0.name == "covenant" }?.ink == "first_covenant")
+        #expect(frames.first { $0.name == "ground" }?.ink == nil)
+        #expect(notes.contains { $0.contains("‘ground’") && $0.contains("ground, which words never take") }, "\(notes)")
+
+        // Drawn: the page reads the highlight's token by its own name, and
+        // the frame keeps its ink.
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/covenant.html")
+        try Self.kitPage("""
+        const canvas = lampKit.ground({ glow: 0, vignette: 0, grain: 0 });
+        const pen = canvas.getContext("2d");
+        pen.fillStyle = lampKit.color("highlight-first_covenant");
+        pen.fillRect(0, 0, canvas.width / 2, canvas.height);
+        lampKit.frame("covenant", [0.6, 0.3, 0.3, 0.3], { ink: "first_covenant" });
+        """).write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let drawn = try await session.render(file: page, theme: theme)
+        #expect(drawn.frames.first?.ink == "first_covenant", "\(drawn.frames) \(drawn.notes)")
+        let bytes = try await pixels(drawn.still)
+        let at = (540 * drawn.still.width + 400) * 4
+        #expect(abs(Int(bytes[at]) - 0xAA) <= 3 && abs(Int(bytes[at + 1]) - 0x33) <= 3 && abs(Int(bytes[at + 2]) - 0x55) <= 3,
+                "the highlight's token drew \(bytes[at..<(at + 3)].map { $0 })")
+    }
+
     /// A frame's ink names a theme colour, never a hex, so a design's words
     /// follow the theme it is drawn in: a hex is refused with a note saying
     /// so, even one that is the theme's own accent, and the frame is kept.

@@ -1,16 +1,16 @@
 {
  "files": {
   "kit.css": "17f5f4a30a14596c421e771e14316b0602ba8430a553d20fe3e3b292cf0ccfd2",
-  "kit.js": "1c372ff4e63049bf58f17789caec9bac3694c6b9e0582e3eadbbe5829a8222a2",
-  "templates/cards.js": "49c40c2fabac278d4e5388543df78d8f5ef2f4e25464fccaa2972eddc6bbd5c2",
+  "kit.js": "65b4dbf0e593f14d05dc091021be91495120ed342cf092af5e85a1f8790f076c",
+  "templates/cards.js": "b0994567faebed59cfc440cb076d1fc376c7e2a38720990b895b1c36f4ff0198",
   "templates/number.js": "497f2a6eac010f9ff44db6962b91697f5828387ce79cc2defb0237c430dcaac0",
   "templates/quote.js": "a400853d43c0a3e51ad2340069ddfc21c6db1b3d1e897088ff6486b54d7268d7",
   "templates/section.js": "ceb8335916c115d4a5e73e781f90e5057e8419f41a7ffb5334a7c9224d621e92",
   "templates/statement.js": "d39915c93e8f6b17fb9df3ea52e3e4e4473a662679fa7901d657c69e2ae5f45e",
-  "templates/steps.js": "2988da324c856f0a2d8bb09303aa062f72e8bbdd0e6ae6771fc508f5222569f3",
-  "templates/table.js": "bc5b9d9d52aadcae2f04e33ca59ea74661705b93accb9005766649099bc35146",
-  "templates/timeline.js": "015ed0f5ea5aee9382600047fedf339fe258ee2f6c8ac9452e004eb898d89c38",
-  "templates/word-study.js": "74c045b38ba1b1ef09f764297d4d12ba9d9b24edcf5c4eae239673a21af4f3d4"
+  "templates/steps.js": "1d6a07870008b09fc495f0e0b7c109e09b942d27ac356789172af03da2c12916",
+  "templates/table.js": "c46e6a6392aa1ba29d07221d85fcac9c4f36adefa572cd7e776bdac49f779995",
+  "templates/timeline.js": "933dfbdc0afbd4af5251ea7bd569b355a9240c7ad6724140ab99bda7006e7f6f",
+  "templates/word-study.js": "f3445915909953a3540f62e554dd98312d308445a577da69e95b3c78d52b2679"
  },
  "package": "lamp-kit",
  "version": "1"
