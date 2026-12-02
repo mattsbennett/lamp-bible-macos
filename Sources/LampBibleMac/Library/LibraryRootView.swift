@@ -2190,7 +2190,7 @@ extension LibraryRootView {
                 let books = (try? await library.translationBooks(moduleID: translationID)) ?? []
                 return Dictionary(books.map { ($0.id, $0.chapterCount) }, uniquingKeysWith: { first, _ in first })
             },
-            planReadings: { planReadingMode.map { $0.readings.map { $0.startReference...max($0.startReference, $0.endReference) } } },
+            planReadings: { planReadingMode?.readingRanges },
             leavePlan: { planReadingMode = nil },
             show: { pane in
                 if pane {

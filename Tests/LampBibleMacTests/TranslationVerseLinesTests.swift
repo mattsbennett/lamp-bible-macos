@@ -127,7 +127,7 @@ struct TranslationVerseLinesTests {
         let differing = stored.indices.filter { stored[$0] != shown[$0] }
         #expect(differing == [Self.secondLine - 1])
         #expect(shown[Self.secondLine - 1] == 0x0A)
-        #expect(text.attribute(ReaderTextMarks.lineBreak, at: Self.secondLine - 1, effectiveRange: nil) as? Bool == true)
+        #expect(text.attribute(ReaderTextMarks.lineBreak, at: Self.secondLine - 1, effectiveRange: nil) as? String == " ")
         #expect(Self.psalm.count == text.string.count, "as many Characters")
     }
 

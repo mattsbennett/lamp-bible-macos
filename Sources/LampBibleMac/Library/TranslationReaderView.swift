@@ -41,6 +41,10 @@ struct TranslationReaderView: View, Equatable {
     /// Set, never read here, so typing in the dictionary does not redraw
     /// the reader.
     @Environment(StudyPaneState.self) private var studyPane
+    /// The window's way to a passage, which a note's or a cross-reference's
+    /// preview offers, leaving a plan reading first where the passage is
+    /// outside it (`ReaderReferenceActions.leavingPlan`).
+    @Environment(\.readerReferenceActions) private var referenceActions
     /// The tab's, so the window's toolbar can work it (`ReaderWorkspace`).
     private var readAloud: ReadAloudController { workspace.readAloud }
     @State private var showingPlanQuiz = false
@@ -1682,8 +1686,10 @@ struct TranslationReaderView: View, Equatable {
                     // note's own translation, a companion's with no Open
                     // buttons.
                     ReaderFootnoteText(
-                        footnote: footnote, translationID: data.translationID, opensInReader: companionID == nil
+                        footnote: footnote, translationID: data.translationID, opensInReader: companionID == nil,
+                        lookupID: ReaderFootnoteText.lookupID(for: link)
                     )
+                    .id(ReaderFootnoteText.lookupID(for: link))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -1716,6 +1722,12 @@ struct TranslationReaderView: View, Equatable {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
             .padding(.top, 6)
             .padding(.horizontal, 8)
+            // A passage outside the plan reading on screen could not be
+            // shown: opening it leaves plan mode first (found by Codex).
+            .environment(\.readerReferenceActions, referenceActions.leavingPlan(
+                planReadings: { planReadingMode?.readingRanges },
+                leavePlan: { planReadingMode = nil }
+            ))
         }
     }
 
@@ -1748,6 +1760,7 @@ struct TranslationReaderView: View, Equatable {
         let companionText = companionText
         let chapterApparatus = chapterApparatus
         let displayed = displayedChapters.first?.translationID
+        let displayedRevision = revision(of: displayed)
         return ReaderVerseText(
             fontSize: fontSize,
             lineSpacing: lineSpacing,
@@ -1762,7 +1775,7 @@ struct TranslationReaderView: View, Equatable {
             apparatus: { verse, companionID in
                 Self.apparatus(
                     for: verse, companionID: companionID, reading: chapterApparatus,
-                    displaying: displayed, companions: companionText
+                    displaying: displayed, revision: displayedRevision, companions: companionText
                 )
             },
             showsCrossReferences: showsCrossReferenceMarkers
@@ -1856,8 +1869,7 @@ struct TranslationReaderView: View, Equatable {
     }
 
     private func continuousTopPadding(for verse: LampVerse) -> CGFloat {
-        if verse.poetry?.stanzaBreak == true { return 18 }
-        return verse.number == 1 ? 5 : 13
+        ReaderTextInset.paragraphTop(for: verse)
     }
 
     private func completeActivePlanReading() {
@@ -2044,12 +2056,14 @@ struct TranslationReaderView: View, Equatable {
     }
 
     /// What the apparatus on screen was read for: the chapters drawn, in
-    /// the translation they are drawn in. Not the selected translation,
-    /// which on a switch changes before the chapter does (found by Codex).
+    /// their translation's edition (`ReaderHeldApparatus.key`).
     private func apparatusLoadKey(for chapters: [LampChapter]) -> String {
-        chapters
-            .map { "\($0.translationID):\($0.book.id).\($0.number)" }
-            .joined(separator: ",")
+        ReaderHeldApparatus.key(for: chapters, revision: revision(of: chapters.first?.translationID))
+    }
+
+    /// The installed edition of a translation (`LibraryModel.translationRevisions`).
+    private func revision(of translationID: String?) -> CommentaryModuleRevision? {
+        translationID.flatMap { model.translationRevision(of: $0) }
     }
 
     /// Reads what the translation prints beside the passage, one read a
@@ -2058,7 +2072,9 @@ struct TranslationReaderView: View, Equatable {
     /// After the passage is on screen rather than before it: the text is what
     /// the reader came for. The markers appear once the read is in.
     private func loadApparatus(for chapters: [LampChapter]) async {
-        guard let loaded = try? await ReaderApparatusLoader.apparatus(of: chapters, library: model.library),
+        guard let loaded = try? await ReaderApparatusLoader.apparatus(
+            of: chapters, revision: revision(of: chapters.first?.translationID), library: model.library
+        ),
               !Task.isCancelled else { return }
         chapterApparatus = loaded
         revealedNote = nil
@@ -2070,15 +2086,16 @@ struct TranslationReaderView: View, Equatable {
     private func apparatus(for verse: Int, companionID: String?) -> LampVerseApparatus? {
         Self.apparatus(
             for: verse, companionID: companionID, reading: chapterApparatus,
-            displaying: displayedChapters.first?.translationID, companions: companionText
+            displaying: displayedChapters.first?.translationID,
+            revision: revision(of: displayedChapters.first?.translationID), companions: companionText
         )
     }
 
     private static func apparatus(
         for verse: Int, companionID: String?, reading: ReaderHeldApparatus,
-        displaying translationID: String?, companions: ReaderCompanionText
+        displaying translationID: String?, revision: CommentaryModuleRevision?, companions: ReaderCompanionText
     ) -> LampVerseApparatus? {
-        guard let companionID else { return reading.apparatus(for: verse, in: translationID) }
+        guard let companionID else { return reading.apparatus(for: verse, in: translationID, revision: revision) }
         return companions.columns[companionID]?.apparatus[verse]
     }
 
@@ -2158,9 +2175,7 @@ struct TranslationReaderView: View, Equatable {
     }
 
     private func topPadding(for verse: LampVerse) -> CGFloat {
-        if verse.poetry?.stanzaBreak == true { return 22 }
-        if verse.beginsParagraph && verse.number != 1 { return 16 }
-        return 5
+        ReaderTextInset.rowTop(for: verse)
     }
 
     private func scrollTarget(for reference: Int, in chapters: [LampChapter]) -> AnyHashable {

@@ -42,6 +42,32 @@ struct ReaderReferenceActions: Equatable {
     }
 }
 
+extension ReaderReferenceActions {
+    /// These actions for a passage opened from a reader showing a plan
+    /// reading: one outside every reading leaves plan mode first, so the
+    /// reader can show it, here or in a new tab (`CommentaryReaderMove`'s
+    /// one plan rule, as a commentary link follows it). `planReadings` and
+    /// `leavePlan` are read when a passage is opened.
+    func leavingPlan(
+        planReadings: @escaping () -> [ClosedRange<Int>]?, leavePlan: @escaping () -> Void
+    ) -> ReaderReferenceActions {
+        let current = openInCurrent
+        let newTab = openInNewTab
+        func leaveIfOutside(_ reference: Int) {
+            if case .leavePlanAndOpen = CommentaryReaderMove.opening(reference, planReadings: planReadings()) { leavePlan() }
+        }
+        return ReaderReferenceActions(
+            owner: owner,
+            openInCurrent: { leaveIfOutside($0); current($0) },
+            openInNewTab: { leaveIfOutside($0); newTab($0) },
+            opensTabs: opensTabs,
+            openPlace: openPlace,
+            followCommentary: followCommentary,
+            beginCommentaryLink: beginCommentaryLink
+        )
+    }
+}
+
 private struct ReaderReferenceActionsKey: EnvironmentKey {
     static let defaultValue = ReaderReferenceActions(
         owner: nil,
@@ -2571,7 +2597,10 @@ private struct VerseInspectorView: View {
                                 }
                             }
                             // Styled, as the reader's panel draws it.
-                            ReaderFootnoteText(footnote: footnote, translationID: reader.chapter?.translationID ?? request.translationID ?? "")
+                            ReaderFootnoteText(
+                                footnote: footnote, translationID: reader.chapter?.translationID ?? request.translationID ?? "",
+                                lookupID: "\(group.id)|\(footnote.id)"
+                            )
                                 .textSelection(.enabled)
                         }
                     }

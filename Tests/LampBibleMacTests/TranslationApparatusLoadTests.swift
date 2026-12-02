@@ -166,19 +166,19 @@ struct TranslationApparatusLoadTests {
         let new = try await fixture.library.chapter(moduleID: "NEW", bookNumber: 43, chapterNumber: 1)
 
         // Read for the chapters drawn: the old text's own.
-        let forOld = try await ReaderApparatusLoader.apparatus(of: [old], library: fixture.library)
+        let forOld = try await ReaderApparatusLoader.apparatus(of: [old], revision: nil, library: fixture.library)
         #expect(forOld.translationID == "APP")
-        #expect(forOld.apparatus(for: 43_001_001, in: "APP")?.translationID == "APP")
+        #expect(forOld.apparatus(for: 43_001_001, in: "APP", revision: nil)?.translationID == "APP")
 
         // The new translation's, read before its text arrives: none of it
         // over the old text, all of it over the new.
-        let forNew = try await ReaderApparatusLoader.apparatus(of: [new], library: fixture.library)
+        let forNew = try await ReaderApparatusLoader.apparatus(of: [new], revision: nil, library: fixture.library)
         #expect(forNew.translationID == "NEW")
         for verse in old.verses {
-            #expect(forNew.apparatus(for: verse.id, in: old.translationID) == nil, "\(verse.id)")
+            #expect(forNew.apparatus(for: verse.id, in: old.translationID, revision: nil) == nil, "\(verse.id)")
         }
-        #expect(forNew.apparatus(for: 43_001_001, in: new.translationID)?.translationID == "NEW")
-        #expect(ReaderHeldApparatus().apparatus(for: 43_001_001, in: nil) == nil)
+        #expect(forNew.apparatus(for: 43_001_001, in: new.translationID, revision: nil)?.translationID == "NEW")
+        #expect(ReaderHeldApparatus().apparatus(for: 43_001_001, in: nil, revision: nil) == nil)
     }
 
     /// A chapter that fails to read has none; the others are kept.

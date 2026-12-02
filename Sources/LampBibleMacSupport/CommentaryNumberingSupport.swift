@@ -68,10 +68,7 @@ public struct CommentaryReaderNumbering: Sendable {
               let chapters = chapterCounts[verse / 1_000_000], chapters >= 1,
               (1...chapters).contains(verse / 1_000 % 1_000)
         else { return .stay }
-        if let planReadings, !planReadings.contains(where: { $0.contains(verse) }) {
-            return .leavePlanAndOpen(verse)
-        }
-        return .open(verse)
+        return .opening(verse, planReadings: planReadings)
     }
 
     /// How the pane's verse sync crosses between the reader's numbering and
@@ -106,6 +103,20 @@ public enum CommentaryReaderMove: Equatable, Sendable {
     /// A plan reading on screen cannot show the verse: the reader leaves
     /// plan mode, then opens at it.
     case leavePlanAndOpen(Int)
+
+    /// How the reader opens `verse`, a verse in its own numbering, with a
+    /// plan reading on screen whose readings are `planReadings` (nil for
+    /// none): one that holds no reading with it cannot show it, so the
+    /// reader leaves plan mode first, as Exit Plan Mode does. The one plan
+    /// rule for every link that moves the reader: a commentary's
+    /// (`readerMove`), and a translation's cross-reference or note passage
+    /// opened from its preview.
+    public static func opening(_ verse: Int, planReadings: [ClosedRange<Int>]?) -> CommentaryReaderMove {
+        if let planReadings, !planReadings.contains(where: { $0.contains(verse) }) {
+            return .leavePlanAndOpen(verse)
+        }
+        return .open(verse)
+    }
 
     /// The verse the reader opens at, if it moves.
     public var verse: Int? {

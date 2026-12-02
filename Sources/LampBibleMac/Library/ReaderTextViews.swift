@@ -132,11 +132,15 @@ struct ReaderFootnoteText: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.readerReferenceActions) private var referenceActions
     /// The places its links name that can be opened, once read.
-    @State private var opening: (footnote: String, links: [LampApplicationLink])?
+    /// Which note it is, for its link check: a translation can give two
+    /// verses' notes one id, and the panel moving from one to the other
+    /// must check the second's links (found by Codex).
+    let lookupID: String
+    @State private var opening: (note: String, links: [LampApplicationLink])?
     @State private var preview: ReaderNotePassagePreview?
 
     var body: some View {
-        let open = opening?.footnote == footnote.id ? opening?.links ?? [] : []
+        let open = opening?.note == lookupID ? opening?.links ?? [] : []
         BookInlineText(
             attributedText: ReaderFootnoteStyling.styled(footnote, translationID: translationID) { open.contains($0) },
             footnotes: [],
@@ -154,7 +158,7 @@ struct ReaderFootnoteText: View {
                 .environment(\.readerReferenceActions, opensInReader ? referenceActions : ReaderCrossReferencePassage.noActions)
                 .environmentObject(model)
         }
-        .task(id: "\(translationID)|\(footnote.id)") {
+        .task(id: "\(translationID)|\(lookupID)") {
             let links = ReaderFootnoteStyling.links(in: footnote, translationID: translationID)
             guard !links.isEmpty else { return }
             let installed = Set(model.modules.filter { $0.kind == .book }.map(\.id))
@@ -170,8 +174,16 @@ struct ReaderFootnoteText: View {
                 }
             }
             guard !Task.isCancelled else { return }
-            opening = (footnote.id, opens)
+            opening = (lookupID, opens)
         }
+    }
+}
+
+extension ReaderFootnoteText {
+    /// The panel's note's identity: its verse, its kind, its stored index
+    /// and its companion, never its id alone.
+    static func lookupID(for link: ReaderNoteLink) -> String {
+        "\(link.companionID ?? "")|\(link.verse)|\(link.kind)|\(link.index)"
     }
 }
 
@@ -264,7 +276,7 @@ enum ReaderParagraphPlanner {
                 || verse.beginsParagraph
                 || headingVerses.contains(verse.number)
                 || partsAtPoetry
-                || verse.poetry?.stanzaBreak == true
+                || ReaderVerseLayout.beginsStanza(verse)
             if startsParagraph { flushCurrent() }
             current.append(verse)
             endsInPoetry = lines?.endsInPoetryLine ?? (verse.poetry != nil)
@@ -545,6 +557,21 @@ enum ReaderTextInset {
     /// reader's serif, the middle of the comfortable range for prose, at
     /// whatever size it is set. A fixed 780 ran the default size to 80 and
     /// more, and a large size down to 50.
+    /// The room above a verse's own row (Verse per Line, Side by Side): a
+    /// stanza's, a paragraph's, or a verse's.
+    static func rowTop(for verse: LampVerse) -> CGFloat {
+        if ReaderVerseLayout.beginsStanza(verse) { return 22 }
+        if verse.beginsParagraph && verse.number != 1 { return 16 }
+        return 5
+    }
+
+    /// The room above a paragraph in Continuous Paragraph Flow, by its
+    /// first verse.
+    static func paragraphTop(for verse: LampVerse) -> CGFloat {
+        if ReaderVerseLayout.beginsStanza(verse) { return 18 }
+        return verse.number == 1 ? 5 : 13
+    }
+
     static func singleColumnWidth(fontSize: CGFloat) -> CGFloat {
         min(max(fontSize * 34.8, 520), 1_100) + horizontal * 2
     }

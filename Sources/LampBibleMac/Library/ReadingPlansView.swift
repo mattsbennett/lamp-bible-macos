@@ -16,6 +16,12 @@ struct PlanReadingMode: Equatable {
     var activeReading: LampPlanReading? {
         readings.first { $0.id == activeReadingID }
     }
+
+    /// Each reading's verses, for whether a verse opened from elsewhere is
+    /// in the plan (`CommentaryReaderMove.opening(_:planReadings:)`).
+    var readingRanges: [ClosedRange<Int>] {
+        readings.map { $0.startReference...max($0.startReference, $0.endReference) }
+    }
 }
 
 struct ReadingPlansView: View {
