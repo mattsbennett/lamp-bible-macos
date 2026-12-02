@@ -449,6 +449,11 @@ public final class LampStudioDesigner {
         public var settings: [String: LampPresentationSlideDesign.Setting]
         public var theme: LampPresentationTheme
         public var size: LampDesignRenderer.Size
+        /// The slide's design when the drawing was asked: it lands only
+        /// while the slide still holds that design, and not over one a
+        /// reload or an import brought in since (Codex, on item 10's fifth
+        /// commit).
+        public var design: LampPresentationSlideDesign?
         /// False for a drawing asked only to learn the page's controls:
         /// nothing is written, and nothing handed back.
         public var writes: Bool
@@ -458,8 +463,8 @@ public final class LampStudioDesigner {
 
         public init(
             deckID: String, slideID: String, page: String, settings: [String: LampPresentationSlideDesign.Setting],
-            theme: LampPresentationTheme, size: LampDesignRenderer.Size, writes: Bool = true,
-            interaction: LampDeckEditHistory.Interaction? = nil
+            theme: LampPresentationTheme, size: LampDesignRenderer.Size, design: LampPresentationSlideDesign?,
+            writes: Bool = true, interaction: LampDeckEditHistory.Interaction? = nil
         ) {
             self.deckID = deckID
             self.slideID = slideID
@@ -467,14 +472,23 @@ public final class LampStudioDesigner {
             self.settings = settings
             self.theme = theme
             self.size = size
+            self.design = design
             self.writes = writes
             self.interaction = interaction
         }
     }
 
     /// What Studio asks of each slide's design now, by slide: the page and
-    /// settings a landed drawing must match to be written (`LampStudioDesign`).
-    public private(set) var asked: [String: (page: String, settings: [String: LampPresentationSlideDesign.Setting])] = [:]
+    /// settings a landed drawing must match to be written (`LampStudioDesign`),
+    /// and the design the slide must still hold for it to be.
+    public private(set) var asked: [String: Asked] = [:]
+    public struct Asked: Sendable {
+        public var page: String
+        public var settings: [String: LampPresentationSlideDesign.Setting]
+        /// The slide's design when asked, and once a drawing is written, the
+        /// one written.
+        public var over: LampPresentationSlideDesign?
+    }
     /// Each page's controls, from the last drawing of it.
     public private(set) var schemas: [String: [LampDesignRenderer.Setting]] = [:]
     /// Why a slide's last drawing failed, until one lands.
@@ -511,13 +525,20 @@ public final class LampStudioDesigner {
 
     /// `deck` with `drawing`, the answer to `request`, written into it, or
     /// nil to leave the deck alone: where the deck isn't the one it was
-    /// asked in, or its slide no longer asks for what was drawn
-    /// (`LampStudioDesign.applying`), as after `forgetAll`.
+    /// asked in, its slide holds a design other than the one it was asked
+    /// over, as a reloaded deck may, or its slide no longer asks for what was
+    /// drawn (`LampStudioDesign.applying`), as after `forgetAll`. Written,
+    /// the design written is the one the slide's next drawing lands over.
     public func applying(
         _ drawing: LampStudioDrawing, for request: Request, to deck: LampPresentationDeck, altText: String
     ) -> LampPresentationDeck? {
-        guard deck.id == request.deckID, let asked = asked[drawing.slideID] else { return nil }
-        return LampStudioDesign.applying(drawing, to: deck, asking: asked.page, settings: asked.settings, altText: altText)
+        guard deck.id == request.deckID, let asked = asked[drawing.slideID],
+              let slide = deck.slides.first(where: { $0.id == drawing.slideID }),
+              LampStudioDesign.sameBytes(slide.design, asked.over),
+              let edited = LampStudioDesign.applying(drawing, to: deck, asking: asked.page, settings: asked.settings, altText: altText)
+        else { return nil }
+        self.asked[drawing.slideID]?.over = edited.slides.first { $0.id == drawing.slideID }?.design
+        return edited
     }
 
     /// Forgets what every slide asks: a drawing in flight or waiting then
@@ -533,7 +554,7 @@ public final class LampStudioDesigner {
     public func ask(_ request: Request) {
         if request.writes {
             askedAt[request.slideID] = .now
-            asked[request.slideID] = (request.page, request.settings)
+            asked[request.slideID] = Asked(page: request.page, settings: request.settings, over: request.design)
         }
         drawingSlides.insert(request.slideID)
         if let now = redraws.ask(request, for: request.slideID) { start(now) }
@@ -544,7 +565,7 @@ public final class LampStudioDesigner {
         let now = ContinuousClock.now
         for request in requests where request.writes {
             askedAt[request.slideID] = now
-            asked[request.slideID] = (request.page, request.settings)
+            asked[request.slideID] = Asked(page: request.page, settings: request.settings, over: request.design)
         }
         drawingSlides.formUnion(requests.map(\.slideID))
         for request in redraws.askAll(requests.map { ($0.slideID, $0) }, selected: selected) { start(request) }
@@ -603,5 +624,24 @@ public final class LampStudioDesigner {
         } catch {
             failures[request.slideID] = error.localizedDescription
         }
+    }
+}
+
+public extension LampDeckEditHistory {
+    /// `undo(from:)`, with what `designer` asks forgotten first, before the
+    /// deck changes: a drawing in flight then lands in neither deck, though
+    /// the deck undone to holds the design it was asked over (Codex, on
+    /// item 10's fifth commit).
+    @MainActor func undo(from current: LampPresentationDeck, forgetting designer: LampStudioDesigner?) -> LampPresentationDeck? {
+        guard canUndo else { return nil }
+        designer?.forgetAll()
+        return undo(from: current)
+    }
+
+    /// `redo(from:)`, with what `designer` asks forgotten first.
+    @MainActor func redo(from current: LampPresentationDeck, forgetting designer: LampStudioDesigner?) -> LampPresentationDeck? {
+        guard canRedo else { return nil }
+        designer?.forgetAll()
+        return redo(from: current)
     }
 }

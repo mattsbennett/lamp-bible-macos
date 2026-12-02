@@ -432,7 +432,8 @@ struct SlideStudioView: View {
         made.landed = { [weak made] drawing, request in
             guard let made, let current = deck,
                   let slide = current.slides.first(where: { $0.id == drawing.slideID }),
-                  let edited = made.applying(drawing, for: request, to: current, altText: Self.designAltText(of: slide))
+                  let edited = made.applying(drawing, for: request, to: current, altText: Self.designAltText(of: slide)),
+                  edited != current
             else { return }
             if let interaction = request.interaction { history.noteInteraction(interaction) }
             deck = edited
@@ -675,9 +676,17 @@ struct SlideStudioView: View {
             designer = nil
         }
         .onChange(of: deck) { previousDeck, updatedDeck in
-            // An undo, a redo or another deck: what was asked of a design no
-            // longer stands, so a drawing still to land lands nowhere.
-            if isRestoring || previousDeck?.id != updatedDeck?.id { designer?.forgetAll() }
+            // Another deck: what was asked of a design no longer stands. An
+            // undo or a redo forgets it before the deck changes (`undoEdit`),
+            // and a drawing lands only where the slide's design is still the
+            // one it was asked over (`LampStudioDesigner.applying`).
+            if previousDeck?.id != updatedDeck?.id { designer?.forgetAll() } else if let designer, let previousDeck, let updatedDeck {
+                // A slide gone: nothing more is drawn for it.
+                let kept = Set(updatedDeck.slides.map(\.id))
+                for slide in previousDeck.slides where !kept.contains(slide.id) && designer.isDrawing(slide.id) {
+                    designer.forget(slide.id)
+                }
+            }
             if let previousDeck, !isRestoring, previousDeck.id == updatedDeck?.id {
                 // Only an edit to the deck on screen. Changing deck is a move,
                 // not something to undo, and `applySelection` clears the
@@ -1806,7 +1815,7 @@ struct SlideStudioView: View {
     }
 
     private func undoEdit() {
-        guard let current = deck, let previous = history.undo(from: current) else { return }
+        guard let current = deck, let previous = history.undo(from: current, forgetting: designer) else { return }
         isRestoring = true
         deck = previous
         selectedSlideID = previous.slides.first { $0.id == selectedSlideID }?.id
@@ -1814,7 +1823,7 @@ struct SlideStudioView: View {
     }
 
     private func redoEdit() {
-        guard let current = deck, let next = history.redo(from: current) else { return }
+        guard let current = deck, let next = history.redo(from: current, forgetting: designer) else { return }
         isRestoring = true
         deck = next
         selectedSlideID = next.slides.first { $0.id == selectedSlideID }?.id
@@ -1911,6 +1920,9 @@ struct SlideStudioView: View {
             try store.delete(id: deck.id)
             inbox.deckFilesChanged()
             decks.removeAll { $0.id == deck.id }
+            // Its history first: the prune keeps what an open history could
+            // bring back, and nothing will bring this deck back.
+            history.forget()
             // Images the removed deck owned, unless another deck shares them.
             try? LampPresentationDeckSync.pruneUnreferencedAssets(in: model.library.rootURL)
             // The window closes rather than opening some other deck in its
@@ -1918,7 +1930,6 @@ struct SlideStudioView: View {
             // go first: the window saves what it holds as it closes, and
             // would write the deleted deck straight back.
             LampSlideStudioDrafts.discard(forDeck: deck.id, inApplicationSupport: applicationSupportURL)
-            history.forget()
             self.deck = nil
             savedDeck = nil
             // Its own window, closed directly: the dismiss action left a
@@ -4970,8 +4981,8 @@ private struct StudioDesignSettings: View {
     ) -> LampStudioDesigner.Request {
         let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
         return .init(
-            deckID: deck.id, slideID: slide.id, page: page, settings: settings, theme: theme, size: size, writes: writes,
-            interaction: interaction
+            deckID: deck.id, slideID: slide.id, page: page, settings: settings, theme: theme, size: size,
+            design: slide.design, writes: writes, interaction: interaction
         )
     }
 
@@ -5010,8 +5021,11 @@ private struct StudioDesignSettings: View {
         }
     }
 
+    /// The setting as the page reads it, and so as it drew it: a stored
+    /// `"3"` is the count 3 (`LampDesignRenderer.Setting.applied`).
     private func current(_ setting: LampDesignRenderer.Setting) -> LampPresentationSlideDesign.Setting? {
-        settings[setting.name] ?? setting.defaultValue.flatMap { LampDesignTool.designSettings(of: ["v": $0])["v"] }
+        let given = settings[setting.name].flatMap { LampDesignTool.pageValues(of: ["v": $0])["v"] }
+        return setting.applied(given).flatMap { LampDesignTool.designSettings(of: ["v": $0])["v"] }
     }
 
     private func number(_ setting: LampDesignRenderer.Setting) -> Double {

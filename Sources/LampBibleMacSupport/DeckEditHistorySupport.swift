@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import Synchronization
 
 /// The deck as it was, so an edit can be taken back.
 ///
@@ -38,8 +39,8 @@ public final class LampDeckEditHistory {
     /// cannot grow without limit.
     public static let limit = 80
 
-    private var past: [LampPresentationDeck] = []
-    private var future: [LampPresentationDeck] = []
+    private var past: [LampPresentationDeck] = [] { didSet { hold() } }
+    private var future: [LampPresentationDeck] = [] { didSet { hold() } }
     private var lastRecordedAt: Date?
     /// The deck ID the burst belongs to. Changing deck always starts a new
     /// step, however quickly it follows the last edit.
@@ -51,6 +52,30 @@ public final class LampDeckEditHistory {
     private var lastInteraction: Interaction?
 
     public init() {}
+
+    deinit {
+        let id = ObjectIdentifier(self)
+        Self.held.withLock { $0[id] = nil }
+    }
+
+    /// Every live history's decks, by history, as the asset prune reads
+    /// them from whatever thread it runs on (`assetNamesHeld`).
+    private static let held = Mutex<[ObjectIdentifier: (past: [LampPresentationDeck], future: [LampPresentationDeck])]>([:])
+
+    private func hold() {
+        let id = ObjectIdentifier(self), decks = (past, future)
+        Self.held.withLock { $0[id] = decks }
+    }
+
+    /// The filenames in the assets directory that some deck an undo or a
+    /// redo could bring back names (`referencedAssetNames`), in any history
+    /// still open: the asset prune keeps them, or that step would bring
+    /// back a slide whose picture or design's still is gone (Codex, on
+    /// item 10's fifth commit).
+    public static func assetNamesHeld() -> Set<String> {
+        let decks = held.withLock { $0.values.flatMap { $0.past + $0.future } }
+        return decks.reduce(into: []) { $0.formUnion($1.referencedAssetNames) }
+    }
 
     /// Says what the next change comes from: called by a control just before
     /// it writes, and taken by the next `record`.

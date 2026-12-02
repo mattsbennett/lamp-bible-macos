@@ -150,6 +150,40 @@ public final class LampDesignRenderer {
         private enum CodingKeys: String, CodingKey {
             case name, kind, label, defaultValue = "default", min, max, step, choices
         }
+
+        /// `given` as the kit's `template` reads it, so what Studio shows is
+        /// what the page drew (kit.js, `settled`): the default where it was
+        /// not given or can't be used; a toggle a true or false; a count a
+        /// number or numeral, within its range and rounded as JavaScript
+        /// rounds, half up; an amount the same, unrounded; a choice one
+        /// offered; a picture any text but none (Codex, on item 10's fifth
+        /// commit).
+        public func applied(_ given: Value?) -> Value? {
+            func number() -> Double? {
+                let value: Double? = switch given {
+                case .number(let number)?: number
+                case .text(let text)?:
+                    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? nil : Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                default: nil
+                }
+                guard let value, value.isFinite else { return nil }
+                return Swift.max(min ?? -.infinity, Swift.min(max ?? .infinity, value))
+            }
+            switch kind {
+            case .toggle:
+                if case .bool? = given { return given }
+            case .count:
+                if let number = number() { return .number((number + 0.5).rounded(.down)) }
+            case .amount:
+                if let number = number() { return .number(number) }
+            case .choice:
+                if case .text(let text)? = given, choices?.contains(text) == true { return given }
+            case .picture:
+                if case .text(let text)? = given, !text.isEmpty { return given }
+            }
+            return defaultValue
+        }
     }
 
     /// The theme as the page reads it: CSS custom properties on `:root`.

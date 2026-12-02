@@ -26,8 +26,17 @@ struct StudioDesignerTests {
     static func request(_ columns: Double, writes: Bool = true) -> LampStudioDesigner.Request {
         .init(
             deckID: "d", slideID: "s", page: page, settings: ["columns": .number(columns)], theme: .vespers, size: .widescreen,
-            writes: writes
+            design: nil, writes: writes
         )
+    }
+
+    /// Deck "d" of one slide, "s", holding `design`.
+    static func deck(_ design: LampPresentationSlideDesign? = nil, title: String = "D") -> LampPresentationDeck {
+        var slide = LampPresentationSlide(id: "s", layout: .titleAndBody, blocks: [.init(kind: .title, text: "T")])
+        slide.design = design
+        var deck = LampPresentationDeck(title: title, theme: .vespers, slides: [slide])
+        deck.id = "d"
+        return deck
     }
 
     @Test func aDrawingIsWrittenIntoTheLibraryAndHandedBack() async throws {
@@ -72,7 +81,8 @@ struct StudioDesignerTests {
         defer { session.close() }
         designer.ask(Self.request(3, writes: false))
         await designer.settled()
-        #expect(designer.schemas[Self.page]?.isEmpty == false)
+        // A fresh session's first drawing, and its controls all there.
+        #expect(designer.schemas[Self.page]?.map(\.name) == ["columns", "rule", "ground", "glow", "grain"])
         #expect(landed.drawings.isEmpty && designer.timings.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: assets.path))
     }
@@ -103,5 +113,58 @@ struct StudioDesignerTests {
         #expect(designer.applying(drawing, for: request, to: other, altText: "A") == nil)
         designer.forgetAll()
         #expect(designer.applying(drawing, for: request, to: deck, altText: "A") == nil)
+    }
+
+    /// A deck reloaded or brought in with the same slide holding another
+    /// design: the drawing asked over the design before lands nowhere, and
+    /// once one is written, the next lands only over it (Codex, on item 10's
+    /// fifth commit).
+    @Test func aDrawingLandsOnlyOverTheDesignItWasAskedOver() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        designer.ask(Self.request(2))
+        await designer.settled()
+        let (drawing, request) = try #require(landed.drawings.first)
+        let reloaded = Self.deck(LampPresentationSlideDesign(
+            page: Self.page, settings: ["columns": .number(4)], still: "Assets/cards-0123456789abcdef.jpg"
+        ))
+        #expect(designer.applying(drawing, for: request, to: reloaded, altText: "A") == nil)
+        let written = try #require(designer.applying(drawing, for: request, to: Self.deck(), altText: "A"))
+        #expect(written.slides.first?.design?.still == drawing.still)
+        #expect(designer.applying(drawing, for: request, to: Self.deck(), altText: "A") == nil)
+        #expect(designer.applying(drawing, for: request, to: written, altText: "A") != nil)
+    }
+
+    /// An undo taken while a drawing is in flight, and a redo while
+    /// another is: neither drawing lands in either deck, though each deck
+    /// holds the design its drawing was asked over (Codex, on item 10's
+    /// fifth commit).
+    @Test func aDrawingInFlightAcrossAnUndoLandsNowhere() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        let history = LampDeckEditHistory()
+        history.record(Self.deck(title: "Before"))
+        let current = Self.deck(title: "After")
+        designer.ask(Self.request(2))
+        #expect(designer.isDrawing("s") && landed.drawings.isEmpty)
+        let undone = try #require(history.undo(from: current, forgetting: designer))
+        await designer.settled()
+        let (drawing, request) = try #require(landed.drawings.first)
+        #expect(designer.applying(drawing, for: request, to: undone, altText: "A") == nil)
+        #expect(designer.applying(drawing, for: request, to: current, altText: "A") == nil)
+
+        designer.ask(Self.request(3))
+        let redone = try #require(history.redo(from: undone, forgetting: designer))
+        await designer.settled()
+        let (again, asked) = try #require(landed.drawings.last)
+        #expect(asked == Self.request(3))
+        #expect(designer.applying(again, for: asked, to: redone, altText: "A") == nil)
+        #expect(designer.applying(again, for: asked, to: undone, altText: "A") == nil)
     }
 }

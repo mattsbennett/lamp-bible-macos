@@ -381,6 +381,38 @@ struct PresentationAssetSyncTests {
         #expect(assetContents("orphan.jpg", in: library) == nil)
     }
 
+    /// A design's still that only an undo would bring back, and a picture
+    /// only a redo would: each kept while a history could, and pruned once
+    /// none can (Codex, on item 10's fifth commit).
+    @Test("Pruning keeps what an open history's undo or redo would bring back")
+    func pruneKeepsWhatAHistoryHolds() throws {
+        let library = try makeLibrary()
+        let still = "cards-\(UUID().uuidString.prefix(8).lowercased())0123abcd.jpg"
+        let picture = "picture-\(UUID().uuidString).jpg"
+        var undone = deck(named: "Undone", usingAsset: nil)
+        undone.slides[0].design = LampPresentationSlideDesign(page: "lamp/kit/templates/cards.html", still: "Assets/\(still)")
+        let redone = deck(named: "Redone", usingAsset: picture)
+        // The deck before an edit, and the one it made, on screen.
+        let history = LampDeckEditHistory()
+        history.record(undone)
+        try writeAsset(still, "undo", in: library)
+        try writeAsset(picture, "redo", in: library)
+
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(still, in: library) == "undo")
+        #expect(assetContents(picture, in: library) == nil)
+
+        try writeAsset(picture, "redo", in: library)
+        #expect(history.undo(from: redone) == undone)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(still, in: library) == nil)
+        #expect(assetContents(picture, in: library) == "redo")
+
+        history.forget()
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(picture, in: library) == nil)
+    }
+
     @Test("An image shared by two decks survives deleting one of them")
     func pruneKeepsSharedAssets() throws {
         let library = try makeLibrary()

@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
+import JavaScriptCore
 import LampCore
 import Testing
 @testable import LampBibleMacSupport
@@ -18,6 +19,42 @@ struct DesignKitTests {
         .appendingPathComponent("Sources/LampBibleMacSupport/Resources/AnimationRuntime")
     private let three = Self.runtime.appendingPathComponent("three")
     private let kit = Self.runtime.appendingPathComponent("kit")
+
+    /// Studio shows a setting as the kit's `template` reads it, so as the
+    /// page drew it: each of these values, given to each kind of setting,
+    /// read by the kit's own reading, run as kit.js has it, and by
+    /// `Setting.applied` alike (Codex, on item 10's fifth commit).
+    @Test func studioReadsASettingAsTheKitDoes() throws {
+        let source = try String(contentsOf: kit.appendingPathComponent("kit.js"), encoding: .utf8)
+        let start = try #require(source.range(of: "  const numeric = ")).lowerBound
+        let end = try #require(source.range(of: "  /* A template: ")).lowerBound
+        let context = try #require(JSContext())
+        context.evaluateScript(String(source[start..<end]) + "\nthis.settled = settled;")
+        #expect(context.exception == nil)
+        let schema = """
+        [{"name":"on","kind":"toggle","default":true},
+         {"name":"count","kind":"count","min":2,"max":4,"default":3},
+         {"name":"low","kind":"count","min":-4,"max":4,"default":0},
+         {"name":"amount","kind":"amount","min":0,"max":1,"default":0.5},
+         {"name":"choice","kind":"choice","choices":["lit","flat"],"default":"lit"}]
+        """
+        let settings = try JSONDecoder().decode([LampDesignRenderer.Setting].self, from: Data(schema.utf8))
+        let values: [LampDesignRenderer.Value?] = [
+            nil, .bool(true), .bool(false), .number(3), .number(2.5), .number(3.5), .number(-2.5), .number(9), .number(-9),
+            .number(0.25), .text("3"), .text(" 3 "), .text("3.5"), .text("-2.5"), .text("4.6"), .text(""), .text("  "),
+            .text("abc"), .text("Infinity"), .text("1e0"), .text("flat"), .text("Flat"), .text("lit"),
+        ]
+        let encoder = JSONEncoder()
+        for setting in settings {
+            for value in values {
+                let given = try value.map { String(decoding: try encoder.encode(["v": $0]), as: UTF8.self) } ?? "{}"
+                let script = "JSON.stringify(settled(\(schema), \(given.replacingOccurrences(of: "\"v\"", with: "\"\(setting.name)\""))).\(setting.name))"
+                let kitRead = try #require(context.evaluateScript(script)?.toString())
+                let ours = try String(decoding: encoder.encode(setting.applied(value)), as: UTF8.self)
+                #expect(ours == kitRead, "\(setting.name) given \(given)")
+            }
+        }
+    }
 
     private func folder() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-kit-\(UUID().uuidString)")

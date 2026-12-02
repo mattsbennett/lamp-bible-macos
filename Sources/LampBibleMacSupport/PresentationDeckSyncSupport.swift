@@ -280,12 +280,13 @@ public enum LampPresentationDeckSync {
         fileManager: FileManager = .default
     ) throws {
         // Pictures a deck an import changed or made would show again if that
-        // import were undone are kept while it can be.
+        // import were undone are kept while it can be, and so are those a
+        // Studio window's undo or redo would bring back.
         let undoable = LampAgentDescriptorStore.defaultApplicationSupportURL().map {
             LampWritingImportUndoHistory.deckAssetNames(inApplicationSupport: $0)
         } ?? []
         try LampPresentationDeckStore(rootURL: libraryRoot)
-            .pruneUnreferencedAssets(keeping: undoable, fileManager: fileManager)
+            .pruneUnreferencedAssets(keeping: undoable.union(LampDeckEditHistory.assetNamesHeld()), fileManager: fileManager)
     }
 
     // MARK: - Files
