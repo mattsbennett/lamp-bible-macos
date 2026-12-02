@@ -1155,6 +1155,7 @@ struct SlideStudioView: View {
                                             isArranged: slideBinding.wrappedValue.composedPlan != nil,
                                             // Solved by drawing the slide (record 0111).
                                             washes: SlideStudioWash.offered(block, on: slideBinding.wrappedValue),
+                                            isDesignsStill: SlideStudioPictureChoices.isDesignsStill(block, on: slideBinding.wrappedValue),
                                             leastWash: {
                                                 // What it was solved for, and the deck as it is
                                                 // once solved, found again by IDs: never through
@@ -2935,6 +2936,9 @@ private struct LampSlideBlockEditor: View {
     /// Whether this block is the picture the slide draws behind it, the
     /// only one washed.
     var washes = false
+    /// Whether this block names the still of the design the slide draws
+    /// (core record 0127), which is offered no picture controls.
+    var isDesignsStill = false
     /// Solves and sets the least wash at which the slide's words need no
     /// cover: two drawings on the main actor, the judging off it. False
     /// where nothing was set.
@@ -2947,6 +2951,30 @@ private struct LampSlideBlockEditor: View {
     @State private var washDrag: String?
     /// Whether the picture's file could not be read.
     @State private var isPictureMissing = false
+
+    /// A design's still: the page drew it, its colour and its motion
+    /// included, and the slide draws it as it is (core record 0127), so
+    /// there is nothing here to choose but what it shows.
+    private var designsStill: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 12) {
+                StudioImageThumbnail(url: imageURL, isMissing: $isPictureMissing)
+                Text("The design’s still, drawn as its page drew it. Draw the design again to change it.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            StudioStackedField("Description") {
+                TextField("What it shows", text: Binding(
+                    get: { block.altText ?? "" },
+                    set: { block.altText = $0 }
+                ), axis: .vertical)
+                .lineLimit(2...3)
+                .labelsHidden()
+                .help("Read by VoiceOver while presenting, names an untitled slide in the list, and tells the deck agent what is pictured")
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -3000,7 +3028,9 @@ private struct LampSlideBlockEditor: View {
                     .buttonStyle(.borderless)
             }
 
-            if block.kind == .image {
+            if block.kind == .image, isDesignsStill {
+                designsStill
+            } else if block.kind == .image {
                 // The picture itself, as a design tool shows what is placed.
                 // Its file's path is shown only where the file is missing,
                 // the one time it tells the author anything.

@@ -131,9 +131,10 @@ enum SlideThumbnailPictures {
     /// hide a change to another file (Codex, round 2), and the size of the
     /// file the picture behind plays is here, which the canvas reads to
     /// decide whether the tones measured from it still hold (core 85a0e44).
-    /// The paths are core's (`LampPresentationBlock.assetPaths`: a block's
-    /// picture, its video and its clip's file), so a file the canvas reads
-    /// is never left out; one Lamp won't play is watched for nothing.
+    /// The paths are core's (`LampPresentationSlide.assetPaths`, record
+    /// 0125: each block's picture, video and clip's file, and a design's
+    /// still), so a file the canvas reads is never left out; one Lamp won't
+    /// play is watched for nothing.
     struct Files: Equatable {
         struct State: Equatable {
             /// Nil where the file isn't there.
@@ -144,7 +145,7 @@ enum SlideThumbnailPictures {
         var states: [String: State] = [:]
 
         init(of slide: LampPresentationSlide, store: LampPresentationDeckStore) {
-            for path in slide.blocks.flatMap(\.assetPaths) where states[path] == nil {
+            for path in slide.assetPaths where states[path] == nil {
                 guard let url = store.assetURL(forAssetPath: path) else {
                     // A path out of the library is drawn as missing.
                     states[path] = State()

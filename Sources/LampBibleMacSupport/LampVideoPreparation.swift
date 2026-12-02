@@ -993,8 +993,9 @@ public enum LampWorkspaceFiles {
         }
     }
 
-    /// The paths a deck names: pictures, whose content a drawing reads, and
-    /// videos and clips, whose presence alone is checked.
+    /// The paths a deck names: pictures, whose content a drawing reads,
+    /// a design's still among them (core's `LampPresentationSlide.assetPaths`,
+    /// record 0125), and videos and clips, whose presence alone is checked.
     nonisolated public static func paths(in deck: LampPresentationDeck) -> (pictures: [String], movies: [String]) {
         var pictures: [String] = []
         var movies: [String] = []
@@ -1004,6 +1005,7 @@ public enum LampWorkspaceFiles {
                 if let video = block.video { movies.append(video) }
                 if let clip = block.clip?.assetPath { movies.append(clip) }
             }
+            if let still = slide.design?.drawnStill { pictures.append(still) }
         }
         return (pictures, movies)
     }

@@ -726,4 +726,21 @@ struct SlidePresentationNextSlideTests {
         #expect(arranged.slide?.variant == nil && arranged.slide?.compare == nil)
         #expect(SlidePresentationView.sentNext(nil).slide == nil)
     }
+
+    /// Up Next leaves out a framed design's still, as the slide is sent when
+    /// it arrives (core record 0127; Codex, round 1 on item 8).
+    @Test func aFramedDesignsStillIsLeftOutOfUpNext() throws {
+        var slide = LampPresentationSlide(
+            layout: .titleAndBody,
+            blocks: [
+                .init(id: "old", kind: .image, assetPath: "Assets/still.png", altText: "S", placement: .background),
+                .init(id: "t", kind: .title, text: "Steps", frame: "f"),
+            ],
+            composition: .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.3)])
+        )
+        slide.design = .init(still: "Assets/still.png", drawn: .init(with: "w", frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.3)]))
+        let next = SlidePresentationView.sentNext(slide)
+        #expect(next.slide?.blocks.contains { $0.isBackground } == false)
+        #expect(next.slide == LampPresentationRemoteState.sent(slide, at: 0).slide)
+    }
 }

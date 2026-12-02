@@ -571,6 +571,7 @@ struct DeckToolTests {
         let json = #"""
         {"title":"D","later":{"kept":true},"theme":{"id":"t","type":{"scale":2}},"slides":[
          {"id":"s","layout":"title","composition":{"frames":[{"name":"f"}]},"futureKey":1,
+          "design":{"still":"Assets/d.png","drawn":{"frames":[{"name":"f"}]}},
           "theme":{"foregroundColor":"#FFFFFF"},"backgroundColor":"#111111",
           "blocks":[{"id":"b","kind":"title","text":"Hi","frame":"f","newer":"yes"}]},
          "not a slide"]}
@@ -582,6 +583,8 @@ struct DeckToolTests {
         let block = try #require((slide["blocks"] as? [[String: Any]])?.first)
         #expect(slide["composition"] == nil)
         #expect(block["frame"] == nil)
+        // Nor its design, which a shipped phone ignores (core record 0127).
+        #expect(slide["design"] == nil)
         // Nor a slide's own theme or the deck's type (records 0065, 0066),
         // though the slide keeps its ground, which a shipped phone draws.
         #expect(slide["theme"] == nil)
@@ -1712,6 +1715,60 @@ struct DeckToolTests {
         ]))
         let files = LampDeckTools.surveyedFiles(of: slide)
         #expect(Set(files.pictures) == ["Assets/behind.png", "Assets/held.png"] && files.movies == ["Assets/loop.mp4"])
+    }
+
+    /// A design's still, which no block names, is among the files a deck
+    /// names (core record 0125): `render_deck` and the survey bring it in.
+    /// Its page is not.
+    @Test func aDesignsStillIsAmongTheFilesADeckNames() {
+        let slide = LampPresentationSlide(
+            layout: .title, blocks: [.init(kind: .title, text: "Designed")],
+            design: .init(page: "Assets/steps.html", still: "Assets/steps-3f9a.png", drawn: .init(with: "w"))
+        )
+        let files = LampWorkspaceFiles.paths(in: LampPresentationDeck(title: "D", slides: [slide]))
+        #expect(files.pictures == ["Assets/steps-3f9a.png"] && files.movies.isEmpty)
+        #expect(LampDeckTools.surveyedFiles(of: slide).pictures == ["Assets/steps-3f9a.png"])
+    }
+
+    /// A slide that draws a design is solved for no wash: its still takes
+    /// none (core records 0127, 0128), so the solve says so and draws
+    /// nothing, rather than calling the picture unreadable.
+    @MainActor
+    @Test func aDesignTakesNoWash() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-design-wash-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let context = try #require(CGContext(
+            data: nil, width: 160, height: 90, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(CGColor(srgbRed: 0.6, green: 0.6, blue: 0.6, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+        let image = try #require(context.makeImage())
+        let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try png.write(to: folder.appendingPathComponent("Assets/still.png"))
+        var slide = LampPresentationSlide(
+            layout: .titleAndBody,
+            blocks: [.init(kind: .title, text: "Designed", frame: "f")],
+            composition: .init(frames: [.init(name: "f", x: 0.1, y: 0.1, width: 0.5, height: 0.3)])
+        )
+        // Written as every writer writes it, the fallback block washed by
+        // hand: its wash is no wash of the design's.
+        slide.write(design: .init(still: "Assets/still.png", drawn: .init(with: "w")), altText: "A ground")
+        slide.blocks[0].wash = 0.5
+        let deck = LampPresentationDeck(title: "D", slides: [slide])
+        let solved = await LampWashSolve.solve(slide: slide, deck: deck) { block in
+            block.assetPath.map { folder.appendingPathComponent($0) }
+        }
+        #expect(solved.result == .design)
+        #expect(solved.renders == 0 && solved.least == nil && solved.now == 0)
+        #expect(String(decoding: try JSONEncoder().encode(solved), as: UTF8.self).contains(#""result":"design""#))
+        // The same slide without its design is solved as a picture.
+        slide.design = nil
+        let plain = await LampWashSolve.solve(slide: slide, deck: deck) { block in
+            block.assetPath.map { folder.appendingPathComponent($0) }
+        }
+        #expect(plain.result != .design && plain.renders > 0)
     }
 
     @MainActor

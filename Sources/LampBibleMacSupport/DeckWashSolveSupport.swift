@@ -45,6 +45,9 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
         /// The picture, or a frame's words over it, couldn't be read, so
         /// nothing was judged; a wash already set is left as it is.
         case unreadable
+        /// The slide draws a design's still, which takes no wash: the
+        /// page draws its own ground (core record 0127). Nothing was drawn.
+        case design
     }
 
     public var result: Result
@@ -144,6 +147,12 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
         slide: LampPresentationSlide, deck: LampPresentationDeck, assetURL: @escaping (LampPresentationBlock) -> URL?
     ) async -> LampWashSolve {
         let now = slide.plan.background?.drawnWash ?? 0
+        // A design's still is drawn as the page drew it, never washed, and
+        // read unsoftened with no wash to read again (core records 0127,
+        // 0128): there is nothing to solve.
+        if slide.design?.drawnStill != nil {
+            return LampWashSolve(result: .design, now: 0, least: nil, windows: [], renders: 0, stillCovered: [], note: Self.note)
+        }
         var renders = 0
         func unreadable(_ covered: [Covered]) -> LampWashSolve {
             LampWashSolve(
@@ -243,7 +252,8 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
     }
 
     static let note = """
-    result is found, none or unreadable. least is the least wash, from 0 to 1 in hundredths, at which every auto \
+    result is found, none, unreadable or design. A design's still takes no wash, so on a slide that draws one \
+    nothing is solved: change the design instead. least is the least wash, from 0 to 1 in hundredths, at which every auto \
     frame without an opacity floor draws no cover in its own ink, judged at every hundredth and confirmed by \
     drawing the slide; set it as the picture's wash, or any wash inside one of windows, and confirm with \
     render_deck. A narrow window is one a phone, judging for itself, may fall outside: prefer a wide one. least \

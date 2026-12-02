@@ -44,6 +44,21 @@ struct StudioWashTests {
 
     /// A picture moved from behind the slide, or made another kind of
     /// block, keeps no wash; one kept behind keeps its own.
+    /// A background block naming the still of the design a slide draws is
+    /// that design's (core record 0127): offered no wash or other picture
+    /// control. Another slide's picture behind still is.
+    @Test func aDesignsStillIsOfferedNoPictureControls() {
+        var slide = LampPresentationSlide(layout: .title, blocks: [Self.behind(), .init(kind: .title, text: "Grace")])
+        #expect(SlideStudioWash.offered(Self.behind(), on: slide))
+        #expect(!SlideStudioPictureChoices.isDesignsStill(Self.behind(), on: slide))
+        slide.design = .init(still: "Assets/b.jpg", drawn: .init(with: "w"))
+        #expect(SlideStudioPictureChoices.isDesignsStill(Self.behind(), on: slide))
+        #expect(!SlideStudioWash.offered(Self.behind(), on: slide))
+        // A still that isn't drawn makes no block the design's.
+        slide.design = .init(still: "../b.jpg")
+        #expect(!SlideStudioPictureChoices.isDesignsStill(Self.behind(), on: slide))
+    }
+
     @Test func placingAPictureBesideClearsItsWash() {
         var block = Self.behind(wash: 0.4)
         LampStudioWash.place(.background, on: &block)

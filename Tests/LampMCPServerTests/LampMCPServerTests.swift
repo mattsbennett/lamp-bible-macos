@@ -1088,10 +1088,16 @@ extension LampMCPClientCompatibilityTests {
         )
         try Data("picture".utf8).write(to: bundle.appendingPathComponent("map.png"))
         try Data("cover".utf8).write(to: bundle.appendingPathComponent("Assets/cover.png"))
+        try Data("design".utf8).write(to: bundle.appendingPathComponent("Assets/design.png"))
+        // A design's still, which no block names, travels too (core record 0125).
         let deck = LampPresentationDeck(id: "deck-talk", title: "Talk", slides: [
             LampPresentationSlide(layout: .image, blocks: [
                 .init(kind: .image, assetPath: "Assets/cover.png", altText: "Cover"),
             ]),
+            LampPresentationSlide(
+                layout: .title, blocks: [.init(kind: .title, text: "Designed")],
+                design: .init(page: "Assets/design.html", still: "Assets/design.png", drawn: .init(with: "w"))
+            ),
         ])
         try JSONEncoder().encode(deck).write(to: bundle.appendingPathComponent("talk.lampdeck"))
 
@@ -1110,6 +1116,8 @@ extension LampMCPClientCompatibilityTests {
         let delivered = try #require(file.deck)
         #expect(try Data(contentsOf: try #require(delivered.assetsDirectory)
             .appendingPathComponent("Assets/cover.png")) == Data("cover".utf8))
+        #expect(try Data(contentsOf: try #require(delivered.assetsDirectory)
+            .appendingPathComponent("Assets/design.png")) == Data("design".utf8))
         let plan = try await fixture.library.planWritingImport(files)
         #expect(plan.items.map(\.kind) == [.writing, .deck])
         #expect(plan.items.map(\.action) == [.create, .create])

@@ -930,8 +930,9 @@ unwashed.
   foreground, judged at every hundredth; the `least` of them, confirmed by
   drawing the slide; and `stillCovered`, the frames still drawing a cover
   there, a shade, a plate or a floor among them, which no wash lifts.
-  `result` is `none` where no wash from 0 to 1 does it, and `unreadable`
-  where the picture couldn't be read.
+  `result` is `none` where no wash from 0 to 1 does it, `unreadable`
+  where the picture couldn't be read, and `design` on a slide that draws a
+  design's still, which takes no wash.
 - Set the solved `least`, and stay inside its window: more wash can bring
   words back under a cover, as dark words over a pale part of the picture
   darken with it. A window marked `narrow` is one a phone, judging the words

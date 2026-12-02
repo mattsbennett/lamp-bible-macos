@@ -47,6 +47,18 @@ struct SlideThumbnailPicturesTests {
         #expect(SlideThumbnailPictures.drawn == before + 3)
     }
 
+    /// A design's still is among the files a thumbnail watches (core
+    /// record 0125), though no block names it; its page isn't.
+    @Test func aDesignsStillIsWatched() throws {
+        let (store, root) = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let slide = LampPresentationSlide(
+            layout: .title, blocks: [.init(kind: .title, text: "Designed")],
+            design: .init(page: "Assets/page.html", still: "Assets/still.png", drawn: .init(with: "w"))
+        )
+        #expect(Set(SlideThumbnailPictures.Files(of: slide, store: store).states.keys) == ["Assets/still.png"])
+    }
+
     /// A slide in view is drawn again when its picture arrives, and again
     /// when the picture is replaced, with no edit to the slide; with no
     /// change it isn't drawn again (Codex, round 1).

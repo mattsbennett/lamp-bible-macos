@@ -9,6 +9,15 @@ import LampPresentationUI
 /// reason. The one place in Studio that reads what core says of pictures
 /// beside the words; everything else asks here.
 enum SlideStudioPictureChoices {
+    /// Whether `block` is a background block naming the still of the
+    /// design `slide` draws (core record 0127): the slide draws the still
+    /// as the page drew it, reading none of the block's picture fields, so
+    /// Studio offers it no picture controls, only its description.
+    static func isDesignsStill(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
+        guard let still = slide.design?.drawnStill else { return false }
+        return block.isBackground && block.assetPath == still
+    }
+
     /// A picture or chart a slide drew and an edited slide carries but
     /// doesn't draw, with what core says of it there.
     struct Loss: Equatable {

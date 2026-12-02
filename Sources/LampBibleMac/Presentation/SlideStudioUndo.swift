@@ -97,6 +97,6 @@ enum SlideStudioWash {
     /// Whether `block` is offered the wash: only the picture `slide` draws
     /// behind it, not a second background it doesn't draw.
     static func offered(_ block: LampPresentationBlock, on slide: LampPresentationSlide) -> Bool {
-        slide.pictureBehind?.id == block.id
+        slide.pictureBehind?.id == block.id && !SlideStudioPictureChoices.isDesignsStill(block, on: slide)
     }
 }

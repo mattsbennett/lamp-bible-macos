@@ -354,14 +354,12 @@ struct SlidePresentationView: View {
         move(to: LampPresentationPosition(slide: index, step: 0))
     }
 
-    /// What a remote is sent of the next slide: its layout's projection, and
-    /// beside it the arranged slide where it is one (core record 0058). A
-    /// comparison goes with its marks written in as emphasis both ways, as
-    /// the current slide does in `sent`, so a remote doesn't mark it its own
-    /// way (core record 0105).
+    /// What a remote is sent of the next slide: core's `sentNext`, the
+    /// projection the current slide is sent as (core records 0058, 0105,
+    /// 0127), so a framed design's still is left out of Up Next as it is of
+    /// the slide when it arrives.
     static func sentNext(_ slide: LampPresentationSlide?) -> (slide: LampPresentationSlide?, composed: LampPresentationSlide?) {
-        let next = slide?.comparisonProjection
-        return (next?.layoutProjection, next?.composedPlan == nil ? nil : next)
+        LampPresentationRemoteState.sentNext(slide)
     }
 
     private func broadcastRemoteState() {

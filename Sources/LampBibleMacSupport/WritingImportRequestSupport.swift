@@ -194,7 +194,9 @@ public enum LampWritingImportRequests {
                 if let directory = delivered.assetsDirectory,
                    let parsed = try? LampPresentationDeckStore.decodeUnvalidated(delivered.data) {
                     let base = directory.resolvingSymlinksInPath().standardizedFileURL.path
-                    for path in Set(parsed.slides.flatMap(\.blocks).flatMap(\.assetPaths))
+                    // Every file a slide names, a design's still among them
+                    // (core's `LampPresentationSlide.assetPaths`, record 0125).
+                    for path in Set(parsed.slides.flatMap(\.assetPaths))
                     where LampPresentationDeckValidator.isSafeAssetPath(path) {
                         // Only a file truly inside the deck's folder: a linked
                         // `Assets` must not carry in one from elsewhere.
