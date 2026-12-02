@@ -582,24 +582,48 @@ public enum LampDesignTool {
 
     /// Writes `image` as a JPEG into `folder`, the page's, held open since
     /// the drawing began, named after the page and the first eight hex
-    /// digits of the JPEG's SHA-256; only while the page's path still names
-    /// that folder. Returns its path in the workspace.
+    /// digits of the JPEG's SHA-256 (`writeStill`); only while the page's
+    /// path still names that folder. Returns its path in the workspace.
     @MainActor
     static func write(
         _ image: CGImage, besidePage page: String, into folder: PageFolder, in workspace: URL,
         size: LampDesignRenderer.Size
     ) throws -> String {
-        let stem = ((page as NSString).lastPathComponent as NSString).deletingPathExtension
+        let name = try writeStill(image, stem: stillStem(of: page), size: size, into: folder.handle) {
+            guard folder.isStill(in: workspace) else {
+                throw ToolError.stillNotWritten("the page's folder was moved or replaced while it was drawn")
+            }
+        }
+        return folder.path.isEmpty ? name : "\(folder.path)/\(name)"
+    }
+
+    /// What a still drawn from `page` is named after: the page's own name,
+    /// a kit page's its template's.
+    public static func stillStem(of page: String) -> String {
+        ((page as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+
+    /// Writes `image` as a design's still into the open folder `folder`:
+    /// a JPEG at `size` (`stillJPEG`), named `<stem>-<8 hex>.jpg`, the first
+    /// eight hex digits of its bytes' SHA-256, so a still is named by what
+    /// it is. `render_design` writes its stills so, beside the page, and
+    /// Studio its own, into the library (`LampStudioStill`): one encoder
+    /// and one name for both (the slide design layer plan's item 10).
+    /// `checking` runs once the still is named, before it is placed, and
+    /// may refuse. Returns its name.
+    @MainActor
+    static func writeStill(
+        _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
+        checking: () throws -> Void = {}
+    ) throws -> String {
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: scratch) }
         try stillJPEG(image, size: size).write(to: scratch, options: .atomic)
         let name = "\(stem)-\(try LampAnimationRenderer.fingerprint(of: scratch)).jpg"
-        guard folder.isStill(in: workspace) else {
-            throw ToolError.stillNotWritten("the page's folder was moved or replaced while it was drawn")
-        }
-        try LampAnimationRenderer.publish([(scratch, name)], in: folder.handle)
-        return folder.path.isEmpty ? name : "\(folder.path)/\(name)"
+        try checking()
+        try LampAnimationRenderer.publish([(scratch, name)], in: folder)
+        return name
     }
 }
 
@@ -630,6 +654,29 @@ public struct LampStudioDrawing: Equatable, Sendable {
         self.still = still
         self.with = with
         self.frames = frames
+    }
+}
+
+/// Where Studio writes a design's still (the slide design layer plan's item
+/// 10): into the library's `Presentations/Assets`, where a deck's pictures
+/// are, by `render_design`'s encoder and naming (`LampDesignTool.writeStill`),
+/// so the same drawing is the same file whichever wrote it.
+public enum LampStudioStill {
+    /// Writes `image`, drawn from `page` at `size`, into `assets`, the
+    /// library's `Assets` folder, making it where it is missing. Returns
+    /// the still's path as a deck names it, `Assets/<template>-<8 hex>.jpg`.
+    @MainActor
+    public static func write(
+        _ image: CGImage, page: String, size: LampDesignRenderer.Size, assets: URL
+    ) throws -> String {
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        let folder = open(assets.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else {
+            throw LampDesignTool.ToolError.stillNotWritten("the library's Assets folder can't be opened")
+        }
+        defer { close(folder) }
+        let name = try LampDesignTool.writeStill(image, stem: LampDesignTool.stillStem(of: page), size: size, into: folder)
+        return "\(LampPresentationDeckStore.assetsDirectoryName)/\(name)"
     }
 }
 
