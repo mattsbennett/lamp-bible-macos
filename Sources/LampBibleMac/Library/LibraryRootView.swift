@@ -449,30 +449,7 @@ struct LibraryRootView: View {
                     .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
             }.value
         }
-        .environment(\.readerReferenceActions, ReaderReferenceActions(
-            // Any object this view keeps for as long as it lives will do.
-            owner: ObjectIdentifier(readerLexicalHoverStore),
-            openInCurrent: { openReferenceInCurrentTab($0) },
-            openInNewTab: { openReferenceInNewTab($0) },
-            openPlace: { link in
-                switch link {
-                case .book(let moduleID?, let sectionID, let anchor):
-                    // A book's section, from a commentary's link: Books, here.
-                    go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
-                case .commentaryPassage, .commentaryFrontMatter:
-                    // A commentary's place, from a book's link: this
-                    // window's reader and commentary pane.
-                    go(to: .commentary(.link(link)))
-                default:
-                    break
-                }
-            },
-            followCommentary: { followCommentary($0, pending: $1, origin: $2) },
-            beginCommentaryLink: {
-                guard model.hasReadLibrary, hasRestoredReaderTabs else { return nil }
-                return CommentaryLinkRoute.begin(in: commentaryLinkWindow)
-            }
-        ))
+        .environment(\.readerReferenceActions, windowReferenceActions)
         .onOpenURL { handleOpenURL($0) }
         .confirmationDialog(
             "Open this passage in which Bible?",
@@ -1014,6 +991,12 @@ struct LibraryRootView: View {
             // the pane shows, on screen or kept out of sight.
             .environmentObject(reader)
             .environment(pane)
+            // A passage the pane opens outside the plan reading on screen
+            // leaves plan mode first, as the reader's own note panel does
+            // (found by Codex).
+            .environment(\.readerReferenceActions, windowReferenceActions.leavingPlan(
+                { planReadingMode }, leavePlan: { planReadingMode = nil }
+            ))
         )
     }
 
@@ -1330,6 +1313,34 @@ struct LibraryRootView: View {
         readAloudChapters.flatMap(\.verses)
     }
 
+    /// The window's ways to a passage and a place, for every view under it.
+    private var windowReferenceActions: ReaderReferenceActions {
+        ReaderReferenceActions(
+            // Any object this view keeps for as long as it lives will do.
+            owner: ObjectIdentifier(readerLexicalHoverStore),
+            openInCurrent: { openReferenceInCurrentTab($0) },
+            openInNewTab: { openReferenceInNewTab($0) },
+            openPlace: { link in
+                switch link {
+                case .book(let moduleID?, let sectionID, let anchor):
+                    // A book's section, from a commentary's link: Books, here.
+                    go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
+                case .commentaryPassage, .commentaryFrontMatter:
+                    // A commentary's place, from a book's link: this
+                    // window's reader and commentary pane.
+                    go(to: .commentary(.link(link)))
+                default:
+                    break
+                }
+            },
+            followCommentary: { followCommentary($0, pending: $1, origin: $2) },
+            beginCommentaryLink: {
+                guard model.hasReadLibrary, hasRestoredReaderTabs else { return nil }
+                return CommentaryLinkRoute.begin(in: commentaryLinkWindow)
+            }
+        )
+    }
+
     /// The chapters on screen: a plan reading's, or the chapter.
     private var readAloudChapters: [LampChapter] {
         if let translationID = workspace.selectedTranslationID,
@@ -1338,7 +1349,8 @@ struct LibraryRootView: View {
                translationID: translationID,
                readingID: reading.id,
                startReference: reading.startReference,
-               endReference: reading.endReference
+               endReference: reading.endReference,
+               revision: model.translationRevision(of: translationID)
            ),
            !workspace.planReadingChapters.isEmpty {
             return workspace.planReadingChapters

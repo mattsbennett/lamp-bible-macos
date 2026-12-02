@@ -453,7 +453,8 @@ struct TranslationReaderView: View, Equatable {
             translationID: translationID,
             readingID: reading.id,
             startReference: reading.startReference,
-            endReference: reading.endReference
+            endReference: reading.endReference,
+            revision: revision(of: translationID)
         )
     }
 
@@ -1674,7 +1675,7 @@ struct TranslationReaderView: View, Equatable {
         if let link = revealedNote,
            link.companionID == companionID,
            let verse = verses.first(where: { $0.id == link.verse }),
-           let data = apparatus(for: link.verse, companionID: companionID),
+           let data = apparatus(for: verse, companionID: companionID),
            let note = ReaderOpenedNote(link, apparatus: data, layout: verseText.verseLayout(for: verse, companionID: companionID)) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 switch note {
@@ -1725,8 +1726,7 @@ struct TranslationReaderView: View, Equatable {
             // A passage outside the plan reading on screen could not be
             // shown: opening it leaves plan mode first (found by Codex).
             .environment(\.readerReferenceActions, referenceActions.leavingPlan(
-                planReadings: { planReadingMode?.readingRanges },
-                leavePlan: { planReadingMode = nil }
+                { planReadingMode }, leavePlan: { planReadingMode = nil }
             ))
         }
     }
@@ -2083,7 +2083,7 @@ struct TranslationReaderView: View, Equatable {
     /// What a verse's translation prints beside it, the reading's or a
     /// companion's. The reading's only where it was read for the
     /// translation on screen (`ReaderHeldApparatus`).
-    private func apparatus(for verse: Int, companionID: String?) -> LampVerseApparatus? {
+    private func apparatus(for verse: LampVerse, companionID: String?) -> LampVerseApparatus? {
         Self.apparatus(
             for: verse, companionID: companionID, reading: chapterApparatus,
             displaying: displayedChapters.first?.translationID,
@@ -2092,11 +2092,11 @@ struct TranslationReaderView: View, Equatable {
     }
 
     private static func apparatus(
-        for verse: Int, companionID: String?, reading: ReaderHeldApparatus,
+        for verse: LampVerse, companionID: String?, reading: ReaderHeldApparatus,
         displaying translationID: String?, revision: CommentaryModuleRevision?, companions: ReaderCompanionText
     ) -> LampVerseApparatus? {
         guard let companionID else { return reading.apparatus(for: verse, in: translationID, revision: revision) }
-        return companions.columns[companionID]?.apparatus[verse]
+        return companions.columns[companionID]?.apparatus[verse.id]
     }
 
     private func prepareChapterForStudy(reference: Int) {

@@ -68,6 +68,17 @@ extension ReaderReferenceActions {
     }
 }
 
+extension ReaderReferenceActions {
+    /// `leavingPlan(planReadings:leavePlan:)` for a window's plan reading,
+    /// read when a passage is opened: the reader's note panel and the study
+    /// pane alike.
+    func leavingPlan(
+        _ plan: @escaping () -> PlanReadingMode?, leavePlan: @escaping () -> Void
+    ) -> ReaderReferenceActions {
+        leavingPlan(planReadings: { plan()?.readingRanges }, leavePlan: leavePlan)
+    }
+}
+
 private struct ReaderReferenceActionsKey: EnvironmentKey {
     static let defaultValue = ReaderReferenceActions(
         owner: nil,

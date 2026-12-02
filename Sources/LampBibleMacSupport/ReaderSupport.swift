@@ -2478,22 +2478,38 @@ public enum LampVerseOffsetUnits {
 /// in other places and its cross-references naming other passages, and
 /// the chapter on screen is redrawn from it while its key is unchanged
 /// (found by Codex).
+///
+/// And held with the text of each verse it was read beside, in the same
+/// read: drawn only over a verse whose drawn text is that text. A chapter
+/// on screen can be an older edition's than the apparatus — a plan
+/// reading's copy, or a reload not yet in — and its markers would stand by
+/// the wrong words, or past the text (found by Codex).
 public struct ReaderHeldApparatus: Equatable, Sendable {
     public var translationID: String?
     public var revision: CommentaryModuleRevision?
     public var verses: [Int: LampVerseApparatus]
+    /// Each held verse's text, as read with its apparatus.
+    public var texts: [Int: String]
 
-    public init(translationID: String? = nil, revision: CommentaryModuleRevision? = nil, verses: [Int: LampVerseApparatus] = [:]) {
+    public init(
+        translationID: String? = nil, revision: CommentaryModuleRevision? = nil,
+        verses: [Int: LampVerseApparatus] = [:], texts: [Int: String] = [:]
+    ) {
         self.translationID = translationID
         self.revision = revision
         self.verses = verses
+        self.texts = texts
     }
 
-    /// `verse`'s apparatus where the text drawn is in `translationID` at
-    /// `revision`, the edition it was read from; nil otherwise.
-    public func apparatus(for verse: Int, in translationID: String?, revision: CommentaryModuleRevision?) -> LampVerseApparatus? {
-        guard let translationID, translationID == self.translationID, revision == self.revision else { return nil }
-        return verses[verse]
+    /// `verse`'s apparatus where the verse drawn is in `translationID` at
+    /// `revision`, the edition it was read from, and reads `text`, the text
+    /// it was read beside; nil otherwise.
+    public func apparatus(
+        for verse: LampVerse, in translationID: String?, revision: CommentaryModuleRevision?
+    ) -> LampVerseApparatus? {
+        guard let translationID, translationID == self.translationID, revision == self.revision,
+              texts[verse.id] == verse.text else { return nil }
+        return verses[verse.id]
     }
 
     /// What a read is for: the chapters drawn, in the translation they are
@@ -2554,11 +2570,17 @@ public enum ReaderApparatusLoader {
     ) async throws -> ReaderHeldApparatus {
         guard let translationID = chapters.first?.translationID else { return ReaderHeldApparatus() }
         let places = chapters.filter { $0.translationID == translationID }.map { Chapter(book: $0.book.id, number: $0.number) }
-        return ReaderHeldApparatus(
-            translationID: translationID,
-            revision: revision,
-            verses: try await apparatus(in: places, translationID: translationID, library: library)
-        )
+        let verses = try await apparatus(in: places, translationID: translationID, library: library)
+        // The text each was read beside, read now from the same file.
+        var texts: [Int: String] = [:]
+        for place in Set(places) {
+            try Task.checkCancellation()
+            guard let chapter = try? await library.chapter(
+                moduleID: translationID, bookNumber: place.book, chapterNumber: place.number
+            ) else { continue }
+            for verse in chapter.verses where verses[verse.id] != nil { texts[verse.id] = verse.text }
+        }
+        return ReaderHeldApparatus(translationID: translationID, revision: revision, verses: verses, texts: texts)
     }
 
     /// The same, from `library`, in `translationID`.
@@ -2602,7 +2624,9 @@ public enum ReaderApparatusLoader {
 /// (`ReaderPoetryLayout.partialRange`) is laid out by lines made from the
 /// guess, so there is one way a verse is drawn: the words before the
 /// quotation flush, the quotation at the verse's indent, any words after it
-/// flush.
+/// flush. Where the quotation's opening quote touches the words before it,
+/// with no space to draw its break on, the reader puts a break of its own
+/// in (`Line.insertsBreak`), marked as its apparatus.
 public struct ReaderVerseLayout: Equatable, Sendable {
     /// A line inside the verse: a paragraph of its own.
     public struct Line: Equatable, Sendable {
@@ -2614,12 +2638,20 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         /// Drawn: 0 to `ReaderVerseLayout.deepestIndent`.
         public let indent: Int
         public let stanzaBreak: Bool
+        /// Whether a `"\n"` of the reader's own is put in before `start`: a
+        /// guessed quotation whose opening quote touches the words before it
+        /// (`said:“…`), with no space to draw the break on, as the reader
+        /// drew it on a line of its own before lines (found by Codex). It is
+        /// marked `ReaderTextMarks.apparatus`, as a marker is, so no count
+        /// into the verse's words includes it.
+        public let insertsBreak: Bool
 
-        public init(start: Int, replacesJoiningSpace: Bool, indent: Int, stanzaBreak: Bool) {
+        public init(start: Int, replacesJoiningSpace: Bool, indent: Int, stanzaBreak: Bool, insertsBreak: Bool = false) {
             self.start = start
             self.replacesJoiningSpace = replacesJoiningSpace
             self.indent = indent
             self.stanzaBreak = stanzaBreak
+            self.insertsBreak = insertsBreak
         }
     }
 
@@ -2774,7 +2806,18 @@ public struct ReaderVerseLayout: Equatable, Sendable {
             // Characters. A line that meets the one before with no space
             // carries on it: there is no character to draw as the break.
             let gap = previous.drawnRange.upperBound..<previous.scalarRange.upperBound
-            guard !gap.isEmpty, let start = offsets.utf16Offset(ofScalar: run.scalarRange.lowerBound) else { continue }
+            guard let start = offsets.utf16Offset(ofScalar: run.scalarRange.lowerBound) else { continue }
+            guard !gap.isEmpty else {
+                // A guessed quotation keeps its line, on a break of the
+                // reader's own; a verse's own line carries on.
+                if guessed {
+                    drawnLines.append(Line(
+                        start: start, replacesJoiningSpace: false, indent: Self.drawnIndent(run.indent),
+                        stanzaBreak: run.stanzaBreak, insertsBreak: true
+                    ))
+                }
+                continue
+            }
             // Its last code point is a Character of its own and one UTF-16
             // unit, as whitespace is: drawn as "\n" it keeps every count.
             // Not where it is "\n" already, nor after a "\r", which would
@@ -2833,6 +2876,14 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         return lines
     }
 
+    /// Where a UTF-16 offset into the verse's text stands once the breaks the
+    /// reader puts in (`Line.insertsBreak`) are in: past each one before it.
+    /// A marker at a line's start stays ahead of that line's break, on the
+    /// line before.
+    func drawnLocation(of location: Int) -> Int {
+        location + lines.filter { $0.insertsBreak && $0.start < location }.count
+    }
+
     /// The markers to put into the verse's text, furthest first
     /// (`LampReaderFootnoteMarks.insert`), each with its kind, its stored
     /// index, its place in the order drawn and what it shows. `base` is
@@ -2850,7 +2901,8 @@ public struct ReaderVerseLayout: Equatable, Sendable {
                     label = self.label(ofCrossReference: marker.index)
                 }
                 return LampReaderFootnoteMarks.Insertion(
-                    location: base + marker.location, kind: marker.kind, index: marker.index, order: order, label: label
+                    location: base + drawnLocation(of: marker.location), kind: marker.kind, index: marker.index,
+                    order: order, label: label
                 )
             }
             // At one place, the later marker first, so the earlier, put in
@@ -2871,7 +2923,8 @@ public struct ReaderVerseLayout: Equatable, Sendable {
     }
 
     /// Draws the layout into `body`, the verse's text as styled, UTF-16 unit
-    /// for unit, before any marker goes in: each joining space as `"\n"`,
+    /// for unit, before any marker goes in: a guessed quotation's break of
+    /// the reader's own put in (`Line.insertsBreak`); each joining space as `"\n"`,
     /// marked `ReaderTextMarks.lineBreak` and with no highlight ground, so
     /// a highlight across it does not paint out to the line's end; each
     /// line its paragraph style, marked `ReaderTextMarks.lineStyle` for
@@ -2883,9 +2936,19 @@ public struct ReaderVerseLayout: Equatable, Sendable {
         if beginsLine {
             starts.append((0, Self.paragraphStyle(indent: indent, stanzaBreak: false, base: base)))
         }
+        // The breaks the reader puts in, from the back, after a copy of the
+        // attributes of the character before, less any highlight ground.
+        for line in lines.reversed() where line.insertsBreak && line.start > 0 && line.start <= body.length {
+            var attributes = body.attributes(at: line.start - 1, effectiveRange: nil)
+            attributes[.backgroundColor] = nil
+            attributes[.link] = nil
+            attributes[ReaderTextMarks.apparatus] = true
+            body.insert(NSAttributedString(string: "\n", attributes: attributes), at: line.start)
+        }
         for line in lines where line.start <= body.length {
+            let start = line.insertsBreak ? drawnLocation(of: line.start) + 1 : drawnLocation(of: line.start)
             if line.replacesJoiningSpace, line.start > 0 {
-                let unit = NSRange(location: line.start - 1, length: 1)
+                let unit = NSRange(location: start - 1, length: 1)
                 let separator = (body.string as NSString).substring(with: unit)
                 body.replaceCharacters(in: unit, with: "\n")
                 // The separator stored, a space, a no-break space or a tab,
@@ -2893,7 +2956,7 @@ public struct ReaderVerseLayout: Equatable, Sendable {
                 body.addAttribute(ReaderTextMarks.lineBreak, value: separator, range: unit)
                 body.removeAttribute(.backgroundColor, range: unit)
             }
-            starts.append((line.start, Self.paragraphStyle(indent: line.indent, stanzaBreak: line.stanzaBreak, base: base)))
+            starts.append((start, Self.paragraphStyle(indent: line.indent, stanzaBreak: line.stanzaBreak, base: base)))
         }
         for (index, entry) in starts.enumerated() {
             let end = index + 1 < starts.count ? starts[index + 1].start : body.length

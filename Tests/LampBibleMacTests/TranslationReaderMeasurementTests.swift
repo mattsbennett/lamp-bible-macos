@@ -160,7 +160,7 @@ struct TranslationReaderMeasurementTests {
             typeface: ProseTypeface.readerDefault,
             selectedVerse: nil,
             highlights: { _, _ in [] },
-            apparatus: { verse, _ in apparatus[verse] }
+            apparatus: { verse, _ in apparatus[verse.id] }
         )
         return chapter.verses.map { text.verses([$0]).text }
     }

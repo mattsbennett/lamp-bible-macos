@@ -23,7 +23,7 @@ struct ReaderVerseText {
     /// or nil's, the translation being read's.
     var highlights: (_ verse: Int, _ companionID: String?) -> [LampVerseHighlight]
     /// What a verse's translation prints beside it, by companion as above.
-    var apparatus: (_ verse: Int, _ companionID: String?) -> LampVerseApparatus?
+    var apparatus: (_ verse: LampVerse, _ companionID: String?) -> LampVerseApparatus?
     /// Whether cross-references' markers are drawn (the reader's
     /// Cross-Reference Markers setting). Footnotes' always are.
     var showsCrossReferences = true
@@ -115,7 +115,7 @@ struct ReaderVerseText {
         for verse: LampVerse, companionID: String?, offsets: LampVerseOffsets? = nil
     ) -> ReaderVerseLayout {
         ReaderVerseLayout(
-            verse: verse, apparatus: apparatus(verse.id, companionID),
+            verse: verse, apparatus: apparatus(verse, companionID),
             showsCrossReferences: showsCrossReferences, offsets: offsets
         )
     }
@@ -431,6 +431,30 @@ enum ReaderFootnoteStyling {
         LampApplicationLink(
             target: target, containingKind: LampTranslationNoteText.containingKind, containingModuleID: translationID
         )
+    }
+
+    /// Which of `links` open a place: a book's only where the book still has
+    /// the section, by the book reader's own lookup, as a commentary's link
+    /// to a book is opened (`CommentaryBookLink.opens`); a commentary's only
+    /// where `commentary` finds its place. Any other is left plain.
+    @MainActor
+    static func opening(
+        _ links: [LampApplicationLink], bookIDs: [String],
+        sections: (_ moduleID: String) async throws -> [LampBookSection],
+        commentary: (LampApplicationLink) async -> Bool
+    ) async -> [LampApplicationLink] {
+        var opens: [LampApplicationLink] = []
+        for link in links {
+            switch link {
+            case .book:
+                if await CommentaryBookLink.opens(link, bookIDs: bookIDs, sections: sections) { opens.append(link) }
+            case .commentaryPassage, .commentaryFrontMatter:
+                if await commentary(link) { opens.append(link) }
+            default:
+                break
+            }
+        }
+        return opens
     }
 
     /// The places `footnote`'s links name.

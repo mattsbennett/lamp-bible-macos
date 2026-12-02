@@ -161,18 +161,12 @@ struct ReaderFootnoteText: View {
         .task(id: "\(translationID)|\(lookupID)") {
             let links = ReaderFootnoteStyling.links(in: footnote, translationID: translationID)
             guard !links.isEmpty else { return }
-            let installed = Set(model.modules.filter { $0.kind == .book }.map(\.id))
-            var opens: [LampApplicationLink] = []
-            for link in links {
-                switch link {
-                case .book(let moduleID?, _, _):
-                    if installed.contains(moduleID) { opens.append(link) }
-                case .commentaryPassage, .commentaryFrontMatter:
-                    if (try? await model.library.resolveCommentaryLink(link)) != nil { opens.append(link) }
-                default:
-                    break
-                }
-            }
+            let library = model.library
+            let opens = await ReaderFootnoteStyling.opening(
+                links, bookIDs: model.modules.filter { $0.kind == .book }.map(\.id),
+                sections: { try await library.bookSections(moduleID: $0) },
+                commentary: { (try? await library.resolveCommentaryLink($0)) != nil }
+            )
             guard !Task.isCancelled else { return }
             opening = (lookupID, opens)
         }
@@ -633,12 +627,16 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
         textView.textLeading = textLeading
         if textView.attributedString() != attributedText {
             let selection = textView.selectedRange()
+            let previous = textView.attributedString()
             // Put back, not chosen: it must not bring the highlight bar back.
             textView.isRestoringSelection = true
             textView.textStorage?.setAttributedString(attributedText)
-            if selection.location != NSNotFound,
-               NSMaxRange(selection) <= attributedText.length {
-                textView.setSelectedRange(selection)
+            // Onto the same words, found again by their verse offsets: a
+            // marker shown or hidden moves them (found by Codex). Where they
+            // cannot be found, nothing stays selected, never other words.
+            if selection.location != NSNotFound {
+                let kept = ReaderHighlightMarks.remapped(selection, from: previous, to: attributedText)
+                textView.setSelectedRange(kept ?? NSRange(location: 0, length: 0))
             }
             textView.isRestoringSelection = false
         }
@@ -1005,6 +1003,9 @@ struct PlanReadingChapterRequest: Equatable, Hashable {
     let readingID: Int
     let startReference: Int
     let endReference: Int
+    /// The translation's installed edition: replaced under its id, the
+    /// reading is read again, as the reader's chapter is (found by Codex).
+    var revision: CommentaryModuleRevision? = nil
 }
 
 struct ReaderLexicalHoverDetails: Equatable {
@@ -1762,6 +1763,31 @@ enum ReaderHighlightMarks {
             found = (reference, base + characters(in: text, from: body.location, to: index))
         }
         return found
+    }
+
+    /// `selection` in `old` carried into `new`, the same verse's words drawn
+    /// again with other markers among them: by the verse offsets its words
+    /// stand at, back to the drawn range they now cover. Nil where that
+    /// cannot be sound — a selection of no verse's words, one whose words
+    /// are not all found again, or one that would read differently — when
+    /// the selection is better dropped than put on other words. An empty
+    /// selection, a caret, stays where it was if the text is long enough.
+    static func remapped(_ selection: NSRange, from old: NSAttributedString, to new: NSAttributedString) -> NSRange? {
+        guard selection.length > 0 else {
+            return selection.location <= new.length ? selection : nil
+        }
+        let words = spans(in: old, range: selection)
+        guard !words.isEmpty else { return nil }
+        var range: NSRange?
+        for span in words {
+            guard let drawn = drawnRange(of: span, in: new) else { return nil }
+            range = range.map { NSUnionRange($0, drawn) } ?? drawn
+        }
+        guard let range,
+              spans(in: new, range: range) == words,
+              ReaderTextMarks.passage(in: new, range: range)?.text == ReaderTextMarks.passage(in: old, range: selection)?.text
+        else { return nil }
+        return range
     }
 
     /// The drawn range of part of a verse's words, for placing a control by it.
