@@ -224,7 +224,8 @@ public enum LampDesignTool {
 
     private static let stillNote = """
     The still's name changes whenever the picture does: render again after changing the page, a setting or the \
-    theme, and write the new design into the deck.
+    theme. To put the new design on a slide that had one, first remove the background block naming the old \
+    `design.still`, if there is one, then set the new design, and add a background block only where use gives one.
     """
 
     /// `settings` as the page may be given them: at most
@@ -437,6 +438,17 @@ public enum LampDesignTool {
         }
     }
 
+    /// The quality a design's still is written at.
+    static let stillQuality = 0.9
+
+    /// `image` as a design's still is written: a JPEG at the slide's size, at
+    /// `stillQuality`. What the template matrix judges, so it judges the
+    /// bytes a deck holds (core record 0124, amended).
+    @MainActor
+    static func stillJPEG(_ image: CGImage, size: LampDesignRenderer.Size) throws -> Data {
+        try LampAnimationRenderer.jpeg(image, width: size.width, height: size.height, quality: stillQuality)
+    }
+
     /// Writes `image` as a JPEG into `folder`, the page's, held open since
     /// the drawing began, named after the page and the first eight hex
     /// digits of the JPEG's SHA-256; only while the page's path still names
@@ -450,8 +462,7 @@ public enum LampDesignTool {
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: scratch) }
-        try LampAnimationRenderer.jpeg(image, width: size.width, height: size.height, quality: 0.9)
-            .write(to: scratch, options: .atomic)
+        try stillJPEG(image, size: size).write(to: scratch, options: .atomic)
         let name = "\(stem)-\(try LampAnimationRenderer.fingerprint(of: scratch)).jpg"
         guard folder.isStill(in: workspace) else {
             throw ToolError.stillNotWritten("the page's folder was moved or replaced while it was drawn")

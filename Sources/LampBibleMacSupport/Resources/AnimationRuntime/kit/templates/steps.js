@@ -1,8 +1,12 @@
 /* Lamp's steps template: a heading over numbered steps, across in columns
    on the golden deck's grid, or down in rows. Frames: head, n0… (72 in
    the accent across, 60 down) and i0…. Across, each step's column under its
-   hairline is marked data-lamp-surface, step-0 and on. */
+   hairline is marked data-lamp-surface, step-0 and on. The light is well
+   below the slide's foot, out of the numbers' reach: they are in the
+   accent, and the number template's light is away from its number for
+   the same reason. */
 lampKit.template({
+  light: [0.5, 1.6],
   settings: [
     { name: "steps", kind: "count", label: "Steps", min: 2, max: 5, default: 3 },
     { name: "across", kind: "toggle", label: "Across", default: true },

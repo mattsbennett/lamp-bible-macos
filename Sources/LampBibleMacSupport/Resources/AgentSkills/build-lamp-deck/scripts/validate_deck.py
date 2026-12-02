@@ -236,6 +236,85 @@ def extends_grapheme(ch: str) -> bool:
     )
 
 
+def is_pictographic(ch: str) -> bool:
+    """Close to Unicode's Extended_Pictographic: what a zero-width joiner
+    joins into one emoji (GB11)."""
+    code = ord(ch)
+    return (
+        0x1F000 <= code <= 0x1FAFF
+        or 0x2600 <= code <= 0x27BF
+        or 0x2300 <= code <= 0x23FF
+        or code in (0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139, 0x2B50, 0x2B55, 0x3030, 0x303D, 0x3297, 0x3299)
+    )
+
+
+def hangul_kind(ch: str):
+    """A Hangul jamo's or syllable's part in a cluster (GB6 to GB8): L, V,
+    T, LV or LVT; None for anything else."""
+    code = ord(ch)
+    if 0x1100 <= code <= 0x115F or 0xA960 <= code <= 0xA97C:
+        return "L"
+    if 0x1160 <= code <= 0x11A7 or 0xD7B0 <= code <= 0xD7C6:
+        return "V"
+    if 0x11A8 <= code <= 0x11FF or 0xD7CB <= code <= 0xD7FB:
+        return "T"
+    if 0xAC00 <= code <= 0xD7A3:
+        return "LV" if (code - 0xAC00) % 28 == 0 else "LVT"
+    return None
+
+
+def grapheme_count(text: str) -> int:
+    """How many characters Swift counts in `text` (`String.count`, its
+    extended grapheme clusters), for a limit Swift applies, such as a
+    design setting's 200: CR LF as one; a mark, a joiner, an emoji modifier
+    or a tag with the character before (`extends_grapheme`); an emoji joined
+    by a zero-width joiner to the one before (GB11); regional indicators in
+    pairs, one flag each (GB12, GB13); and a Hangul syllable's jamo
+    together (GB6 to GB8). Unnormalized, as Swift counts."""
+    count = 0
+    previous = None
+    pictographic = False
+    indicators = 0
+    for ch in text:
+        code = ord(ch)
+        joins = False
+        if previous is not None:
+            if previous == "\r" and ch == "\n":
+                joins = True
+            elif extends_grapheme(ch):
+                joins = True
+            elif previous == "\u200d" and pictographic and is_pictographic(ch):
+                joins = True
+            elif 0x1F1E6 <= code <= 0x1F1FF and indicators % 2 == 1:
+                joins = True
+            else:
+                before, now = hangul_kind(previous), hangul_kind(ch)
+                joins = (
+                    (before == "L" and now in ("L", "V", "LV", "LVT"))
+                    or (before in ("LV", "V") and now in ("V", "T"))
+                    or (before in ("LVT", "T") and now == "T")
+                )
+        if not joins:
+            count += 1
+            pictographic = is_pictographic(ch)
+            indicators = 0
+        elif is_pictographic(ch):
+            pictographic = True
+        indicators = indicators + 1 if 0x1F1E6 <= code <= 0x1F1FF else 0
+        previous = ch
+    return count
+
+
+def finite_number(value) -> bool:
+    """Whether `value` is a number Swift reads as a finite Double: an int
+    too large for one is not, and is no error here (Codex, round 2 on item
+    8)."""
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 def characters(text: str) -> list[str]:
     """`text` as Lamp reads it to find emphasised words and to count a
     comparison's: composed (NFC), with whatever extends a character
@@ -2142,8 +2221,8 @@ def design_unreadable(design: dict) -> set:
             for name, value in settings.items():
                 readable = (
                     isinstance(value, bool)
-                    or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value))
-                    or (isinstance(value, str) and len(characters(value)) <= DESIGN_LONGEST_TEXT)
+                    or (isinstance(value, (int, float)) and not isinstance(value, bool) and finite_number(value))
+                    or (isinstance(value, str) and grapheme_count(value) <= DESIGN_LONGEST_TEXT)
                 )
                 if not readable:
                     unreadable.add(f"settings.{name}")
@@ -3221,14 +3300,25 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
         # A composed slide plays what it draws: the picture behind it and the
         # one a frame holds (core's record 0069, amended).
         # A background block naming a design's still is drawn as the still,
-        # which plays nothing (record 0127).
+        # which plays nothing (record 0127); and on a slide that draws a
+        # design, only what its layout or composition draws plays, not a
+        # picture behind the still displaced. Mirrors core.
         media_still = design_still(slide)
+        media_variant = slide.get("variant")
+        media_variant = (
+            media_variant if isinstance(media_variant, str) and VARIANTS.get(media_variant) is not None
+            and slide.get("layout") in VARIANTS[media_variant] else None
+        )
+        layout_undraws = (
+            {i for i, _ in undrawn_blocks(slide.get("layout", ""), blocks, media_variant, media_still)}
+            if media_still is not None else set()
+        )
 
         def drawn_media(index: int) -> bool:
             if names_still(blocks[index], media_still):
                 return False
             if composed is None:
-                return True
+                return index not in layout_undraws
             held = composed["held"]
             return index == composed["background"] or (held is not None and index == held[2])
 

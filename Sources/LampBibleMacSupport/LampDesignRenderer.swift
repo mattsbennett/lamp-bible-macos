@@ -289,7 +289,6 @@ public final class LampDesignRenderer {
         case badSize(Int, Int)
         case script(String)
         case timedOut(String)
-        case busy
         case offlineRulesUnavailable
         case unreadable(String)
         /// The frames read differently after the snapshot than before it.
@@ -306,7 +305,6 @@ public final class LampDesignRenderer {
                 "Width and height run from 128 to 3840 pixels, and even; asked for \(width) × \(height)."
             case .script(let message): "The page's script failed: \(message)"
             case .timedOut(let step): "The page took too long \(step)."
-            case .busy: "A design is already being drawn; wait for it to finish."
             case .offlineRulesUnavailable:
                 "Lamp could not set up the rules that keep the page offline, so it was not drawn."
             case .unreadable(let what): "Lamp could not read the page's \(what)."
@@ -336,7 +334,10 @@ public final class LampDesignRenderer {
     private var threeFiles: DesignManifestFiles?
     private var kitFiles: DesignManifestFiles?
     private var keepWebGPU: String?
+    /// Whether a drawing holds the session, and the drawings waiting their
+    /// turn, in the order they asked.
     private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
     nonisolated static let readerWorld = "lamp-design-reader"
     /// The workspace's folder a design's page and its files are in.
     nonisolated static let assets = "Assets"
@@ -395,9 +396,20 @@ public final class LampDesignRenderer {
         } catch {
             throw RenderError.notAPage(page)
         }
-        guard !busy else { throw RenderError.busy }
-        busy = true
-        defer { busy = false }
+        // One drawing at a time, each in its turn: a second waits for the
+        // first rather than being refused, so `render_deck`'s stale check
+        // and `render_design`, sharing the helper's session, give the same
+        // answers whether or not they overlap (Codex, round 2 on item 8).
+        // The turn passes straight to the next waiting, so none is
+        // overtaken.
+        if busy {
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            busy = true
+        }
+        defer {
+            if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+        }
 
         var stages: [(stage: String, seconds: Double)] = []
         var clock = ContinuousClock.now

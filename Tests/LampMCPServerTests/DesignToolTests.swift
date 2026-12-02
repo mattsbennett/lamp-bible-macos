@@ -347,6 +347,11 @@ struct DesignToolTests {
             #expect(!text.contains("pass the theme to the page"), "\(name)")
             #expect(!text.contains("same fractions"), "\(name)")
         }
+        // On a redraw, the old still's block goes before the new design is
+        // set (Codex, round 2 on item 8).
+        for (name, text) in [("skill", skill), ("format", format), ("note", LampDesignTool.framedNote), ("frameless note", LampDesignTool.framelessNote)] {
+            #expect(text.contains("the old `design.still`"), "\(name)")
+        }
         for (name, text) in [("skill", skill), ("format", format), ("prompt", prompt)] {
             #expect(text.contains("`design`"), "\(name)")
             #expect(text.contains("stale"), "\(name)")

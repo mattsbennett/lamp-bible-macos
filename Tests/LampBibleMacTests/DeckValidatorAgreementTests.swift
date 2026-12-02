@@ -1625,6 +1625,16 @@ struct DeckValidatorAgreementTests {
             // Frameless, its still a block for an old phone: only its file.
             slide(7, design: #"{"still":"Assets/s7.png","drawn":{"with":"w","frames":[]}}"#,
                   blocks: [behind("old7", "Assets/s7.png"), title("t7")]),
+            // A picture behind with a clip displaced by the still, and the
+            // picture beside the words with one, which is played (Codex,
+            // round 2 on item 8).
+            slide(8, design: #"{"still":"Assets/s8.png","drawn":{"with":"w","frames":[]}}"#,
+                  blocks: [behind("old8", "Assets/other.png", extra: clip), title("t8"),
+                           #"{"id":"side8","kind":"image","text":"","assetPath":"Assets/side.png","altText":"S"\#(clip)}"#]),
+            // A number too large for a Double, and 101 flags, each one
+            // character to Swift (Codex, round 2 on item 8).
+            slide(9, design: #"{"still":"Assets/s9.png","settings":{"big":1\#(String(repeating: "0", count: 400)),"flags":"\#(String(repeating: "🇺🇸", count: 101))","family":"\#(String(repeating: "👨‍👩‍👧", count: 201))"}}"#,
+                  blocks: [title("t9")]),
         ]
         let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
             + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
@@ -1646,6 +1656,9 @@ struct DeckValidatorAgreementTests {
         ]), "\(fromSwift.sorted())")
         #expect(!fromSwift.contains("slides[1].design.settings.b") && !fromSwift.contains("slides[1].design.settings.e"))
         #expect(!fromSwift.contains("slides[5].blocks[2].clip"))
+        #expect(!fromSwift.contains("slides[8].blocks[2].clip"))
+        #expect(fromSwift.contains("slides[9].design.settings.big") && fromSwift.contains("slides[9].design.settings.family"))
+        #expect(!fromSwift.contains("slides[9].design.settings.flags"))
         #expect(LampPresentationDeckValidator.validate(deck).allSatisfy { $0.severity == .warning })
         #expect(try pythonExitStatus(forJSON: Data(json.utf8)) == 0)
     }

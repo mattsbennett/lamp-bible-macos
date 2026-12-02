@@ -1258,7 +1258,10 @@ What holds for every design page, a template's or your own:
   on a slide with no composition. Check with `render_deck`'s `plain`.
 - **Stale.** The still's name changes whenever the picture does: render again
   after changing the page, a file it reads, a setting or the theme, and
-  paste the new `use`. `render_deck`, in the workspace, draws each design's
+  paste the new `use`: first remove the background block naming
+  the old `design.still`, if the slide has one, then set the new `design`,
+  and add a `background` block only where the new `use` gives one, as a
+  design that now draws frames gives none. `render_deck`, in the workspace, draws each design's
   page again without writing and notes a slide whose still is no longer
   what its page draws, or whose page isn't there. Nothing redraws a design
   by itself.

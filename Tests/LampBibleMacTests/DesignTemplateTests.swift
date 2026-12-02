@@ -203,9 +203,13 @@ struct DesignTemplateTests {
         let expected = Self.frames(template, settings)
         #expect(design.frames.map(\.name).sorted() == expected.sorted(), "\(label): \(design.frames.map(\.name))")
         #expect(design.notes.isEmpty, "\(label): \(design.notes)")
-        let still = "Assets/still-\(index).png"
+        // The still as `render_design` writes it, the JPEG a deck holds, by
+        // the tool's own encode (core record 0124, amended; Codex, round 2
+        // on item 8): judged as a lossless PNG, steps in Linen passed and
+        // its JPEG didn't.
+        let still = "Assets/still-\(index).jpg"
         index += 1
-        try png(design.still).write(to: root.appendingPathComponent(still))
+        try LampDesignTool.stillJPEG(design.still, size: size).write(to: root.appendingPathComponent(still))
         var blocks: [LampPresentationBlock] = []
         for frame in design.frames {
             for (number, words) in Self.words(template, frame: frame.name).enumerated() {
@@ -278,7 +282,23 @@ struct DesignTemplateTests {
         }
         #expect(probe.passes, "\(label): \(probe.failing ?? []) need cover")
         #expect(probe.covered.isEmpty, "\(label): covered \(probe.covered.map { "\($0.frame) \($0.cover)" })")
+        // Not only passing: every frame's words keep their headroom over the
+        // target, so a JPEG's ringing, a screen's own scaling or a little
+        // grain doesn't take a template under it.
+        for frame in probe.frames {
+            let headroom = frame.contrast / LampPresentationBackdrop.targetContrast - 1
+            Self.headrooms.append((template, "\(label) \(frame.name)", headroom))
+            #expect(headroom >= Self.leastHeadroom, "\(label): \(frame.name) reads \(frame.contrast):1, under \(Self.leastHeadroom) over 4.5:1")
+        }
     }
+
+    /// The least a template's words keep over the target contrast, as a
+    /// share of it, on the still `render_design` writes.
+    static let leastHeadroom = 0.05
+
+    /// Each frame's headroom as the matrix found it: its template, where,
+    /// and how much.
+    static var headrooms: [(template: String, at: String, headroom: Double)] = []
 
     private func pages(in root: URL) throws {
         for template in Self.templates {
@@ -333,6 +353,11 @@ struct DesignTemplateTests {
             }
         }
         #expect(index == 7 * 9 * 2 + variants.count * 2)
+        // What was measured, for the record.
+        for template in Self.templates {
+            guard let least = Self.headrooms.filter({ $0.template == template }).min(by: { $0.headroom < $1.headroom }) else { continue }
+            print(String(format: "MATRIX-HEADROOM %@ least %.1f%% at %@", template, least.headroom * 100, least.at))
+        }
     }
 
     /// The templates keep the golden deck's grids, to 0.005 of the slide:

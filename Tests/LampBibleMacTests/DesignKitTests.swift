@@ -807,6 +807,39 @@ struct DesignKitTests {
         }
     }
 
+    /// Two drawings asked of one session at once are drawn one after the
+    /// other, each in its turn, and neither refused (Codex, round 2 on item
+    /// 8): the second is asked while the first is past its snapshot, so the
+    /// two certainly overlap. `render_deck`'s stale check and `render_design`
+    /// share the helper's session so.
+    @Test func aDrawingAskedWhileAnotherIsUnderWayWaitsItsTurn() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.kitPage("lampKit.ground({ grain: 0 });")
+            .write(to: root.appendingPathComponent("Assets/one.html"), atomically: true, encoding: .utf8)
+        try Self.kitPage("lampKit.ground();")
+            .write(to: root.appendingPathComponent("Assets/two.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        final class Second: @unchecked Sendable { var task: Task<LampDesignRenderer.Drawn, Error>? }
+        let second = Second()
+        let first = try await LampDesignRenderer.$afterSnapshot.withValue({ _ in
+            guard second.task == nil else { return }
+            second.task = Task { @MainActor in
+                try await LampDesignRenderer.$afterSnapshot.withValue(nil) {
+                    try await session.render(page: "Assets/two.html", in: root, theme: .vespers)
+                }
+            }
+            // Let it reach the session while this drawing holds it.
+            await Task.yield()
+        }) {
+            try await session.render(page: "Assets/one.html", in: root, theme: .vespers)
+        }
+        let task = try #require(second.task)
+        let drawn = try await task.value
+        #expect(first.fingerprint != drawn.fingerprint)
+    }
+
     /// The lit ground is lit from the tokens: without grain, each pixel is
     /// the ground with the accent's glow from a light above the top left,
     /// then the vignette's shade toward the edges, as computed here from

@@ -2647,10 +2647,14 @@ struct SlideStudioView: View {
 
     /// The still picture a new `picture` replaces, where `slide` already
     /// draws one in the place it would go and it would not be drawn beside
-    /// it. Nil where it is drawn as added, or where the picture there plays a
-    /// video or clip, which a new still would leave out of step with it.
+    /// it. Nil where it is drawn as added, where the picture there plays a
+    /// video or clip, which a new still would leave out of step with it,
+    /// and where the picture behind is a design's still (core record 0127):
+    /// the page drew it, and its fallback block for an older Lamp is the
+    /// design's, not a picture to replace (Codex, round 2 on item 8).
     static func stillTaking(_ picture: LampPresentationBlock, on slide: LampPresentationSlide) -> String? {
         guard !slide.wouldDraw(picture) else { return nil }
+        if picture.placement == .background, slide.design?.drawnStill != nil { return nil }
         guard let shown = picture.placement == .background ? slide.pictureBehind : slide.pictureBeside,
               shown.kind == .image, shown.video == nil, shown.clip == nil
         else { return nil }

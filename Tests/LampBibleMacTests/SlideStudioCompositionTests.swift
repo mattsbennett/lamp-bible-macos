@@ -109,6 +109,21 @@ struct SlideStudioCompositionTests {
         playing.blocks[0].video = "Assets/loop.mp4"
         #expect(SlideStudioView.stillTaking(picture, on: playing) == nil)
     }
+
+    /// A design's still is never taken by a picture added behind: its
+    /// fallback block is the design's, for an older Lamp, and the page drew
+    /// the still (core record 0127; Codex, round 2 on item 8). On a title
+    /// slide, with no place beside the words, Add Picture is withheld.
+    @Test func aPictureAddedNeverTakesADesignsStill() {
+        var slide = LampPresentationSlide(layout: .title, blocks: [.init(kind: .title, text: "Steps")])
+        slide.write(design: .init(still: "Assets/steps.png", drawn: .init(with: "w")), altText: "Steps on a lit ground")
+        #expect(slide.blocks.first?.isBackground == true)
+        var picture = LampPresentationBlock(kind: .image)
+        picture.placement = SlideStudioView.placement(for: picture, on: slide)
+        #expect(picture.placement == .background)
+        #expect(SlideStudioView.stillTaking(picture, on: slide) == nil)
+        #expect(SlideStudioView.pictureWithheld(on: slide) != nil)
+    }
 }
 
 extension SlideStudioCompositionTests {
