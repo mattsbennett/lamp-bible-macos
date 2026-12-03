@@ -551,8 +551,10 @@ public final class LampStudioDesigner {
     /// its ground until it is drawn again (`drawAgain`).
     public func stillIsMissing(_ slide: LampPresentationSlide) -> Bool {
         guard let design = slide.design, design.page != nil else { return false }
-        guard let still = design.drawnStill, let name = still.split(separator: "/").last else { return true }
-        return !FileManager.default.fileExists(atPath: assets.appendingPathComponent(String(name)).path)
+        // The path below `Assets` the deck names, as the canvas reads it.
+        let folder = LampPresentationDeckStore.assetsDirectoryName + "/"
+        guard let still = design.drawnStill, still.hasPrefix(folder) else { return true }
+        return !FileManager.default.fileExists(atPath: assets.appendingPathComponent(String(still.dropFirst(folder.count))).path)
     }
 
     /// Draws `slide`'s design again, as the deck holds it, writing its still

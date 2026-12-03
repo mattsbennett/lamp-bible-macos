@@ -382,9 +382,9 @@ struct PresentationAssetSyncTests {
     }
 
     /// A design's still that only an undo would bring back, and a picture
-    /// only a redo would: each kept while a history could, or while the deck
-    /// on screen names it, and pruned once none can (Codex, on item 10's
-    /// fifth commit).
+    /// only a redo would: each kept while a history could bring it back, or
+    /// while the deck on screen names it, from the moment an undo restores
+    /// it, and pruned once none can (Codex, on item 10's fifth commit).
     @Test("Pruning keeps what an open history's undo or redo would bring back")
     func pruneKeepsWhatAHistoryHolds() throws {
         let library = try makeLibrary()
@@ -395,6 +395,7 @@ struct PresentationAssetSyncTests {
         let redone = deck(named: "Redone", usingAsset: picture)
         // The deck before an edit, and the one it made, on screen.
         let history = LampDeckEditHistory()
+        history.onScreen = deck(named: "Plain", usingAsset: nil)
         history.record(undone)
         try writeAsset(still, "undo", in: library)
         try writeAsset(picture, "redo", in: library)
@@ -403,21 +404,44 @@ struct PresentationAssetSyncTests {
         #expect(assetContents(still, in: library) == "undo")
         #expect(assetContents(picture, in: library) == nil)
 
+        // Undone: the deck undone to is on screen as the undo returns it,
+        // before anything else says so, and the deck undone from is a redo.
         try writeAsset(picture, "redo", in: library)
         #expect(history.undo(from: redone) == undone)
         try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
-        #expect(assetContents(still, in: library) == nil)
+        #expect(assetContents(still, in: library) == "undo")
         #expect(assetContents(picture, in: library) == "redo")
 
-        // On screen and not yet saved, as just after that undo.
-        history.onScreen = undone
-        try writeAsset(still, "undo", in: library)
+        // Redone: the same, the other way.
+        #expect(history.redo(from: undone) == redone)
         try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
         #expect(assetContents(still, in: library) == "undo")
+        #expect(assetContents(picture, in: library) == "redo")
 
         history.forget()
         try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
         #expect(assetContents(picture, in: library) == nil)
+        #expect(assetContents(still, in: library) == nil)
+    }
+
+    /// A still drawn again under a name that already exists, unused, as a
+    /// prune runs: its hold taken, and the file written again, after the
+    /// prune read the holds and before it removes. The prune checks the
+    /// holds once more as it removes, so the still stays (Codex, round 5
+    /// on item 10's fifth commit).
+    @Test("A name held after the prune read the holds is kept")
+    func aNameHeldAfterThePruneReadTheHoldsIsKept() throws {
+        let library = try makeLibrary()
+        let still = "cards-\(UUID().uuidString.prefix(8).lowercased())0123abcd.jpg"
+        try writeAsset(still, "old", in: library)
+        var hold: LampPresentationAssetHolds.Hold?
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library, fileManager: .default) {
+            hold = LampPresentationAssetHolds.hold(names: [still])
+            try writeAsset(still, "again", in: library)
+        }
+        #expect(assetContents(still, in: library) == "again")
+        hold?.release()
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
         #expect(assetContents(still, in: library) == nil)
     }
 

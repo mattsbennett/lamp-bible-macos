@@ -392,6 +392,9 @@ struct SlideStudioView: View {
     /// Draws the slides' designs again as their settings change (the slide
     /// design layer plan's item 10), made once the window is up.
     @State private var designer: LampStudioDesigner?
+    /// Counts drawings that left the deck as it was, so the canvas is drawn
+    /// again for a still written back under its own name.
+    @State private var stillsRedrawn = 0
     /// How the writing splits across the slides, kept rather than worked out
     /// in `body`: splitting it reads the whole writing, and the notes pane
     /// asked on every redraw. Refreshed when what it depends on changes.
@@ -432,9 +435,16 @@ struct SlideStudioView: View {
         made.landed = { [weak made] drawing, request in
             guard let made, let current = deck,
                   let slide = current.slides.first(where: { $0.id == drawing.slideID }),
-                  let edited = made.applying(drawing, for: request, to: current, altText: Self.designAltText(of: slide)),
-                  edited != current
+                  let edited = made.applying(drawing, for: request, to: current, altText: Self.designAltText(of: slide))
             else { return }
+            // The same design drawn again, as Draw Again draws a still that
+            // was gone: the deck is unchanged and records no step, but the
+            // canvas reads the still afresh (Codex, round 5 on item 10's
+            // fifth commit).
+            guard edited != current else {
+                stillsRedrawn += 1
+                return
+            }
             if let interaction = request.interaction { history.noteInteraction(interaction) }
             deck = edited
             // Held now, before the drawing lets go of its still (core 0137).
@@ -1113,6 +1123,7 @@ struct SlideStudioView: View {
                                 deck: deckBinding.wrappedValue,
                                 store: store
                             )
+                            .id(stillsRedrawn)
                             .aspectRatio(deckBinding.wrappedValue.aspectRatio.ratio, contentMode: .fit)
                             .slideStudioReadsFrameTreatments()
                             .overlay { SlideStudioFrameOutlines(slide: slide) }

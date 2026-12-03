@@ -278,6 +278,14 @@ public enum LampPresentationDeckSync {
         in libraryRoot: URL,
         fileManager: FileManager = .default
     ) throws {
+        try pruneUnreferencedAssets(in: libraryRoot, fileManager: fileManager, afterReading: {})
+    }
+
+    /// The prune, with `afterReading` run once the holds are read and
+    /// before anything is removed: for a test to take a hold between.
+    static func pruneUnreferencedAssets(
+        in libraryRoot: URL, fileManager: FileManager, afterReading: () throws -> Void
+    ) throws {
         // Read once the folder is listed (core record 0137): what the app
         // holds (`LampPresentationAssetHolds`), and the pictures a deck an
         // import changed or made would show again if that import were undone,
@@ -286,8 +294,10 @@ public enum LampPresentationDeckSync {
             let undoable = LampAgentDescriptorStore.defaultApplicationSupportURL().map {
                 LampWritingImportUndoHistory.deckAssetNames(inApplicationSupport: $0)
             } ?? []
-            return undoable.union(LampPresentationAssetHolds.held())
-        }, fileManager: fileManager)
+            let kept = undoable.union(LampPresentationAssetHolds.held())
+            try afterReading()
+            return kept
+        }, removing: LampPresentationAssetHolds.removeUnheld, fileManager: fileManager)
     }
 
     // MARK: - Files

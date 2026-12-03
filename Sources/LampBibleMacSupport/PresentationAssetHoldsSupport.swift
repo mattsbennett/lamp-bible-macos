@@ -9,9 +9,11 @@ import Synchronization
 /// name from before it is written until the deck on screen takes it, and a
 /// picture being added holds its own until the edit naming it is on screen.
 ///
-/// A hold is recorded before its file exists, and the prune lists the folder
-/// before it reads the holds (`pruneUnreferencedAssets(keeping:)`), so a
-/// file a hold covers is never removed, with no clock or counter. A hold is
+/// A hold is recorded before its file is written, and the prune lists the
+/// folder before it reads the holds (`pruneUnreferencedAssets(keeping:)`),
+/// then checks them once more as it removes, under their lock
+/// (`removeUnheld`), so a file a hold covers is never removed, with no clock
+/// or counter, even one written again under a name that already exists. A hold is
 /// a token its owner lets go: released, or gone with its owner. One leaked
 /// only keeps a file until the app is next opened.
 public enum LampPresentationAssetHolds {
@@ -60,8 +62,24 @@ public enum LampPresentationAssetHolds {
 
     /// Every name held now, by any owner.
     public static func held() -> Set<String> {
-        let all = holds.withLock { Array($0.values) }
-        return all.reduce(into: []) { names, held in
+        names(in: holds.withLock { Array($0.values) })
+    }
+
+    /// Removes each of `unneeded` that no hold names, through `remove`,
+    /// with the holds checked once more and the removals made under their
+    /// lock: a hold taken on a name that already exists, as a still drawn
+    /// again takes one, is taken before or after, never between the check
+    /// and the removal (Codex, round 5 on item 10's fifth commit). The
+    /// prune's `removing` (core record 0137).
+    public static func removeUnheld(_ unneeded: [URL], _ remove: (URL) throws -> Void) throws {
+        try holds.withLock { holds in
+            let held = names(in: Array(holds.values))
+            for url in unneeded where !held.contains(url.lastPathComponent) { try remove(url) }
+        }
+    }
+
+    private static func names(in all: [Held]) -> Set<String> {
+        all.reduce(into: []) { names, held in
             switch held {
             case .names(let held): names.formUnion(held)
             case .decks(let decks): for deck in decks { names.formUnion(deck.referencedAssetNames) }

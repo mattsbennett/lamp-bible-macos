@@ -172,7 +172,12 @@ public final class LampDesignRenderer {
             case .toggle:
                 if case .bool? = given { return given }
             case .count:
-                if let number = number() { return .number((number + 0.5).rounded(.down)) }
+                // Half up, as `Math.round`: by the fraction, since adding a
+                // half first rounds 0.49999999999999994 up to 1.
+                if let number = number() {
+                    let whole = number.rounded(.down)
+                    return .number(number - whole >= 0.5 ? whole + 1 : whole)
+                }
             case .amount:
                 if let number = number() { return .number(number) }
             case .choice:

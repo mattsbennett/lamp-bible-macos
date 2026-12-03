@@ -38,8 +38,11 @@ public final class LampDeckEditHistory {
     /// cannot grow without limit.
     public static let limit = 80
 
-    private var past: [LampPresentationDeck] = [] { didSet { hold() } }
-    private var future: [LampPresentationDeck] = [] { didSet { hold() } }
+    /// Held from the prune once each change to them is whole (`hold`), so
+    /// a prune never sees the step between: an undo's deck gone from `past`
+    /// but not yet on screen (Codex, round 5 on item 10's fifth commit).
+    private var past: [LampPresentationDeck] = []
+    private var future: [LampPresentationDeck] = []
     /// The deck on screen, which may not be saved yet: one an undo just
     /// restored, or one an edit just gave a picture. Its pictures and stills
     /// are held as the history's are. Set, it lets go of what was held only
@@ -104,6 +107,7 @@ public final class LampDeckEditHistory {
             lastRecordedAt = time
             lastDeckID = previous.id
             lastInteraction = interaction
+            hold()
         }
         future.removeAll()
 
@@ -121,10 +125,12 @@ public final class LampDeckEditHistory {
         if past.count > Self.limit { past.removeFirst(past.count - Self.limit) }
     }
 
-    /// The deck to go back to, given the one on screen now.
+    /// The deck to go back to, given the one on screen now, which it then
+    /// is (`onScreen`).
     public func undo(from current: LampPresentationDeck) -> LampPresentationDeck? {
         guard let previous = past.popLast() else { return nil }
         future.append(current)
+        onScreen = previous
         // The next edit starts a burst of its own: an edit made after an undo
         // is a new thought, not a continuation of what was undone.
         lastRecordedAt = nil
@@ -133,10 +139,12 @@ public final class LampDeckEditHistory {
         return previous
     }
 
-    /// The deck to go forward to, given the one on screen now.
+    /// The deck to go forward to, given the one on screen now, which it then
+    /// is (`onScreen`).
     public func redo(from current: LampPresentationDeck) -> LampPresentationDeck? {
         guard let next = future.popLast() else { return nil }
         past.append(current)
+        onScreen = next
         lastRecordedAt = nil
         lastDeckID = nil
         lastInteraction = nil
