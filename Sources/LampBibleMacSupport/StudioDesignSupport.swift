@@ -754,14 +754,6 @@ public final class LampStudioDesigner {
     /// changes it (the gallery's insertion, core record 0139).
     public var generation: Int { epoch }
 
-    /// Readies the session for the first drawing, drawing nothing
-    /// (`LampDesignRenderer.warm`): asked as Studio opens a deck holding a
-    /// design.
-    public func warm() async {
-        guard let renderer = try? await session() else { return }
-        await renderer.warm()
-    }
-
     /// Whether `slide` has a design whose still is gone from the library,
     /// as one another Mac's prune took (core record 0137): the slide draws
     /// its ground until it is drawn again (`drawAgain`).

@@ -276,22 +276,6 @@ struct StudioDesignerTests {
         #expect(!designer.stillIsMissing(slide))
     }
 
-    /// Warmed, the session draws nothing and writes nothing, and its first
-    /// drawing then draws as any other (record 0130).
-    @Test func warmingDrawsNothing() async throws {
-        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: assets) }
-        let landed = Landed()
-        let (designer, session) = Self.designer(assets, landed)
-        defer { session.close() }
-        await designer.warm()
-        #expect(designer.drawn == 0 && designer.schemas.isEmpty && landed.drawings.isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: assets.path))
-        designer.ask(Self.request(3))
-        await designer.settled()
-        #expect(designer.failures.isEmpty && landed.drawings.count == 1)
-    }
-
     /// A drawing's failure is said of what was asked: forgotten with it, as
     /// on moving to another deck whose slides may share its IDs (Codex,
     /// round 7 on item 10's fifth commit).

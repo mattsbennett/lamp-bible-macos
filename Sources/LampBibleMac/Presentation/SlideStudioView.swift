@@ -507,15 +507,6 @@ struct SlideStudioView: View {
         return made
     }
 
-    /// The deck to ready the designer's session for: one holding a kit
-    /// design, once the designer is made.
-    private var designWarmKey: String? {
-        guard designer != nil, let deck,
-              deck.slides.contains(where: { $0.design?.page.map(LampDesignRenderer.isKitPage) == true })
-        else { return nil }
-        return deck.id
-    }
-
     /// Whether the deck holds a design Redraw Designs would draw.
     private var deckHasKitDesign: Bool {
         deck?.slides.contains { $0.design?.page.map(LampDesignRenderer.isKitPage) == true } == true
@@ -799,9 +790,6 @@ struct SlideStudioView: View {
             if !isLoading { inbox.note(decks) }
         }
         .task { if designer == nil { designer = makeDesigner() } }
-        // Its session readied as a deck holding a design opens, drawing
-        // nothing (record 0130; its first drawing measured in core 0133).
-        .task(id: designWarmKey) { if designWarmKey != nil { await designer?.warm() } }
         // The designer's callback holds this window's state: let go with
         // the window (Codex, on item 10's fifth commit).
         // What it asked is forgotten, so a drawing still to start draws
