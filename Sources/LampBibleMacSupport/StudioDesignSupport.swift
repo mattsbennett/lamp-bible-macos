@@ -289,6 +289,79 @@ public struct LampStudioBatchDrawing: Equatable, Sendable {
     }
 }
 
+/// A look a design is drawn in: its slide's theme and ground, and its size.
+public struct LampStudioLook: Equatable, Sendable {
+    public var theme: LampPresentationTheme
+    public var size: LampDesignRenderer.Size
+
+    public init(theme: LampPresentationTheme, size: LampDesignRenderer.Size) {
+        self.theme = theme
+        self.size = size
+    }
+
+    /// The look `slide` of `deck` draws its design in now.
+    public init(of slide: LampPresentationSlide, in deck: LampPresentationDeck) {
+        (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+    }
+
+    /// As the page is handed it: two looks the same bytes are one look.
+    func same(as other: LampStudioLook) -> Bool {
+        size == other.size && LampStudioDesign.sameBytes(theme, other.theme)
+    }
+}
+
+/// A Redraw Designs, done: the deck it drew, the look each of its kit
+/// designs was drawn in, and the drawings that changed (core record 0138).
+public struct LampStudioBatch: Sendable {
+    public var deckID: String
+    public var looks: [String: LampStudioLook]
+    public var drawings: [LampStudioBatchDrawing]
+
+    public init(deckID: String, looks: [String: LampStudioLook], drawings: [LampStudioBatchDrawing]) {
+        self.deckID = deckID
+        self.looks = looks
+        self.drawings = drawings
+    }
+}
+
+/// The look Studio has seen each still drawn in, by the still's path, for
+/// saying which designs are drawn in an old one (core record 0138). A
+/// still's name stands for its bytes (0136), so one look a name. A still
+/// first seen in a deck opened or read in is taken to be drawn in its
+/// slide's look then; one Studio draws, in the look it was drawn in. Which
+/// designs are old is then the deck's alone, whatever undo, redo or a copy
+/// of a slide brings back.
+public struct LampStudioLooks: Sendable {
+    private var looks: [String: LampStudioLook] = [:]
+
+    public init() {}
+
+    /// Notes `still` as drawn in `look`.
+    public mutating func note(_ still: String, drawnIn look: LampStudioLook) {
+        looks[still] = look
+    }
+
+    /// Notes each design's still in `deck` not seen before as drawn in its
+    /// slide's look now.
+    public mutating func noteUnseen(in deck: LampPresentationDeck) {
+        for slide in deck.slides {
+            guard let still = slide.design?.still, looks[still] == nil else { continue }
+            looks[still] = LampStudioLook(of: slide, in: deck)
+        }
+    }
+
+    /// The slides of `deck` whose kit design's still was drawn in a look
+    /// other than its slide's now.
+    public func oldLook(in deck: LampPresentationDeck) -> Set<String> {
+        Set(deck.slides.compactMap { slide in
+            guard let page = slide.design?.page, LampDesignRenderer.isKitPage(page), let still = slide.design?.still,
+                  let drawn = looks[still]
+            else { return nil }
+            return drawn.same(as: LampStudioLook(of: slide, in: deck)) ? nil : slide.id
+        })
+    }
+}
+
 /// How Studio writes a design into a deck (the slide design layer plan's
 /// item 10): whole, once its drawing lands, so the deck only ever holds a
 /// design whose still was drawn from its settings.
@@ -351,16 +424,19 @@ public enum LampStudioDesign {
     /// drawn for (`applying`), and not where `skipping` says, as where a
     /// setting's own drawing is on its way: that edit wins for its slide.
     public static func applyingBatch(
-        _ drawings: [LampStudioBatchDrawing], to deck: LampPresentationDeck, skipping: (String) -> Bool,
+        _ batch: LampStudioBatch, to deck: LampPresentationDeck, skipping: (String) -> Bool,
         altText: (LampPresentationSlide) -> String
     ) -> LampPresentationDeck? {
-        for batched in drawings {
-            guard let slide = deck.slides.first(where: { $0.id == batched.drawing.slideID }) else { continue }
-            let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
-            guard size == batched.drawing.size, sameBytes(theme, batched.drawing.theme) else { return nil }
+        // Another deck, even one copied from it with its slides' IDs: none
+        // of it (Codex, round 2 on item 10's sixth commit).
+        guard deck.id == batch.deckID else { return nil }
+        // Every design it drew, a changed still or not, still in its look.
+        for (slideID, look) in batch.looks {
+            guard let slide = deck.slides.first(where: { $0.id == slideID }) else { continue }
+            guard LampStudioLook(of: slide, in: deck).same(as: look) else { return nil }
         }
         var edited = deck
-        for batched in drawings where !skipping(batched.drawing.slideID) {
+        for batched in batch.drawings where !skipping(batched.drawing.slideID) {
             let drawing = batched.drawing
             guard let slide = edited.slides.first(where: { $0.id == drawing.slideID }),
                   sameBytes(slide.design, batched.over),
@@ -459,6 +535,11 @@ public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
     /// flight, when it lands, starts nothing.
     public mutating func forget(_ slideID: String) {
         waiting[slideID] = nil
+    }
+
+    /// The slide's drawing in flight and the one waiting, if any.
+    public func pending(_ slideID: String) -> [Request] {
+        [inFlight[slideID], waiting[slideID]].compactMap { $0 }
     }
 
     /// Whether the slide has a drawing in flight or waiting, for Studio to
@@ -570,7 +651,7 @@ public final class LampStudioDesigner {
     /// Whether a drawing that writes is on its way for the slide, as a
     /// setting's is; not a read of a page's controls (Codex, on item 10's
     /// sixth commit).
-    public func isWriting(_ slideID: String) -> Bool { isDrawing(slideID) && asked[slideID] != nil }
+    public func isWriting(_ slideID: String) -> Bool { redraws.pending(slideID).contains(where: \.writes) }
 
     /// Readies the session for the first drawing, drawing nothing
     /// (`LampDesignRenderer.warm`): asked as Studio opens a deck holding a
@@ -712,7 +793,7 @@ public final class LampStudioDesigner {
     /// library and held from the prune until this returns. Studio writes
     /// them into the deck as one step (`LampStudioDesign.applyingBatch`).
     /// Never told of a batch cancelled.
-    public var batchLanded: (([LampStudioBatchDrawing]) -> Void)?
+    public var batchLanded: ((LampStudioBatch) -> Void)?
     @ObservationIgnored private var batchTask: Task<Void, Never>?
 
     /// Draws every kit design in `deck` again, as the deck holds it, one
@@ -751,7 +832,11 @@ public final class LampStudioDesigner {
             }
             batch = nil
             batchTask = nil
-            batchLanded?(drawings)
+            batchLanded?(LampStudioBatch(
+                deckID: deck.id,
+                looks: Dictionary(jobs.map { ($0.slideID, LampStudioLook(theme: $0.theme, size: $0.size)) }, uniquingKeysWith: { a, _ in a }),
+                drawings: drawings
+            ))
         }
     }
 

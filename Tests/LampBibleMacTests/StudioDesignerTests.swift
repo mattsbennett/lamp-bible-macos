@@ -354,7 +354,7 @@ struct StudioDesignerTests {
         return deck
     }
 
-    final class Batches { var landed: [[LampStudioBatchDrawing]] = [] }
+    final class Batches { var landed: [LampStudioBatch] = [] }
 
     /// A theme, ground or shape edit asks for nothing: it names the kit
     /// designs it left in the old look, for Studio to say so, and the
@@ -399,8 +399,9 @@ struct StudioDesignerTests {
         await designer.settled()
         #expect(designer.batch == nil && designer.failures.isEmpty)
         let drawings = try #require(batches.landed.first)
-        #expect(drawings.map(\.drawing.slideID) == ["s", "u"])
-        #expect(drawings.map(\.over) == [themed.slides[0].design, themed.slides[2].design])
+        #expect(drawings.deckID == "d" && Set(drawings.looks.keys) == ["s", "u"])
+        #expect(drawings.drawings.map(\.drawing.slideID) == ["s", "u"])
+        #expect(drawings.drawings.map(\.over) == [themed.slides[0].design, themed.slides[2].design])
         let redrawn = try #require(LampStudioDesign.applyingBatch(drawings, to: themed, skipping: { _ in false }, altText: { _ in "A" }))
         #expect(redrawn.slides[0].design?.still != themed.slides[0].design?.still)
         #expect(redrawn.slides[2].design?.still != themed.slides[2].design?.still)
@@ -428,10 +429,22 @@ struct StudioDesignerTests {
         rethemed.slides[2].backgroundColor = "#000000"
         #expect(LampStudioDesign.applyingBatch(drawings, to: rethemed, skipping: { _ in false }, altText: { _ in "A" }) == nil)
 
+        // Never another deck's, though it shares the slides' IDs; and a
+        // design drawn unchanged, its look since changed, drops it all.
+        var copy = themed
+        copy.id = "e"
+        #expect(LampStudioDesign.applyingBatch(drawings, to: copy, skipping: { _ in false }, altText: { _ in "A" }) == nil)
+        var onlyU = drawings
+        onlyU.drawings.removeFirst()
+        var sGrounded = themed
+        sGrounded.slides[0].backgroundColor = "#000000"
+        #expect(LampStudioDesign.applyingBatch(onlyU, to: themed, skipping: { _ in false }, altText: { _ in "A" }) != nil)
+        #expect(LampStudioDesign.applyingBatch(onlyU, to: sGrounded, skipping: { _ in false }, altText: { _ in "A" }) == nil)
+
         // Nothing changed since: nothing drawn differently, no step.
         designer.redrawAll(redrawn)
         await designer.settled()
-        #expect(batches.landed.count == 2 && batches.landed[1].isEmpty)
+        #expect(batches.landed.count == 2 && batches.landed[1].drawings.isEmpty)
         #expect(LampStudioDesign.applyingBatch(batches.landed[1], to: redrawn, skipping: { _ in false }, altText: { _ in "A" }) == nil)
     }
 
@@ -466,9 +479,9 @@ struct StudioDesignerTests {
         designer.landed = { drawing, request in
             if let edited = designer.applying(drawing, for: request, to: deck, altText: "A") { deck = edited }
         }
-        designer.batchLanded = { drawings in
+        designer.batchLanded = { batch in
             if let edited = LampStudioDesign.applyingBatch(
-                drawings, to: deck, skipping: { designer.isDrawing($0) }, altText: { _ in "A" }
+                batch, to: deck, skipping: { designer.isWriting($0) }, altText: { _ in "A" }
             ) { deck = edited }
         }
         let before = deck
@@ -507,5 +520,41 @@ struct StudioDesignerTests {
         if !LampStudioDesign.designsInOldLook(from: deck, to: themed).isEmpty { designer.cancelBatch() }
         await designer.settled()
         #expect(batches.landed.isEmpty && designer.batch == nil)
+    }
+
+    /// Which designs are drawn in an old look is the deck's alone, read
+    /// from the look each still was seen drawn in: after a theme edit, a
+    /// redraw of one slide, a copy of a slide, an undo and a redo alike
+    /// (Codex, round 2 on item 10's sixth commit).
+    @Test func theOldLookIsReadFromTheDeck() {
+        var looks = LampStudioLooks()
+        let opened = Self.themedDeck()
+        looks.noteUnseen(in: opened)
+        #expect(looks.oldLook(in: opened).isEmpty)
+
+        var themed = opened
+        themed.theme.accentColor = "#22AA88"
+        looks.noteUnseen(in: themed)
+        #expect(looks.oldLook(in: themed) == ["s", "u"])
+
+        // s drawn again in the new look.
+        var redrawn = themed
+        redrawn.slides[0].design?.still = "Assets/cards-new.jpg"
+        looks.note("Assets/cards-new.jpg", drawnIn: LampStudioLook(of: redrawn.slides[0], in: redrawn))
+        looks.noteUnseen(in: redrawn)
+        #expect(looks.oldLook(in: redrawn) == ["u"])
+
+        // u copied: the copy holds u's old still.
+        var copied = redrawn
+        var copy = redrawn.slides[2]
+        copy.id = "u2"
+        copied.slides.append(copy)
+        looks.noteUnseen(in: copied)
+        #expect(looks.oldLook(in: copied) == ["u", "u2"])
+
+        // Undone to the deck before the theme, and redone.
+        looks.noteUnseen(in: opened)
+        #expect(looks.oldLook(in: opened).isEmpty)
+        #expect(looks.oldLook(in: themed) == ["s", "u"])
     }
 }

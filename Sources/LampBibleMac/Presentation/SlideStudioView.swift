@@ -396,10 +396,10 @@ struct SlideStudioView: View {
     /// as a theme edit does: said, with Redraw Designs beside it, and never
     /// redrawn by themselves (core records 0130 and 0138).
     @State private var designsInOldLook: Set<String> = []
-    /// What `designsInOldLook` was with each deck it was said of, latest
-    /// last: an undo or a redo puts back what its deck had (Codex, on item
-    /// 10's sixth commit).
-    @State private var oldLookByDeck: [(deck: LampPresentationDeck, slides: Set<String>)] = []
+    /// The look each still was seen drawn in, from which
+    /// `designsInOldLook` is read for whatever deck is on screen, after an
+    /// undo, a redo or a copied slide as after an edit.
+    @State private var looks = LampStudioLooks()
     /// Counts drawings that left the deck as it was, so the canvas is drawn
     /// again for a still written back under its own name.
     @State private var stillsRedrawn = 0
@@ -442,17 +442,15 @@ struct SlideStudioView: View {
         }
         // Redraw Designs, written when its last drawing lands or fails, as
         // one step of its own (core record 0138).
-        made.batchLanded = { [weak made] drawings in
-            guard let made, let current = deck else { return }
-            // What failed to draw is still in the old look.
-            let failed = designsInOldLook.filter { made.failures[$0] != nil }
-            guard let edited = LampStudioDesign.applyingBatch(
-                drawings, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
-            ) else {
-                noteOldLook(failed, for: current)
-                return
+        made.batchLanded = { [weak made] batch in
+            guard let made, let current = deck,
+                  let edited = LampStudioDesign.applyingBatch(
+                    batch, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
+                  )
+            else { return }
+            for batched in batch.drawings {
+                looks.note(batched.drawing.still, drawnIn: .init(theme: batched.drawing.theme, size: batched.drawing.size))
             }
-            designsInOldLook = failed
             history.noteInteraction(.choice)
             deck = edited
             history.onScreen = edited
@@ -470,6 +468,7 @@ struct SlideStudioView: View {
                 stillsRedrawn += 1
                 return
             }
+            looks.note(drawing.still, drawnIn: .init(theme: drawing.theme, size: drawing.size))
             if let interaction = request.interaction { history.noteInteraction(interaction) }
             deck = edited
             // Held now, before the drawing lets go of its still (core 0137).
@@ -491,15 +490,6 @@ struct SlideStudioView: View {
     /// Whether the deck holds a design Redraw Designs would draw.
     private var deckHasKitDesign: Bool {
         deck?.slides.contains { $0.design?.page.map(LampDesignRenderer.isKitPage) == true } == true
-    }
-
-    /// Says `slides` are drawn in the old look in `deck`, and remembers it
-    /// with that deck for an undo or a redo to it.
-    private func noteOldLook(_ slides: Set<String>, for deck: LampPresentationDeck) {
-        designsInOldLook = slides
-        guard !slides.isEmpty || oldLookByDeck.last?.slides.isEmpty == false else { return }
-        oldLookByDeck.append((deck, slides))
-        if oldLookByDeck.count > LampDeckEditHistory.limit * 2 { oldLookByDeck.removeFirst() }
     }
 
     private func redrawDesigns() {
@@ -752,11 +742,12 @@ struct SlideStudioView: View {
             // undo or a redo forgets it before the deck changes (`undoEdit`),
             // and a drawing lands only where the slide's design is still the
             // one it was asked over (`LampStudioDesigner.applying`).
-            if previousDeck?.id != updatedDeck?.id {
+            // What it says of designs in an old look, read from the deck now.
+            if let updatedDeck {
+                looks.noteUnseen(in: updatedDeck)
+                designsInOldLook = looks.oldLook(in: updatedDeck)
+            } else {
                 designsInOldLook = []
-                oldLookByDeck = []
-            } else if isRestoring {
-                designsInOldLook = oldLookByDeck.last { $0.deck == updatedDeck }?.slides ?? []
             }
             if previousDeck?.id != updatedDeck?.id { designer?.forgetAll() } else if let designer, let previousDeck, let updatedDeck {
                 // A slide gone: nothing more is drawn for it.
@@ -773,10 +764,8 @@ struct SlideStudioView: View {
                 // A theme, ground or shape edit redraws nothing (core record
                 // 0130): Studio says what it left in the old look and offers
                 // Redraw Designs, and stops one under way (0138).
-                if let updatedDeck {
-                    let old = LampStudioDesign.designsInOldLook(from: previousDeck, to: updatedDeck)
-                    if !old.isEmpty { designer?.cancelBatch() }
-                    noteOldLook(designsInOldLook.union(old).intersection(updatedDeck.slides.map(\.id)), for: updatedDeck)
+                if let updatedDeck, !LampStudioDesign.designsInOldLook(from: previousDeck, to: updatedDeck).isEmpty {
+                    designer?.cancelBatch()
                 }
             }
             isRestoring = false
