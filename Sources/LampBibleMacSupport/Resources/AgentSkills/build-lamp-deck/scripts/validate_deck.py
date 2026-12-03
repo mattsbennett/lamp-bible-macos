@@ -2169,6 +2169,13 @@ def composition_issues(
                     f"{frame_path}.anchor: '{anchor}' is not an anchor Lamp draws; use top, middle or "
                     "bottom. This frame's words start at the top"
                 )
+        # Frames sized together (record 0142): a name that isn't text draws
+        # the frame alone.
+        if frame.get("sizeWith") is not None and not isinstance(frame.get("sizeWith"), str):
+            warnings.append(
+                f"{frame_path}.sizeWith: this frame's sizeWith isn't text Lamp can read; it names the frames this "
+                "one is sized with. This frame is sized alone"
+            )
         # A chart's frame over a picture stands on a solid plate whatever its
         # form, fit and opacity, which its own warning says (record 0094).
         held = composed["held"] if composed is not None else None
@@ -2204,6 +2211,17 @@ def composition_issues(
         for index, _, members in composed["frames"]:
             if not members and index != held:
                 warnings.append(f"{base}.frames[{index}]: no block is drawn in this frame")
+        # A frame holding a picture or chart sizes its caption alone (record
+        # 0142).
+        if composed["held"] is not None:
+            holder = frames[held] if isinstance(frames[held], dict) else {}
+            size_with = holder.get("sizeWith")
+            if isinstance(size_with, str) and size_with:
+                kind = "chart" if blocks_of(slide)[composed["held"][2]].get("kind") == "chart" else "picture"
+                warnings.append(
+                    f"{base}.frames[{held}].sizeWith: this frame holds a {kind}, so it is sized alone: only frames "
+                    "holding words alone are sized together"
+                )
         warnings.extend(held_chart_issues(slide, composed, base, grid_width, theme, grounds))
     return errors, warnings
 

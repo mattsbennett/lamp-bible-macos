@@ -312,6 +312,70 @@ struct DeckValidatorAgreementTests {
             .contains { $0.path.hasSuffix(".wash") && $0.severity == .error })
     }
 
+    /// Frames sized together (record 0142): both validators warn at the same
+    /// places, in the same words, of a `sizeWith` that isn't text (a number,
+    /// a true, a list) and of one on a frame holding a picture or a chart;
+    /// and of none on a group of frames of words, an empty one or a null.
+    @Test func bothValidatorsWarnAlikeOfASizeWith() throws {
+        func slide(_ index: Int, words: String, held: String? = nil, behind: Bool = false) -> String {
+            let id = String(format: "%02x", index)
+            var blocks = [
+                #"{"id":"a\#(id)","kind":"body","text":"One","frame":"a"}"#,
+                #"{"id":"b\#(id)","kind":"body","text":"Two","frame":"b"}"#,
+            ]
+            if let held { blocks.append(held) }
+            if behind {
+                blocks.append(#"{"id":"g\#(id)","kind":"image","text":"","assetPath":"Assets/a.jpg","altText":"A","placement":"background"}"#)
+            }
+            return #"{"id":"3b184129-31c5-48c8-962e-fe79e2862d\#(id)","layout":"title-and-body","isHidden":false,"speakerNotes":"","blocks":["#
+                + blocks.joined(separator: ",") + #"],"composition":{"frames":["# + words + "]}}"
+        }
+        func frame(_ name: String, _ x: Double, _ y: Double, _ sizeWith: String) -> String {
+            #"{"name":"\#(name)","x":\#(x),"y":\#(y),"width":0.3,"height":0.3"# + (sizeWith.isEmpty ? "" : #","sizeWith":\#(sizeWith)"#) + "}"
+        }
+        let picture = #"{"id":"p0","kind":"image","text":"","assetPath":"Assets/a.jpg","altText":"A","frame":"held"}"#
+        let chart = #"{"id":"c0","kind":"chart","text":"Love by book","chart":{"source":{"strongs":"G26","translationID":"BSB"},"by":"book"},"frame":"held"}"#
+        let holder = #"{"name":"held","x":0.55,"y":0.3,"width":0.42,"height":0.68,"sizeWith":"cells"}"#
+        let slides = [
+            slide(0, words: [frame("a", 0.05, 0.05, #""cells""#), frame("b", 0.4, 0.05, #""cells""#)].joined(separator: ",")),
+            slide(1, words: [frame("a", 0.05, 0.05, "7"), frame("b", 0.4, 0.05, "true")].joined(separator: ",")),
+            slide(2, words: [frame("a", 0.05, 0.05, #"["cells"]"#), frame("b", 0.4, 0.05, #""""#)].joined(separator: ",")),
+            slide(3, words: [frame("a", 0.05, 0.05, "null"), frame("b", 0.05, 0.4, #""cells""#), holder].joined(separator: ","), held: picture),
+            slide(4, words: [frame("a", 0.05, 0.05, #""cells""#), frame("b", 0.05, 0.4, #""cells""#), holder].joined(separator: ","), held: chart, behind: true),
+        ]
+        let json = ##"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c2","title":"D","aspectRatio":"widescreen","theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"slides":["##
+            + slides.joined(separator: ",") + "]}"
+        let files: [String: Data] = ["Assets/a.jpg": Data("jpeg".utf8)]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (path, data) in files {
+            let url = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        func said(_ path: String, _ message: String) -> String {
+            var message = message
+            if message.hasSuffix(".") { message.removeLast() }
+            return "\(path): " + message.prefix(1).lowercased() + message.dropFirst()
+        }
+        let fromSwift = Set(LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
+            .filter { $0.path.hasSuffix(".sizeWith") }
+            .map { said($0.path, $0.message) })
+        let fromPython = Set(try pythonWarnings(forJSON: Data(json.utf8), files: files)
+            .filter { $0.split(separator: ":").first?.hasSuffix(".sizeWith") == true })
+        #expect(fromPython == fromSwift, "python said \(fromPython.sorted()), swift said \(fromSwift.sorted())")
+        let paths = Set(fromSwift.compactMap { $0.split(separator: ":").first.map(String.init) })
+        #expect(paths == [
+            "slides[1].composition.frames[0].sizeWith", "slides[1].composition.frames[1].sizeWith",
+            "slides[2].composition.frames[0].sizeWith",
+            "slides[3].composition.frames[2].sizeWith", "slides[4].composition.frames[2].sizeWith",
+        ])
+        #expect(fromSwift.contains { $0.hasPrefix("slides[4].composition.frames[2].sizeWith: this frame holds a chart") })
+        // None stops the deck opening.
+        #expect(!LampDeckTools.validate(deckJSON: Data(json.utf8), workspace: folder).issues
+            .contains { $0.path.hasSuffix(".sizeWith") && $0.severity == .error })
+    }
+
     /// A way of starting a clip this app does not know, which only a deck's
     /// text can carry: both validators say how it is read.
     @Test func bothValidatorsSayAnUnknownStartIsReadAsAClick() throws {
