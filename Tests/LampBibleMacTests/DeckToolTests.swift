@@ -733,9 +733,30 @@ struct DeckToolTests {
         let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
         let notes = try #require((report["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
         #expect(notes.filter { $0.contains("sized together") }.count == 1, "\(notes)")
-        #expect(notes.contains { $0.hasPrefix("The words in frame 'c' set the 3 frames sized together at about") }, "\(notes)")
+        #expect(notes.contains { $0.hasPrefix("The words in frame 'c' set the 3 frames sized together down a step") }, "\(notes)")
         #expect(!notes.contains { $0.contains("in frame 'a'") || $0.contains("in frame 'b'") }, "\(notes)")
         #expect(!notes.contains { $0.contains("frame 'c' were set") }, "\(notes)")
+    }
+
+    /// A group's note reads a title by its frame's own type scale, and
+    /// needs two frames that fitted: one left where the rest ran past their
+    /// frames is said as any frame is (Codex, on core record 0142's Mac
+    /// half).
+    @MainActor @Test func aGroupsNoteReadsTheScaleAndNeedsTwoFrames() {
+        let titled = LampPresentationComposedPlan.Placed(
+            frame: .init(name: "t", x: 0.1, y: 0.1, width: 0.3, height: 0.2, size: 24, type: .init(scale: 1)),
+            blocks: [.init(kind: .title, text: "Grace")]
+        )
+        #expect(LampDeckPreview.readingSize(of: titled, at: 16, theme: .lampDark) == 16)
+        let plain = LampPresentationComposedPlan.Placed(
+            frame: .init(name: "p", x: 0.1, y: 0.1, width: 0.3, height: 0.2), blocks: [.init(kind: .title, text: "Grace")]
+        )
+        #expect(LampDeckPreview.readingSize(of: plain, at: 10, theme: .lampDark) == 16)
+        let lone = LampPresentationFrameFit(name: "a", size: 14, overflows: false, sizedBy: "a")
+        let cut = LampPresentationFrameFit(name: "b", size: 14, overflows: true)
+        #expect(LampDeckPreview.sizedTogether([lone, cut]).isEmpty)
+        let pair = LampPresentationFrameFit(name: "b", size: 14, overflows: false, sizedBy: "a")
+        #expect(LampDeckPreview.sizedTogether([lone, pair]).map(\.decider) == ["a"])
     }
 
     /// A picture a frame holds (record 0080) is drawn, so its missing file

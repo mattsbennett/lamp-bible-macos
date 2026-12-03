@@ -195,10 +195,10 @@ struct DeckPreviewFrameSizeTests {
 
     @Test func aFramesTypeIsJudgedAtTheSizeItsWordsAreDrawn() throws {
         // A title alone at 21 is drawn at 33.6: not small.
-        let title = try #require(LampDeckPreview.readingSize(of: Self.placed([.title]), at: 21))
+        let title = try #require(LampDeckPreview.readingSize(of: Self.placed([.title]), at: 21, theme: .lampDark))
         #expect(title > LampDeckPreview.smallestComfortableFrameSize)
-        #expect(LampDeckPreview.readingSize(of: Self.placed([.title, .body]), at: 21) == 21)
-        #expect(LampDeckPreview.readingSize(of: Self.placed([.citation, .caption]), at: 21) == nil)
+        #expect(LampDeckPreview.readingSize(of: Self.placed([.title, .body]), at: 21, theme: .lampDark) == 21)
+        #expect(LampDeckPreview.readingSize(of: Self.placed([.citation, .caption]), at: 21, theme: .lampDark) == nil)
     }
 }
 

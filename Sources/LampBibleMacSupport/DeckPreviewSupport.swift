@@ -27,16 +27,38 @@ enum LampDeckPreview {
     static let smallestComfortableFrameSize = 22.0
 
     /// The smallest size a frame's words to be read are drawn at, its prose
-    /// set at `size`: a title larger, as the canvas sets it. A citation and a
-    /// caption are small by design, and not counted; nil where only they are.
-    static func readingSize(of placed: LampPresentationComposedPlan.Placed, at size: Double) -> Double? {
-        placed.blocks.compactMap { block -> Double? in
+    /// set at `size`: a title larger, by the frame's resolved type scale in
+    /// `theme` (the slide's drawn theme), as the canvas sets it (Codex, on
+    /// core record 0142's Mac half). A citation and a caption are small by
+    /// design, and not counted; nil where only they are.
+    static func readingSize(
+        of placed: LampPresentationComposedPlan.Placed, at size: Double, theme: LampPresentationTheme
+    ) -> Double? {
+        let scale = LampPresentationResolvedType(theme.type, placed.frame.type).scale
+        return placed.blocks.compactMap { block -> Double? in
             switch block.kind {
-            case .title: size * LampPresentationComposition.headingScale
+            case .title: size * scale
             case .subtitle, .body, .scripture, .quotation: size
             case .citation, .caption, .image, .chart: nil
             }
         }.min()
+    }
+
+    /// The frames sized together (core record 0142) that share a fit, by
+    /// the frame whose words set their step, in the order they are said:
+    /// two or more that fitted. One left fitting where the rest ran past
+    /// their frames shares nothing, and is said as any frame is.
+    static func sizedTogether(_ fits: [LampPresentationFrameFit]) -> [(decider: String, fits: [LampPresentationFrameFit])] {
+        var order: [String] = []
+        var members: [String: [LampPresentationFrameFit]] = [:]
+        for fit in fits where !fit.overflows {
+            guard let decider = fit.sizedBy else { continue }
+            if members[decider] == nil { order.append(decider) }
+            members[decider, default: []].append(fit)
+        }
+        return order.compactMap { decider in
+            members[decider].flatMap { $0.count > 1 ? (decider, $0) : nil }
+        }
     }
 
     /// One note for each group of frames sized together (core record 0142)
@@ -45,31 +67,21 @@ enum LampDeckPreview {
     /// the remedy lies. A frame of the group still at its own size is said
     /// as any frame is.
     static func sizedTogetherNotes(
-        _ fits: [LampPresentationFrameFit], composed: LampPresentationComposedPlan?
+        _ fits: [LampPresentationFrameFit], composed: LampPresentationComposedPlan?, theme: LampPresentationTheme
     ) -> [String] {
         guard let composed else { return [] }
-        var said: [String] = []
-        var order: [String] = []
-        var smallest: [String: Double] = [:]
-        var counts: [String: Int] = [:]
-        for fit in fits where !fit.overflows {
-            guard let decider = fit.sizedBy else { continue }
-            if counts[decider] == nil { order.append(decider) }
-            counts[decider, default: 0] += 1
-            guard let placed = composed.frames.first(where: { $0.id == fit.name }), fit.size < placed.frame.drawnSize,
-                  let read = readingSize(of: placed, at: fit.size), read < smallestComfortableFrameSize
-            else { continue }
-            smallest[decider] = min(smallest[decider] ?? read, read)
+        return sizedTogether(fits).compactMap { decider, members in
+            let reads = members.compactMap { fit -> Double? in
+                guard let placed = composed.frames.first(where: { $0.id == fit.name }), fit.size < placed.frame.drawnSize,
+                      let read = readingSize(of: placed, at: fit.size, theme: theme), read < smallestComfortableFrameSize
+                else { return nil }
+                return read
+            }
+            guard let read = reads.min() else { return nil }
+            return "The words in frame '\(decider)' set the \(members.count) frames sized together down a step, the "
+                + "smallest of their words to about \(Int(read.rounded())) of the slide's 900 units; give frame "
+                + "'\(decider)' fewer words, or the frames more room."
         }
-        for decider in order {
-            guard let read = smallest[decider], let count = counts[decider] else { continue }
-            said.append(
-                "The words in frame '\(decider)' set the \(count) frames sized together at about "
-                    + "\(Int(read.rounded())) of the slide's 900 units; give frame '\(decider)' fewer words, or the "
-                    + "frames more room."
-            )
-        }
-        return said
     }
 
     struct SlideReport: Codable {
@@ -456,15 +468,17 @@ enum LampDeckPreview {
             // A composed slide's frames each fit their own words, so each is
             // judged by the size it set them at; a slide-wide median would let
             // one roomy frame hide a cramped one.
-            notes.append(contentsOf: Self.sizedTogetherNotes(frameFits, composed: composed))
+            let drawnTheme = slide.drawnTheme(over: deck.theme)
+            notes.append(contentsOf: Self.sizedTogetherNotes(frameFits, composed: composed, theme: drawnTheme))
+            let grouped = Set(Self.sizedTogether(frameFits).flatMap { $0.fits.map(\.name) })
             for fit in frameFits where !fit.overflows {
                 guard let placed = composed?.frames.first(where: { $0.id == fit.name }),
-                      let read = Self.readingSize(of: placed, at: fit.size),
+                      let read = Self.readingSize(of: placed, at: fit.size, theme: drawnTheme),
                       read < Self.smallestComfortableFrameSize
                 else { continue }
                 // Stepped down with its group, it is said once for the
                 // group (record 0142).
-                if fit.sizedBy != nil, fit.size < placed.frame.drawnSize { continue }
+                if grouped.contains(fit.name), fit.size < placed.frame.drawnSize { continue }
                 notes.append(
                     fit.size < placed.frame.drawnSize
                         ? "The words in frame '\(fit.name)' were set at about \(Int(read.rounded())) of the "

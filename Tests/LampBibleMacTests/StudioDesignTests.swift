@@ -38,6 +38,23 @@ struct StudioDesignTests {
         #expect(merged[3].x == 0.7)
     }
 
+    /// A frame's sizeWith (core record 0142) is the page's unless the
+    /// author changed it, compared by its bytes as core matches it: a
+    /// Kelvin sign is not a K (Codex, on the record's Mac half).
+    @Test func anAuthorsSizeWithStaysByItsBytes() {
+        func frame(_ sizeWith: String?) -> LampPresentationFrame {
+            var frame = Self.frame("t")
+            frame.sizeWith = sizeWith
+            return frame
+        }
+        let kept = LampStudioDesign.mergedFrames(page: [frame("K")], drawnBefore: [frame("K")], current: [frame("\u{212A}")])
+        #expect(kept.first?.sizeWith.map { Array($0.utf8) } == Array("\u{212A}".utf8))
+        let page = LampStudioDesign.mergedFrames(page: [frame("cells")], drawnBefore: [frame("K")], current: [frame("K")])
+        #expect(page.first?.sizeWith == "cells")
+        let cleared = LampStudioDesign.mergedFrames(page: [frame("cells")], drawnBefore: [frame("cells")], current: [frame(nil)])
+        #expect(cleared.first?.sizeWith == nil)
+    }
+
     @Test func aFirstDrawingTakesThePagesFramesAsTheyAre() {
         let page = [Self.frame("t", x: 0.2, size: 40)]
         let merged = LampStudioDesign.mergedFrames(page: page, drawnBefore: [], current: [Self.frame("t", ink: "accent")])

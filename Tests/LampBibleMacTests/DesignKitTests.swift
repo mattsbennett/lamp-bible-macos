@@ -1096,6 +1096,32 @@ struct DesignKitTests {
         #expect(row.allSatisfy { $0.size == size && $0.sizedBy == "r0c2" && !$0.overflows }, "\(row)")
     }
 
+    /// lampKit.frame writes a sizeWith only where it is a name: a toggle's
+    /// false, an empty name or a number sizes the frame alone (Codex, on
+    /// core record 0142's Mac half).
+    @Test func theKitWritesASizeWithOnlyWhereItIsAName() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = root.appendingPathComponent("Assets/sized.html")
+        try """
+        <!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/lamp/kit/kit.css">
+        <script src="/lamp/kit/kit.js"></script></head><body><div class="lamp-slide"></div><script>
+        window.lamp = { ready: (async () => {
+          lampKit.frame("off", [0.05, 0.1, 0.2, 0.2], { sizeWith: false });
+          lampKit.frame("blank", [0.3, 0.1, 0.2, 0.2], { sizeWith: "" });
+          lampKit.frame("number", [0.55, 0.1, 0.2, 0.2], { sizeWith: 5 });
+          lampKit.frame("on", [0.05, 0.5, 0.2, 0.2], { sizeWith: "cells" });
+        })() };
+        </script></body></html>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let drawn = try await session.render(file: page, theme: .vespers)
+        #expect(drawn.frames.map(\.name) == ["off", "blank", "number", "on"])
+        #expect(drawn.frames.map(\.sizeWith) == [nil, nil, nil, "cells"])
+        #expect(drawn.notes.isEmpty, "\(drawn.notes)")
+    }
+
     /// A kit page is drawn from the kit alone, in any workspace or none:
     /// its fingerprint follows the template and the kit's bytes, not the
     /// workspace; a page the kit doesn't list, or a path out of it, is

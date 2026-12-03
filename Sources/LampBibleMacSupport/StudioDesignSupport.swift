@@ -568,7 +568,9 @@ public enum LampStudioDesign {
             keep(\.backing)
             keep(\.rule)
             keep(\.type)
-            keep(\.sizeWith)
+            // By its bytes, as core matches it (record 0142): two spellings
+            // Swift holds equal are two names (Codex).
+            if ours.sizeWith.map({ Array($0.utf8) }) != base.sizeWith.map({ Array($0.utf8) }) { frame.sizeWith = ours.sizeWith }
             return frame
         }
         let drawnNames = Set(page.compactMap(\.trimmedName))

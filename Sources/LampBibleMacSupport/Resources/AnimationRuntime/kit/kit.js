@@ -268,13 +268,15 @@
     const [x, y, w, h] = rect.map(Number);
     const element = place(options.class || "", [x, y, w, h]);
     element.dataset.lampFrame = name;
-    for (const [key, attribute] of [
-      ["align", "align"], ["anchor", "anchor"], ["size", "size"], ["scale", "scale"], ["ink", "ink"],
-      ["rule", "rule"], ["takes", "takes"], ["sizeWith", "size-with"],
-    ]) {
+    for (const key of ["align", "anchor", "size", "scale", "ink", "rule", "takes"]) {
       if (options[key] !== undefined && options[key] !== null) {
-        element.setAttribute("data-lamp-frame-" + attribute, String(options[key]));
+        element.setAttribute("data-lamp-frame-" + key, String(options[key]));
       }
+    }
+    // A name only, so `on && "cells"` turned off sizes the frame alone
+    // rather than with every frame named "false".
+    if (typeof options.sizeWith === "string" && options.sizeWith !== "") {
+      element.setAttribute("data-lamp-frame-size-with", options.sizeWith);
     }
     // Its classes' own padding stands unless padding is given.
     if (options.padding !== undefined && options.padding !== null) {
