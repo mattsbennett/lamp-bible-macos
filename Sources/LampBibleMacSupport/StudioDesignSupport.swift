@@ -349,7 +349,10 @@ public struct LampStudioLook: Equatable, Sendable {
             tokens.notes = []
             return tokens
         }
+        // And the inks its frames may name, which the fingerprint holds too
+        // (Codex, round 6 on item 10's sixth commit).
         return size == other.size && tokens(self) == tokens(other)
+            && LampDesignRenderer.inkColors(of: theme) == LampDesignRenderer.inkColors(of: other.theme)
     }
 }
 
@@ -368,6 +371,8 @@ public struct LampStudioBatch: Sendable {
         public var still: String
         public var with: String?
     }
+    /// The slides it couldn't draw, or whose still it couldn't write.
+    public var failed: Set<String> = []
 
     public init(
         deckID: String, looks: [String: LampStudioLook], drawings: [LampStudioBatchDrawing],
@@ -881,6 +886,7 @@ public final class LampStudioDesigner {
         batchTask = Task { @MainActor in
             var encoded: [(job: Request, bytes: Data, with: String, frames: [LampPresentationFrame])] = []
             var confirmed: [String: LampStudioBatch.Confirmed] = [:]
+            var failed: Set<String> = []
             var holds: [LampPresentationAssetHolds.Hold] = []
             defer {
                 holds.forEach { $0.release() }
@@ -894,7 +900,7 @@ public final class LampStudioDesigner {
                     if let still = job.design?.still {
                         confirmed[job.slideID] = .init(still: still, with: job.design?.drawn?.with)
                     }
-                case nil: break
+                case nil: failed.insert(job.slideID)
                 }
                 if Task.isCancelled { return }
                 batch?.drawn += 1
@@ -911,6 +917,7 @@ public final class LampStudioDesigner {
                     bytes: item.bytes, page: item.job.page, assets: assets, holding: hold
                 ) else {
                     if !Task.isCancelled { failures[item.job.slideID] = "Lamp couldn't write the design's picture." }
+                    failed.insert(item.job.slideID)
                     continue
                 }
                 drawings.append(LampStudioBatchDrawing(
@@ -924,11 +931,13 @@ public final class LampStudioDesigner {
             if Task.isCancelled { return }
             batch = nil
             batchTask = nil
-            batchLanded?(LampStudioBatch(
+            var done = LampStudioBatch(
                 deckID: deck.id,
                 looks: Dictionary(jobs.map { ($0.slideID, LampStudioLook(theme: $0.theme, size: $0.size)) }, uniquingKeysWith: { a, _ in a }),
                 drawings: drawings, confirmed: confirmed
-            ))
+            )
+            done.failed = failed
+            batchLanded?(done)
         }
     }
 

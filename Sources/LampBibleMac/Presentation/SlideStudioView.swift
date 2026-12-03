@@ -463,8 +463,7 @@ struct SlideStudioView: View {
             // A design it couldn't draw says why in its own settings; here,
             // how many (Codex, round 4 on item 10's sixth commit).
             // Said apart from saving, which says its own (Codex, round 5).
-            let failed = batch.looks.keys.filter { made.failures[$0] != nil }.count
-            redrawFailures = failed
+            redrawFailures = batch.failed.count
             guard let edited = LampStudioDesign.applyingBatch(
                 batch, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
             ) else {
@@ -766,6 +765,7 @@ struct SlideStudioView: View {
             // undo or a redo forgets it before the deck changes (`undoEdit`),
             // and a drawing lands only where the slide's design is still the
             // one it was asked over (`LampStudioDesigner.applying`).
+            if previousDeck?.id != updatedDeck?.id { redrawFailures = 0 }
             // What it says of designs in an old look, read from the deck now.
             if let updatedDeck {
                 looks.noteUnseen(in: updatedDeck)

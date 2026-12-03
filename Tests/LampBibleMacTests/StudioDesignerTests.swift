@@ -596,9 +596,33 @@ struct StudioDesignerTests {
             still: "Assets/cards-x.jpg", with: "x", frames: []
         )
         #expect(LampStudioDesign.applying(drawing, to: typed, asking: Self.page, settings: ["columns": .number(3)], altText: "A") != nil)
+        // A highlight a frame may name as its ink is part of the look.
+        var inked = deck
+        inked.theme.highlights = ["call out": "#22AA88"]
+        var reinked = deck
+        reinked.theme.highlights = ["call out": "#AA2288"]
+        #expect(!LampStudioLook(of: inked.slides[0], in: inked).same(as: LampStudioLook(of: reinked.slides[0], in: reinked)))
         var accented = deck
         accented.slides[0].theme = LampPresentationSlideTheme(accentColor: "#22AA88")
         #expect(LampStudioDesign.applying(drawing, to: accented, asking: Self.page, settings: ["columns": .number(3)], altText: "A") == nil)
         #expect(!LampStudioLook(of: accented.slides[0], in: accented).same(as: LampStudioLook(of: deck.slides[0], in: deck)))
+    }
+
+    /// A design Redraw Designs couldn't draw is said by the batch itself,
+    /// apart from what a setting's drawing says (Codex, round 6 on item
+    /// 10's sixth commit).
+    @Test func aBatchSaysWhatItCouldntDraw() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let (designer, session) = Self.designer(assets, Landed())
+        defer { session.close() }
+        let batches = Batches()
+        designer.batchLanded = { batches.landed.append($0) }
+        var deck = Self.themedDeck()
+        deck.slides[2].design?.page = "lamp/kit/templates/none.html"
+        designer.redrawAll(deck)
+        await designer.settled()
+        let batch = try #require(batches.landed.first)
+        #expect(batch.failed == ["u"] && batch.drawings.map(\.drawing.slideID) == ["s"])
     }
 }
