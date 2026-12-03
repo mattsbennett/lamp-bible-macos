@@ -291,4 +291,22 @@ struct StudioDesignerTests {
         await designer.settled()
         #expect(designer.failures.isEmpty && landed.drawings.count == 1)
     }
+
+    /// A drawing's failure is said of what was asked: forgotten with it, as
+    /// on moving to another deck whose slides may share its IDs (Codex,
+    /// round 7 on item 10's fifth commit).
+    @Test func aFailureIsForgottenWithWhatWasAsked() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        var missing = Self.request(2)
+        missing.page = "lamp/kit/templates/none.html"
+        designer.ask(missing)
+        await designer.settled()
+        #expect(designer.failures["s"] != nil)
+        designer.forgetAll()
+        #expect(designer.failures.isEmpty)
+    }
 }

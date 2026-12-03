@@ -49,10 +49,16 @@ public final class LampDeckEditHistory {
     /// until it was (`holdUntilOnScreen`).
     public var onScreen: LampPresentationDeck? {
         didSet {
+            // The deck it replaces is held until the history records the
+            // change (`record`): a drawing that lands puts its deck on
+            // screen before the edit is recorded (Codex, round 7 on item
+            // 10's fifth commit).
+            if let oldValue, oldValue != onScreen { leaving = oldValue }
             hold()
             untilOnScreen.removeAll()
         }
     }
+    private var leaving: LampPresentationDeck?
     private var untilOnScreen: [LampPresentationAssetHolds.Hold] = []
 
     /// Holds `names` from the asset prune until the deck on screen is next
@@ -80,7 +86,7 @@ public final class LampDeckEditHistory {
     private let assets = LampPresentationAssetHolds.hold()
 
     private func hold() {
-        assets.hold(decks: past + future + [onScreen].compactMap { $0 })
+        assets.hold(decks: past + future + [onScreen, leaving].compactMap { $0 })
     }
 
     /// Says what the next change comes from: called by a control just before
@@ -107,6 +113,9 @@ public final class LampDeckEditHistory {
             lastRecordedAt = time
             lastDeckID = previous.id
             lastInteraction = interaction
+            // Recorded, or left out of the history as the middle of a
+            // burst: held as the history holds it, or not at all.
+            leaving = nil
             hold()
         }
         future.removeAll()
@@ -157,6 +166,8 @@ public final class LampDeckEditHistory {
         past.removeAll()
         future.removeAll()
         onScreen = nil
+        leaving = nil
+        hold()
         lastRecordedAt = nil
         lastDeckID = nil
         nextInteraction = nil

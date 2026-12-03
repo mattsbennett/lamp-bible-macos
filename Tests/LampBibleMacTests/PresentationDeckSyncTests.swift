@@ -424,6 +424,33 @@ struct PresentationAssetSyncTests {
         #expect(assetContents(still, in: library) == nil)
     }
 
+    /// A drawing that lands puts its deck on screen before the edit is
+    /// recorded: the deck it replaces stays held until it is, so its still
+    /// is there for the undo the record makes (Codex, round 7 on item 10's
+    /// fifth commit).
+    @Test("The deck leaving the screen is held until the history records it")
+    func theDeckLeavingTheScreenIsHeldUntilRecorded() throws {
+        let library = try makeLibrary()
+        let first = "cards-\(UUID().uuidString.prefix(8).lowercased())0123abcd.jpg"
+        var before = deck(named: "First", usingAsset: nil)
+        before.slides[0].design = LampPresentationSlideDesign(page: "lamp/kit/templates/cards.html", still: "Assets/\(first)")
+        let history = LampDeckEditHistory()
+        history.onScreen = before
+        try writeAsset(first, "first", in: library)
+
+        history.onScreen = deck(named: "Second", usingAsset: nil)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(first, in: library) == "first")
+
+        history.record(before)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(first, in: library) == "first")
+
+        history.forget()
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(first, in: library) == nil)
+    }
+
     /// A still drawn again under a name that already exists, unused, as a
     /// prune runs: its hold taken, and the file written again, after the
     /// prune read the holds and before it removes. The prune checks the
@@ -461,11 +488,18 @@ struct PresentationAssetSyncTests {
         try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
         #expect(assetContents(picture, in: library) == "new")
 
-        history.onScreen = deck(named: "After", usingAsset: picture)
+        let after = deck(named: "After", usingAsset: picture)
+        history.onScreen = after
         try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
         #expect(assetContents(picture, in: library) == "new")
 
+        // Removed by the next edit, recorded as Studio records it: held as
+        // what an undo would bring back, until the history is let go.
+        history.record(after)
         history.onScreen = deck(named: "Removed", usingAsset: nil)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(picture, in: library) == "new")
+        history.forget()
         try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
         #expect(assetContents(picture, in: library) == nil)
     }

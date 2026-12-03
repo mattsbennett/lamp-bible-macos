@@ -605,6 +605,9 @@ public final class LampStudioDesigner {
     public func forgetAll() {
         asked = [:]
         askedAt = [:]
+        // Said of what was asked, as on another deck whose slides may share
+        // these IDs (Codex, round 7 on item 10's fifth commit).
+        failures = [:]
         epoch += 1
     }
 
@@ -700,7 +703,7 @@ public final class LampStudioDesigner {
                 frames: LampDesignTool.deckFrames(of: picture.frames)
             ), request)
             if let asked = askedAt[request.slideID] { timings.append(.now - asked) }
-        } catch where !request.writes || request.epoch == epoch {
+        } catch where request.epoch == epoch {
             failures[request.slideID] = error.localizedDescription
         } catch {
             // A drawing forgotten as it drew says nothing of the slide now.
