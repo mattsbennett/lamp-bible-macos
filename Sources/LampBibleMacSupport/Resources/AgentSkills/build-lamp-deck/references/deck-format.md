@@ -1092,6 +1092,13 @@ the template's own script.
 </body></html>
 ```
 
+Or give `render_design` the template's own page, `lamp/kit/templates/cards.html`,
+with no page of yours at all: Lamp draws it from its kit alone, so it draws
+the same on any Mac, and writes the still in `Assets`. Prefer this for a
+template: Slide Studio shows such a design's settings as controls the
+writer can change, and draws it again in a new theme when asked; a design
+whose page is in the workspace it draws only as stored.
+
 Name another template in place of `cards`, and choose its settings with
 `render_design`'s `settings`, such as `{"columns": 4, "rule": false}`. Each
 template gives its frames a size, and where the golden deck did, a scale,
@@ -1229,7 +1236,9 @@ What holds for every design page, a template's or your own:
   1080 or 1440 by 1080. A `theme` in place of the deck draws widescreen, for
   trying a page out.
 - **What comes back.** The still, written beside the page as
-  `Assets/name-1a2b3c4d.jpg`, and `use`: the slide's `design`, a
+  `Assets/name-1a2b3c4d5e6f7a8b.jpg` (a kit template's in `Assets`), its
+  name the page's and sixteen hex digits that stand for its bytes, and
+  `use`: the slide's `design`, a
   `composition` of the frames, each with its size, scale, ink and rule, and,
   only where the page drew no frames, a `background` block naming the still.
   Set the design as the slide's `design` and the composition as its
@@ -1250,7 +1259,9 @@ What holds for every design page, a template's or your own:
   isn't of this shape, a field Lamp can't read, a still that isn't a file in
   `Assets` or isn't there, and a design with no still are warned of, and the
   slide is drawn as if it had no design; keys Lamp doesn't know are dropped
-  when it writes the deck. The page stays in the workspace and never syncs:
+  when it writes the deck. A design with a still and no `page`, or no
+  `drawn.with`, is warned of too: it draws, but can never be checked against
+  what drew it, so paste `use` whole. The page stays in the workspace and never syncs:
   a deck opened on another Mac draws the still as stored.
 - **An older Lamp** doesn't know `design`. Where the page drew no frames, it
   draws the background block `use` gave, a ground with nothing laid out for
@@ -1273,7 +1284,14 @@ What holds for every design page, a template's or your own:
   goes too, with each block's `frame`, where the previous design gave it. `render_deck`, in the workspace, draws each design's
   page again without writing and notes a slide whose still is no longer
   what its page draws, or whose page isn't there. Nothing redraws a design
-  by itself.
+  by itself. In Slide Studio, a writer changing a kit template's setting
+  draws that design again; a change of theme or shape there draws nothing,
+  and Studio says how many designs are drawn in the old look and offers
+  Redraw Designs, which draws them all as one step of undo.
+- **From Slide Studio's gallery.** Add Design shows the kit's nine
+  templates drawn in the deck's look, and inserts one as a new slide, drawn
+  whole, with a placeholder block in each frame: a design you find there
+  is a kit template's, its `page` `lamp/kit/templates/<name>.html`.
 - **What the page may load.** Files in its folder, Lamp's kit and Lamp's
   three.js, under the same content security policy as an animation's page:
   no network, `eval`, workers or WebAssembly, and no link or hard link.

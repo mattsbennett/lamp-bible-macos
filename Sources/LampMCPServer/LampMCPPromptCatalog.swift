@@ -358,11 +358,13 @@ public enum LampMCPPromptCatalog {
       that and cuts it straight at the frame's edge, so keep the frame that \
       much larger than its words.
     - **A drawn background for structure**: cards, bands, tables, steps and \
-      timelines drawn by a design page in `Assets`. Use a template first: a \
-      six-line page loading `/lamp/kit/kit.css`, `/lamp/kit/kit.js` and \
-      `/lamp/kit/templates/<name>.js` (`section`, `statement`, `number`, \
-      `word-study`, `quote`, `cards`, `table`, `steps` or `timeline`), its \
-      settings given to `render_design`. For a design no template draws, write \
+      timelines drawn by a design page. Use a template first: give \
+      `render_design` its own page, `lamp/kit/templates/<name>.html` \
+      (`section`, `statement`, `number`, `word-study`, `quote`, `cards`, \
+      `table`, `steps` or `timeline`), drawn from Lamp's kit alone, whose \
+      settings Slide Studio offers the writer as controls; or a six-line page \
+      in `Assets` loading `/lamp/kit/kit.css`, `/lamp/kit/kit.js` and \
+      `/lamp/kit/templates/<name>.js`. Give its settings to `render_design`. For a design no template draws, write \
       a page of your own from the kit's classes, or a canvas page that takes \
       its colours from `lampKit.color` and places each frame with \
       `lampKit.frame` at the rect it drew; take every colour from Lamp's theme \

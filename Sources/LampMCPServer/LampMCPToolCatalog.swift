@@ -537,7 +537,8 @@ public enum LampMCPToolCatalog {
             the page once it has loaded, its fonts and pictures are ready and \
             window.lamp?.ready has settled, calling window.lamp.render(0) if it \
             has one, and writes the still beside the page, named after the page \
-            and what was drawn (Assets/name-1a2b3c4d.jpg). It never writes the \
+            and what was drawn (Assets/name-1a2b3c4d5e6f7a8b.jpg); a kit \
+            template's, in Assets. It never writes the \
             deck. Returns frames (each frame's rect for the words, with surface, \
             what the page drew for them to stand on), takes, the page's \
             settings, applied (what window.lampSettings held), with (a \
@@ -552,7 +553,7 @@ public enum LampMCPToolCatalog {
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
-                    "page": string("The page, relative to the workspace, under Assets, such as Assets/cards.html."),
+                    "page": string("The page, relative to the workspace, under Assets, such as Assets/cards.html; or one of Lamp's kit templates by its own name, such as lamp/kit/templates/cards.html, drawn from the kit alone."),
                     "deck": string("The deck file, relative to the workspace, such as presentation.lampdeck: its theme, and its aspect for the size. Give this or theme."),
                     "slide": integer("With deck: the slide, from 1, whose own theme and ground are laid over the deck's."),
                     "theme": .object([
