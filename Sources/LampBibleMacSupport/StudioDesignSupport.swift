@@ -848,6 +848,52 @@ public final class LampStudioDesigner {
         }
     }
 
+    // MARK: - The gallery (core record 0139)
+
+    @ObservationIgnored private var tiles: [String: CGImage] = [:]
+
+    /// `page`, a kit template, drawn small in `look` with its default
+    /// settings, in memory, for the gallery: nothing is written. Kept while
+    /// Studio is open, by page and look. Nil where it can't be drawn.
+    public func tile(_ page: String, in look: LampStudioLook) async -> CGImage? {
+        let small = LampDesignRenderer.Size(width: look.size.width / 3 / 2 * 2, height: look.size.height / 3 / 2 * 2)
+        let key = page + "\u{0}" + (String(data: (try? JSONEncoder().encode([look.theme])) ?? Data(), encoding: .utf8) ?? "")
+            + "\u{0}\(small.width)x\(small.height)"
+        if let kept = tiles[key] { return kept }
+        guard let renderer = try? await session(),
+              let picture = try? await renderer.render(
+                page: page, in: URL(fileURLWithPath: "/var/empty"), size: small, theme: look.theme
+              )
+        else { return nil }
+        tiles[key] = picture.still
+        return picture.still
+    }
+
+    /// `page`, a kit template, drawn with its default settings for a new
+    /// slide of `deck`, in the deck's look, its still written into the
+    /// library and held by `hold` from the prune until the deck on screen
+    /// names it (core record 0137): what the gallery inserts (0139).
+    public func drawTemplate(
+        _ page: String, in deck: LampPresentationDeck, holding hold: LampPresentationAssetHolds.Hold
+    ) async throws -> LampStudioTemplateDrawing {
+        let slide = LampPresentationSlide(layout: .blank)
+        let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+        let renderer = try await session()
+        let picture = try await renderer.render(
+            page: page, in: URL(fileURLWithPath: "/var/empty"), size: size, theme: theme
+        )
+        drawn += 1
+        schemas[page] = picture.settings
+        let still = try await LampStudioStill.write(picture.still, page: page, size: size, assets: assets, holding: hold)
+        return LampStudioTemplateDrawing(
+            drawing: LampStudioDrawing(
+                slideID: "", page: page, settings: [:], theme: theme, size: size, still: still, with: picture.fingerprint,
+                frames: LampDesignTool.deckFrames(of: picture.frames)
+            ),
+            takes: Dictionary(picture.frames.map { ($0.name, $0.takes ?? []) }, uniquingKeysWith: { first, _ in first })
+        )
+    }
+
     // MARK: - Redraw Designs
 
     /// How far Studio's Redraw Designs is: designs drawn, of how many.
@@ -1045,5 +1091,92 @@ public extension LampDeckEditHistory {
         guard canRedo else { return nil }
         designer?.forgetAll()
         return redo(from: current)
+    }
+}
+
+/// A kit template drawn for a new slide, and the kinds of block each of its
+/// frames takes, by frame (core record 0139).
+public struct LampStudioTemplateDrawing: Sendable {
+    public var drawing: LampStudioDrawing
+    public var takes: [String: [String]]
+
+    public init(drawing: LampStudioDrawing, takes: [String: [String]]) {
+        self.drawing = drawing
+        self.takes = takes
+    }
+}
+
+/// Studio's gallery of the kit's templates (core record 0139): a row for
+/// each, its name in the gallery and the plain layout an older Lamp lays
+/// its blocks out in, and the slide a drawn template makes.
+public enum LampStudioGallery {
+    public struct Template: Equatable, Sendable {
+        /// The template's page's name in the kit, `templates/<name>.html`.
+        public var name: String
+        /// As the gallery says it.
+        public var title: String
+        /// What an older Lamp, which draws no composition, lays it out as.
+        public var layout: LampPresentationSlideLayout
+
+        /// The page a design names (core record 0135).
+        public var page: String { LampDesignRenderer.kitPagePrefix + name + ".html" }
+    }
+
+    /// The kit's nine templates, in the order the gallery shows them.
+    public static let templates: [Template] = [
+        Template(name: "statement", title: "Statement", layout: .title),
+        Template(name: "section", title: "Section", layout: .title),
+        Template(name: "quote", title: "Quote", layout: .quotation),
+        Template(name: "number", title: "Number", layout: .titleAndBody),
+        Template(name: "cards", title: "Cards", layout: .titleAndBody),
+        Template(name: "steps", title: "Steps", layout: .titleAndBody),
+        Template(name: "timeline", title: "Timeline", layout: .titleAndBody),
+        Template(name: "table", title: "Table", layout: .titleAndBody),
+        Template(name: "word-study", title: "Word Study", layout: .titleAndBody),
+    ]
+
+    /// The kinds a frame's block is chosen from, first first.
+    static let kinds: [LampPresentationBlockKind] = [.title, .subtitle, .body, .quotation, .scripture, .citation]
+
+    /// The words a new block of `kind` holds until the author writes over
+    /// them.
+    public static func placeholder(for kind: LampPresentationBlockKind) -> String {
+        switch kind {
+        case .title: "Title"
+        case .subtitle: "Subtitle"
+        case .quotation: "A quotation"
+        case .scripture: "A passage"
+        case .citation: "Source"
+        default: "Words"
+        }
+    }
+
+    /// `deck` with a slide made from `drawn`, a drawing of `template`,
+    /// after the slide `after` or last, and the new slide's ID; nil where it
+    /// can't be written (`LampStudioDesign.applying`). One block a frame,
+    /// of the first kind the frame takes of `kinds`, holding its
+    /// placeholder words and naming the frame; the template's layout; the
+    /// design written whole.
+    public static func inserting(
+        _ template: Template, drawn: LampStudioTemplateDrawing, into deck: LampPresentationDeck, after: String?
+    ) -> (deck: LampPresentationDeck, slideID: String)? {
+        let blocks: [LampPresentationBlock] = drawn.drawing.frames.compactMap { frame in
+            guard let name = frame.trimmedName else { return nil }
+            let takes = Set(drawn.takes[name] ?? [])
+            let kind = kinds.first { takes.contains($0.rawValue) } ?? .body
+            var block = LampPresentationBlock(kind: kind, text: placeholder(for: kind))
+            block.frame = name
+            return block
+        }
+        let slide = LampPresentationSlide(layout: template.layout, blocks: blocks)
+        var drawing = drawn.drawing
+        drawing.slideID = slide.id
+        var edited = deck
+        let index = after.flatMap { id in deck.slides.firstIndex { $0.id == id } }.map { $0 + 1 } ?? deck.slides.count
+        edited.slides.insert(slide, at: index)
+        let alt = blocks.first { $0.kind == .title }?.text ?? template.title
+        guard let written = LampStudioDesign.applying(drawing, to: edited, asking: template.page, settings: [:], altText: alt)
+        else { return nil }
+        return (written, slide.id)
     }
 }

@@ -402,6 +402,9 @@ struct SlideStudioView: View {
     @State private var looks = LampStudioLooks()
     /// How many designs the last Redraw Designs couldn't draw.
     @State private var redrawFailures = 0
+    @State private var showingGallery = false
+    /// The template the gallery is drawing to insert, if one.
+    @State private var insertingTemplate: String?
     /// Counts drawings that left the deck as it was, so the canvas is drawn
     /// again for a still written back under its own name.
     @State private var stillsRedrawn = 0
@@ -512,6 +515,43 @@ struct SlideStudioView: View {
     /// Whether the deck holds a design Redraw Designs would draw.
     private var deckHasKitDesign: Bool {
         deck?.slides.contains { $0.design?.page.map(LampDesignRenderer.isKitPage) == true } == true
+    }
+
+    /// Draws `template` and inserts it after the selected slide, as one
+    /// step of undo, its still held from the prune until the deck on screen
+    /// names it (core records 0137 and 0139).
+    private func insertTemplate(_ template: LampStudioGallery.Template) {
+        guard let designer, insertingTemplate == nil, let opened = deck else { return }
+        insertingTemplate = template.name
+        Task { @MainActor in
+            let hold = LampPresentationAssetHolds.hold()
+            defer {
+                hold.release()
+                insertingTemplate = nil
+            }
+            do {
+                let drawn = try await designer.drawTemplate(template.page, in: opened, holding: hold)
+                guard let current = deck, current.id == opened.id,
+                      let (edited, slideID) = LampStudioGallery.inserting(
+                        template, drawn: drawn, into: current, after: selectedSlideID
+                      )
+                else {
+                    errorMessage = "Lamp couldn’t add the \(template.title) design to this deck as it is now."
+                    return
+                }
+                looks.note(
+                    drawn.drawing.still, with: drawn.drawing.with,
+                    drawnIn: .init(theme: drawn.drawing.theme, size: drawn.drawing.size)
+                )
+                history.noteInteraction(.choice)
+                deck = edited
+                history.onScreen = edited
+                selectedSlideID = slideID
+                showingGallery = false
+            } catch {
+                errorMessage = "Lamp couldn’t draw the \(template.title) design: \(error.localizedDescription)"
+            }
+        }
     }
 
     private func redrawDesigns() {
@@ -1177,6 +1217,19 @@ struct SlideStudioView: View {
                 Button("Add Slide", systemImage: "plus") { addSlide() }
                 .buttonStyle(.lampSecondary)
                 .controlSize(.small)
+                // The kit's templates, drawn in this deck's look (core
+                // record 0139).
+                Button("Add Design", systemImage: "square.grid.3x3") { showingGallery = true }
+                    .buttonStyle(.lampSecondary)
+                    .controlSize(.small)
+                    .disabled(designer == nil || deck == nil)
+                    .popover(isPresented: $showingGallery, arrowEdge: .top) {
+                        if let designer, let deck {
+                            StudioGallery(deck: deck, designer: designer, inserting: insertingTemplate) { template in
+                                insertTemplate(template)
+                            }
+                        }
+                    }
                 Spacer()
                 Button("Move Up", systemImage: "arrow.up") { moveSlide(by: -1) }
                     .labelStyle(.iconOnly)
@@ -5239,6 +5292,68 @@ enum LampStudioDesignTiming {
             try? handle.close()
         } else {
             try? Data(line.utf8).write(to: URL(fileURLWithPath: path))
+        }
+    }
+}
+
+/// The kit's templates, each drawn small in the deck's look, in memory:
+/// one chosen is drawn whole and inserted (core record 0139).
+private struct StudioGallery: View {
+    let deck: LampPresentationDeck
+    let designer: LampStudioDesigner
+    let inserting: String?
+    let insert: (LampStudioGallery.Template) -> Void
+    @State private var tiles: [String: CGImage] = [:]
+
+    private struct LookKey: Equatable {
+        let theme: LampPresentationTheme
+        let aspect: LampPresentationAspectRatio
+    }
+
+    private var look: LampStudioLook { LampStudioLook(of: LampPresentationSlide(layout: .blank), in: deck) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Add a Design").font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(168), spacing: 10), count: 3), spacing: 10) {
+                ForEach(LampStudioGallery.templates, id: \.name) { template in
+                    Button { insert(template) } label: {
+                        VStack(spacing: 5) {
+                            ZStack {
+                                Color.lampCardStroke.opacity(0.2)
+                                if let tile = tiles[template.name] {
+                                    Image(decorative: tile, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                                } else {
+                                    ProgressView().controlSize(.small)
+                                }
+                                if inserting == template.name {
+                                    Color.black.opacity(0.35)
+                                    ProgressView().controlSize(.small)
+                                }
+                            }
+                            .aspectRatio(deck.aspectRatio.ratio, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.lampCardStroke)
+                            }
+                            Text(template.title).font(.caption)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(inserting != nil)
+                    .help("Add a \(template.title) slide after this one")
+                }
+            }
+        }
+        .padding(14)
+        // Drawn one after another in the deck's look; another look draws
+        // them again.
+        .task(id: LookKey(theme: deck.theme, aspect: deck.aspectRatio)) {
+            tiles = [:]
+            let look = look
+            for template in LampStudioGallery.templates {
+                if let tile = await designer.tile(template.page, in: look) { tiles[template.name] = tile }
+            }
         }
     }
 }
