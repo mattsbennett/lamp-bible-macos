@@ -1725,7 +1725,11 @@ struct DeckValidatorAgreementTests {
             // A drawn design with its page and fingerprint: neither is
             // warned of (core record 0140).
             slide(31, design: #"{"page":"Assets/p.html","still":"Assets/s31.png","drawn":{"with":"w","frames":[]}}"#,
-                  blocks: [title("t31")])
+                  blocks: [title("t31")]),
+            // A still Lamp can't draw: warned of as such, and not for its
+            // page or fingerprint (Codex, on item 10's ninth commit).
+            slide(32, design: #"{"still":23}"#, blocks: [title("t32")]),
+            slide(33, design: #"{"still":""}"#, blocks: [title("t33")])
         ]
         let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
             + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
@@ -1751,6 +1755,9 @@ struct DeckValidatorAgreementTests {
         #expect(fromSwift.isSuperset(of: ["slides[4].design.page", "slides[9].design.page", "slides[9].design.drawn.with"]))
         #expect(!fromSwift.contains("slides[4].design.drawn.with") && !fromSwift.contains("slides[3].design.page"))
         #expect(!fromSwift.contains("slides[15].design.page") && !fromSwift.contains("slides[15].design.drawn.with"))
+        #expect(fromSwift.contains("slides[16].design.still") && fromSwift.contains("slides[17].design.still"))
+        #expect(!["slides[16].design.page", "slides[16].design.drawn.with", "slides[17].design.page", "slides[17].design.drawn.with"]
+            .contains { fromSwift.contains($0) })
         #expect(!fromSwift.contains("slides[5].blocks[2].clip"))
         #expect(!fromSwift.contains("slides[8].blocks[2].clip"))
         #expect(fromSwift.contains("slides[9].design.settings.big") && fromSwift.contains("slides[9].design.settings.family"))

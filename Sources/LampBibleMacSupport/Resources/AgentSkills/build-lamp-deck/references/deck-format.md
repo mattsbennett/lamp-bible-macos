@@ -1097,7 +1097,10 @@ with no page of yours at all: Lamp draws it from its kit alone, so it draws
 the same on any Mac, and writes the still in `Assets`. Prefer this for a
 template: Slide Studio shows such a design's settings as controls the
 writer can change, and draws it again in a new theme when asked; a design
-whose page is in the workspace it draws only as stored.
+whose page is in the workspace it draws only as stored. A kit page reads no
+file of the workspace, so a `word-study` with a `picture` needs the
+six-line page in `Assets`, beside the picture; Studio offers no `picture`
+setting.
 
 Name another template in place of `cards`, and choose its settings with
 `render_design`'s `settings`, such as `{"columns": 4, "rule": false}`. Each

@@ -2468,7 +2468,9 @@ def design_warnings(slide: dict, blocks: list, composed, path: str) -> list[str]
     # A drawn design with no page, or no fingerprint of what drew it, is
     # drawn as stored and never checked: render_deck can't say when it is
     # stale, and Studio can't draw it again (record 0140).
-    if design.get("still") is not None:
+    # A still Lamp can draw: one it can't is warned of above, and the slide
+    # drawn as if it had no design (Codex, on item 10's ninth commit).
+    if design_still(slide) is not None:
         if design.get("page") is None and "page" not in unreadable:
             warnings.append(
                 f"{path}.design.page: this design names no page, so it is drawn as stored and never checked "
