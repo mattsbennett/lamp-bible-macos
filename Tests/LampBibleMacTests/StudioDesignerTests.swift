@@ -309,4 +309,172 @@ struct StudioDesignerTests {
         designer.forgetAll()
         #expect(designer.failures.isEmpty)
     }
+
+    /// A read of a page's controls asked while the slide's drawing of that
+    /// page is on its way, as the inspector asks on opening it, doesn't take
+    /// the waiting drawing's place; one of another page, as after a reload
+    /// changed the slide's page, is asked (Codex, on item 10's sixth commit).
+    @Test func aReadOfTheControlsDoesntDisplaceADrawing() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        designer.ask(Self.request(2))
+        designer.ask(Self.request(3))
+        designer.ask(Self.request(3, writes: false))
+        await designer.settled()
+        #expect(landed.drawings.map(\.1) == [Self.request(3)])
+        designer.ask(Self.request(2))
+        var other = Self.request(2, writes: false)
+        other.page = "lamp/kit/templates/quote.html"
+        designer.ask(other)
+        await designer.settled()
+        #expect(designer.schemas["lamp/kit/templates/quote.html"] != nil)
+    }
+
+    // MARK: - Redraw Designs (core record 0138)
+
+    /// Deck "d": slides s and u holding the cards design, drawn some time
+    /// ago (`with` no drawing gives), and t holding none.
+    static func themedDeck() -> LampPresentationDeck {
+        func slide(_ id: String, designed: Bool) -> LampPresentationSlide {
+            var slide = LampPresentationSlide(id: id, layout: .titleAndBody, blocks: [.init(kind: .title, text: id)])
+            if designed {
+                slide.design = LampPresentationSlideDesign(
+                    page: page, settings: ["columns": .number(3)], still: "Assets/cards-\(id).jpg", drawn: .init(with: "old")
+                )
+            }
+            return slide
+        }
+        var deck = LampPresentationDeck(
+            title: "D", theme: .vespers, slides: [slide("s", designed: true), slide("t", designed: false), slide("u", designed: true)]
+        )
+        deck.id = "d"
+        return deck
+    }
+
+    final class Batches { var landed: [[LampStudioDrawing]] = [] }
+
+    /// A theme, ground or shape edit asks for nothing: it names the kit
+    /// designs it left in the old look, for Studio to say so, and the
+    /// designer draws nothing.
+    @Test func aThemeEditQueuesNothing() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let (designer, session) = Self.designer(assets, Landed())
+        defer { session.close() }
+        let before = Self.themedDeck()
+        var themed = before
+        themed.theme.accentColor = "#22AA88"
+        #expect(LampStudioDesign.designsInOldLook(from: before, to: themed) == ["s", "u"])
+        var shaped = before
+        shaped.aspectRatio = .standard
+        #expect(LampStudioDesign.designsInOldLook(from: before, to: shaped) == ["s", "u"])
+        var grounded = before
+        grounded.slides[2].backgroundColor = "#000000"
+        #expect(LampStudioDesign.designsInOldLook(from: before, to: grounded) == ["u"])
+        var retitled = before
+        retitled.slides[0].blocks[0].text = "S"
+        #expect(LampStudioDesign.designsInOldLook(from: before, to: retitled).isEmpty)
+        await designer.settled()
+        #expect(designer.drawn == 0 && designer.batch == nil && !designer.isDrawing("s") && !designer.isDrawing("u"))
+    }
+
+    /// Redraw Designs draws every kit design and is written as one step:
+    /// one undo puts every old still back. Asked again with nothing
+    /// changed, it writes no still and makes no step.
+    @Test func redrawDesignsIsOneStepAndNoneWhereNothingChanged() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let (designer, session) = Self.designer(assets, Landed())
+        defer { session.close() }
+        let batches = Batches()
+        designer.batchLanded = { batches.landed.append($0) }
+        var themed = Self.themedDeck()
+        themed.theme.backgroundColor = "#202A44"
+
+        designer.redrawAll(themed)
+        #expect(designer.batch == .init(drawn: 0, total: 2))
+        await designer.settled()
+        #expect(designer.batch == nil && designer.failures.isEmpty)
+        let drawings = try #require(batches.landed.first)
+        #expect(drawings.map(\.slideID) == ["s", "u"])
+        let redrawn = try #require(LampStudioDesign.applyingBatch(drawings, to: themed, skipping: { _ in false }, altText: { _ in "A" }))
+        #expect(redrawn.slides[0].design?.still != themed.slides[0].design?.still)
+        #expect(redrawn.slides[2].design?.still != themed.slides[2].design?.still)
+        #expect(redrawn.slides[1] == themed.slides[1])
+
+        // One step: one undo restores every still.
+        let history = LampDeckEditHistory()
+        history.noteInteraction(.choice)
+        history.record(themed)
+        #expect(history.undo(from: redrawn) == themed)
+        #expect(!history.canUndo)
+
+        // A slide skipped, as one whose setting is on its way, keeps its own.
+        let skipping = try #require(LampStudioDesign.applyingBatch(drawings, to: themed, skipping: { $0 == "s" }, altText: { _ in "A" }))
+        #expect(skipping.slides[0] == themed.slides[0] && skipping.slides[2] != themed.slides[2])
+
+        // Nothing changed since: nothing drawn differently, no step.
+        designer.redrawAll(redrawn)
+        await designer.settled()
+        #expect(batches.landed.count == 2 && batches.landed[1].isEmpty)
+        #expect(LampStudioDesign.applyingBatch(batches.landed[1], to: redrawn, skipping: { _ in false }, altText: { _ in "A" }) == nil)
+    }
+
+    /// A setting edited on one slide while Redraw Designs draws wins for
+    /// that slide: the batch's drawing of it, made with the settings before,
+    /// is dropped by the same check, and the other slides are redrawn.
+    @Test func aSettingEditMidBatchWinsForItsSlide() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        var deck = Self.themedDeck()
+        deck.theme.backgroundColor = "#202A44"
+        designer.landed = { drawing, request in
+            if let edited = designer.applying(drawing, for: request, to: deck, altText: "A") { deck = edited }
+        }
+        designer.batchLanded = { drawings in
+            if let edited = LampStudioDesign.applyingBatch(
+                drawings, to: deck, skipping: { designer.isDrawing($0) }, altText: { _ in "A" }
+            ) { deck = edited }
+        }
+        let before = deck
+        designer.redrawAll(deck)
+        let (theme, size) = LampDesignTool.theme(of: deck.slides[0], in: deck)
+        designer.ask(.init(
+            deckID: "d", slideID: "s", page: Self.page, settings: ["columns": .number(2)], theme: theme, size: size,
+            design: deck.slides[0].design
+        ))
+        await designer.settled()
+        #expect(deck.slides[0].design?.settings == ["columns": .number(2)])
+        #expect(deck.slides[2].design?.still != before.slides[2].design?.still)
+    }
+
+    /// A theme or shape edit while Redraw Designs draws cancels it, as
+    /// Studio cancels it on such an edit: nothing it drew is handed over.
+    @Test func aThemeEditMidBatchCancelsIt() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let (designer, session) = Self.designer(assets, Landed())
+        defer { session.close() }
+        let batches = Batches()
+        designer.batchLanded = { batches.landed.append($0) }
+        let deck = Self.themedDeck()
+        var themed = deck
+        themed.theme.backgroundColor = "#202A44"
+        // Before it starts, and midway, its first design drawn.
+        designer.redrawAll(deck)
+        if !LampStudioDesign.designsInOldLook(from: deck, to: themed).isEmpty { designer.cancelBatch() }
+        #expect(designer.batch == nil)
+        await designer.settled()
+        designer.redrawAll(deck)
+        while designer.batch?.drawn != 1 { await Task.yield() }
+        if !LampStudioDesign.designsInOldLook(from: deck, to: themed).isEmpty { designer.cancelBatch() }
+        await designer.settled()
+        #expect(batches.landed.isEmpty && designer.batch == nil)
+    }
 }

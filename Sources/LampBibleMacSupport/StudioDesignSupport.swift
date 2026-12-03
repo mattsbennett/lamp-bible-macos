@@ -314,6 +314,44 @@ public enum LampStudioDesign {
         return edited
     }
 
+    /// The slides of `updated` whose kit design an edit from `previous`, the
+    /// same deck, left drawn in the old look: another theme, ground or shape
+    /// (`LampDesignTool.theme(of:in:)`). Nothing is redrawn for them (core
+    /// record 0130); Studio says how many, and offers Redraw Designs (0138).
+    public static func designsInOldLook(from previous: LampPresentationDeck, to updated: LampPresentationDeck) -> Set<String> {
+        guard previous.id == updated.id else { return [] }
+        let before = Dictionary(previous.slides.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return Set(updated.slides.compactMap { slide in
+            guard let page = slide.design?.page, LampDesignRenderer.isKitPage(page), let was = before[slide.id] else { return nil }
+            let (theme, size) = LampDesignTool.theme(of: slide, in: updated)
+            let (wasTheme, wasSize) = LampDesignTool.theme(of: was, in: previous)
+            return size != wasSize || !sameBytes(theme, wasTheme) ? slide.id : nil
+        })
+    }
+
+    /// `deck` with each of `drawings`, a Redraw Designs, written into its
+    /// slide, or nil where none changes it, as one step of undo (core record
+    /// 0138). A slide takes its drawing only where its page, settings, theme
+    /// and size are still those it was drawn for (`applying`), and not where
+    /// `skipping` says, as where a setting's own drawing is on its way: that
+    /// edit wins for its slide.
+    public static func applyingBatch(
+        _ drawings: [LampStudioDrawing], to deck: LampPresentationDeck, skipping: (String) -> Bool,
+        altText: (LampPresentationSlide) -> String
+    ) -> LampPresentationDeck? {
+        var edited = deck
+        for drawing in drawings where !skipping(drawing.slideID) {
+            guard let slide = edited.slides.first(where: { $0.id == drawing.slideID }),
+                  let page = slide.design?.page,
+                  let next = applying(
+                    drawing, to: edited, asking: page, settings: slide.design?.settings ?? [:], altText: altText(slide)
+                  )
+            else { continue }
+            edited = next
+        }
+        return edited == deck ? nil : edited
+    }
+
     /// Whether two inputs are the same bytes, as the page is handed them and
     /// the fingerprint hashes them: Swift's `String` holds `é` composed and
     /// decomposed equal, and a page may draw them apart (Codex, on item 10's
@@ -366,16 +404,11 @@ public enum LampStudioDesign {
 /// design layer plan's item 10): a slide has at most one drawing in flight
 /// and one waiting; a newer ask replaces the one waiting, so a drag of ten
 /// steps draws at most twice, its first and its last. A drawing that lands
-/// starts the slide's waiting one. Asked for every design at once, as a
-/// theme edit asks, the selected slide's comes first. A plain value: what
-/// is drawn when is decided here, and the drawing itself elsewhere.
+/// starts the slide's waiting one. A plain value: what is drawn when is
+/// decided here, and the drawing itself elsewhere.
 public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
     private var inFlight: [String: Request] = [:]
     private var waiting: [String: Request] = [:]
-    /// A batch held back behind the selected slide's redraw, which waits
-    /// for that slide's drawing in flight, so the selected slide's is still
-    /// the first to start (Codex, on item 10's second commit).
-    private var held: (holder: String, requests: [(slideID: String, request: Request)])?
 
     public init() {}
 
@@ -391,45 +424,19 @@ public struct LampStudioRedraws<Request: Equatable & Sendable>: Sendable {
         return request
     }
 
-    /// Asks for each of `requests` at once, the slide `selected` first:
-    /// what to draw now, in that order. Where the selected slide is
-    /// already drawing, its redraw waits for that drawing and the rest wait
-    /// with it, starting once it does.
-    public mutating func askAll(_ requests: [(slideID: String, request: Request)], selected: String?) -> [Request] {
-        let mine = requests.filter { $0.slideID == selected }, others = requests.filter { $0.slideID != selected }
-        if let selected, let first = mine.last, inFlight[selected] != nil {
-            waiting[selected] = first.request
-            held = (selected, (held?.requests ?? []) + others)
-            return []
-        }
-        return (mine + others).compactMap { ask($0.request, for: $0.slideID) }
-    }
-
-    /// The slide's drawing in flight has landed, applied or not: what to
-    /// draw next, in order: its waiting request, if any, then any batch
-    /// held behind it.
-    public mutating func landed(for slideID: String) -> [Request] {
+    /// The slide's drawing in flight has landed, applied or not: its
+    /// waiting request, to draw next, if any.
+    public mutating func landed(for slideID: String) -> Request? {
         inFlight[slideID] = nil
-        var next: [Request] = []
-        if let waited = waiting.removeValue(forKey: slideID) {
-            inFlight[slideID] = waited
-            next.append(waited)
-        }
-        return next + released(by: slideID)
+        guard let waited = waiting.removeValue(forKey: slideID) else { return nil }
+        inFlight[slideID] = waited
+        return waited
     }
 
     /// The slide is gone: nothing more is drawn for it, and its drawing in
-    /// flight, when it lands, starts nothing. What to draw now: any batch
-    /// held behind it.
-    public mutating func forget(_ slideID: String) -> [Request] {
+    /// flight, when it lands, starts nothing.
+    public mutating func forget(_ slideID: String) {
         waiting[slideID] = nil
-        return released(by: slideID)
-    }
-
-    private mutating func released(by slideID: String) -> [Request] {
-        guard let batch = held, batch.holder == slideID else { return [] }
-        held = nil
-        return batch.requests.compactMap { ask($0.request, for: $0.slideID) }
     }
 
     /// Whether the slide has a drawing in flight or waiting, for Studio to
@@ -603,6 +610,7 @@ public final class LampStudioDesigner {
     /// lands in no deck. For an undo, a redo or another deck, where what
     /// was asked no longer stands (Codex, on item 10's fifth commit).
     public func forgetAll() {
+        cancelBatch()
         asked = [:]
         askedAt = [:]
         // Said of what was asked, as on another deck whose slides may share
@@ -614,6 +622,10 @@ public final class LampStudioDesigner {
     /// Asks for `request`: drawn now where its slide has none in flight,
     /// else waiting in place of any that was.
     public func ask(_ request: Request) {
+        // A drawing of the same page on its way for the slide reports the
+        // page's controls as it lands: a read of them alone would take its
+        // place (Codex, on item 10's sixth commit).
+        if !request.writes, isDrawing(request.slideID), asked[request.slideID]?.page == request.page { return }
         var request = request
         request.epoch = epoch
         if request.writes {
@@ -624,23 +636,11 @@ public final class LampStudioDesigner {
         if let now = redraws.ask(request, for: request.slideID) { start(now) }
     }
 
-    /// Asks for each of `requests` at once, the slide `selected` first.
-    public func askAll(_ requests: [Request], selected: String?) {
-        let requests = requests.map { var request = $0; request.epoch = epoch; return request }
-        let now = ContinuousClock.now
-        for request in requests where request.writes {
-            askedAt[request.slideID] = now
-            asked[request.slideID] = Asked(page: request.page, settings: request.settings, over: request.design)
-        }
-        drawingSlides.formUnion(requests.map(\.slideID))
-        for request in redraws.askAll(requests.map { ($0.slideID, $0) }, selected: selected) { start(request) }
-    }
-
     /// The slide is gone: nothing more is drawn for it.
     public func forget(_ slideID: String) {
         askedAt[slideID] = nil
         asked[slideID] = nil
-        for request in redraws.forget(slideID) { start(request) }
+        redraws.forget(slideID)
         if !redraws.isDrawing(slideID) { drawingSlides.remove(slideID) }
     }
 
@@ -655,14 +655,114 @@ public final class LampStudioDesigner {
         running += 1
         Task { @MainActor in
             await draw(request)
-            for next in redraws.landed(for: request.slideID) { start(next) }
+            if let next = redraws.landed(for: request.slideID) { start(next) }
             if !redraws.isDrawing(request.slideID) { drawingSlides.remove(request.slideID) }
-            running -= 1
-            if running == 0 {
-                let woken = waiters
-                waiters = []
-                woken.forEach { $0.resume() }
+            finished()
+        }
+    }
+
+    private func finished() {
+        running -= 1
+        if running == 0 {
+            let woken = waiters
+            waiters = []
+            woken.forEach { $0.resume() }
+        }
+    }
+
+    // MARK: - Redraw Designs
+
+    /// How far Studio's Redraw Designs is: designs drawn, of how many.
+    public struct Batch: Equatable, Sendable {
+        public var drawn: Int
+        public var total: Int
+    }
+
+    /// The Redraw Designs under way, if one is.
+    public private(set) var batch: Batch?
+    /// Told once a Redraw Designs has drawn every design, each landed or
+    /// failed: the drawings whose stills changed, each written into the
+    /// library and held from the prune until this returns. Studio writes
+    /// them into the deck as one step (`LampStudioDesign.applyingBatch`).
+    /// Never told of a batch cancelled.
+    public var batchLanded: (([LampStudioDrawing]) -> Void)?
+    @ObservationIgnored private var batchTask: Task<Void, Never>?
+
+    /// Draws every kit design in `deck` again, as the deck holds it, one
+    /// after another: Studio's Redraw Designs (core record 0138). A design
+    /// whose drawing comes back with the fingerprint it holds, its still
+    /// there, is left alone. Cancels one under way.
+    public func redrawAll(_ deck: LampPresentationDeck) {
+        cancelBatch()
+        let jobs: [Request] = deck.slides.compactMap { slide in
+            guard let design = slide.design, let page = design.page, LampDesignRenderer.isKitPage(page) else { return nil }
+            let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+            return Request(
+                deckID: deck.id, slideID: slide.id, page: page, settings: design.settings ?? [:], theme: theme,
+                size: size, design: design
+            )
+        }
+        guard !jobs.isEmpty else { return }
+        batch = Batch(drawn: 0, total: jobs.count)
+        running += 1
+        batchTask = Task { @MainActor in
+            var drawings: [LampStudioDrawing] = []
+            var holds: [LampPresentationAssetHolds.Hold] = []
+            defer {
+                holds.forEach { $0.release() }
+                finished()
             }
+            for job in jobs {
+                if Task.isCancelled { return }
+                let hold = LampPresentationAssetHolds.hold()
+                holds.append(hold)
+                if let drawing = await drawForBatch(job, holding: hold) { drawings.append(drawing) }
+                if Task.isCancelled { return }
+                batch?.drawn += 1
+            }
+            batch = nil
+            batchTask = nil
+            batchLanded?(drawings)
+        }
+    }
+
+    /// Stops the Redraw Designs under way, if one is: nothing it drew is
+    /// written into the deck. As a theme or shape edit stops it (core
+    /// record 0138).
+    public func cancelBatch() {
+        batchTask?.cancel()
+        batchTask = nil
+        batch = nil
+    }
+
+    private func drawForBatch(_ job: Request, holding hold: LampPresentationAssetHolds.Hold) async -> LampStudioDrawing? {
+        do {
+            let renderer = try await session()
+            let values = try LampDesignTool.checkedSettings(LampDesignTool.pageValues(of: job.settings))
+            let picture = try await renderer.render(
+                page: job.page, in: URL(fileURLWithPath: "/var/empty"), size: job.size, theme: job.theme, settings: values
+            )
+            drawn += 1
+            schemas[job.page] = picture.settings
+            failures[job.slideID] = nil
+            // Drawn as it was: left alone, and nothing written.
+            if let design = job.design, design.drawn?.with == picture.fingerprint,
+               !stillIsMissing(LampPresentationSlide(id: job.slideID, layout: .blank, blocks: [], design: design)) {
+                return nil
+            }
+            try Task.checkCancellation()
+            let still = try await LampStudioStill.write(
+                picture.still, page: job.page, size: job.size, assets: assets, holding: hold
+            )
+            return LampStudioDrawing(
+                slideID: job.slideID, page: job.page, settings: job.settings, theme: job.theme, size: job.size,
+                still: still, with: picture.fingerprint, frames: LampDesignTool.deckFrames(of: picture.frames)
+            )
+        } catch is CancellationError {
+            return nil
+        } catch {
+            if !Task.isCancelled { failures[job.slideID] = error.localizedDescription }
+            return nil
         }
     }
 

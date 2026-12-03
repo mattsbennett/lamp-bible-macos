@@ -392,6 +392,10 @@ struct SlideStudioView: View {
     /// Draws the slides' designs again as their settings change (the slide
     /// design layer plan's item 10), made once the window is up.
     @State private var designer: LampStudioDesigner?
+    /// The slides whose kit design an edit here left drawn in the old look,
+    /// as a theme edit does: said, with Redraw Designs beside it, and never
+    /// redrawn by themselves (core records 0130 and 0138).
+    @State private var designsInOldLook: Set<String> = []
     /// Counts drawings that left the deck as it was, so the canvas is drawn
     /// again for a still written back under its own name.
     @State private var stillsRedrawn = 0
@@ -432,6 +436,19 @@ struct SlideStudioView: View {
             session.renderer = renderer
             return renderer
         }
+        // Redraw Designs, written when its last drawing lands or fails, as
+        // one step of its own (core record 0138).
+        made.batchLanded = { [weak made] drawings in
+            designsInOldLook = []
+            guard let made, let current = deck,
+                  let edited = LampStudioDesign.applyingBatch(
+                    drawings, to: current, skipping: { made.isDrawing($0) }, altText: Self.designAltText(of:)
+                  )
+            else { return }
+            history.noteInteraction(.choice)
+            deck = edited
+            history.onScreen = edited
+        }
         made.landed = { [weak made] drawing, request in
             guard let made, let current = deck,
                   let slide = current.slides.first(where: { $0.id == drawing.slideID }),
@@ -461,6 +478,16 @@ struct SlideStudioView: View {
               deck.slides.contains(where: { $0.design?.page.map(LampDesignRenderer.isKitPage) == true })
         else { return nil }
         return deck.id
+    }
+
+    /// Whether the deck holds a design Redraw Designs would draw.
+    private var deckHasKitDesign: Bool {
+        deck?.slides.contains { $0.design?.page.map(LampDesignRenderer.isKitPage) == true } == true
+    }
+
+    private func redrawDesigns() {
+        guard let deck else { return }
+        designer?.redrawAll(deck)
     }
 
     /// What a design's still is said to show, for the block an older Lamp
@@ -708,6 +735,7 @@ struct SlideStudioView: View {
             // undo or a redo forgets it before the deck changes (`undoEdit`),
             // and a drawing lands only where the slide's design is still the
             // one it was asked over (`LampStudioDesigner.applying`).
+            if previousDeck?.id != updatedDeck?.id || isRestoring { designsInOldLook = [] }
             if previousDeck?.id != updatedDeck?.id { designer?.forgetAll() } else if let designer, let previousDeck, let updatedDeck {
                 // A slide gone: nothing more is drawn for it.
                 let kept = Set(updatedDeck.slides.map(\.id))
@@ -720,6 +748,14 @@ struct SlideStudioView: View {
                 // not something to undo, and `applySelection` clears the
                 // history for that.
                 history.record(previousDeck)
+                // A theme, ground or shape edit redraws nothing (core record
+                // 0130): Studio says what it left in the old look and offers
+                // Redraw Designs, and stops one under way (0138).
+                if let updatedDeck {
+                    let old = LampStudioDesign.designsInOldLook(from: previousDeck, to: updatedDeck)
+                    if !old.isEmpty { designer?.cancelBatch() }
+                    designsInOldLook = designsInOldLook.union(old).intersection(updatedDeck.slides.map(\.id))
+                }
             }
             isRestoring = false
             history.onScreen = updatedDeck
@@ -832,6 +868,11 @@ struct SlideStudioView: View {
                 Button("Save", systemImage: "checkmark.circle") { saveNow() }
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(deck == nil || hasErrors || !hasUnsavedChanges)
+                Divider()
+                // Draws every kit design again in the deck's look now, as
+                // one step of undo (core record 0138).
+                Button("Redraw Designs", systemImage: "arrow.triangle.2.circlepath") { redrawDesigns() }
+                    .disabled(designer == nil || !deckHasKitDesign || designer?.batch != nil)
                 Divider()
                 Button("Import Deck…", systemImage: "square.and.arrow.down") { importDeck() }
                 Button("Export Deck…", systemImage: "square.and.arrow.up") { exportDeck() }
@@ -1679,6 +1720,18 @@ struct SlideStudioView: View {
                     : statusMessage)
             }
             Spacer()
+            if let batch = designer?.batch {
+                ProgressView().controlSize(.mini)
+                Text("Redrawing designs: \(batch.drawn) of \(batch.total)")
+                    .foregroundStyle(.secondary)
+            } else if !designsInOldLook.isEmpty {
+                Text(designsInOldLook.count == 1
+                    ? "1 design is drawn in the old look"
+                    : "\(designsInOldLook.count) designs are drawn in the old look")
+                    .foregroundStyle(.secondary)
+                Button("Redraw Designs") { redrawDesigns() }
+                    .buttonStyle(.link)
+            }
             // The slide count is under the deck's title at the head of the
             // rail; said here as well it was one more grey caption.
         }
