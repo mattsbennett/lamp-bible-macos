@@ -523,6 +523,19 @@ public final class LampStudioDesigner {
     /// Whether the slide has a drawing in flight or waiting.
     public func isDrawing(_ slideID: String) -> Bool { drawingSlides.contains(slideID) }
 
+    /// The settings Studio asks of `slide`'s design while its drawing is
+    /// on the way: what its controls show and the next edit starts from.
+    /// Nil where none is, or where the slide no longer holds the design they
+    /// were asked over, as after a reload, so an edit starts from what the
+    /// slide holds and not from settings it would then write over it
+    /// (Codex, round 3 on item 10's fifth commit).
+    public func pendingSettings(for slide: LampPresentationSlide) -> [String: LampPresentationSlideDesign.Setting]? {
+        guard isDrawing(slide.id), let asked = asked[slide.id], asked.page == slide.design?.page,
+              LampStudioDesign.sameBytes(slide.design, asked.over)
+        else { return nil }
+        return asked.settings
+    }
+
     /// `deck` with `drawing`, the answer to `request`, written into it, or
     /// nil to leave the deck alone: where the deck isn't the one it was
     /// asked in, its slide holds a design other than the one it was asked
@@ -613,7 +626,13 @@ public final class LampStudioDesigner {
             drawn += 1
             schemas[request.page] = picture.settings
             failures[request.slideID] = nil
-            guard request.writes else { return }
+            // A drawing asked again while it drew, as a drag's first is,
+            // writes no still: it would land nowhere, and an unused file in
+            // the library's Assets is offered to sync (Codex, round 3 on
+            // item 10's fifth commit).
+            guard request.writes, let asked = asked[request.slideID],
+                  asked.page == request.page, LampStudioDesign.sameBytes(asked.settings, request.settings)
+            else { return }
             let still = try await LampStudioStill.write(picture.still, page: request.page, size: request.size, assets: assets)
             landed?(LampStudioDrawing(
                 slideID: request.slideID, page: request.page, settings: request.settings, theme: request.theme,

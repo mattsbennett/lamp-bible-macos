@@ -57,7 +57,9 @@ struct StudioDesignerTests {
     }
 
     /// Three steps of a drag asked while the first draws: the first and
-    /// the last are drawn, the middle never.
+    /// the last are drawn, the middle never; and only the last writes a
+    /// still and is handed back, the first superseded as it drew (Codex,
+    /// round 3 on item 10's fifth commit).
     @Test func aDragDrawsItsFirstAndItsLast() async throws {
         let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: assets) }
@@ -67,7 +69,8 @@ struct StudioDesignerTests {
         for columns in [2.0, 3, 4] { designer.ask(Self.request(columns)) }
         await designer.settled()
         #expect(designer.drawn == 2)
-        #expect(landed.drawings.map(\.1) == [Self.request(2), Self.request(4)])
+        #expect(landed.drawings.map(\.1) == [Self.request(4)])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: assets.path).count == 1)
         #expect(!designer.isDrawing("s"))
     }
 
@@ -139,9 +142,9 @@ struct StudioDesignerTests {
     }
 
     /// An undo taken while a drawing is in flight, and a redo while
-    /// another is: neither drawing lands in either deck, though each deck
-    /// holds the design its drawing was asked over (Codex, on item 10's
-    /// fifth commit).
+    /// another is: neither drawing is handed back or lands in either deck,
+    /// though each deck holds the design its drawing was asked over, and
+    /// neither writes a still (Codex, on item 10's fifth commit).
     @Test func aDrawingInFlightAcrossAnUndoLandsNowhere() async throws {
         let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: assets) }
@@ -155,16 +158,36 @@ struct StudioDesignerTests {
         #expect(designer.isDrawing("s") && landed.drawings.isEmpty)
         let undone = try #require(history.undo(from: current, forgetting: designer))
         await designer.settled()
-        let (drawing, request) = try #require(landed.drawings.first)
-        #expect(designer.applying(drawing, for: request, to: undone, altText: "A") == nil)
-        #expect(designer.applying(drawing, for: request, to: current, altText: "A") == nil)
-
         designer.ask(Self.request(3))
         let redone = try #require(history.redo(from: undone, forgetting: designer))
         await designer.settled()
-        let (again, asked) = try #require(landed.drawings.last)
-        #expect(asked == Self.request(3))
-        #expect(designer.applying(again, for: asked, to: redone, altText: "A") == nil)
-        #expect(designer.applying(again, for: asked, to: undone, altText: "A") == nil)
+        #expect(designer.drawn == 2)
+        #expect(landed.drawings.isEmpty)
+        for (drawing, request) in landed.drawings {
+            for deck in [undone, redone] { #expect(designer.applying(drawing, for: request, to: deck, altText: "A") == nil) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: assets.path))
+    }
+
+    /// The settings a slide's controls show while its drawing is on the
+    /// way: those asked, while the slide holds the design they were asked
+    /// over; none once a reload brings another, so the next edit starts
+    /// from the slide's own (Codex, round 3 on item 10's fifth commit).
+    @Test func pendingSettingsHoldOnlyOverTheDesignTheyWereAskedOver() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        let held = LampPresentationSlideDesign(page: Self.page, settings: ["columns": .number(3)], still: "Assets/cards-a.jpg")
+        let reloaded = LampPresentationSlideDesign(page: Self.page, settings: ["columns": .number(4)], still: "Assets/cards-b.jpg")
+        var asked = Self.request(2)
+        asked.design = held
+        designer.ask(asked)
+        let slide = try #require(Self.deck(held).slides.first)
+        #expect(designer.pendingSettings(for: slide) == ["columns": .number(2)])
+        #expect(designer.pendingSettings(for: try #require(Self.deck(reloaded).slides.first)) == nil)
+        await designer.settled()
+        #expect(designer.pendingSettings(for: slide) == nil)
     }
 }

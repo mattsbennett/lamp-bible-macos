@@ -41,6 +41,11 @@ public final class LampDeckEditHistory {
 
     private var past: [LampPresentationDeck] = [] { didSet { hold() } }
     private var future: [LampPresentationDeck] = [] { didSet { hold() } }
+    /// The deck on screen, which may not be saved yet: one an undo just
+    /// restored, or one an edit just gave a picture (Codex, round 3 on
+    /// item 10's fifth commit). Its pictures and stills are held as the
+    /// history's are.
+    public var onScreen: LampPresentationDeck? { didSet { hold() } }
     private var lastRecordedAt: Date?
     /// The deck ID the burst belongs to. Changing deck always starts a new
     /// step, however quickly it follows the last edit.
@@ -60,20 +65,20 @@ public final class LampDeckEditHistory {
 
     /// Every live history's decks, by history, as the asset prune reads
     /// them from whatever thread it runs on (`assetNamesHeld`).
-    private static let held = Mutex<[ObjectIdentifier: (past: [LampPresentationDeck], future: [LampPresentationDeck])]>([:])
+    private static let held = Mutex<[ObjectIdentifier: [LampPresentationDeck]]>([:])
 
     private func hold() {
-        let id = ObjectIdentifier(self), decks = (past, future)
+        let id = ObjectIdentifier(self), decks = past + future + [onScreen].compactMap { $0 }
         Self.held.withLock { $0[id] = decks }
     }
 
     /// The filenames in the assets directory that some deck an undo or a
-    /// redo could bring back names (`referencedAssetNames`), in any history
-    /// still open: the asset prune keeps them, or that step would bring
-    /// back a slide whose picture or design's still is gone (Codex, on
-    /// item 10's fifth commit).
+    /// redo could bring back names (`referencedAssetNames`), or the deck on
+    /// screen does, in any history still open: the asset prune keeps them,
+    /// or that step, or the next save, would leave a slide whose picture or
+    /// design's still is gone (Codex, on item 10's fifth commit).
     public static func assetNamesHeld() -> Set<String> {
-        let decks = held.withLock { $0.values.flatMap { $0.past + $0.future } }
+        let decks = held.withLock { Array($0.values.joined()) }
         return decks.reduce(into: []) { $0.formUnion($1.referencedAssetNames) }
     }
 
@@ -145,6 +150,7 @@ public final class LampDeckEditHistory {
     public func forget() {
         past.removeAll()
         future.removeAll()
+        onScreen = nil
         lastRecordedAt = nil
         lastDeckID = nil
         nextInteraction = nil

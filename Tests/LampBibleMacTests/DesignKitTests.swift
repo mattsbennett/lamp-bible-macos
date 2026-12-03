@@ -43,6 +43,9 @@ struct DesignKitTests {
             nil, .bool(true), .bool(false), .number(3), .number(2.5), .number(3.5), .number(-2.5), .number(9), .number(-9),
             .number(0.25), .text("3"), .text(" 3 "), .text("3.5"), .text("-2.5"), .text("4.6"), .text(""), .text("  "),
             .text("abc"), .text("Infinity"), .text("1e0"), .text("flat"), .text("Flat"), .text("lit"),
+            .text("0b10"), .text("0B11"), .text("0o3"), .text("0x3"), .text("0X1f"), .text("-0x3"), .text("0x"), .text("0x1p1"),
+            .text("+3"), .text(".5"), .text("3."), .text("."), .text("1_0"), .text("1e400"), .text("-Infinity"), .text("inf"),
+            .text("nan"), .text("2e-1"), .text("2E+0"), .text("3e"), .text("\u{FEFF}3\n"), .text("٣"),
         ]
         let encoder = JSONEncoder()
         for setting in settings {

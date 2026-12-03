@@ -382,8 +382,9 @@ struct PresentationAssetSyncTests {
     }
 
     /// A design's still that only an undo would bring back, and a picture
-    /// only a redo would: each kept while a history could, and pruned once
-    /// none can (Codex, on item 10's fifth commit).
+    /// only a redo would: each kept while a history could, or while the deck
+    /// on screen names it, and pruned once none can (Codex, on item 10's
+    /// fifth commit).
     @Test("Pruning keeps what an open history's undo or redo would bring back")
     func pruneKeepsWhatAHistoryHolds() throws {
         let library = try makeLibrary()
@@ -408,9 +409,16 @@ struct PresentationAssetSyncTests {
         #expect(assetContents(still, in: library) == nil)
         #expect(assetContents(picture, in: library) == "redo")
 
+        // On screen and not yet saved, as just after that undo.
+        history.onScreen = undone
+        try writeAsset(still, "undo", in: library)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(still, in: library) == "undo")
+
         history.forget()
         try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
         #expect(assetContents(picture, in: library) == nil)
+        #expect(assetContents(still, in: library) == nil)
     }
 
     @Test("An image shared by two decks survives deleting one of them")

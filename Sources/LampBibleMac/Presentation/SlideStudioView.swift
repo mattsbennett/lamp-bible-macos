@@ -694,6 +694,7 @@ struct SlideStudioView: View {
                 history.record(previousDeck)
             }
             isRestoring = false
+            history.onScreen = updatedDeck
             canUndoEdit = history.canUndo
             canRedoEdit = history.canRedo
             scheduleAutosave(updatedDeck)
@@ -4971,8 +4972,7 @@ private struct StudioDesignSettings: View {
     private var page: String { slide.design?.page ?? "" }
 
     private var settings: [String: LampPresentationSlideDesign.Setting] {
-        if designer.isDrawing(slide.id), let asked = designer.asked[slide.id], asked.page == page { return asked.settings }
-        return slide.design?.settings ?? [:]
+        designer.pendingSettings(for: slide) ?? slide.design?.settings ?? [:]
     }
 
     private func request(

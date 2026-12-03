@@ -162,9 +162,7 @@ public final class LampDesignRenderer {
             func number() -> Double? {
                 let value: Double? = switch given {
                 case .number(let number)?: number
-                case .text(let text)?:
-                    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? nil : Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                case .text(let text)?: Self.javaScriptNumber(text)
                 default: nil
                 }
                 guard let value, value.isFinite else { return nil }
@@ -183,6 +181,40 @@ public final class LampDesignRenderer {
                 if case .text(let text)? = given, !text.isEmpty { return given }
             }
             return defaultValue
+        }
+
+        /// `text` as JavaScript's `Number` reads it, or nil for none: a
+        /// decimal, signed or not, with or without a fraction or exponent,
+        /// or `Infinity`; or an unsigned `0x`, `0o` or `0b` integer; with
+        /// space around it; but nil for blank text, which `Number` makes 0,
+        /// as the kit's `numeric` does (Codex, round 3 on item 10's fifth
+        /// commit).
+        static func javaScriptNumber(_ text: String) -> Double? {
+            let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(["\u{FEFF}"]))
+            guard !trimmed.isEmpty, trimmed.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
+            let lowered = trimmed.lowercased()
+            for (prefix, radix, digits) in [("0x", 16, "0123456789abcdef"), ("0o", 8, "01234567"), ("0b", 2, "01")]
+            where lowered.hasPrefix(prefix) {
+                let rest = lowered.dropFirst(2)
+                guard !rest.isEmpty, rest.allSatisfy({ digits.contains($0) }) else { return nil }
+                return rest.reduce(0.0) { $0 * Double(radix) + Double(digits.firstIndex(of: $1)!.utf16Offset(in: digits)) }
+            }
+            var body = Substring(trimmed)
+            if body.first == "+" || body.first == "-" { body = body.dropFirst() }
+            if body == "Infinity" { return trimmed.hasPrefix("-") ? -.infinity : .infinity }
+            // Digits, a point and digits, either side may be empty but not
+            // both, then an exponent: nothing else Swift's `Double` reads
+            // (`nan`, `inf`, `0x1p3`) is one of JavaScript's.
+            let mantissa = body.prefix { $0.isNumber || $0 == "." }
+            let exponent = body.dropFirst(mantissa.count)
+            guard mantissa.filter({ $0 == "." }).count <= 1, mantissa.contains(where: \.isNumber) else { return nil }
+            if !exponent.isEmpty {
+                var power = exponent.dropFirst()
+                guard exponent.first == "e" || exponent.first == "E" else { return nil }
+                if power.first == "+" || power.first == "-" { power = power.dropFirst() }
+                guard !power.isEmpty, power.allSatisfy(\.isNumber) else { return nil }
+            }
+            return Double(trimmed)
         }
     }
 
