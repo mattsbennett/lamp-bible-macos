@@ -437,9 +437,20 @@ struct SlideStudioView: View {
             else { return }
             if let interaction = request.interaction { history.noteInteraction(interaction) }
             deck = edited
+            // Held now, before the drawing lets go of its still (core 0137).
+            history.onScreen = edited
             if let timing = made.timings.last { LampStudioDesignTiming.note(timing, edited: drawing.slideID) }
         }
         return made
+    }
+
+    /// The deck to ready the designer's session for: one holding a kit
+    /// design, once the designer is made.
+    private var designWarmKey: String? {
+        guard designer != nil, let deck,
+              deck.slides.contains(where: { $0.design?.page.map(LampDesignRenderer.isKitPage) == true })
+        else { return nil }
+        return deck.id
     }
 
     /// What a design's still is said to show, for the block an older Lamp
@@ -669,6 +680,9 @@ struct SlideStudioView: View {
             if !isLoading { inbox.note(decks) }
         }
         .task { if designer == nil { designer = makeDesigner() } }
+        // Its session readied as a deck holding a design opens, drawing
+        // nothing (record 0130), so the first edit isn't kept waiting.
+        .task(id: designWarmKey) { if designWarmKey != nil { await designer?.warm() } }
         // The designer's callback holds this window's state: let go with
         // the window (Codex, on item 10's fifth commit).
         .onDisappear {
@@ -2123,6 +2137,8 @@ struct SlideStudioView: View {
         let extensionName = data != nil ? "heic" : source.pathExtension.isEmpty ? "img" : source.pathExtension.lowercased()
         let name = SlideStudioAssetName.copy(of: source, extension: extensionName, fallback: "picture")
         let destination = store.assetsDirectoryURL.appendingPathComponent(name)
+        // Held from a prune until the edit naming it is on screen (core 0137).
+        history.holdUntilOnScreen([name])
         do {
             try FileManager.default.createDirectory(
                 at: store.assetsDirectoryURL,
@@ -2310,7 +2326,9 @@ struct SlideStudioView: View {
                 errorMessage = "Lamp didn't add that video. " + reason
                 return
             }
-            // Both moved in and there, or neither, before the block names them.
+            // Both moved in and there, or neither, before the block names
+            // them, held from a prune until it does (core 0137).
+            history.holdUntilOnScreen([videoName, stillName])
             do { _ = try SlideStudioVideoImport.publish([video, stillFile], into: assets) } catch {
                 errorMessage = "Lamp could not use that video: \(error.localizedDescription)"
                 return
@@ -2358,6 +2376,8 @@ struct SlideStudioView: View {
             var still = await Self.thumbnail(of: origin) ?? Self.plainStill()
             let videoTitle = await title
             if let data = still {
+                // Held from a prune until the edit naming it is on screen.
+                history.holdUntilOnScreen([stillName])
                 do {
                     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
                     try data.write(to: stillFile, options: .atomic)
@@ -5001,7 +5021,17 @@ private struct StudioDesignSettings: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                ForEach(shown, id: \.name) { control($0) }
+                ForEach(shown, id: \.name) { setting in
+                    // The control shows the value asked; beside it, that its
+                    // drawing is on the way.
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        control(setting)
+                        if let pending = designer.pendingSettings(for: slide),
+                           pending[setting.name] != slide.design?.settings?[setting.name] {
+                            ProgressView().controlSize(.mini).help("Drawing the design")
+                        }
+                    }
+                }
             } else {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -5010,6 +5040,14 @@ private struct StudioDesignSettings: View {
             }
             if designer.isDrawing(slide.id) {
                 Text("Drawing the design…").font(.caption).foregroundStyle(.secondary)
+            } else if designer.stillIsMissing(slide) {
+                // Gone from the library, as another Mac's prune may take it
+                // (core record 0137): the slide draws its ground meanwhile.
+                HStack(spacing: 8) {
+                    Text("This design’s picture is missing.").font(.caption).foregroundStyle(.secondary)
+                    Button("Draw Again") { designer.drawAgain(slide, in: deck) }
+                        .controlSize(.small)
+                }
             }
             if let failure = designer.failures[slide.id] {
                 Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

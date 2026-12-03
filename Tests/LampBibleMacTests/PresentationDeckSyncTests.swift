@@ -421,6 +421,31 @@ struct PresentationAssetSyncTests {
         #expect(assetContents(still, in: library) == nil)
     }
 
+    /// A picture Studio adds is held from before it is written until the
+    /// edit naming it is on screen, and then by the deck on screen until it
+    /// is saved: a prune in either window keeps it, and once neither holds
+    /// it and no saved deck names it, it goes (core record 0137).
+    @Test("A picture added before autosave survives a prune")
+    func aPictureAddedBeforeAutosaveSurvivesAPrune() throws {
+        let library = try makeLibrary()
+        let picture = "picture-\(UUID().uuidString).jpg"
+        let history = LampDeckEditHistory()
+        history.onScreen = deck(named: "Before", usingAsset: nil)
+        history.holdUntilOnScreen([picture])
+        try writeAsset(picture, "new", in: library)
+
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(picture, in: library) == "new")
+
+        history.onScreen = deck(named: "After", usingAsset: picture)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(picture, in: library) == "new")
+
+        history.onScreen = deck(named: "Removed", usingAsset: nil)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(assetContents(picture, in: library) == nil)
+    }
+
     @Test("An image shared by two decks survives deleting one of them")
     func pruneKeepsSharedAssets() throws {
         let library = try makeLibrary()

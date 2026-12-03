@@ -477,6 +477,30 @@ public final class LampDesignRenderer {
 
     /// Ends the session, letting go of what it kept. No drawing holds a
     /// page once it has returned.
+    /// Readies the session for its first drawing, drawing nothing: Lamp's
+    /// offline rules compiled, the kit and three.js manifests read, and a
+    /// web view loaded with an empty document, so WebKit's processes are
+    /// running when a drawing is asked. Studio warms its session as it
+    /// opens a deck holding a design, which draws no page (record 0130).
+    /// Failing, it leaves the first drawing to set up as it would have.
+    public func warm() async {
+        guard (try? await takeTurn()) != nil else { return }
+        defer { passTurn() }
+        if rules == nil { try? await prepare() }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 16, height: 16), configuration: configuration)
+        let loaded = EmptyLoad()
+        view.navigationDelegate = loaded
+        _ = try? await LampAnimationRenderer.within(LampAnimationRenderer.readyTimeout, "to warm") {
+            await loaded.wait(for: view)
+        }
+        // Settled, if the load never answered, so nothing waits on.
+        loaded.finish()
+        view.stopLoading()
+        view.navigationDelegate = nil
+    }
+
     public func close() {
         rules = nil
         threeFiles = nil
@@ -1337,6 +1361,35 @@ public final class LampDesignRenderer {
             settings: settings, files: files
         ))) ?? Data()
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Waits for an empty document to load, for `warm`: the web view's
+/// first load, which starts WebKit's processes, and nothing more.
+@MainActor
+private final class EmptyLoad: NSObject, WKNavigationDelegate {
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func wait(for view: WKWebView) async {
+        await withCheckedContinuation { continuation in
+            waiting = continuation
+            view.loadHTMLString("<!doctype html>", baseURL: nil)
+        }
+    }
+
+    func finish() {
+        waiting?.resume()
+        waiting = nil
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        navigationAction.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish() }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish() }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish()
     }
 }
 

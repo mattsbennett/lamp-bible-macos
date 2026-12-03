@@ -46,6 +46,8 @@
 		A1000000000000000000DB03 /* DesignToolSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB03 /* DesignToolSupport.swift */; };
 		A1000000000000000000DB05 /* StudioDesignSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB05 /* StudioDesignSupport.swift */; };
 		A1000000000000000000DB06 /* StudioDesignSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB05 /* StudioDesignSupport.swift */; };
+		A1000000000000000000DB07 /* PresentationAssetHoldsSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB07 /* PresentationAssetHoldsSupport.swift */; };
+		A1000000000000000000DB08 /* PresentationAssetHoldsSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000DB07 /* PresentationAssetHoldsSupport.swift */; };
 		A10000000000000000000222 /* AgentDescriptorSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000218 /* AgentDescriptorSupport.swift */; };
 		A10000000000000000000210 /* FootnoteFieldSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000211 /* FootnoteFieldSupport.swift */; };
 		A10000000000000000000212 /* PendingWritesSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000212 /* PendingWritesSupport.swift */; };
@@ -421,6 +423,7 @@
 		B1000000000000000000021A /* DeckToolSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/DeckToolSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000DB03 /* DesignToolSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/DesignToolSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000DB05 /* StudioDesignSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/StudioDesignSupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000DB07 /* PresentationAssetHoldsSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/PresentationAssetHoldsSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000218 /* AgentDescriptorSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentDescriptorSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000211 /* FootnoteFieldSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/FootnoteFieldSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000212 /* PendingWritesSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/PendingWritesSupport.swift; sourceTree = SOURCE_ROOT; };
@@ -661,6 +664,7 @@
 				B1000000000000000000021A /* DeckToolSupport.swift */,
 				B1000000000000000000DB03 /* DesignToolSupport.swift */,
 				B1000000000000000000DB05 /* StudioDesignSupport.swift */,
+				B1000000000000000000DB07 /* PresentationAssetHoldsSupport.swift */,
 				B1000000000000000000DA01 /* DeckWashSolveSupport.swift */,
 				B1000000000000000000DA03 /* StudioWashSupport.swift */,
 				B10000000000000000000218 /* AgentDescriptorSupport.swift */,
@@ -1053,6 +1057,7 @@
 				A10000000000000000000900 /* LampAnimationRenderer.swift in Sources */,
 				A1000000000000000000DB01 /* LampDesignRenderer.swift in Sources */,
 				A1000000000000000000DB05 /* StudioDesignSupport.swift in Sources */,
+				A1000000000000000000DB07 /* PresentationAssetHoldsSupport.swift in Sources */,
 				A10000000000000000000902 /* LampVisuallyLosslessVideo.swift in Sources */,
 				A10000000000000000000904 /* LampVideoPreparation.swift in Sources */,
 				A10000000000000000000040 /* BookReadingSupport.swift in Sources */,
@@ -1113,6 +1118,7 @@
 				A10000000000000000000226 /* DeckToolSupport.swift in Sources */,
 				A1000000000000000000DB03 /* DesignToolSupport.swift in Sources */,
 				A1000000000000000000DB06 /* StudioDesignSupport.swift in Sources */,
+				A1000000000000000000DB08 /* PresentationAssetHoldsSupport.swift in Sources */,
 				A1000000000000000000DA02 /* DeckWashSolveSupport.swift in Sources */,
 				A1000000000000000000DA04 /* StudioWashSupport.swift in Sources */,
 				A10000000000000000000222 /* AgentDescriptorSupport.swift in Sources */,

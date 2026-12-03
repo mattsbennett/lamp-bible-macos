@@ -1,6 +1,5 @@
 import Foundation
 import LampCore
-import Synchronization
 
 /// The deck as it was, so an edit can be taken back.
 ///
@@ -42,10 +41,23 @@ public final class LampDeckEditHistory {
     private var past: [LampPresentationDeck] = [] { didSet { hold() } }
     private var future: [LampPresentationDeck] = [] { didSet { hold() } }
     /// The deck on screen, which may not be saved yet: one an undo just
-    /// restored, or one an edit just gave a picture (Codex, round 3 on
-    /// item 10's fifth commit). Its pictures and stills are held as the
-    /// history's are.
-    public var onScreen: LampPresentationDeck? { didSet { hold() } }
+    /// restored, or one an edit just gave a picture. Its pictures and stills
+    /// are held as the history's are. Set, it lets go of what was held only
+    /// until it was (`holdUntilOnScreen`).
+    public var onScreen: LampPresentationDeck? {
+        didSet {
+            hold()
+            untilOnScreen.removeAll()
+        }
+    }
+    private var untilOnScreen: [LampPresentationAssetHolds.Hold] = []
+
+    /// Holds `names` from the asset prune until the deck on screen is next
+    /// set: for a picture written just before the edit that names it, called
+    /// before the file is written (core record 0137).
+    public func holdUntilOnScreen(_ names: Set<String>) {
+        untilOnScreen.append(LampPresentationAssetHolds.hold(names: names))
+    }
     private var lastRecordedAt: Date?
     /// The deck ID the burst belongs to. Changing deck always starts a new
     /// step, however quickly it follows the last edit.
@@ -58,28 +70,14 @@ public final class LampDeckEditHistory {
 
     public init() {}
 
-    deinit {
-        let id = ObjectIdentifier(self)
-        Self.held.withLock { $0[id] = nil }
-    }
-
-    /// Every live history's decks, by history, as the asset prune reads
-    /// them from whatever thread it runs on (`assetNamesHeld`).
-    private static let held = Mutex<[ObjectIdentifier: [LampPresentationDeck]]>([:])
+    /// What the decks an undo or a redo could bring back, and the deck on
+    /// screen, name: held from the asset prune (core record 0137), or that
+    /// step, or the next save, would leave a slide whose picture or design's
+    /// still is gone. Let go with the history.
+    private let assets = LampPresentationAssetHolds.hold()
 
     private func hold() {
-        let id = ObjectIdentifier(self), decks = past + future + [onScreen].compactMap { $0 }
-        Self.held.withLock { $0[id] = decks }
-    }
-
-    /// The filenames in the assets directory that some deck an undo or a
-    /// redo could bring back names (`referencedAssetNames`), or the deck on
-    /// screen does, in any history still open: the asset prune keeps them,
-    /// or that step, or the next save, would leave a slide whose picture or
-    /// design's still is gone (Codex, on item 10's fifth commit).
-    public static func assetNamesHeld() -> Set<String> {
-        let decks = held.withLock { Array($0.values.joined()) }
-        return decks.reduce(into: []) { $0.formUnion($1.referencedAssetNames) }
+        assets.hold(decks: past + future + [onScreen].compactMap { $0 })
     }
 
     /// Says what the next change comes from: called by a control just before

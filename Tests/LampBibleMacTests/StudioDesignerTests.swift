@@ -209,4 +209,77 @@ struct StudioDesignerTests {
         let (drawing, request) = try #require(landed.drawings.first)
         #expect(designer.applying(drawing, for: request, to: Self.deck(), altText: "A") != nil)
     }
+
+    /// A prune between a still's writing and Studio taking it keeps the
+    /// still, which its hold covers from before it was written; once Studio
+    /// has let it go and no deck names it, the next prune takes it (core
+    /// record 0137).
+    @Test func aStillBeingTakenIsKeptFromAPruneUntilItIsLetGo() async throws {
+        let library = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: library) }
+        let assets = LampPresentationDeckStore(rootURL: library).assetsDirectoryURL
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        var keptThrough = false
+        designer.landed = { drawing, request in
+            let file = assets.appendingPathComponent(String(drawing.still.dropFirst("Assets/".count)))
+            try? LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+            keptThrough = FileManager.default.fileExists(atPath: file.path)
+            landed.drawings.append((drawing, request))
+        }
+        designer.ask(Self.request(2))
+        await designer.settled()
+        let (drawing, _) = try #require(landed.drawings.first)
+        let file = assets.appendingPathComponent(String(drawing.still.dropFirst("Assets/".count)))
+        #expect(keptThrough)
+        #expect(LampPresentationAssetHolds.held().contains(file.lastPathComponent) == false)
+        try LampPresentationDeckSync.pruneUnreferencedAssets(in: library)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// A design whose still another Mac's prune took is said to be missing,
+    /// and drawn again as the deck holds it, its still written back (core
+    /// record 0137; the slide design layer plan's item 10).
+    @Test func aDesignWhoseStillIsGoneIsDrawnAgain() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        designer.ask(Self.request(2))
+        await designer.settled()
+        let (drawing, request) = try #require(landed.drawings.first)
+        let deck = try #require(designer.applying(drawing, for: request, to: Self.deck(), altText: "A"))
+        let slide = try #require(deck.slides.first)
+        let file = assets.appendingPathComponent(String(drawing.still.dropFirst("Assets/".count)))
+        #expect(!designer.stillIsMissing(slide))
+        try FileManager.default.removeItem(at: file)
+        #expect(designer.stillIsMissing(slide))
+
+        designer.drawAgain(slide, in: deck)
+        await designer.settled()
+        let (again, asked) = try #require(landed.drawings.last)
+        #expect(landed.drawings.count == 2 && again.settings == ["columns": .number(2)])
+        let redrawn = try #require(designer.applying(again, for: asked, to: deck, altText: "A"))
+        #expect(redrawn.slides.first?.design?.still == slide.design?.still)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(!designer.stillIsMissing(slide))
+    }
+
+    /// Warmed, the session draws nothing and writes nothing, and its first
+    /// drawing then draws as any other (record 0130).
+    @Test func warmingDrawsNothing() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        await designer.warm()
+        #expect(designer.drawn == 0 && designer.schemas.isEmpty && landed.drawings.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: assets.path))
+        designer.ask(Self.request(3))
+        await designer.settled()
+        #expect(designer.failures.isEmpty && landed.drawings.count == 1)
+    }
 }

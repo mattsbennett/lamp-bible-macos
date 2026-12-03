@@ -171,14 +171,16 @@ public enum LampDesignTool {
     /// through the renderer's publisher, which stages it, checks for
     /// cancellation and renames it in, replacing what was there: under a
     /// name that stands for its bytes, that is the same picture (core record
-    /// 0136). Returns its name. Bound to no actor: Studio runs it off the
-    /// main one (`LampStudioStill`).
+    /// 0136). Returns its name. `hold`, where given, holds the name from the
+    /// asset prune from before the file exists (core record 0137). Bound to
+    /// no actor: Studio runs it off the main one (`LampStudioStill`).
     nonisolated static func writeStill(
         _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
-        checking: () throws -> Void = {}
+        holding hold: LampPresentationAssetHolds.Hold? = nil, checking: () throws -> Void = {}
     ) throws -> String {
         let bytes = try stillJPEG(image, size: size)
         let name = stillName(stem: stem, bytes: bytes)
+        hold?.hold(names: [name])
         let scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-design-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -243,9 +245,12 @@ public enum LampStudioStill {
     /// the still's path as a deck names it, `Assets/<template>-<16 hex>.jpg`.
     /// Encoded, hashed and written off the main actor, which keeps only the
     /// drawing (the slide design layer plan's item 10; Codex, on the fourth
-    /// commit's ruling); a cancellation reaches the writing.
+    /// commit's ruling); a cancellation reaches the writing. `hold` holds
+    /// the still from the asset prune from before it is written (core
+    /// record 0137), for its owner to let go once a deck on screen names it.
     public static func write(
-        _ image: CGImage, page: String, size: LampDesignRenderer.Size, assets: URL
+        _ image: CGImage, page: String, size: LampDesignRenderer.Size, assets: URL,
+        holding hold: LampPresentationAssetHolds.Hold? = nil
     ) async throws -> String {
         let told = writing
         let work = Task.detached(priority: .userInitiated) { () throws -> String in
@@ -256,7 +261,9 @@ public enum LampStudioStill {
                 throw LampDesignTool.ToolError.stillNotWritten("the library's Assets folder can't be opened")
             }
             defer { close(folder) }
-            let name = try LampDesignTool.writeStill(image, stem: LampDesignTool.stillStem(of: page), size: size, into: folder)
+            let name = try LampDesignTool.writeStill(
+                image, stem: LampDesignTool.stillStem(of: page), size: size, into: folder, holding: hold
+            )
             return "\(LampPresentationDeckStore.assetsDirectoryName)/\(name)"
         }
         return try await withTaskCancellationHandler {
@@ -508,7 +515,9 @@ public final class LampStudioDesigner {
     /// (Codex, on item 10's fifth commit).
     public private(set) var drawingSlides: Set<String> = []
     /// Told of each drawing that lands for a request that writes: the
-    /// drawing, and the request it answers. Studio writes it into the deck.
+    /// drawing, and the request it answers. Studio writes it into the deck,
+    /// and the deck on screen must name its still before this returns, when
+    /// the still's hold from the prune is let go (core record 0137).
     public var landed: ((LampStudioDrawing, Request) -> Void)?
 
     @ObservationIgnored private var redraws = LampStudioRedraws<Request>()
@@ -528,6 +537,34 @@ public final class LampStudioDesigner {
 
     /// Whether the slide has a drawing in flight or waiting.
     public func isDrawing(_ slideID: String) -> Bool { drawingSlides.contains(slideID) }
+
+    /// Readies the session for the first drawing, drawing nothing
+    /// (`LampDesignRenderer.warm`): asked as Studio opens a deck holding a
+    /// design, so its first edit isn't kept waiting on WebKit.
+    public func warm() async {
+        guard let renderer = try? await session() else { return }
+        await renderer.warm()
+    }
+
+    /// Whether `slide` has a design whose still is gone from the library,
+    /// as one another Mac's prune took (core record 0137): the slide draws
+    /// its ground until it is drawn again (`drawAgain`).
+    public func stillIsMissing(_ slide: LampPresentationSlide) -> Bool {
+        guard let design = slide.design, design.page != nil else { return false }
+        guard let still = design.drawnStill, let name = still.split(separator: "/").last else { return true }
+        return !FileManager.default.fileExists(atPath: assets.appendingPathComponent(String(name)).path)
+    }
+
+    /// Draws `slide`'s design again, as the deck holds it, writing its still
+    /// back into the library: Studio's Draw Again.
+    public func drawAgain(_ slide: LampPresentationSlide, in deck: LampPresentationDeck) {
+        guard let design = slide.design, let page = design.page else { return }
+        let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+        ask(Request(
+            deckID: deck.id, slideID: slide.id, page: page, settings: design.settings ?? [:], theme: theme, size: size,
+            design: design, interaction: .choice
+        ))
+    }
 
     /// The settings Studio asks of `slide`'s design while its drawing is
     /// on the way: what its controls show and the next edit starts from.
@@ -643,7 +680,14 @@ public final class LampStudioDesigner {
             guard request.writes, request.epoch == epoch, let asked = asked[request.slideID],
                   asked.page == request.page, LampStudioDesign.sameBytes(asked.settings, request.settings)
             else { return }
-            let still = try await LampStudioStill.write(picture.still, page: request.page, size: request.size, assets: assets)
+            // Held from the prune from before it is written until Studio has
+            // taken it: by then the deck on screen names it, or it was
+            // dropped (core record 0137).
+            let hold = LampPresentationAssetHolds.hold()
+            defer { hold.release() }
+            let still = try await LampStudioStill.write(
+                picture.still, page: request.page, size: request.size, assets: assets, holding: hold
+            )
             landed?(LampStudioDrawing(
                 slideID: request.slideID, page: request.page, settings: request.settings, theme: request.theme,
                 size: request.size, still: still, with: picture.fingerprint,

@@ -269,24 +269,25 @@ public enum LampPresentationDeckSync {
         )
     }
 
-    /// Removes images no deck in `libraryRoot` references any more.
-    ///
-    /// Called when a deck is deleted rather than on every sync: Slide Studio
-    /// writes a chosen image before the edit that references it is autosaved,
-    /// and a prune in that window would delete a picture the author had just
-    /// added.
+    /// Removes images no deck in `libraryRoot` references any more, and
+    /// nothing in the app holds (`LampPresentationAssetHolds`): a picture
+    /// Studio is adding, a still being drawn, and what Studio's undo or its
+    /// deck on screen names before it is saved. Called when a deck is
+    /// deleted, not on every sync.
     public static func pruneUnreferencedAssets(
         in libraryRoot: URL,
         fileManager: FileManager = .default
     ) throws {
-        // Pictures a deck an import changed or made would show again if that
-        // import were undone are kept while it can be, and so are those a
-        // Studio window's undo or redo would bring back.
-        let undoable = LampAgentDescriptorStore.defaultApplicationSupportURL().map {
-            LampWritingImportUndoHistory.deckAssetNames(inApplicationSupport: $0)
-        } ?? []
-        try LampPresentationDeckStore(rootURL: libraryRoot)
-            .pruneUnreferencedAssets(keeping: undoable.union(LampDeckEditHistory.assetNamesHeld()), fileManager: fileManager)
+        // Read once the folder is listed (core record 0137): what the app
+        // holds (`LampPresentationAssetHolds`), and the pictures a deck an
+        // import changed or made would show again if that import were undone,
+        // kept while it can be, from the import's undo record on disk.
+        try LampPresentationDeckStore(rootURL: libraryRoot).pruneUnreferencedAssets(keeping: {
+            let undoable = LampAgentDescriptorStore.defaultApplicationSupportURL().map {
+                LampWritingImportUndoHistory.deckAssetNames(inApplicationSupport: $0)
+            } ?? []
+            return undoable.union(LampPresentationAssetHolds.held())
+        }, fileManager: fileManager)
     }
 
     // MARK: - Files
