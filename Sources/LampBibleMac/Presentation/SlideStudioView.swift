@@ -396,6 +396,10 @@ struct SlideStudioView: View {
     /// as a theme edit does: said, with Redraw Designs beside it, and never
     /// redrawn by themselves (core records 0130 and 0138).
     @State private var designsInOldLook: Set<String> = []
+    /// What `designsInOldLook` was with each deck it was said of, latest
+    /// last: an undo or a redo puts back what its deck had (Codex, on item
+    /// 10's sixth commit).
+    @State private var oldLookByDeck: [(deck: LampPresentationDeck, slides: Set<String>)] = []
     /// Counts drawings that left the deck as it was, so the canvas is drawn
     /// again for a still written back under its own name.
     @State private var stillsRedrawn = 0
@@ -439,12 +443,16 @@ struct SlideStudioView: View {
         // Redraw Designs, written when its last drawing lands or fails, as
         // one step of its own (core record 0138).
         made.batchLanded = { [weak made] drawings in
-            designsInOldLook = []
-            guard let made, let current = deck,
-                  let edited = LampStudioDesign.applyingBatch(
-                    drawings, to: current, skipping: { made.isDrawing($0) }, altText: Self.designAltText(of:)
-                  )
-            else { return }
+            guard let made, let current = deck else { return }
+            // What failed to draw is still in the old look.
+            let failed = designsInOldLook.filter { made.failures[$0] != nil }
+            guard let edited = LampStudioDesign.applyingBatch(
+                drawings, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
+            ) else {
+                noteOldLook(failed, for: current)
+                return
+            }
+            designsInOldLook = failed
             history.noteInteraction(.choice)
             deck = edited
             history.onScreen = edited
@@ -483,6 +491,15 @@ struct SlideStudioView: View {
     /// Whether the deck holds a design Redraw Designs would draw.
     private var deckHasKitDesign: Bool {
         deck?.slides.contains { $0.design?.page.map(LampDesignRenderer.isKitPage) == true } == true
+    }
+
+    /// Says `slides` are drawn in the old look in `deck`, and remembers it
+    /// with that deck for an undo or a redo to it.
+    private func noteOldLook(_ slides: Set<String>, for deck: LampPresentationDeck) {
+        designsInOldLook = slides
+        guard !slides.isEmpty || oldLookByDeck.last?.slides.isEmpty == false else { return }
+        oldLookByDeck.append((deck, slides))
+        if oldLookByDeck.count > LampDeckEditHistory.limit * 2 { oldLookByDeck.removeFirst() }
     }
 
     private func redrawDesigns() {
@@ -735,7 +752,12 @@ struct SlideStudioView: View {
             // undo or a redo forgets it before the deck changes (`undoEdit`),
             // and a drawing lands only where the slide's design is still the
             // one it was asked over (`LampStudioDesigner.applying`).
-            if previousDeck?.id != updatedDeck?.id || isRestoring { designsInOldLook = [] }
+            if previousDeck?.id != updatedDeck?.id {
+                designsInOldLook = []
+                oldLookByDeck = []
+            } else if isRestoring {
+                designsInOldLook = oldLookByDeck.last { $0.deck == updatedDeck }?.slides ?? []
+            }
             if previousDeck?.id != updatedDeck?.id { designer?.forgetAll() } else if let designer, let previousDeck, let updatedDeck {
                 // A slide gone: nothing more is drawn for it.
                 let kept = Set(updatedDeck.slides.map(\.id))
@@ -754,7 +776,7 @@ struct SlideStudioView: View {
                 if let updatedDeck {
                     let old = LampStudioDesign.designsInOldLook(from: previousDeck, to: updatedDeck)
                     if !old.isEmpty { designer?.cancelBatch() }
-                    designsInOldLook = designsInOldLook.union(old).intersection(updatedDeck.slides.map(\.id))
+                    noteOldLook(designsInOldLook.union(old).intersection(updatedDeck.slides.map(\.id)), for: updatedDeck)
                 }
             }
             isRestoring = false

@@ -354,7 +354,7 @@ struct StudioDesignerTests {
         return deck
     }
 
-    final class Batches { var landed: [[LampStudioDrawing]] = [] }
+    final class Batches { var landed: [[LampStudioBatchDrawing]] = [] }
 
     /// A theme, ground or shape edit asks for nothing: it names the kit
     /// designs it left in the old look, for Studio to say so, and the
@@ -399,7 +399,8 @@ struct StudioDesignerTests {
         await designer.settled()
         #expect(designer.batch == nil && designer.failures.isEmpty)
         let drawings = try #require(batches.landed.first)
-        #expect(drawings.map(\.slideID) == ["s", "u"])
+        #expect(drawings.map(\.drawing.slideID) == ["s", "u"])
+        #expect(drawings.map(\.over) == [themed.slides[0].design, themed.slides[2].design])
         let redrawn = try #require(LampStudioDesign.applyingBatch(drawings, to: themed, skipping: { _ in false }, altText: { _ in "A" }))
         #expect(redrawn.slides[0].design?.still != themed.slides[0].design?.still)
         #expect(redrawn.slides[2].design?.still != themed.slides[2].design?.still)
@@ -416,11 +417,39 @@ struct StudioDesignerTests {
         let skipping = try #require(LampStudioDesign.applyingBatch(drawings, to: themed, skipping: { $0 == "s" }, altText: { _ in "A" }))
         #expect(skipping.slides[0] == themed.slides[0] && skipping.slides[2] != themed.slides[2])
 
+        // A slide whose design a reload replaced keeps the one it holds; a
+        // look changed since, as by a theme edit landing with the batch,
+        // drops the whole batch.
+        var reloaded = themed
+        reloaded.slides[0].design?.still = "Assets/cards-reloaded.jpg"
+        let overReload = try #require(LampStudioDesign.applyingBatch(drawings, to: reloaded, skipping: { _ in false }, altText: { _ in "A" }))
+        #expect(overReload.slides[0] == reloaded.slides[0] && overReload.slides[2] != reloaded.slides[2])
+        var rethemed = themed
+        rethemed.slides[2].backgroundColor = "#000000"
+        #expect(LampStudioDesign.applyingBatch(drawings, to: rethemed, skipping: { _ in false }, altText: { _ in "A" }) == nil)
+
         // Nothing changed since: nothing drawn differently, no step.
         designer.redrawAll(redrawn)
         await designer.settled()
         #expect(batches.landed.count == 2 && batches.landed[1].isEmpty)
         #expect(LampStudioDesign.applyingBatch(batches.landed[1], to: redrawn, skipping: { _ in false }, altText: { _ in "A" }) == nil)
+    }
+
+    /// A read of a page's controls is no write: Redraw Designs passes over
+    /// only a slide whose setting's drawing is on its way (Codex, on item
+    /// 10's sixth commit).
+    @Test func aReadOfTheControlsIsNoWrite() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let (designer, session) = Self.designer(assets, Landed())
+        defer { session.close() }
+        designer.ask(Self.request(3, writes: false))
+        #expect(designer.isDrawing("s") && !designer.isWriting("s"))
+        await designer.settled()
+        designer.ask(Self.request(2))
+        #expect(designer.isWriting("s"))
+        await designer.settled()
+        #expect(!designer.isWriting("s"))
     }
 
     /// A setting edited on one slide while Redraw Designs draws wins for
@@ -472,7 +501,9 @@ struct StudioDesignerTests {
         #expect(designer.batch == nil)
         await designer.settled()
         designer.redrawAll(deck)
-        while designer.batch?.drawn != 1 { await Task.yield() }
+        let first = designer.drawn
+        while (designer.batch?.drawn ?? .max) < 1 { await Task.yield() }
+        #expect(designer.batch != nil && designer.drawn == first + 1, "cancelled midway, one design drawn")
         if !LampStudioDesign.designsInOldLook(from: deck, to: themed).isEmpty { designer.cancelBatch() }
         await designer.settled()
         #expect(batches.landed.isEmpty && designer.batch == nil)

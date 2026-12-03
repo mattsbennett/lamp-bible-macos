@@ -277,6 +277,18 @@ public enum LampStudioStill {
     @TaskLocal static var writing: (@Sendable (Bool) -> Void)?
 }
 
+/// One drawing of a Redraw Designs, with the design its slide held when the
+/// batch began: it is written only over that one (core record 0138).
+public struct LampStudioBatchDrawing: Equatable, Sendable {
+    public var drawing: LampStudioDrawing
+    public var over: LampPresentationSlideDesign?
+
+    public init(drawing: LampStudioDrawing, over: LampPresentationSlideDesign?) {
+        self.drawing = drawing
+        self.over = over
+    }
+}
+
 /// How Studio writes a design into a deck (the slide design layer plan's
 /// item 10): whole, once its drawing lands, so the deck only ever holds a
 /// design whose still was drawn from its settings.
@@ -331,17 +343,27 @@ public enum LampStudioDesign {
 
     /// `deck` with each of `drawings`, a Redraw Designs, written into its
     /// slide, or nil where none changes it, as one step of undo (core record
-    /// 0138). A slide takes its drawing only where its page, settings, theme
-    /// and size are still those it was drawn for (`applying`), and not where
-    /// `skipping` says, as where a setting's own drawing is on its way: that
-    /// edit wins for its slide.
+    /// 0138). Nil, too, where any slide now draws in a look other than its
+    /// drawing's: a theme or shape edit cancels the whole batch, even one
+    /// made as it lands (Codex, on item 10's sixth commit). A slide takes its
+    /// drawing only where it still holds the design the drawing started
+    /// from, and its page, settings, theme and size are still those it was
+    /// drawn for (`applying`), and not where `skipping` says, as where a
+    /// setting's own drawing is on its way: that edit wins for its slide.
     public static func applyingBatch(
-        _ drawings: [LampStudioDrawing], to deck: LampPresentationDeck, skipping: (String) -> Bool,
+        _ drawings: [LampStudioBatchDrawing], to deck: LampPresentationDeck, skipping: (String) -> Bool,
         altText: (LampPresentationSlide) -> String
     ) -> LampPresentationDeck? {
+        for batched in drawings {
+            guard let slide = deck.slides.first(where: { $0.id == batched.drawing.slideID }) else { continue }
+            let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+            guard size == batched.drawing.size, sameBytes(theme, batched.drawing.theme) else { return nil }
+        }
         var edited = deck
-        for drawing in drawings where !skipping(drawing.slideID) {
+        for batched in drawings where !skipping(batched.drawing.slideID) {
+            let drawing = batched.drawing
             guard let slide = edited.slides.first(where: { $0.id == drawing.slideID }),
+                  sameBytes(slide.design, batched.over),
                   let page = slide.design?.page,
                   let next = applying(
                     drawing, to: edited, asking: page, settings: slide.design?.settings ?? [:], altText: altText(slide)
@@ -545,6 +567,11 @@ public final class LampStudioDesigner {
     /// Whether the slide has a drawing in flight or waiting.
     public func isDrawing(_ slideID: String) -> Bool { drawingSlides.contains(slideID) }
 
+    /// Whether a drawing that writes is on its way for the slide, as a
+    /// setting's is; not a read of a page's controls (Codex, on item 10's
+    /// sixth commit).
+    public func isWriting(_ slideID: String) -> Bool { isDrawing(slideID) && asked[slideID] != nil }
+
     /// Readies the session for the first drawing, drawing nothing
     /// (`LampDesignRenderer.warm`): asked as Studio opens a deck holding a
     /// design.
@@ -685,7 +712,7 @@ public final class LampStudioDesigner {
     /// library and held from the prune until this returns. Studio writes
     /// them into the deck as one step (`LampStudioDesign.applyingBatch`).
     /// Never told of a batch cancelled.
-    public var batchLanded: (([LampStudioDrawing]) -> Void)?
+    public var batchLanded: (([LampStudioBatchDrawing]) -> Void)?
     @ObservationIgnored private var batchTask: Task<Void, Never>?
 
     /// Draws every kit design in `deck` again, as the deck holds it, one
@@ -706,7 +733,7 @@ public final class LampStudioDesigner {
         batch = Batch(drawn: 0, total: jobs.count)
         running += 1
         batchTask = Task { @MainActor in
-            var drawings: [LampStudioDrawing] = []
+            var drawings: [LampStudioBatchDrawing] = []
             var holds: [LampPresentationAssetHolds.Hold] = []
             defer {
                 holds.forEach { $0.release() }
@@ -716,7 +743,9 @@ public final class LampStudioDesigner {
                 if Task.isCancelled { return }
                 let hold = LampPresentationAssetHolds.hold()
                 holds.append(hold)
-                if let drawing = await drawForBatch(job, holding: hold) { drawings.append(drawing) }
+                if let drawing = await drawForBatch(job, holding: hold) {
+                    drawings.append(LampStudioBatchDrawing(drawing: drawing, over: job.design))
+                }
                 if Task.isCancelled { return }
                 batch?.drawn += 1
             }
