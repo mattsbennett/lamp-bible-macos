@@ -460,6 +460,11 @@ public final class LampStudioDesigner {
         /// What the edit comes from, for the deck's undo: a drag's drawings
         /// one step, as its gesture is.
         public var interaction: LampDeckEditHistory.Interaction?
+        /// What the designer had forgotten when it was asked (`forgetAll`):
+        /// a drawing asked before an undo never lands after it, even where
+        /// the same settings are asked again (Codex, round 4 on item 10's
+        /// fifth commit).
+        public internal(set) var epoch = 0
 
         public init(
             deckID: String, slideID: String, page: String, settings: [String: LampPresentationSlideDesign.Setting],
@@ -508,6 +513,7 @@ public final class LampStudioDesigner {
 
     @ObservationIgnored private var redraws = LampStudioRedraws<Request>()
     @ObservationIgnored private var askedAt: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var epoch = 0
     @ObservationIgnored private var running = 0
     @ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let session: () async throws -> LampDesignRenderer
@@ -545,7 +551,7 @@ public final class LampStudioDesigner {
     public func applying(
         _ drawing: LampStudioDrawing, for request: Request, to deck: LampPresentationDeck, altText: String
     ) -> LampPresentationDeck? {
-        guard deck.id == request.deckID, let asked = asked[drawing.slideID],
+        guard deck.id == request.deckID, request.epoch == epoch, let asked = asked[drawing.slideID],
               let slide = deck.slides.first(where: { $0.id == drawing.slideID }),
               LampStudioDesign.sameBytes(slide.design, asked.over),
               let edited = LampStudioDesign.applying(drawing, to: deck, asking: asked.page, settings: asked.settings, altText: altText)
@@ -560,11 +566,14 @@ public final class LampStudioDesigner {
     public func forgetAll() {
         asked = [:]
         askedAt = [:]
+        epoch += 1
     }
 
     /// Asks for `request`: drawn now where its slide has none in flight,
     /// else waiting in place of any that was.
     public func ask(_ request: Request) {
+        var request = request
+        request.epoch = epoch
         if request.writes {
             askedAt[request.slideID] = .now
             asked[request.slideID] = Asked(page: request.page, settings: request.settings, over: request.design)
@@ -575,6 +584,7 @@ public final class LampStudioDesigner {
 
     /// Asks for each of `requests` at once, the slide `selected` first.
     public func askAll(_ requests: [Request], selected: String?) {
+        let requests = requests.map { var request = $0; request.epoch = epoch; return request }
         let now = ContinuousClock.now
         for request in requests where request.writes {
             askedAt[request.slideID] = now
@@ -630,7 +640,7 @@ public final class LampStudioDesigner {
             // writes no still: it would land nowhere, and an unused file in
             // the library's Assets is offered to sync (Codex, round 3 on
             // item 10's fifth commit).
-            guard request.writes, let asked = asked[request.slideID],
+            guard request.writes, request.epoch == epoch, let asked = asked[request.slideID],
                   asked.page == request.page, LampStudioDesign.sameBytes(asked.settings, request.settings)
             else { return }
             let still = try await LampStudioStill.write(picture.still, page: request.page, size: request.size, assets: assets)

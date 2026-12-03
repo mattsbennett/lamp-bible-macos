@@ -189,8 +189,14 @@ public final class LampDesignRenderer {
         /// space around it; but nil for blank text, which `Number` makes 0,
         /// as the kit's `numeric` does (Codex, round 3 on item 10's fifth
         /// commit).
+        /// What JavaScript's `trim` takes away: its white space and line
+        /// ends, and nothing else Foundation's sets hold, such as U+200B or
+        /// U+0085.
+        private static let javaScriptSpace = CharacterSet(charactersIn: "\t\n\u{0B}\u{0C}\r \u{A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}")
+            .union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
+
         static func javaScriptNumber(_ text: String) -> Double? {
-            let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(["\u{FEFF}"]))
+            let trimmed = text.trimmingCharacters(in: javaScriptSpace)
             guard !trimmed.isEmpty, trimmed.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
             let lowered = trimmed.lowercased()
             for (prefix, radix, digits) in [("0x", 16, "0123456789abcdef"), ("0o", 8, "01234567"), ("0b", 2, "01")]

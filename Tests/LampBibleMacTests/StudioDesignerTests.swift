@@ -190,4 +190,23 @@ struct StudioDesignerTests {
         await designer.settled()
         #expect(designer.pendingSettings(for: slide) == nil)
     }
+
+    /// A drawing in flight when what was asked is forgotten, as an undo
+    /// forgets it, and the same settings asked again: only the drawing asked
+    /// since is handed back (Codex, round 4 on item 10's fifth commit).
+    @Test func aForgottenDrawingStaysForgottenThoughItsSettingsAreAskedAgain() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let landed = Landed()
+        let (designer, session) = Self.designer(assets, landed)
+        defer { session.close() }
+        designer.ask(Self.request(2))
+        designer.forgetAll()
+        designer.ask(Self.request(2))
+        await designer.settled()
+        #expect(designer.drawn == 2)
+        #expect(landed.drawings.map(\.1.epoch) == [1])
+        let (drawing, request) = try #require(landed.drawings.first)
+        #expect(designer.applying(drawing, for: request, to: Self.deck(), altText: "A") != nil)
+    }
 }
