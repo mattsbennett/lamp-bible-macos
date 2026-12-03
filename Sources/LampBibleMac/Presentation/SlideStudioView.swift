@@ -452,11 +452,19 @@ struct SlideStudioView: View {
             }
             // Drawn again unchanged in the look the slide has now: that look
             // is its still's, though nothing in the deck changes.
-            for slideID in batch.confirmed {
-                guard let slide = current.slides.first(where: { $0.id == slideID }), let still = slide.design?.still,
-                      let look = batch.looks[slideID], LampStudioLook(of: slide, in: current).same(as: look)
+            for (slideID, seen) in batch.confirmed {
+                guard let slide = current.slides.first(where: { $0.id == slideID }), let look = batch.looks[slideID],
+                      LampStudioLook(of: slide, in: current).same(as: look)
                 else { continue }
-                looks.note(still, with: slide.design?.drawn?.with, drawnIn: look)
+                looks.note(seen.still, with: seen.with, drawnIn: look)
+            }
+            // A design it couldn't draw says why in its own settings; here,
+            // how many (Codex, round 4 on item 10's sixth commit).
+            let failed = batch.looks.keys.filter { made.failures[$0] != nil }.count
+            if failed > 0 {
+                statusMessage = failed == 1
+                    ? "1 design couldn’t be drawn again"
+                    : "\(failed) designs couldn’t be drawn again"
             }
             guard let edited = LampStudioDesign.applyingBatch(
                 batch, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)

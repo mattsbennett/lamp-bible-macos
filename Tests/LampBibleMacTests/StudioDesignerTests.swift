@@ -445,7 +445,10 @@ struct StudioDesignerTests {
         designer.redrawAll(redrawn)
         await designer.settled()
         #expect(batches.landed.count == 2 && batches.landed[1].drawings.isEmpty)
-        #expect(batches.landed[1].confirmed == ["s", "u"])
+        #expect(batches.landed[1].confirmed == [
+            "s": .init(still: redrawn.slides[0].design?.still ?? "", with: redrawn.slides[0].design?.drawn?.with),
+            "u": .init(still: redrawn.slides[2].design?.still ?? "", with: redrawn.slides[2].design?.drawn?.with),
+        ])
         #expect(LampStudioDesign.applyingBatch(batches.landed[1], to: redrawn, skipping: { _ in false }, altText: { _ in "A" }) == nil)
     }
 
@@ -576,5 +579,19 @@ struct StudioDesignerTests {
         looks.noteUnseen(in: opened)
         #expect(looks.oldLook(in: opened).isEmpty)
         #expect(looks.oldLook(in: themed) == ["s", "u"])
+    }
+
+    /// Two looks that draw alike are one, though their themes differ in
+    /// what no page reads, as a slide's type tokens (Codex, round 4 on item
+    /// 10's sixth commit).
+    @Test func aLookIsWhatThePageDraws() {
+        let deck = Self.themedDeck()
+        var typed = deck
+        typed.slides[0].theme = LampPresentationSlideTheme(type: LampPresentationTypeTokens(body: LampPresentationTypeStyle(weight: "semibold")))
+        #expect(LampStudioLook(of: typed.slides[0], in: typed).same(as: LampStudioLook(of: deck.slides[0], in: deck)))
+        #expect(LampStudioDesign.designsInOldLook(from: deck, to: typed).isEmpty)
+        var accented = deck
+        accented.slides[0].theme = LampPresentationSlideTheme(accentColor: "#22AA88")
+        #expect(!LampStudioLook(of: accented.slides[0], in: accented).same(as: LampStudioLook(of: deck.slides[0], in: deck)))
     }
 }

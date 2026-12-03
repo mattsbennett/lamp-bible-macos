@@ -340,9 +340,16 @@ public struct LampStudioLook: Equatable, Sendable {
         (theme, size) = LampDesignTool.theme(of: slide, in: deck)
     }
 
-    /// As the page is handed it: two looks the same bytes are one look.
+    /// As the page is handed it, its tokens and size: two looks that draw
+    /// alike are one look, though the themes differ in what no page reads,
+    /// such as a type token (Codex, round 4 on item 10's sixth commit).
     public func same(as other: LampStudioLook) -> Bool {
-        size == other.size && LampStudioDesign.sameBytes(theme, other.theme)
+        func tokens(_ look: LampStudioLook) -> LampDesignRenderer.Tokens {
+            var tokens = LampDesignRenderer.Tokens(theme: look.theme, height: look.size.height)
+            tokens.notes = []
+            return tokens
+        }
+        return size == other.size && tokens(self) == tokens(other)
     }
 }
 
@@ -354,11 +361,17 @@ public struct LampStudioBatch: Sendable {
     public var drawings: [LampStudioBatchDrawing]
     /// The slides whose design came back with the fingerprint it holds, its
     /// still there: drawn in the look it was asked in, though no still
-    /// changed (Codex, round 3 on item 10's sixth commit).
-    public var confirmed: Set<String>
+    /// changed (Codex, round 3 on item 10's sixth commit). By slide, the
+    /// still and fingerprint drawn, which a reload since may have replaced.
+    public var confirmed: [String: Confirmed]
+    public struct Confirmed: Equatable, Sendable {
+        public var still: String
+        public var with: String?
+    }
 
     public init(
-        deckID: String, looks: [String: LampStudioLook], drawings: [LampStudioBatchDrawing], confirmed: Set<String> = []
+        deckID: String, looks: [String: LampStudioLook], drawings: [LampStudioBatchDrawing],
+        confirmed: [String: Confirmed] = [:]
     ) {
         self.deckID = deckID
         self.looks = looks
@@ -457,9 +470,7 @@ public enum LampStudioDesign {
         let before = Dictionary(previous.slides.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return Set(updated.slides.compactMap { slide in
             guard let page = slide.design?.page, LampDesignRenderer.isKitPage(page), let was = before[slide.id] else { return nil }
-            let (theme, size) = LampDesignTool.theme(of: slide, in: updated)
-            let (wasTheme, wasSize) = LampDesignTool.theme(of: was, in: previous)
-            return size != wasSize || !sameBytes(theme, wasTheme) ? slide.id : nil
+            return LampStudioLook(of: slide, in: updated).same(as: LampStudioLook(of: was, in: previous)) ? nil : slide.id
         })
     }
 
@@ -866,7 +877,7 @@ public final class LampStudioDesigner {
         running += 1
         batchTask = Task { @MainActor in
             var encoded: [(job: Request, bytes: Data, with: String, frames: [LampPresentationFrame])] = []
-            var confirmed: Set<String> = []
+            var confirmed: [String: LampStudioBatch.Confirmed] = [:]
             var holds: [LampPresentationAssetHolds.Hold] = []
             defer {
                 holds.forEach { $0.release() }
@@ -876,7 +887,10 @@ public final class LampStudioDesigner {
                 if Task.isCancelled { return }
                 switch await drawForBatch(job) {
                 case .changed(let bytes, let with, let frames)?: encoded.append((job, bytes, with, frames))
-                case .unchanged?: confirmed.insert(job.slideID)
+                case .unchanged?:
+                    if let still = job.design?.still {
+                        confirmed[job.slideID] = .init(still: still, with: job.design?.drawn?.with)
+                    }
                 case nil: break
                 }
                 if Task.isCancelled { return }
