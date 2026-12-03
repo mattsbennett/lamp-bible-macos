@@ -467,6 +467,14 @@ struct StudioDesignerTests {
         #expect(designer.isWriting("s"))
         await designer.settled()
         #expect(!designer.isWriting("s"))
+        // Asked in a look the slide no longer has, it can't land: no write
+        // a batch should give way to.
+        designer.ask(Self.request(5))
+        var deck = Self.deck()
+        #expect(designer.isWriting("s", in: deck))
+        deck.theme.backgroundColor = "#202A44"
+        #expect(!designer.isWriting("s", in: deck))
+        await designer.settled()
         // Forgotten, as by an undo, it is no write, though still on its way.
         designer.ask(Self.request(4))
         designer.forgetAll()

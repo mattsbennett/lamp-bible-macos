@@ -468,7 +468,7 @@ struct SlideStudioView: View {
             // Said apart from saving, which says its own (Codex, round 5).
             redrawFailures = batch.failed.count
             guard let edited = LampStudioDesign.applyingBatch(
-                batch, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
+                batch, to: current, skipping: { made.isWriting($0, in: current) }, altText: Self.designAltText(of:)
             ) else {
                 // Nothing to write: what it says, and a still put back where
                 // it was gone, drawn afresh.
@@ -527,6 +527,11 @@ struct SlideStudioView: View {
     private func insertTemplate(_ template: LampStudioGallery.Template) {
         guard let designer, insertingTemplate == nil, let opened = deck else { return }
         insertingTemplate = template.name
+        // After the slide chosen now, and not where the selection has moved
+        // by the time it is drawn; dropped if an undo, a redo or another
+        // deck comes first (Codex, round 8 on item 10's seventh commit).
+        let anchor = selectedSlideID ?? opened.slides.last?.id
+        let generation = designer.generation
         Task { @MainActor in
             let hold = LampPresentationAssetHolds.hold()
             defer {
@@ -535,9 +540,10 @@ struct SlideStudioView: View {
             }
             do {
                 let drawn = try await designer.drawTemplate(template.page, in: opened, holding: hold)
-                guard let current = deck, current.id == opened.id,
+                guard designer.generation == generation, deck?.id == opened.id else { return }
+                guard let current = deck,
                       let (edited, slideID) = LampStudioGallery.inserting(
-                        template, drawn: drawn, into: current, after: selectedSlideID
+                        template, drawn: drawn, into: current, after: anchor
                       )
                 else {
                     errorMessage = "Lamp couldn’t add the \(template.title) design to this deck as it is now."
@@ -5318,6 +5324,9 @@ private struct StudioGallery: View {
     let inserting: String?
     let insert: (LampStudioGallery.Template) -> Void
     @State private var tiles: [String: CGImage] = [:]
+    /// The templates whose tile couldn't be drawn: said so, and still
+    /// offered (Codex, round 8 on item 10's seventh commit).
+    @State private var untiled: Set<String> = []
 
     private struct LookKey: Equatable {
         let theme: LampPresentationTheme
@@ -5337,6 +5346,8 @@ private struct StudioGallery: View {
                                 Color.lampCardStroke.opacity(0.2)
                                 if let tile = tiles[template.name] {
                                     Image(decorative: tile, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                                } else if untiled.contains(template.name) {
+                                    Text("No preview").font(.caption2).foregroundStyle(.secondary)
                                 } else {
                                     ProgressView().controlSize(.small)
                                 }
@@ -5364,9 +5375,14 @@ private struct StudioGallery: View {
         // them again.
         .task(id: LookKey(theme: deck.theme, aspect: deck.aspectRatio)) {
             tiles = [:]
+            untiled = []
             let look = look
             for template in LampStudioGallery.templates {
-                if let tile = await designer.tile(template.page, in: look) { tiles[template.name] = tile }
+                if let tile = await designer.tile(template.page, in: look) {
+                    tiles[template.name] = tile
+                } else {
+                    untiled.insert(template.name)
+                }
             }
         }
     }

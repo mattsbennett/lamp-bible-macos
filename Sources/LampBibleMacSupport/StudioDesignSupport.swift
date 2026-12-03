@@ -736,6 +736,24 @@ public final class LampStudioDesigner {
         redraws.pending(slideID).contains { $0.writes && $0.epoch == epoch }
     }
 
+    /// Whether a drawing that writes is on its way for the slide that can
+    /// still land in `deck`: asked in it, since the last `forgetAll`, and in
+    /// the look the slide has now. One asked in an old look, which would be
+    /// dropped as it lands, lets a batch's drawing in (Codex, round 8 on
+    /// item 10's sixth commit).
+    public func isWriting(_ slideID: String, in deck: LampPresentationDeck) -> Bool {
+        guard let slide = deck.slides.first(where: { $0.id == slideID }) else { return false }
+        let look = LampStudioLook(of: slide, in: deck)
+        return redraws.pending(slideID).contains {
+            $0.writes && $0.epoch == epoch && $0.deckID == deck.id && look.same(as: LampStudioLook(theme: $0.theme, size: $0.size))
+        }
+    }
+
+    /// What has been asked since the last `forgetAll`: work begun under one
+    /// number is let go once it changes, as an undo, a redo or another deck
+    /// changes it (the gallery's insertion, core record 0139).
+    public var generation: Int { epoch }
+
     /// Readies the session for the first drawing, drawing nothing
     /// (`LampDesignRenderer.warm`): asked as Studio opens a deck holding a
     /// design.
@@ -863,22 +881,30 @@ public final class LampStudioDesigner {
 
     // MARK: - The gallery (core record 0139)
 
-    @ObservationIgnored private var tiles: [String: CGImage] = [:]
+    /// Kept while Studio is open, a few looks' worth (Codex, round 8 on item
+    /// 10's seventh commit).
+    @ObservationIgnored private let tiles: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = LampStudioGallery.templates.count * 3
+        return cache
+    }()
 
     /// `page`, a kit template, drawn small in `look` with its default
     /// settings, in memory, for the gallery: nothing is written. Kept while
     /// Studio is open, by page and look. Nil where it can't be drawn.
     public func tile(_ page: String, in look: LampStudioLook) async -> CGImage? {
         let small = LampDesignRenderer.Size(width: look.size.width / 3 / 2 * 2, height: look.size.height / 3 / 2 * 2)
-        let key = page + "\u{0}" + (String(data: (try? JSONEncoder().encode([look.theme])) ?? Data(), encoding: .utf8) ?? "")
-            + "\u{0}\(small.width)x\(small.height)"
-        if let kept = tiles[key] { return kept }
+        // By what the page reads: its tokens and inks, and the size.
+        var tokens = LampDesignRenderer.Tokens(theme: look.theme, height: small.height)
+        tokens.notes = []
+        let key = "\(page)\u{0}\(tokens)\u{0}\(LampDesignRenderer.inkColors(of: look.theme).sorted { $0.key < $1.key })\u{0}\(small.width)x\(small.height)" as NSString
+        if let kept = tiles.object(forKey: key) { return kept }
         guard let renderer = try? await session(),
               let picture = try? await renderer.render(
                 page: page, in: URL(fileURLWithPath: "/var/empty"), size: small, theme: look.theme
               )
         else { return nil }
-        tiles[key] = picture.still
+        tiles.setObject(picture.still, forKey: key)
         return picture.still
     }
 
