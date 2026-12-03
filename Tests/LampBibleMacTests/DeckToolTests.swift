@@ -706,6 +706,38 @@ struct DeckToolTests {
         #expect(plain.contains { $0.contains("does not draw") }, "\(plain)")
     }
 
+    /// Frames sized together (core record 0142), stepped down by one long
+    /// cell to words small to read, are said once, naming the frame whose
+    /// words set the step, not each frame on its own.
+    @Test func renderDeckSaysAGroupSteppedDownOnce() async throws {
+        let long = String(repeating: "By grace you have been saved through faith. ", count: 4)
+        func frame(_ name: String, _ x: Double) -> [String: Any] {
+            ["name": name, "x": x, "y": 0.3, "width": 0.25, "height": 0.15, "size": 30, "sizeWith": "cells"]
+        }
+        func block(_ index: Int, _ text: String, _ frame: String) -> [String: Any] {
+            ["id": "3921b8a7-335a-4424-945b-bcb9d949be\(String(format: "%02x", index))", "kind": "body", "text": text, "frame": frame]
+        }
+        let deck: [String: Any] = [
+            "schemaVersion": 1, "id": "60910124-99b3-48ca-9310-11c63ed118c3", "title": "Grouped", "aspectRatio": "widescreen",
+            "theme": ["id": "lamp-dark", "accentColor": "#F59E0B", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB"],
+            "slides": [[
+                "id": "3b184129-31c5-48c8-962e-fe79e2862cd0", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "composition": ["frames": [frame("a", 0.05), frame("b", 0.37), frame("c", 0.69)]],
+                "blocks": [block(0, "Grace", "a"), block(1, "Peace", "b"), block(2, long, "c")],
+            ]],
+        ]
+        let drawn = try await LampDeckTools.render(
+            deckJSON: try JSONSerialization.data(withJSONObject: deck), manuscript: nil, libraryRoot: nil,
+            slideNumbers: nil, width: 800, plain: false
+        )
+        let report = try #require(try JSONSerialization.jsonObject(with: drawn.reportJSON) as? [String: Any])
+        let notes = try #require((report["slides"] as? [[String: Any]])?.first?["notes"] as? [String])
+        #expect(notes.filter { $0.contains("sized together") }.count == 1, "\(notes)")
+        #expect(notes.contains { $0.hasPrefix("The words in frame 'c' set the 3 frames sized together at about") }, "\(notes)")
+        #expect(!notes.contains { $0.contains("in frame 'a'") || $0.contains("in frame 'b'") }, "\(notes)")
+        #expect(!notes.contains { $0.contains("frame 'c' were set") }, "\(notes)")
+    }
+
     /// A picture a frame holds (record 0080) is drawn, so its missing file
     /// is a placeholder of this slide's, as a layout's is, whether it plays
     /// a video or not (core record 0069, amended); one no frame can hold is

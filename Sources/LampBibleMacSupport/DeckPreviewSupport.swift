@@ -39,6 +39,39 @@ enum LampDeckPreview {
         }.min()
     }
 
+    /// One note for each group of frames sized together (core record 0142)
+    /// that was stepped down to words small to read: the smallest any of
+    /// its frames reads at, and the frame whose words set the step, where
+    /// the remedy lies. A frame of the group still at its own size is said
+    /// as any frame is.
+    static func sizedTogetherNotes(
+        _ fits: [LampPresentationFrameFit], composed: LampPresentationComposedPlan?
+    ) -> [String] {
+        guard let composed else { return [] }
+        var said: [String] = []
+        var order: [String] = []
+        var smallest: [String: Double] = [:]
+        var counts: [String: Int] = [:]
+        for fit in fits where !fit.overflows {
+            guard let decider = fit.sizedBy else { continue }
+            if counts[decider] == nil { order.append(decider) }
+            counts[decider, default: 0] += 1
+            guard let placed = composed.frames.first(where: { $0.id == fit.name }), fit.size < placed.frame.drawnSize,
+                  let read = readingSize(of: placed, at: fit.size), read < smallestComfortableFrameSize
+            else { continue }
+            smallest[decider] = min(smallest[decider] ?? read, read)
+        }
+        for decider in order {
+            guard let read = smallest[decider], let count = counts[decider] else { continue }
+            said.append(
+                "The words in frame '\(decider)' set the \(count) frames sized together at about "
+                    + "\(Int(read.rounded())) of the slide's 900 units; give frame '\(decider)' fewer words, or the "
+                    + "frames more room."
+            )
+        }
+        return said
+    }
+
     struct SlideReport: Codable {
         var index: Int
         var id: String
@@ -423,11 +456,15 @@ enum LampDeckPreview {
             // A composed slide's frames each fit their own words, so each is
             // judged by the size it set them at; a slide-wide median would let
             // one roomy frame hide a cramped one.
+            notes.append(contentsOf: Self.sizedTogetherNotes(frameFits, composed: composed))
             for fit in frameFits where !fit.overflows {
                 guard let placed = composed?.frames.first(where: { $0.id == fit.name }),
                       let read = Self.readingSize(of: placed, at: fit.size),
                       read < Self.smallestComfortableFrameSize
                 else { continue }
+                // Stepped down with its group, it is said once for the
+                // group (record 0142).
+                if fit.sizedBy != nil, fit.size < placed.frame.drawnSize { continue }
                 notes.append(
                     fit.size < placed.frame.drawnSize
                         ? "The words in frame '\(fit.name)' were set at about \(Int(read.rounded())) of the "

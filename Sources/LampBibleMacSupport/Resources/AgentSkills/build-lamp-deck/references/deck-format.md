@@ -376,6 +376,18 @@ each block the `frame` it is drawn in.
   (about three-fifths of its size, from 14 to 30), a subtitle and a citation
   are in the accent, and a caption is 0.6 of the size and never under 14, so a
   caption alone in a frame of 14 to 23 is a credit at 14.
+- **`sizeWith`** names the frames this one is sized with, so frames that
+  belong together, such as a table's cells, read as one size rather than
+  each stepping down alone. Frames of words giving the same `sizeWith`
+  (matched exactly; empty is none) step down together, as far as the one
+  that needs it most: frames of one `size` are set at one size, and frames
+  of different sizes keep their ratio. A frame whose words don't fit even at
+  the smallest size doesn't hold the others down: it is cut and named
+  alone. A frame holding a picture or chart is sized alone, and Lamp warns
+  of a `sizeWith` on one, as of one that isn't text. A design's kit writes
+  it for a table's cells, its head row and a cards template's bodies;
+  `render_deck` names the frame whose words set a group's size where they
+  are set small.
 - **Which frame a block is in.** A block names its frame with `frame`. A block
   that names none, or names one the slide doesn't draw, goes in the frame of
   the block before it, else the first frame, so a citation needs no `frame`
@@ -1158,7 +1170,7 @@ whole slide with the golden deck's margins.
   `lampKit.frame(name, rect, options)` places a frame at `rect`,
   `[x, y, width, height]` as fractions of the slide, the rect you drew its
   surface at, with `padding` in design units and its `align`, `anchor`,
-  `size`, `scale`, `ink`, `rule`, `takes` and `class`. Draw on the canvas at
+  `size`, `scale`, `ink`, `rule`, `takes`, `sizeWith` and `class`. Draw on the canvas at
   its own pixels; grain comes from the kit's own sequence.
 
 ```html
@@ -1197,8 +1209,9 @@ What holds for every design page, a template's or your own:
   `-scale` (a title's size over the prose, 1 to 3.5), `-ink` (`foreground`,
   `accent` or a highlight's name, never `#RRGGBB` or `background`, so the
   words follow the theme), `-rule` (an edge, `leading`, `top` or `bottom`, and a weight from
-  1 to 16, such as `leading 8`) and `-takes` (the kinds of block the frame
-  is for, such as `title body`). Lamp reads an element's content box,
+  1 to 16, such as `leading 8`), `-takes` (the kinds of block the frame
+  is for, such as `title body`) and `-size-with` (the name of the frames it
+  is sized with, named as a frame is, such as `cells`: see `sizeWith`). Lamp reads an element's content box,
   inside its border and padding, as the frame's rect, and its border box as
   its `surface`, what the page drew for the words to stand on: give the
   element the padding you want around its words. A frame may be moved, as
