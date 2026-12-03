@@ -558,6 +558,8 @@ struct SlideStudioView: View {
                 history.onScreen = edited
                 selectedSlideID = slideID
                 showingGallery = false
+            } catch is CancellationError {
+                // Overtaken: nothing to say.
             } catch {
                 errorMessage = "Lamp couldn’t draw the \(template.title) design: \(error.localizedDescription)"
             }

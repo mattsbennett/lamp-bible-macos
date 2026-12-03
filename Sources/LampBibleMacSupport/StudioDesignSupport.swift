@@ -895,9 +895,12 @@ public final class LampStudioDesigner {
     public func tile(_ page: String, in look: LampStudioLook) async -> CGImage? {
         let small = LampDesignRenderer.Size(width: look.size.width / 3 / 2 * 2, height: look.size.height / 3 / 2 * 2)
         // By what the page reads: its tokens and inks, and the size.
-        var tokens = LampDesignRenderer.Tokens(theme: look.theme, height: small.height)
-        tokens.notes = []
-        let key = "\(page)\u{0}\(tokens)\u{0}\(LampDesignRenderer.inkColors(of: look.theme).sorted { $0.key < $1.key })\u{0}\(small.width)x\(small.height)" as NSString
+        // Sorted, so one look is one key (Codex, round 9 on item 10's
+        // seventh commit).
+        let tokens = LampDesignRenderer.Tokens(theme: look.theme, height: small.height).properties
+            .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        let inks = LampDesignRenderer.inkColors(of: look.theme).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        let key = ([page, "\(small.width)x\(small.height)"] + tokens + ["|"] + inks).joined(separator: "\u{0}") as NSString
         if let kept = tiles.object(forKey: key) { return kept }
         guard let renderer = try? await session(),
               let picture = try? await renderer.render(
@@ -917,12 +920,17 @@ public final class LampStudioDesigner {
     ) async throws -> LampStudioTemplateDrawing {
         let slide = LampPresentationSlide(layout: .blank)
         let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+        let generation = epoch
         let renderer = try await session()
         let picture = try await renderer.render(
             page: page, in: URL(fileURLWithPath: "/var/empty"), size: size, theme: theme
         )
         drawn += 1
         schemas[page] = picture.settings
+        // Overtaken as it drew, by an undo, a redo, another deck or the
+        // window closing: no still written for sync to carry (Codex, round
+        // 9 on item 10's seventh commit).
+        guard epoch == generation else { throw CancellationError() }
         let still = try await LampStudioStill.write(picture.still, page: page, size: size, assets: assets, holding: hold)
         return LampStudioTemplateDrawing(
             drawing: LampStudioDrawing(

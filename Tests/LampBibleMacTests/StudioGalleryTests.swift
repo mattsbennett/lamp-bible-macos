@@ -100,4 +100,24 @@ struct StudioGalleryTests {
         let cards = try #require(LampStudioGallery.templates.first { $0.name == "cards" })
         #expect(LampStudioGallery.inserting(cards, drawn: drawn, into: deck, after: "b") != nil)
     }
+
+    /// A template overtaken as it draws, by an undo, a redo, another deck
+    /// or the window closing, writes no still (Codex, round 9 on item 10's
+    /// seventh commit).
+    @Test func aTemplateOvertakenAsItDrawsWritesNoStill() async throws {
+        let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-gallery-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: assets) }
+        let (designer, session) = StudioDesignerTests.designer(assets, StudioDesignerTests.Landed())
+        defer { session.close() }
+        // Another slide's controls hold the session, so the template waits
+        // its turn: started, and not yet drawn.
+        designer.ask(StudioDesignerTests.request(3, writes: false))
+        let hold = LampPresentationAssetHolds.hold()
+        defer { hold.release() }
+        let drawing = Task { try await designer.drawTemplate("lamp/kit/templates/cards.html", in: Self.deck(), holding: hold) }
+        while session.waitingCount < 1 { await Task.yield() }
+        designer.forgetAll()
+        await #expect(throws: CancellationError.self) { try await drawing.value }
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: assets.path)) ?? []).isEmpty)
+    }
 }
