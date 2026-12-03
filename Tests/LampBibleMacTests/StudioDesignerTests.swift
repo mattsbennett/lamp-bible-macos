@@ -625,4 +625,25 @@ struct StudioDesignerTests {
         let batch = try #require(batches.landed.first)
         #expect(batch.failed == ["u"] && batch.drawings.map(\.drawing.slideID) == ["s"])
     }
+
+    /// What the old look reads changes with a deck's theme or shape, or a
+    /// slide's design, theme or ground, and not with a typed word (Codex,
+    /// round 7 on item 10's sixth commit).
+    @Test func theOldLookIsReadAgainOnlyWhereItsInputsChange() {
+        let deck = Self.themedDeck()
+        var typed = deck
+        typed.slides[1].blocks[0].text = "Typed"
+        typed.slides[0].speakerNotes = "Notes"
+        #expect(!LampStudioLooks.inputsChanged(from: deck, to: typed))
+        var themed = deck
+        themed.theme.accentColor = "#22AA88"
+        var grounded = deck
+        grounded.slides[2].backgroundColor = "#000000"
+        var redesigned = deck
+        redesigned.slides[0].design?.still = "Assets/cards-x.jpg"
+        var added = deck
+        added.slides.append(LampPresentationSlide(layout: .blank))
+        for changed in [themed, grounded, redesigned, added] { #expect(LampStudioLooks.inputsChanged(from: deck, to: changed)) }
+        #expect(LampStudioLooks.inputsChanged(from: nil, to: deck))
+    }
 }

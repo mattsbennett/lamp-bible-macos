@@ -417,6 +417,19 @@ public struct LampStudioLooks: Sendable {
         }
     }
 
+    /// Whether a change from `previous` to `updated` touches what
+    /// `oldLook` reads: the deck, its theme or shape, or a slide's design,
+    /// theme or ground. A typed word doesn't, so Studio reads the old look
+    /// again only where it does (Codex, round 7 on item 10's sixth commit).
+    public static func inputsChanged(from previous: LampPresentationDeck?, to updated: LampPresentationDeck?) -> Bool {
+        guard let previous, let updated, previous.id == updated.id, previous.theme == updated.theme,
+              previous.aspectRatio == updated.aspectRatio, previous.slides.count == updated.slides.count
+        else { return true }
+        return zip(previous.slides, updated.slides).contains { was, now in
+            was.id != now.id || was.design != now.design || was.theme != now.theme || was.backgroundColor != now.backgroundColor
+        }
+    }
+
     /// The slides of `deck` whose kit design's still was drawn in a look
     /// other than its slide's now.
     public func oldLook(in deck: LampPresentationDeck) -> Set<String> {

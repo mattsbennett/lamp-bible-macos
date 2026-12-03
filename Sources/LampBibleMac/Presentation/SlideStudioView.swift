@@ -490,6 +490,10 @@ struct SlideStudioView: View {
             // canvas reads the still afresh (Codex, round 5 on item 10's
             // fifth commit).
             guard edited != current else {
+                // Drawn again as it was, as Draw Again may: its look is
+                // known now (Codex, round 7 on item 10's sixth commit).
+                looks.note(drawing.still, with: drawing.with, drawnIn: .init(theme: drawing.theme, size: drawing.size))
+                designsInOldLook = looks.oldLook(in: current)
                 stillsRedrawn += 1
                 return
             }
@@ -806,12 +810,15 @@ struct SlideStudioView: View {
             // and a drawing lands only where the slide's design is still the
             // one it was asked over (`LampStudioDesigner.applying`).
             if previousDeck?.id != updatedDeck?.id { redrawFailures = 0 }
-            // What it says of designs in an old look, read from the deck now.
-            if let updatedDeck {
-                looks.noteUnseen(in: updatedDeck)
-                designsInOldLook = looks.oldLook(in: updatedDeck)
-            } else {
-                designsInOldLook = []
+            // What it says of designs in an old look, read from the deck now,
+            // where what it reads changed: not on a typed word.
+            if LampStudioLooks.inputsChanged(from: previousDeck, to: updatedDeck) {
+                if let updatedDeck {
+                    looks.noteUnseen(in: updatedDeck)
+                    designsInOldLook = looks.oldLook(in: updatedDeck)
+                } else {
+                    designsInOldLook = []
+                }
             }
             if previousDeck?.id != updatedDeck?.id { designer?.forgetAll() } else if let designer, let previousDeck, let updatedDeck {
                 // A slide gone: nothing more is drawn for it.
@@ -828,8 +835,12 @@ struct SlideStudioView: View {
                 // A theme, ground or shape edit redraws nothing (core record
                 // 0130): Studio says what it left in the old look and offers
                 // Redraw Designs, and stops one under way (0138).
-                if let updatedDeck, !LampStudioDesign.designsInOldLook(from: previousDeck, to: updatedDeck).isEmpty {
+                if let updatedDeck, designer?.batch != nil || redrawFailures > 0,
+                   LampStudioLooks.inputsChanged(from: previousDeck, to: updatedDeck),
+                   !LampStudioDesign.designsInOldLook(from: previousDeck, to: updatedDeck).isEmpty {
                     designer?.cancelBatch()
+                    // What the last batch couldn't draw is moot in a new look.
+                    redrawFailures = 0
                 }
             }
             isRestoring = false
@@ -1812,18 +1823,21 @@ struct SlideStudioView: View {
                 ProgressView().controlSize(.mini)
                 Text("Redrawing designs: \(batch.drawn) of \(batch.total)")
                     .foregroundStyle(.secondary)
-            } else if redrawFailures > 0 {
-                Text(redrawFailures == 1
-                    ? "1 design couldn’t be drawn again"
-                    : "\(redrawFailures) designs couldn’t be drawn again")
-                    .foregroundStyle(.orange)
-                Button("Redraw Designs") { redrawDesigns() }
-                    .buttonStyle(.link)
-            } else if !designsInOldLook.isEmpty {
-                Text(designsInOldLook.count == 1
-                    ? "1 design is drawn in the old look"
-                    : "\(designsInOldLook.count) designs are drawn in the old look")
-                    .foregroundStyle(.secondary)
+            } else if redrawFailures > 0 || !designsInOldLook.isEmpty {
+                // Each said apart: what the last batch couldn't draw, and
+                // what is drawn in an old look now (Codex, round 7).
+                if redrawFailures > 0 {
+                    Text(redrawFailures == 1
+                        ? "1 design couldn’t be drawn again"
+                        : "\(redrawFailures) designs couldn’t be drawn again")
+                        .foregroundStyle(.orange)
+                }
+                if !designsInOldLook.isEmpty {
+                    Text(designsInOldLook.count == 1
+                        ? "1 design is drawn in the old look"
+                        : "\(designsInOldLook.count) designs are drawn in the old look")
+                        .foregroundStyle(.secondary)
+                }
                 Button("Redraw Designs") { redrawDesigns() }
                     .buttonStyle(.link)
             }
