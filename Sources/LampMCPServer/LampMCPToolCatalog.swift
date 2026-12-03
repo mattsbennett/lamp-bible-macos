@@ -531,7 +531,8 @@ public enum LampMCPToolCatalog {
             with window.lampSettings beside them. Mark each place for words with \
             data-lamp-frame="name", and optionally data-lamp-frame-align, \
             -anchor, -size, -scale, -ink (a theme colour's name, never a hex), \
-            -rule and -takes; a frame may be moved, never clipped, turned or \
+            -rule, -takes and -size-with (frames of one name step their sizes \
+            down together); a frame may be moved, never clipped, turned or \
             resized. Offer controls in a \
             <script type="application/lamp-settings+json"> schema. Give the \
             theme as a deck (its file in the workspace, and optionally a slide, \

@@ -1,9 +1,9 @@
 {
  "files": {
   "kit.css": "17f5f4a30a14596c421e771e14316b0602ba8430a553d20fe3e3b292cf0ccfd2",
-  "kit.js": "5ae121ec072ab22357b12e4b05304c6b5c830e096fd7a78b3eda579b7f75c840",
+  "kit.js": "74ad961b7cbb3b67dd4404fc8c0fc28100b1e86fae2a106f373b50a8238a6b91",
   "templates/cards.html": "ac4ca513b74fb386681c040ecde17547466774b9f0b5b8be657a7f8df0947c5f",
-  "templates/cards.js": "b0994567faebed59cfc440cb076d1fc376c7e2a38720990b895b1c36f4ff0198",
+  "templates/cards.js": "ce08203f452d2fb0f398406bc15791d3db60ec5144c76ac456544dccd59c941a",
   "templates/number.html": "c59e834414c6019b300b41ed3b678783f478d39ccff99c4daa24e879cf432a88",
   "templates/number.js": "497f2a6eac010f9ff44db6962b91697f5828387ce79cc2defb0237c430dcaac0",
   "templates/quote.html": "01cc70253477f592afadf746a54886233194c73d2cd2c0105f723cea5034944c",
@@ -15,7 +15,7 @@
   "templates/steps.html": "359e2c15e102f0123d08a9e038b9532d0122999ca0cc1d69d610b31a46cdd1b9",
   "templates/steps.js": "f690496a41d6805cdcf0ac8ce35e33516d2137ed6d03d4a00cf14adc09425261",
   "templates/table.html": "df33e0522b9a4aa04c6593f83c6087fa128e972c758bdd23638d150bd5a5f626",
-  "templates/table.js": "c46e6a6392aa1ba29d07221d85fcac9c4f36adefa572cd7e776bdac49f779995",
+  "templates/table.js": "ac51668d447b00b3a2e61843282a69c81a4e3d145329f1819c466cf1a2a9f75a",
   "templates/timeline.html": "aaebc1274bd8f468c33c43332fcb57dd940a4b794bd33f45da4a7f317c8a56f9",
   "templates/timeline.js": "933dfbdc0afbd4af5251ea7bd569b355a9240c7ad6724140ab99bda7006e7f6f",
   "templates/word-study.html": "d365325cb6a1bc471416ed538727773887933832051ff63631641f76d2354b80",

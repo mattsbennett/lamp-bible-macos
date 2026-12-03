@@ -35,8 +35,8 @@ import WebKit
 public final class LampDesignRenderer {
     /// The reader's version, in the fingerprint: a change to what is read
     /// or how changes every fingerprint. 5 reads a frame's scale, ink and
-    /// rule (record 0120).
-    nonisolated public static let readerVersion = 5
+    /// rule (record 0120); 6 its sizeWith (record 0142).
+    nonisolated public static let readerVersion = 6
     /// Where Lamp's design kit is served from on a design's page: its
     /// stylesheet, its script and its templates (item 7 of the slide design
     /// layer plan). Design pages only; an animation's page isn't served it.
@@ -125,6 +125,9 @@ public final class LampDesignRenderer {
         public var rule: LampPresentationFrameRule?
         /// The kinds of block the page means the frame for, as it lists them.
         public var takes: [String]?
+        /// The name of the frames this one is sized with, as a frame is
+        /// named (record 0142): the composition frame's `sizeWith`.
+        public var sizeWith: String?
         /// Where the words go: the element's content box.
         public var content: Rect
         /// What the page drew for them to stand on: its border box.
@@ -996,7 +999,7 @@ public final class LampDesignRenderer {
       const said = name => cut(element.getAttribute("data-lamp-frame" + name));
       frames.push({
         name: said(""), align: said("-align"), anchor: said("-anchor"), size: said("-size"), takes: said("-takes"),
-        scale: said("-scale"), ink: said("-ink"), rule: said("-rule"),
+        scale: said("-scale"), ink: said("-ink"), rule: said("-rule"), sizeWith: said("-size-with"),
         changed: changed(element),
         surface: edges(box.left, box.top, box.right, box.bottom),
         content: edges(
@@ -1035,6 +1038,7 @@ public final class LampDesignRenderer {
             var ink: String?
             var rule: String?
             var takes: String?
+            var sizeWith: String?
             var changed: String?
             var content: Edges
             var surface: Edges
@@ -1163,9 +1167,19 @@ public final class LampDesignRenderer {
                     notes.append("The frame ‘\(name)’ lists what it takes as Lamp can't read: up to 8 block kinds, in lowercase.")
                 }
             }
+            // Frames sized together (record 0142), named as a frame is.
+            var sizeWith: String?
+            if let given = read.sizeWith {
+                if given.range(of: namePattern, options: .regularExpression) != nil {
+                    sizeWith = given
+                } else {
+                    notes.append("The frame ‘\(name)’ is sized with ‘\(given.prefix(40))’; a name to size frames with is 1 to "
+                        + "40 letters, digits, dashes or underscores, so it is sized alone.")
+                }
+            }
             frames.append(Frame(
                 name: name, align: align, anchor: anchor, size: points, scale: scale, ink: ink, rule: rule, takes: takes,
-                content: content, surface: surface
+                sizeWith: sizeWith, content: content, surface: surface
             ))
         }
         return (frames, notes)

@@ -260,15 +260,20 @@
      the slide, the rect a canvas page drew its surface at: the element's
      border box is that rect, and its content box is inset by padding, in
      design units (its classes' own, or none, unless given). Options also give the frame's align,
-     anchor, size, scale, ink, rule and takes, as data-lamp-frame-*, and
-     class, the kit's classes it is drawn with. Returns the element. */
+     anchor, size, scale, ink, rule and takes, as data-lamp-frame-*, its
+     sizeWith, as data-lamp-frame-size-with, the name of the frames it is
+     sized with (record 0142), and class, the kit's classes it is drawn
+     with. Returns the element. */
   function frame(name, rect, options = {}) {
     const [x, y, w, h] = rect.map(Number);
     const element = place(options.class || "", [x, y, w, h]);
     element.dataset.lampFrame = name;
-    for (const key of ["align", "anchor", "size", "scale", "ink", "rule", "takes"]) {
+    for (const [key, attribute] of [
+      ["align", "align"], ["anchor", "anchor"], ["size", "size"], ["scale", "scale"], ["ink", "ink"],
+      ["rule", "rule"], ["takes", "takes"], ["sizeWith", "size-with"],
+    ]) {
       if (options[key] !== undefined && options[key] !== null) {
-        element.setAttribute("data-lamp-frame-" + key, String(options[key]));
+        element.setAttribute("data-lamp-frame-" + attribute, String(options[key]));
       }
     }
     // Its classes' own padding stands unless padding is given.

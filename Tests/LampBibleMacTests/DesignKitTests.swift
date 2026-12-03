@@ -4,6 +4,8 @@ import CryptoKit
 import Foundation
 import JavaScriptCore
 import LampCore
+import LampPresentationUI
+import SwiftUI
 import Testing
 @testable import LampBibleMacSupport
 
@@ -1053,6 +1055,45 @@ struct DesignKitTests {
             return session
         })
         #expect(asked.times == 2, "drawn \(asked.times) times")
+    }
+
+    /// The table template sizes its cells together, and its heads apart
+    /// from them (core record 0142): read from the page into the deck's
+    /// frames, one long cell sets its row at its size, said as one.
+    @Test func aTablesLongCellSetsItsRowAtItsSize() async throws {
+        let empty = try folder()
+        defer { try? FileManager.default.removeItem(at: empty) }
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let table = try await session.render(page: "lamp/kit/templates/table.html", in: empty, theme: .vespers)
+        let frames = LampDesignTool.deckFrames(of: table.frames)
+        let cells = frames.filter { $0.name?.hasPrefix("r") == true }
+        let heads = frames.filter { $0.name?.range(of: #"^h[0-9]$"#, options: .regularExpression) != nil }
+        #expect(cells.count == 12 && cells.allSatisfy { $0.sizeWith == "cells" })
+        #expect(heads.count == 3 && heads.allSatisfy { $0.sizeWith == "heads" })
+        #expect(frames.first { $0.name == "head" }?.sizeWith == nil)
+        let cards = try await session.render(page: "lamp/kit/templates/cards.html", in: empty, theme: .vespers)
+        let bodies = LampDesignTool.deckFrames(of: cards.frames).filter { $0.name?.hasPrefix("c") == true }
+        #expect(bodies.count == 3 && bodies.allSatisfy { $0.sizeWith == "bodies" })
+
+        let slide = LampPresentationSlide(layout: .titleAndBody, blocks: [
+            .init(kind: .body, text: "Grace", frame: "r0c0"),
+            .init(kind: .body, text: "Peace", frame: "r0c1"),
+            .init(kind: .body, text: "By grace you have been saved through faith", frame: "r0c2"),
+        ], composition: .init(frames: frames))
+        var fits: [LampPresentationFrameFit] = []
+        let deck = LampPresentationDeck(title: "D", theme: .vespers, slides: [slide])
+        let renderer = ImageRenderer(
+            content: LampPresentationSlideCanvas(slide: slide, style: .init(deck: deck), reportsFrames: { fits = $0 })
+                .frame(width: 1_600, height: 900)
+        )
+        renderer.scale = 1
+        _ = try #require(renderer.cgImage)
+        let row = fits.filter { $0.name.hasPrefix("r0") }
+        #expect(row.count == 3)
+        let size = try #require(row.first?.size)
+        #expect(size < 44, "\(row)")
+        #expect(row.allSatisfy { $0.size == size && $0.sizedBy == "r0c2" && !$0.overflows }, "\(row)")
     }
 
     /// A kit page is drawn from the kit alone, in any workspace or none:

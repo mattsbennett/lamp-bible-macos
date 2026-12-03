@@ -43,7 +43,7 @@ public enum LampDesignTool {
             LampPresentationFrame(
                 name: frame.name, x: frame.content.x, y: frame.content.y, width: frame.content.width,
                 height: frame.content.height, align: frame.align, anchor: frame.anchor, size: frame.size, ink: frame.ink,
-                rule: frame.rule, type: frame.scale.map { LampPresentationTypeTokens(scale: $0) }
+                rule: frame.rule, type: frame.scale.map { LampPresentationTypeTokens(scale: $0) }, sizeWith: frame.sizeWith
             )
         }
     }
@@ -568,6 +568,7 @@ public enum LampStudioDesign {
             keep(\.backing)
             keep(\.rule)
             keep(\.type)
+            keep(\.sizeWith)
             return frame
         }
         let drawnNames = Set(page.compactMap(\.trimmedName))
