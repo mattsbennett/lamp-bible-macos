@@ -445,6 +445,7 @@ struct StudioDesignerTests {
         designer.redrawAll(redrawn)
         await designer.settled()
         #expect(batches.landed.count == 2 && batches.landed[1].drawings.isEmpty)
+        #expect(batches.landed[1].confirmed == ["s", "u"])
         #expect(LampStudioDesign.applyingBatch(batches.landed[1], to: redrawn, skipping: { _ in false }, altText: { _ in "A" }) == nil)
     }
 
@@ -463,6 +464,11 @@ struct StudioDesignerTests {
         #expect(designer.isWriting("s"))
         await designer.settled()
         #expect(!designer.isWriting("s"))
+        // Forgotten, as by an undo, it is no write, though still on its way.
+        designer.ask(Self.request(4))
+        designer.forgetAll()
+        #expect(designer.isDrawing("s") && !designer.isWriting("s"))
+        await designer.settled()
     }
 
     /// A setting edited on one slide while Redraw Designs draws wins for
@@ -520,6 +526,8 @@ struct StudioDesignerTests {
         if !LampStudioDesign.designsInOldLook(from: deck, to: themed).isEmpty { designer.cancelBatch() }
         await designer.settled()
         #expect(batches.landed.isEmpty && designer.batch == nil)
+        // Its stills are written only once all are drawn: none here.
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: assets.path)) ?? []).isEmpty)
     }
 
     /// Which designs are drawn in an old look is the deck's alone, read
@@ -540,7 +548,8 @@ struct StudioDesignerTests {
         // s drawn again in the new look.
         var redrawn = themed
         redrawn.slides[0].design?.still = "Assets/cards-new.jpg"
-        looks.note("Assets/cards-new.jpg", drawnIn: LampStudioLook(of: redrawn.slides[0], in: redrawn))
+        redrawn.slides[0].design?.drawn = .init(with: "new")
+        looks.note("Assets/cards-new.jpg", with: "new", drawnIn: LampStudioLook(of: redrawn.slides[0], in: redrawn))
         looks.noteUnseen(in: redrawn)
         #expect(looks.oldLook(in: redrawn) == ["u"])
 
@@ -551,6 +560,17 @@ struct StudioDesignerTests {
         copied.slides.append(copy)
         looks.noteUnseen(in: copied)
         #expect(looks.oldLook(in: copied) == ["u", "u2"])
+
+        // A copy whose drawing paints the same bytes under another
+        // fingerprint keeps its own look.
+        var twin = copied
+        var s2 = twin.slides[0]
+        s2.id = "s2"
+        s2.design?.drawn = .init(with: "twin")
+        s2.theme = LampPresentationSlideTheme(headingTypeface: "Georgia")
+        twin.slides.append(s2)
+        looks.note("Assets/cards-new.jpg", with: "twin", drawnIn: LampStudioLook(of: s2, in: twin))
+        #expect(looks.oldLook(in: twin) == ["u", "u2"])
 
         // Undone to the deck before the theme, and redone.
         looks.noteUnseen(in: opened)

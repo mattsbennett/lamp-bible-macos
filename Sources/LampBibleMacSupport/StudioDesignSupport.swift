@@ -178,7 +178,14 @@ public enum LampDesignTool {
         _ image: CGImage, stem: String, size: LampDesignRenderer.Size, into folder: Int32,
         holding hold: LampPresentationAssetHolds.Hold? = nil, checking: () throws -> Void = {}
     ) throws -> String {
-        let bytes = try stillJPEG(image, size: size)
+        try writeStill(bytes: stillJPEG(image, size: size), stem: stem, into: folder, holding: hold, checking: checking)
+    }
+
+    /// `writeStill` for a still already encoded by `stillJPEG`.
+    nonisolated static func writeStill(
+        bytes: Data, stem: String, into folder: Int32,
+        holding hold: LampPresentationAssetHolds.Hold? = nil, checking: () throws -> Void = {}
+    ) throws -> String {
         let name = stillName(stem: stem, bytes: bytes)
         hold?.hold(names: [name])
         let scratch = FileManager.default.temporaryDirectory
@@ -273,6 +280,35 @@ public enum LampStudioStill {
         }
     }
 
+    /// `image` encoded as a still is written (`LampDesignTool.stillJPEG`),
+    /// off the main actor, for writing later (`write(bytes:page:assets:holding:)`).
+    public static func encode(_ image: CGImage, size: LampDesignRenderer.Size) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { try LampDesignTool.stillJPEG(image, size: size) }.value
+    }
+
+    /// `write`, for a still `encode` gave.
+    public static func write(
+        bytes: Data, page: String, assets: URL, holding hold: LampPresentationAssetHolds.Hold? = nil
+    ) async throws -> String {
+        let work = Task.detached(priority: .userInitiated) { () throws -> String in
+            try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+            let folder = open(assets.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard folder >= 0 else {
+                throw LampDesignTool.ToolError.stillNotWritten("the library's Assets folder can't be opened")
+            }
+            defer { close(folder) }
+            let name = try LampDesignTool.writeStill(
+                bytes: bytes, stem: LampDesignTool.stillStem(of: page), into: folder, holding: hold
+            )
+            return "\(LampPresentationDeckStore.assetsDirectoryName)/\(name)"
+        }
+        return try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
     /// Told, for tests, whether a still is being written on the main thread.
     @TaskLocal static var writing: (@Sendable (Bool) -> Void)?
 }
@@ -305,7 +341,7 @@ public struct LampStudioLook: Equatable, Sendable {
     }
 
     /// As the page is handed it: two looks the same bytes are one look.
-    func same(as other: LampStudioLook) -> Bool {
+    public func same(as other: LampStudioLook) -> Bool {
         size == other.size && LampStudioDesign.sameBytes(theme, other.theme)
     }
 }
@@ -316,11 +352,18 @@ public struct LampStudioBatch: Sendable {
     public var deckID: String
     public var looks: [String: LampStudioLook]
     public var drawings: [LampStudioBatchDrawing]
+    /// The slides whose design came back with the fingerprint it holds, its
+    /// still there: drawn in the look it was asked in, though no still
+    /// changed (Codex, round 3 on item 10's sixth commit).
+    public var confirmed: Set<String>
 
-    public init(deckID: String, looks: [String: LampStudioLook], drawings: [LampStudioBatchDrawing]) {
+    public init(
+        deckID: String, looks: [String: LampStudioLook], drawings: [LampStudioBatchDrawing], confirmed: Set<String> = []
+    ) {
         self.deckID = deckID
         self.looks = looks
         self.drawings = drawings
+        self.confirmed = confirmed
     }
 }
 
@@ -332,21 +375,27 @@ public struct LampStudioBatch: Sendable {
 /// designs are old is then the deck's alone, whatever undo, redo or a copy
 /// of a slide brings back.
 public struct LampStudioLooks: Sendable {
+    /// By the still's path and its drawing's fingerprint: two drawings in
+    /// different looks can paint the same bytes, as a heading typeface the
+    /// page never draws (Codex, round 3 on item 10's sixth commit).
     private var looks: [String: LampStudioLook] = [:]
 
     public init() {}
 
-    /// Notes `still` as drawn in `look`.
-    public mutating func note(_ still: String, drawnIn look: LampStudioLook) {
-        looks[still] = look
+    private static func key(_ still: String, _ with: String?) -> String { still + "\u{0}" + (with ?? "") }
+
+    /// Notes `still`, drawn with fingerprint `with`, as drawn in `look`.
+    public mutating func note(_ still: String, with: String?, drawnIn look: LampStudioLook) {
+        looks[Self.key(still, with)] = look
     }
 
     /// Notes each design's still in `deck` not seen before as drawn in its
     /// slide's look now.
     public mutating func noteUnseen(in deck: LampPresentationDeck) {
         for slide in deck.slides {
-            guard let still = slide.design?.still, looks[still] == nil else { continue }
-            looks[still] = LampStudioLook(of: slide, in: deck)
+            guard let design = slide.design, let still = design.still else { continue }
+            let key = Self.key(still, design.drawn?.with)
+            if looks[key] == nil { looks[key] = LampStudioLook(of: slide, in: deck) }
         }
     }
 
@@ -354,8 +403,8 @@ public struct LampStudioLooks: Sendable {
     /// other than its slide's now.
     public func oldLook(in deck: LampPresentationDeck) -> Set<String> {
         Set(deck.slides.compactMap { slide in
-            guard let page = slide.design?.page, LampDesignRenderer.isKitPage(page), let still = slide.design?.still,
-                  let drawn = looks[still]
+            guard let design = slide.design, let page = design.page, LampDesignRenderer.isKitPage(page),
+                  let still = design.still, let drawn = looks[Self.key(still, design.drawn?.with)]
             else { return nil }
             return drawn.same(as: LampStudioLook(of: slide, in: deck)) ? nil : slide.id
         })
@@ -651,7 +700,9 @@ public final class LampStudioDesigner {
     /// Whether a drawing that writes is on its way for the slide, as a
     /// setting's is; not a read of a page's controls (Codex, on item 10's
     /// sixth commit).
-    public func isWriting(_ slideID: String) -> Bool { redraws.pending(slideID).contains(where: \.writes) }
+    public func isWriting(_ slideID: String) -> Bool {
+        redraws.pending(slideID).contains { $0.writes && $0.epoch == epoch }
+    }
 
     /// Readies the session for the first drawing, drawing nothing
     /// (`LampDesignRenderer.warm`): asked as Studio opens a deck holding a
@@ -814,7 +865,8 @@ public final class LampStudioDesigner {
         batch = Batch(drawn: 0, total: jobs.count)
         running += 1
         batchTask = Task { @MainActor in
-            var drawings: [LampStudioBatchDrawing] = []
+            var encoded: [(job: Request, bytes: Data, with: String, frames: [LampPresentationFrame])] = []
+            var confirmed: Set<String> = []
             var holds: [LampPresentationAssetHolds.Hold] = []
             defer {
                 holds.forEach { $0.release() }
@@ -822,20 +874,43 @@ public final class LampStudioDesigner {
             }
             for job in jobs {
                 if Task.isCancelled { return }
-                let hold = LampPresentationAssetHolds.hold()
-                holds.append(hold)
-                if let drawing = await drawForBatch(job, holding: hold) {
-                    drawings.append(LampStudioBatchDrawing(drawing: drawing, over: job.design))
+                switch await drawForBatch(job) {
+                case .changed(let bytes, let with, let frames)?: encoded.append((job, bytes, with, frames))
+                case .unchanged?: confirmed.insert(job.slideID)
+                case nil: break
                 }
                 if Task.isCancelled { return }
                 batch?.drawn += 1
             }
+            // Written only now, all drawn: a batch cancelled leaves no still
+            // in the library, where sync would offer it (Codex, round 3 on
+            // item 10's sixth commit).
+            var drawings: [LampStudioBatchDrawing] = []
+            for item in encoded {
+                if Task.isCancelled { return }
+                let hold = LampPresentationAssetHolds.hold()
+                holds.append(hold)
+                guard let still = try? await LampStudioStill.write(
+                    bytes: item.bytes, page: item.job.page, assets: assets, holding: hold
+                ) else {
+                    if !Task.isCancelled { failures[item.job.slideID] = "Lamp couldn't write the design's picture." }
+                    continue
+                }
+                drawings.append(LampStudioBatchDrawing(
+                    drawing: LampStudioDrawing(
+                        slideID: item.job.slideID, page: item.job.page, settings: item.job.settings, theme: item.job.theme,
+                        size: item.job.size, still: still, with: item.with, frames: item.frames
+                    ),
+                    over: item.job.design
+                ))
+            }
+            if Task.isCancelled { return }
             batch = nil
             batchTask = nil
             batchLanded?(LampStudioBatch(
                 deckID: deck.id,
                 looks: Dictionary(jobs.map { ($0.slideID, LampStudioLook(theme: $0.theme, size: $0.size)) }, uniquingKeysWith: { a, _ in a }),
-                drawings: drawings
+                drawings: drawings, confirmed: confirmed
             ))
         }
     }
@@ -849,7 +924,15 @@ public final class LampStudioDesigner {
         batch = nil
     }
 
-    private func drawForBatch(_ job: Request, holding hold: LampPresentationAssetHolds.Hold) async -> LampStudioDrawing? {
+    /// What a batch's drawing of one design came to.
+    private enum BatchDrawn {
+        /// A new still, encoded and not yet written.
+        case changed(Data, with: String, frames: [LampPresentationFrame])
+        /// The fingerprint the design holds, its still there.
+        case unchanged
+    }
+
+    private func drawForBatch(_ job: Request) async -> BatchDrawn? {
         do {
             let renderer = try await session()
             let values = try LampDesignTool.checkedSettings(LampDesignTool.pageValues(of: job.settings))
@@ -862,16 +945,11 @@ public final class LampStudioDesigner {
             // Drawn as it was: left alone, and nothing written.
             if let design = job.design, design.drawn?.with == picture.fingerprint,
                !stillIsMissing(LampPresentationSlide(id: job.slideID, layout: .blank, blocks: [], design: design)) {
-                return nil
+                return .unchanged
             }
             try Task.checkCancellation()
-            let still = try await LampStudioStill.write(
-                picture.still, page: job.page, size: job.size, assets: assets, holding: hold
-            )
-            return LampStudioDrawing(
-                slideID: job.slideID, page: job.page, settings: job.settings, theme: job.theme, size: job.size,
-                still: still, with: picture.fingerprint, frames: LampDesignTool.deckFrames(of: picture.frames)
-            )
+            let bytes = try await LampStudioStill.encode(picture.still, size: job.size)
+            return .changed(bytes, with: picture.fingerprint, frames: LampDesignTool.deckFrames(of: picture.frames))
         } catch is CancellationError {
             return nil
         } catch {

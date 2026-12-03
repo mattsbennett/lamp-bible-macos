@@ -443,13 +443,29 @@ struct SlideStudioView: View {
         // Redraw Designs, written when its last drawing lands or fails, as
         // one step of its own (core record 0138).
         made.batchLanded = { [weak made] batch in
-            guard let made, let current = deck,
-                  let edited = LampStudioDesign.applyingBatch(
-                    batch, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
-                  )
-            else { return }
+            guard let made, let current = deck, current.id == batch.deckID else { return }
             for batched in batch.drawings {
-                looks.note(batched.drawing.still, drawnIn: .init(theme: batched.drawing.theme, size: batched.drawing.size))
+                looks.note(
+                    batched.drawing.still, with: batched.drawing.with,
+                    drawnIn: .init(theme: batched.drawing.theme, size: batched.drawing.size)
+                )
+            }
+            // Drawn again unchanged in the look the slide has now: that look
+            // is its still's, though nothing in the deck changes.
+            for slideID in batch.confirmed {
+                guard let slide = current.slides.first(where: { $0.id == slideID }), let still = slide.design?.still,
+                      let look = batch.looks[slideID], LampStudioLook(of: slide, in: current).same(as: look)
+                else { continue }
+                looks.note(still, with: slide.design?.drawn?.with, drawnIn: look)
+            }
+            guard let edited = LampStudioDesign.applyingBatch(
+                batch, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
+            ) else {
+                // Nothing to write: what it says, and a still put back where
+                // it was gone, drawn afresh.
+                designsInOldLook = looks.oldLook(in: current)
+                stillsRedrawn += 1
+                return
             }
             history.noteInteraction(.choice)
             deck = edited
@@ -468,7 +484,7 @@ struct SlideStudioView: View {
                 stillsRedrawn += 1
                 return
             }
-            looks.note(drawing.still, drawnIn: .init(theme: drawing.theme, size: drawing.size))
+            looks.note(drawing.still, with: drawing.with, drawnIn: .init(theme: drawing.theme, size: drawing.size))
             if let interaction = request.interaction { history.noteInteraction(interaction) }
             deck = edited
             // Held now, before the drawing lets go of its still (core 0137).
