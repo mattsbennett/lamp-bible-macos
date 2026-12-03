@@ -2438,7 +2438,8 @@ def design_unreadable(design: dict) -> set:
 def design_warnings(slide: dict, blocks: list, composed, path: str) -> list[str]:
     """A slide's design's warnings, each where core's validator gives it
     (`designIssues`, record 0127): one that isn't an object, a field Lamp
-    can't read, a design naming no still, and, where the page drew frames,
+    can't read, a design naming no still, a drawn design with no page or
+    no drawn.with (record 0140), and, where the page drew frames,
     a background block naming its still and a slide with no composition
     to set its words in."""
     design = slide.get("design")
@@ -2464,6 +2465,22 @@ def design_warnings(slide: dict, blocks: list, composed, path: str) -> list[str]
             f"{path}.design.still: this design names no still, so the slide is drawn as if it had no design. "
             "Give it the still render_design wrote"
         )
+    # A drawn design with no page, or no fingerprint of what drew it, is
+    # drawn as stored and never checked: render_deck can't say when it is
+    # stale, and Studio can't draw it again (record 0140).
+    if design.get("still") is not None:
+        if design.get("page") is None and "page" not in unreadable:
+            warnings.append(
+                f"{path}.design.page: this design names no page, so it is drawn as stored and never checked "
+                "against what drew it. Paste the use render_design gave, page and all"
+            )
+        drawn = design.get("drawn")
+        drawn_with = drawn.get("with") if isinstance(drawn, dict) else None
+        if drawn_with is None and "drawn" not in unreadable and "drawn.with" not in unreadable:
+            warnings.append(
+                f"{path}.design.drawn.with: this design has no drawn.with, the fingerprint of what drew it, so "
+                "it is never checked for staleness. Paste the use render_design gave, drawn and all"
+            )
     still = design_still(slide)
     # Sync carries only files directly in Assets: a still deeper down draws
     # here and is missing on every other device (Codex, round 6 on item 8).

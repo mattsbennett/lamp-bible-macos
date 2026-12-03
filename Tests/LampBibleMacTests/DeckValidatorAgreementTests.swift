@@ -1721,7 +1721,11 @@ struct DeckValidatorAgreementTests {
             #"{"id":"s13","layout":"title","isHidden":false,"speakerNotes":"","design":{"still":"Assets/s13.png","drawn":{"with":"w","frames":[]}},"blocks":[{"id":"t13","kind":"title","text":"Heading"},{"id":"p13","kind":"image","text":"","assetPath":"Assets/p13.png","altText":"P"},{"id":"c13","kind":"caption","text":"Photo: someone"}]}"#,
             // A still below Assets, which sync doesn't carry (Codex, round 6
             // on item 8).
-            slide(30, design: #"{"still":"Assets/sub/deep.png","drawn":{"with":"w","frames":[]}}"#, blocks: [title("t30")])
+            slide(30, design: #"{"still":"Assets/sub/deep.png","drawn":{"with":"w","frames":[]}}"#, blocks: [title("t30")]),
+            // A drawn design with its page and fingerprint: neither is
+            // warned of (core record 0140).
+            slide(31, design: #"{"page":"Assets/p.html","still":"Assets/s31.png","drawn":{"with":"w","frames":[]}}"#,
+                  blocks: [title("t31")])
         ]
         let json = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c1","title":"D","aspectRatio":"widescreen","#
             + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
@@ -1742,6 +1746,11 @@ struct DeckValidatorAgreementTests {
             "slides[7].design.still", "slides[14].design.still",
         ]), "\(fromSwift.sorted())")
         #expect(!fromSwift.contains("slides[1].design.settings.b") && !fromSwift.contains("slides[1].design.settings.e"))
+        // A drawn design with no page or no drawn.with is warned of at each;
+        // one with no still, or with both, isn't (core record 0140).
+        #expect(fromSwift.isSuperset(of: ["slides[4].design.page", "slides[9].design.page", "slides[9].design.drawn.with"]))
+        #expect(!fromSwift.contains("slides[4].design.drawn.with") && !fromSwift.contains("slides[3].design.page"))
+        #expect(!fromSwift.contains("slides[15].design.page") && !fromSwift.contains("slides[15].design.drawn.with"))
         #expect(!fromSwift.contains("slides[5].blocks[2].clip"))
         #expect(!fromSwift.contains("slides[8].blocks[2].clip"))
         #expect(fromSwift.contains("slides[9].design.settings.big") && fromSwift.contains("slides[9].design.settings.family"))
