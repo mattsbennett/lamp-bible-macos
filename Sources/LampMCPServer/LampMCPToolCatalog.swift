@@ -514,12 +514,15 @@ public enum LampMCPToolCatalog {
             description: """
             Draw a design page as a slide's background, with Lamp's own words \
             set over it in the frames the page leaves for them. Start from one \
-            of Lamp's nine templates: a page in the workspace's Assets folder \
+            of Lamp's nine templates (section, statement, number, word-study, \
+            quote, cards, table, steps or timeline), each passing in every \
+            built-in theme with no cover needed, with its settings given here: \
+            give its own page, lamp/kit/templates/<name>.html, which Lamp draws \
+            from its kit alone and Slide Studio offers the writer as controls; \
+            or, for a template that reads a picture of the workspace, as \
+            word-study's picture does, a page in the workspace's Assets folder \
             that loads /lamp/kit/kit.css, /lamp/kit/kit.js and \
-            /lamp/kit/templates/<name>.js (section, statement, number, \
-            word-study, quote, cards, table, steps or timeline), with its \
-            settings given here; each passes in every built-in theme with no \
-            cover needed. Or write a page of your own that draws only what lies \
+            /lamp/kit/templates/<name>.js. Or write a page of your own that draws only what lies \
             behind the words, from the kit's classes, or on a canvas with \
             lampKit.ground, lampKit.color and lampKit.frame, in the theme's \
             colours: Lamp writes them as CSS tokens (--lamp-ground, --lamp-ink, \

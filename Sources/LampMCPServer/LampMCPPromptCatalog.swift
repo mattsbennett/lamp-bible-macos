@@ -362,9 +362,11 @@ public enum LampMCPPromptCatalog {
       `render_design` its own page, `lamp/kit/templates/<name>.html` \
       (`section`, `statement`, `number`, `word-study`, `quote`, `cards`, \
       `table`, `steps` or `timeline`), drawn from Lamp's kit alone, whose \
-      settings Slide Studio offers the writer as controls; or a six-line page \
-      in `Assets` loading `/lamp/kit/kit.css`, `/lamp/kit/kit.js` and \
-      `/lamp/kit/templates/<name>.js`. Give its settings to `render_design`. For a design no template draws, write \
+      settings Slide Studio offers the writer as controls; or, for a template \
+      that reads a picture of the workspace, as `word-study`'s `picture` \
+      does, a six-line page in `Assets` loading `/lamp/kit/kit.css`, \
+      `/lamp/kit/kit.js` and `/lamp/kit/templates/<name>.js`. Give its \
+      settings to `render_design`. For a design no template draws, write \
       a page of your own from the kit's classes, or a canvas page that takes \
       its colours from `lampKit.color` and places each frame with \
       `lampKit.frame` at the rect it drew; take every colour from Lamp's theme \
