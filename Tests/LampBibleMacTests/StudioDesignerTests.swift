@@ -161,8 +161,9 @@ struct StudioDesignerTests {
         designer.ask(Self.request(3))
         let redone = try #require(history.redo(from: undone, forgetting: designer))
         await designer.settled()
-        #expect(designer.drawn == 2)
-        #expect(landed.drawings.isEmpty)
+        // Each forgotten before its drawing started: neither drawn.
+        #expect(designer.drawn == 0)
+        #expect(landed.drawings.isEmpty && designer.failures.isEmpty)
         for (drawing, request) in landed.drawings {
             for deck in [undone, redone] { #expect(designer.applying(drawing, for: request, to: deck, altText: "A") == nil) }
         }
@@ -191,23 +192,31 @@ struct StudioDesignerTests {
         #expect(designer.pendingSettings(for: slide) == nil)
     }
 
-    /// A drawing in flight when what was asked is forgotten, as an undo
-    /// forgets it, and the same settings asked again: only the drawing asked
-    /// since is handed back (Codex, round 4 on item 10's fifth commit).
+    /// A drawing already started when what was asked is forgotten, as an
+    /// undo forgets it, and the same settings asked again: it is drawn, but
+    /// writes no still and isn't handed back; only the drawing asked since
+    /// is (Codex, rounds 4 and 6 on item 10's fifth commit).
     @Test func aForgottenDrawingStaysForgottenThoughItsSettingsAreAskedAgain() async throws {
         let assets = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-designer-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: assets) }
         let landed = Landed()
         let (designer, session) = Self.designer(assets, landed)
         defer { session.close() }
+        // Another slide's controls hold the session, so slide s's drawing,
+        // once started, waits its turn: started, and not yet drawn.
+        var other = Self.request(3, writes: false)
+        other.slideID = "t"
+        designer.ask(other)
         designer.ask(Self.request(2))
+        while session.waitingCount < 1 { await Task.yield() }
         designer.forgetAll()
         designer.ask(Self.request(2))
         await designer.settled()
-        #expect(designer.drawn == 2)
+        #expect(designer.drawn == 3)
         #expect(landed.drawings.map(\.1.epoch) == [1])
         let (drawing, request) = try #require(landed.drawings.first)
         #expect(designer.applying(drawing, for: request, to: Self.deck(), altText: "A") != nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: assets.path).count == 1)
     }
 
     /// A prune between a still's writing and Studio taking it keeps the

@@ -540,7 +540,7 @@ public final class LampStudioDesigner {
 
     /// Readies the session for the first drawing, drawing nothing
     /// (`LampDesignRenderer.warm`): asked as Studio opens a deck holding a
-    /// design, so its first edit isn't kept waiting on WebKit.
+    /// design.
     public func warm() async {
         guard let renderer = try? await session() else { return }
         await renderer.warm()
@@ -664,6 +664,10 @@ public final class LampStudioDesigner {
     }
 
     private func draw(_ request: Request) async {
+        // Forgotten before it started, as by an undo: nothing to draw for,
+        // and no turn of the session taken from a drawing that is (Codex,
+        // round 6 on item 10's fifth commit).
+        guard !request.writes || request.epoch == epoch else { return }
         do {
             let renderer = try await session()
             let values = try LampDesignTool.checkedSettings(LampDesignTool.pageValues(of: request.settings))
@@ -696,8 +700,10 @@ public final class LampStudioDesigner {
                 frames: LampDesignTool.deckFrames(of: picture.frames)
             ), request)
             if let asked = askedAt[request.slideID] { timings.append(.now - asked) }
-        } catch {
+        } catch where !request.writes || request.epoch == epoch {
             failures[request.slideID] = error.localizedDescription
+        } catch {
+            // A drawing forgotten as it drew says nothing of the slide now.
         }
     }
 }

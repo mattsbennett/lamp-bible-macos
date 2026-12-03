@@ -691,11 +691,15 @@ struct SlideStudioView: View {
         }
         .task { if designer == nil { designer = makeDesigner() } }
         // Its session readied as a deck holding a design opens, drawing
-        // nothing (record 0130), so the first edit isn't kept waiting.
+        // nothing (record 0130; its first drawing measured in core 0133).
         .task(id: designWarmKey) { if designWarmKey != nil { await designer?.warm() } }
         // The designer's callback holds this window's state: let go with
         // the window (Codex, on item 10's fifth commit).
+        // What it asked is forgotten, so a drawing still to start draws
+        // nothing and one drawing writes no still (Codex, round 6 on item
+        // 10's fifth commit).
         .onDisappear {
+            designer?.forgetAll()
             designer?.landed = nil
             designer = nil
         }
