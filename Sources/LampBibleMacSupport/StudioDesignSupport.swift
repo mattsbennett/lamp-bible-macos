@@ -443,8 +443,11 @@ public enum LampStudioDesign {
               let index = deck.slides.firstIndex(where: { $0.id == drawing.slideID })
         else { return nil }
         let slide = deck.slides[index]
-        let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
-        guard sameBytes(theme, drawing.theme), size == drawing.size else { return nil }
+        // The look the page was handed, its tokens and size: an edit it
+        // never reads, as a type token, doesn't drop the drawing (Codex,
+        // round 5 on item 10's sixth commit).
+        guard LampStudioLook(of: slide, in: deck).same(as: LampStudioLook(theme: drawing.theme, size: drawing.size))
+        else { return nil }
         var edited = deck
         let frames = mergedFrames(
             page: drawing.frames, drawnBefore: slide.design?.drawn?.frames ?? [],

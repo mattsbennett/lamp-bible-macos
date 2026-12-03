@@ -400,6 +400,8 @@ struct SlideStudioView: View {
     /// `designsInOldLook` is read for whatever deck is on screen, after an
     /// undo, a redo or a copied slide as after an edit.
     @State private var looks = LampStudioLooks()
+    /// How many designs the last Redraw Designs couldn't draw.
+    @State private var redrawFailures = 0
     /// Counts drawings that left the deck as it was, so the canvas is drawn
     /// again for a still written back under its own name.
     @State private var stillsRedrawn = 0
@@ -460,12 +462,9 @@ struct SlideStudioView: View {
             }
             // A design it couldn't draw says why in its own settings; here,
             // how many (Codex, round 4 on item 10's sixth commit).
+            // Said apart from saving, which says its own (Codex, round 5).
             let failed = batch.looks.keys.filter { made.failures[$0] != nil }.count
-            if failed > 0 {
-                statusMessage = failed == 1
-                    ? "1 design couldn’t be drawn again"
-                    : "\(failed) designs couldn’t be drawn again"
-            }
+            redrawFailures = failed
             guard let edited = LampStudioDesign.applyingBatch(
                 batch, to: current, skipping: { made.isWriting($0) }, altText: Self.designAltText(of:)
             ) else {
@@ -518,6 +517,7 @@ struct SlideStudioView: View {
 
     private func redrawDesigns() {
         guard let deck else { return }
+        redrawFailures = 0
         designer?.redrawAll(deck)
     }
 
@@ -1759,6 +1759,13 @@ struct SlideStudioView: View {
                 ProgressView().controlSize(.mini)
                 Text("Redrawing designs: \(batch.drawn) of \(batch.total)")
                     .foregroundStyle(.secondary)
+            } else if redrawFailures > 0 {
+                Text(redrawFailures == 1
+                    ? "1 design couldn’t be drawn again"
+                    : "\(redrawFailures) designs couldn’t be drawn again")
+                    .foregroundStyle(.orange)
+                Button("Redraw Designs") { redrawDesigns() }
+                    .buttonStyle(.link)
             } else if !designsInOldLook.isEmpty {
                 Text(designsInOldLook.count == 1
                     ? "1 design is drawn in the old look"

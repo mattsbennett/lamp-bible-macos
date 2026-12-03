@@ -590,8 +590,15 @@ struct StudioDesignerTests {
         typed.slides[0].theme = LampPresentationSlideTheme(type: LampPresentationTypeTokens(body: LampPresentationTypeStyle(weight: "semibold")))
         #expect(LampStudioLook(of: typed.slides[0], in: typed).same(as: LampStudioLook(of: deck.slides[0], in: deck)))
         #expect(LampStudioDesign.designsInOldLook(from: deck, to: typed).isEmpty)
+        // A drawing lands across such an edit, too.
+        let drawing = LampStudioDrawing(
+            slideID: "s", page: Self.page, settings: ["columns": .number(3)], theme: .vespers, size: .widescreen,
+            still: "Assets/cards-x.jpg", with: "x", frames: []
+        )
+        #expect(LampStudioDesign.applying(drawing, to: typed, asking: Self.page, settings: ["columns": .number(3)], altText: "A") != nil)
         var accented = deck
         accented.slides[0].theme = LampPresentationSlideTheme(accentColor: "#22AA88")
+        #expect(LampStudioDesign.applying(drawing, to: accented, asking: Self.page, settings: ["columns": .number(3)], altText: "A") == nil)
         #expect(!LampStudioLook(of: accented.slides[0], in: accented).same(as: LampStudioLook(of: deck.slides[0], in: deck)))
     }
 }
