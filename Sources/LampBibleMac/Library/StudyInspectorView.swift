@@ -4765,12 +4765,14 @@ enum ScriptureLinkPlacement {
             }
             guard length == range.count else { continue }
             // Without edge spaces, a separator two annotations side by side
-            // share or the CR of a line break, trimmed scalar by scalar
+            // share or the CR of a line break, the same set a label is
+            // trimmed of, trimmed scalar by scalar
             // before the ends are checked against the characters.
             var first = cursor
             var end = upper
-            while first < end, scalars[first].properties.isWhitespace { scalars.formIndex(after: &first) }
-            while end > first, scalars[scalars.index(before: end)].properties.isWhitespace { scalars.formIndex(before: &end) }
+            let space = CharacterSet.whitespacesAndNewlines
+            while first < end, space.contains(scalars[first]) { scalars.formIndex(after: &first) }
+            while end > first, space.contains(scalars[scalars.index(before: end)]) { scalars.formIndex(before: &end) }
             guard first < end,
                   let lower = String.Index(first, within: text),
                   let upperBound = String.Index(end, within: text) else { continue }

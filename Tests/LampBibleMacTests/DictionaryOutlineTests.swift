@@ -318,4 +318,11 @@ struct DictionaryOutlineTests {
         let placed = ScriptureLinkPlacement.place([link], in: text, field: .definition)
         #expect(placed.map { text.unicodeScalars.distance(from: text.unicodeScalars.startIndex, to: $0.range.lowerBound) } == [13])
     }
+
+    @Test func neighboursSharingAZeroWidthSpaceDoNotCollide() {
+        let text = "Jn 3:16\u{200B}Rom 8:1"
+        let john = LampScriptureLink(text: "Jn 3:16", startReference: 43_003_016, annotation: 0, field: .definition, range: 0..<8)
+        let romans = LampScriptureLink(text: "Rom 8:1", startReference: 45_008_001, annotation: 1, field: .definition, range: 7..<15)
+        #expect(ScriptureLinkPlacement.place([john, romans], in: text, field: .definition).count == 2)
+    }
 }
