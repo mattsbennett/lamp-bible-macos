@@ -237,6 +237,27 @@ public enum LampStudioPage: Equatable, Sendable {
         case noPage
         /// A link is on the way to the page, or the page has a second name.
         case link
+
+        /// What Studio's Design section says of it.
+        public var sentence: String {
+            switch self {
+            case .noWriting:
+                "This design’s page is in a writing’s workspace, and this deck is from no writing, so it is drawn as stored."
+            case .noWorkspace:
+                "This design’s page is in its writing’s workspace, which isn’t on this Mac, so it is drawn as stored."
+            case .noPage:
+                "This design’s page isn’t in its writing’s workspace on this Mac, so it is drawn as stored."
+            case .link:
+                "This design’s page is reached through a link, which Lamp doesn’t follow, so it is drawn as stored."
+            }
+        }
+    }
+
+    /// Why a design's page can't be drawn here, in a sentence: the design is
+    /// drawn as stored.
+    public struct NotHere: Error, LocalizedError, Equatable {
+        public var absence: Absence
+        public var errorDescription: String? { absence.sentence }
     }
 
     /// Whether Studio can draw the page here.
@@ -746,6 +767,9 @@ public final class LampStudioDesigner {
         /// What the edit comes from, for the deck's undo: a drag's drawings
         /// one step, as its gesture is.
         public var interaction: LampDeckEditHistory.Interaction?
+        /// The writing the deck is from, whose workspace holds a page that
+        /// isn't the kit's (`LampStudioPage`).
+        public var writingID: String?
         /// What the designer had forgotten when it was asked (`forgetAll`):
         /// a drawing asked before an undo never lands after it, even where
         /// the same settings are asked again (Codex, round 4 on item 10's
@@ -755,8 +779,9 @@ public final class LampStudioDesigner {
         public init(
             deckID: String, slideID: String, page: String, settings: [String: LampPresentationSlideDesign.Setting],
             theme: LampPresentationTheme, size: LampDesignRenderer.Size, design: LampPresentationSlideDesign?,
-            writes: Bool = true, interaction: LampDeckEditHistory.Interaction? = nil
+            writes: Bool = true, interaction: LampDeckEditHistory.Interaction? = nil, writingID: String? = nil
         ) {
+            self.writingID = writingID
             self.deckID = deckID
             self.slideID = slideID
             self.page = page
@@ -780,8 +805,23 @@ public final class LampStudioDesigner {
         /// one written.
         public var over: LampPresentationSlideDesign?
     }
-    /// Each page's controls, from the last drawing of it.
+    /// Each page's controls, from the last drawing of it, by
+    /// `schemaKey(page:writingID:)`: two writings' `Assets/cards.html` are
+    /// two pages.
     public private(set) var schemas: [String: [LampDesignRenderer.Setting]] = [:]
+
+    /// A page's key in `schemas`: a kit page's own name, and a workspace
+    /// page's path from the library, through its writing's workspace.
+    public static func schemaKey(page: String, writingID: String?) -> String {
+        guard !LampDesignRenderer.isKitPage(page), let writingID else { return page }
+        return LampWritingWorkspace.steps(writingID: writingID) + "/" + page
+    }
+
+    /// The controls of `page` in a deck from `writingID`, once a drawing of
+    /// it has said them.
+    public func schema(for page: String, writingID: String?) -> [LampDesignRenderer.Setting]? {
+        schemas[Self.schemaKey(page: page, writingID: writingID)]
+    }
     /// Why a slide's last drawing failed, until one lands.
     public private(set) var failures: [String: String] = [:]
     /// How long each written drawing took, from its asking to its handing
@@ -806,12 +846,43 @@ public final class LampStudioDesigner {
     @ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let session: () async throws -> LampDesignRenderer
     @ObservationIgnored private let assets: URL
+    @ObservationIgnored private let library: URL?
 
     /// Drawing with the session `session` gives, its stills into `assets`,
-    /// the library's `Assets` folder.
-    public init(assets: URL, session: @escaping () async throws -> LampDesignRenderer) {
+    /// the library's `Assets` folder; a page in a writing's workspace from
+    /// `library`, the library itself, where given, and otherwise none.
+    public init(assets: URL, library: URL? = nil, session: @escaping () async throws -> LampDesignRenderer) {
         self.assets = assets
+        self.library = library
         self.session = session
+    }
+
+    /// Where `page` of a deck from `writingID` is drawn from on this Mac.
+    public func source(of page: String, writingID: String?) -> LampStudioPage {
+        LampStudioPage.find(page, writingID: writingID, library: library)
+    }
+
+    /// `page` drawn by `renderer`, from the kit or from its writing's
+    /// workspace, through the library: never another workspace, nor the kit
+    /// in its place. Thrown, why it can't be drawn here.
+    private func render(
+        _ page: String, writingID: String?, with renderer: LampDesignRenderer, size: LampDesignRenderer.Size,
+        theme: LampPresentationTheme, settings: [String: LampDesignRenderer.Value]
+    ) async throws -> LampDesignRenderer.Drawn {
+        let (workspace, folder): (URL, String)
+        switch source(of: page, writingID: writingID) {
+        // A kit page reads no workspace.
+        case .kit: (workspace, folder) = (URL(fileURLWithPath: "/var/empty"), "")
+        // Links followed to find the library, as the probe did, and none
+        // from there: the renderer opens each step to `Assets` itself.
+        case .workspace(let steps):
+            guard let library else { throw LampStudioPage.NotHere(absence: .noWorkspace) }
+            (workspace, folder) = (library.resolvingSymlinksInPath(), steps)
+        case .notHere(let absence): throw LampStudioPage.NotHere(absence: absence)
+        }
+        return try await renderer.render(
+            page: page, in: workspace, folder: folder, size: size, theme: theme, settings: settings
+        )
     }
 
     /// Whether the slide has a drawing in flight or waiting.
@@ -860,7 +931,7 @@ public final class LampStudioDesigner {
         let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
         ask(Request(
             deckID: deck.id, slideID: slide.id, page: page, settings: design.settings ?? [:], theme: theme, size: size,
-            design: design, interaction: .choice
+            design: design, interaction: .choice, writingID: deck.writingID
         ))
     }
 
@@ -1135,11 +1206,11 @@ public final class LampStudioDesigner {
         do {
             let renderer = try await session()
             let values = try LampDesignTool.checkedSettings(LampDesignTool.pageValues(of: job.settings))
-            let picture = try await renderer.render(
-                page: job.page, in: URL(fileURLWithPath: "/var/empty"), size: job.size, theme: job.theme, settings: values
+            let picture = try await render(
+                job.page, writingID: job.writingID, with: renderer, size: job.size, theme: job.theme, settings: values
             )
             drawn += 1
-            schemas[job.page] = picture.settings
+            schemas[Self.schemaKey(page: job.page, writingID: job.writingID)] = picture.settings
             failures[job.slideID] = nil
             // Drawn as it was: left alone, and nothing written.
             if let design = job.design, design.drawn?.with == picture.fingerprint,
@@ -1165,13 +1236,12 @@ public final class LampStudioDesigner {
         do {
             let renderer = try await session()
             let values = try LampDesignTool.checkedSettings(LampDesignTool.pageValues(of: request.settings))
-            // A kit page reads no workspace (core record 0135).
-            let picture = try await renderer.render(
-                page: request.page, in: URL(fileURLWithPath: "/var/empty"), size: request.size, theme: request.theme,
+            let picture = try await render(
+                request.page, writingID: request.writingID, with: renderer, size: request.size, theme: request.theme,
                 settings: values
             )
             drawn += 1
-            schemas[request.page] = picture.settings
+            schemas[Self.schemaKey(page: request.page, writingID: request.writingID)] = picture.settings
             failures[request.slideID] = nil
             // A drawing asked again while it drew, as a drag's first is,
             // writes no still: it would land nowhere, and an unused file in

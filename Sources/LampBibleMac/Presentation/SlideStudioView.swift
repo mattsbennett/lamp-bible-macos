@@ -439,7 +439,7 @@ struct SlideStudioView: View {
         guard let three = LampAnimationRuntime.threeFolderURL else { return nil }
         final class Session { var renderer: LampDesignRenderer? }
         let session = Session()
-        let made = LampStudioDesigner(assets: store.assetsDirectoryURL) {
+        let made = LampStudioDesigner(assets: store.assetsDirectoryURL, library: model.library.rootURL) {
             if let renderer = session.renderer { return renderer }
             let renderer = LampDesignRenderer(three: three)
             session.renderer = renderer
@@ -5178,7 +5178,7 @@ private struct StudioDesignSettings: View {
         let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
         return .init(
             deckID: deck.id, slideID: slide.id, page: page, settings: settings, theme: theme, size: size,
-            design: slide.design, writes: writes, interaction: interaction
+            design: slide.design, writes: writes, interaction: interaction, writingID: deck.writingID
         )
     }
 
@@ -5190,7 +5190,7 @@ private struct StudioDesignSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let schema = designer.schemas[page] {
+            if let schema = designer.schema(for: page, writingID: deck.writingID) {
                 let shown = schema.filter { $0.kind != .picture }
                 if shown.isEmpty {
                     Text("This design has no settings to change.")
@@ -5229,9 +5229,12 @@ private struct StudioDesignSettings: View {
                 Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
-        // The page's controls, from a drawing that writes nothing.
-        .task(id: page) {
-            if designer.schemas[page] == nil { designer.ask(request(slide.design?.settings ?? [:], writes: false)) }
+        // The page's controls, from a drawing that writes nothing: a page's
+        // own in each writing's workspace.
+        .task(id: LampStudioDesigner.schemaKey(page: page, writingID: deck.writingID)) {
+            if designer.schema(for: page, writingID: deck.writingID) == nil {
+                designer.ask(request(slide.design?.settings ?? [:], writes: false))
+            }
         }
     }
 

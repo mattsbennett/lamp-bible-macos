@@ -147,4 +147,88 @@ struct StudioWorkspacePageTests {
         #expect(fromLibrary.served == fromWorkspace.served)
         #expect(fromLibrary.served.keys.contains { $0.hasSuffix("scroll.jpg") })
     }
+
+    // MARK: - The designer draws a workspace page
+
+    static func designer(_ library: Library, _ landed: StudioDesignerTests.Landed) -> (LampStudioDesigner, LampDesignRenderer) {
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        let designer = LampStudioDesigner(assets: library.stills, library: library.root, session: { session })
+        designer.landed = { landed.drawings.append(($0, $1)) }
+        return (designer, session)
+    }
+
+    static func request(
+        _ settings: [String: LampPresentationSlideDesign.Setting], writingID: String? = writingID
+    ) -> LampStudioDesigner.Request {
+        .init(
+            deckID: "d", slideID: "s", page: page, settings: settings, theme: .vespers, size: .widescreen, design: nil,
+            writingID: writingID
+        )
+    }
+
+    /// The names in the library's `Presentations/Assets`, none where it
+    /// isn't there.
+    static func stills(_ library: Library) -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: library.stills.path)) ?? [])
+    }
+
+    /// Drawn from its writing's workspace, a design's still lands in the
+    /// library alone: the workspace is as it was, name for name and byte for
+    /// byte; and its controls are the workspace's page's.
+    @Test func aWorkspaceDesignsStillLandsInTheLibraryAlone() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let landed = StudioDesignerTests.Landed()
+        let (designer, session) = Self.designer(library, landed)
+        defer { session.close() }
+        let before = try library.workspaceFiles()
+        designer.ask(Self.request(["picture": .text("scroll.jpg")]))
+        await designer.settled()
+        #expect(designer.failures.isEmpty, "\(designer.failures)")
+        let (drawing, _) = try #require(landed.drawings.first)
+        #expect(drawing.still.hasPrefix("Assets/word-"))
+        #expect(Self.stills(library) == [String(drawing.still.dropFirst("Assets/".count))])
+        #expect(try library.workspaceFiles() == before)
+        #expect(designer.schema(for: Self.page, writingID: Self.writingID)?.map(\.name) == ["picture", "passage", "ground", "glow", "grain"])
+        #expect(designer.schema(for: Self.page, writingID: "another") == nil && designer.schemas[Self.page] == nil)
+    }
+
+    /// `render_design` drawing in the workspace and Studio drawing from the
+    /// library give one fingerprint and one still.
+    @Test func renderDesignAndStudioDrawOneStill() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let landed = StudioDesignerTests.Landed()
+        let (designer, session) = Self.designer(library, landed)
+        defer { session.close() }
+        let settings: [String: LampDesignRenderer.Value] = ["picture": .text("scroll.jpg"), "passage": .bool(false)]
+        let tool = try await LampDesignTool.render(
+            .init(page: Self.page, source: .theme(.vespers), settings: settings), in: library.workspace, session: session
+        )
+        designer.ask(Self.request(LampDesignTool.designSettings(of: settings)))
+        await designer.settled()
+        let (drawing, _) = try #require(landed.drawings.first)
+        #expect(drawing.with == tool.report.with)
+        #expect(drawing.still == tool.report.use.design.still)
+    }
+
+    /// A setting naming a file beside `Assets` reaches nothing: the page's
+    /// request for it finds no file, though one is there, so nothing is
+    /// drawn and no still is written.
+    @Test func aSettingNamingAFileBesideAssetsReachesNothing() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        try StudioWorkspaceFixture.picture().write(to: library.workspace.appendingPathComponent("outside.jpg"))
+        let landed = StudioDesignerTests.Landed()
+        let (designer, session) = Self.designer(library, landed)
+        defer { session.close() }
+        let before = try library.workspaceFiles()
+        for name in ["../draft.md", "../outside.jpg"] {
+            designer.ask(Self.request(["picture": .text(name)]))
+            await designer.settled()
+            #expect(designer.failures["s"]?.contains("Could not load /\(name.dropFirst(3)): no plain file there") == true, "\(name): \(designer.failures)")
+        }
+        #expect(landed.drawings.isEmpty && Self.stills(library).isEmpty)
+        #expect(try library.workspaceFiles() == before)
+    }
 }
