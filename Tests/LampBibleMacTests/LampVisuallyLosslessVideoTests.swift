@@ -28,10 +28,15 @@ struct LampVisuallyLosslessVideoTests {
         ])
         writer.add(pictures)
         writer.add(sound)
-        writer.startWriting()
+        // Never waits on a writer that has failed: it holds the encoder's
+        // turn, which every other encode waits for (Codex, round 1).
+        try #require(writer.startWriting(), "the test video could not be started: \(String(describing: writer.error))")
         writer.startSession(atSourceTime: .zero)
         for frame in 0..<30 {
-            while !pictures.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            while !pictures.isReadyForMoreMediaData {
+                try #require(writer.status == .writing, "the test video stopped: \(String(describing: writer.error))")
+                try await Task.sleep(for: .milliseconds(5))
+            }
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
             CVPixelBufferLockBaseAddress(buffer!, [])
@@ -70,7 +75,10 @@ struct LampVisuallyLosslessVideoTests {
             allocator: nil, dataBuffer: block!, formatDescription: format!, sampleCount: silence.count,
             presentationTimeStamp: .zero, packetDescriptions: nil, sampleBufferOut: &sample
         )
-        while !sound.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+        while !sound.isReadyForMoreMediaData {
+            try #require(writer.status == .writing, "the test video stopped: \(String(describing: writer.error))")
+            try await Task.sleep(for: .milliseconds(5))
+        }
         sound.append(sample!)
         pictures.markAsFinished()
         sound.markAsFinished()

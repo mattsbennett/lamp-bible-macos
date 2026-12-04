@@ -731,6 +731,10 @@ struct LampVideoPreparationTests {
         @MainActor final class Seen { var queued = false; var written = false }
         let seen = Seen()
         let turn = await LampVideoEncodeGate.acquire()
+        // Given back however the test ends, cancelled while it looks
+        // included, so no encode after it waits on this one (Codex, round 1).
+        // A second release does nothing.
+        defer { turn.release() }
         let writing = LampVideoEncodeGate.$queued.withValue({ Task { @MainActor in seen.queued = true } }) {
             Task { @MainActor in
                 defer { seen.written = true }
