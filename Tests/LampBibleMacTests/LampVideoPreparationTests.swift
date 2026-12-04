@@ -177,7 +177,7 @@ struct LampVideoPreparationTests {
 
         let result = try await prepare("Made by Blender.mp4", in: root)
         #expect(try await codec(of: result.videoURL) == kCMVideoCodecType_HEVC)
-        #expect(result.videoURL.lastPathComponent.range(of: #"^Made-by-Blender-[0-9a-f]{8}\.mp4$"#, options: .regularExpression) != nil)
+        #expect(result.videoURL.lastPathComponent.range(of: #"^Made-by-Blender-[0-9a-f]{16}\.mp4$"#, options: .regularExpression) != nil)
         #expect(result.stillURL.deletingPathExtension().lastPathComponent == result.videoURL.deletingPathExtension().lastPathComponent)
         #expect(result.width == 160 && result.height == 90)
         #expect(!result.reduced && !result.flattenedTransparency)
@@ -838,6 +838,50 @@ struct LampVideoPreparationTests {
         try await makeVideo(at: source, colour: { _ in (0, 255, 0) })
         let second = try await prepare("scene.mp4", in: root)
         #expect(second.earlierCopies == [first.stillURL.lastPathComponent, first.videoURL.lastPathComponent].sorted())
+    }
+
+    /// What this tool names now, sixteen hex digits, and what it named
+    /// before, eight, are both earlier copies, and nothing else named after
+    /// the video is: no other count of digits, no capitals or digits outside
+    /// ASCII, no other stem, and no folder or link of such a name.
+    @Test func earlierCopiesOfEitherLengthAreNamed() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("Assets")
+        let current = "scene-fedcba9876543210"
+        let names = [
+            "\(current).mp4", "\(current).jpg", "scene-0123abcd.mp4", "scene-0123abcd.jpg",
+            "scene-0123456789abcdef.jpg", "scene-0123456789abc.mp4", "scene-0123ABCD.mp4",
+            "scene-0123456789abcdef0.mp4", "scenery-0123abcd.mp4", "scene-0123abcd.mov",
+        ]
+        for name in names + ["scene-１２３４５６７８.mp4"] { try Data().write(to: assets.appendingPathComponent(name)) }
+        try FileManager.default.createDirectory(
+            at: assets.appendingPathComponent("scene-00112233.mp4"), withIntermediateDirectories: false
+        )
+        try FileManager.default.createSymbolicLink(
+            at: assets.appendingPathComponent("scene-44556677.jpg"),
+            withDestinationURL: assets.appendingPathComponent("scene-0123abcd.jpg")
+        )
+        let handle = open(assets.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try #require(handle >= 0)
+        defer { close(handle) }
+        #expect(LampVideoPreparation.earlierCopies(of: current, in: handle)
+            == ["scene-0123456789abcdef.jpg", "scene-0123abcd.jpg", "scene-0123abcd.mp4"])
+    }
+
+    /// A name made from a page's or a video's stem and its sixteen digits
+    /// stays under 255 bytes, the stem cut at a character, and a short stem
+    /// is left whole.
+    @Test func aFingerprintedNameFitsTheFolder() {
+        let mark = "0123456789abcdef"
+        #expect(LampAnimationRenderer.fingerprintedName(stem: "Tabernacle", mark: mark, kind: "mp4")
+            == "Tabernacle-0123456789abcdef.mp4")
+        let long = String(repeating: "e\u{301}", count: 120)
+        let name = LampAnimationRenderer.fingerprintedName(stem: long, mark: mark, kind: "jpg")
+        #expect(name.utf8.count <= 254)
+        #expect(name.hasSuffix("-\(mark).jpg"))
+        #expect(long.hasPrefix(String(name.dropLast("-\(mark).jpg".count))))
+        #expect(name.utf8.count > 254 - 3, "cut no further than a character")
     }
 
     @Test func aNameIsMadeOfWhatIsSafeInOne() {

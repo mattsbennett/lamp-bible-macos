@@ -32,7 +32,7 @@ public enum LampAnimationRenderer {
         public var framesPerSecond: Int
         /// The loop's length when the page does not give one.
         public var duration: Double?
-        /// Names the video and still after what was drawn, `name-1a2b3c4d`,
+        /// Names the video and still after what was drawn, `name-1a2b3c4d5e6f7a8b`,
         /// so a changed animation arrives under new names: Lamp brings a
         /// deck's files in when the deck changes, and a deck naming the same
         /// files as before would keep the old video.
@@ -510,8 +510,9 @@ public enum LampAnimationRenderer {
             var publishedStill = finalStill
             if options.fingerprintsNames {
                 let stem = finalStill.deletingPathExtension()
-                publishedStill = stem.deletingLastPathComponent()
-                    .appendingPathComponent("\(stem.lastPathComponent)-\(try fingerprint(of: stillURL)).jpg")
+                publishedStill = stem.deletingLastPathComponent().appendingPathComponent(
+                    fingerprintedName(stem: stem.lastPathComponent, mark: try fingerprint(of: stillURL), kind: "jpg")
+                )
             }
             var held = stat()
             var atPath = stat()
@@ -670,10 +671,10 @@ public enum LampAnimationRenderer {
             let mark = try fingerprint(of: videoURL)
             let videoStem = finalVideo.deletingPathExtension()
             publishedVideo = videoStem.deletingLastPathComponent()
-                .appendingPathComponent("\(videoStem.lastPathComponent)-\(mark).mp4")
+                .appendingPathComponent(fingerprintedName(stem: videoStem.lastPathComponent, mark: mark, kind: "mp4"))
             let stillStem = finalStill.deletingPathExtension()
             publishedStill = stillStem.deletingLastPathComponent()
-                .appendingPathComponent("\(stillStem.lastPathComponent)-\(mark).jpg")
+                .appendingPathComponent(fingerprintedName(stem: stillStem.lastPathComponent, mark: mark, kind: "jpg"))
         }
         // Beside the page, through the folder held open since the start, and
         // only while that folder is still the one at the page's path, so
@@ -769,7 +770,10 @@ public enum LampAnimationRenderer {
     nonisolated static let drewWithWebGPU =
         "(() => { try { return window.__lampWebGPUKeep?.drew?.has('webgpu') === true; } catch { return false; } })()"
 
-    /// The first eight hex digits of `file`'s SHA-256, read a piece at a time.
+    /// The first sixteen hex digits of `file`'s SHA-256, read a piece at a
+    /// time: 64 bits, so two different outputs never meet under one name in
+    /// a shared folder, where publishing one would replace the other. A
+    /// design's still's name carries sixteen too.
     static func fingerprint(of file: URL) throws -> String {
         let reading = try FileHandle(forReadingFrom: file)
         defer { try? reading.close() }
@@ -777,7 +781,17 @@ public enum LampAnimationRenderer {
         while let chunk = try reading.read(upToCount: 4 * 1_024 * 1_024), !chunk.isEmpty {
             hash.update(data: chunk)
         }
-        return hash.finalize().prefix(4).map { String(format: "%02x", $0) }.joined()
+        return hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// `<stem>-<mark>.<kind>`, the stem cut at a character so the whole name
+    /// stays under 255 bytes, as a still's is: a page's name that fits the
+    /// folder may not leave room for the mark.
+    nonisolated static func fingerprintedName(stem: String, mark: String, kind: String) -> String {
+        let suffix = "-\(mark).\(kind)"
+        var stem = stem
+        while stem.utf8.count + suffix.utf8.count > 254 { stem.removeLast() }
+        return stem + suffix
     }
 
     /// Runs `body` in the page, failing with the page's own error where it

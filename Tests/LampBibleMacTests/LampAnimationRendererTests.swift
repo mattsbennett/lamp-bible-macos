@@ -94,7 +94,7 @@ struct LampAnimationRendererTests {
         )
         let names = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path)
         #expect(!names.contains { $0.hasSuffix(".mp4") }, "\(names)")
-        #expect(drawn.stillURL.lastPathComponent.range(of: #"^grey-[0-9a-f]{8}\.jpg$"#, options: .regularExpression) != nil)
+        #expect(drawn.stillURL.lastPathComponent.range(of: #"^grey-[0-9a-f]{16}\.jpg$"#, options: .regularExpression) != nil)
         #expect(FileManager.default.fileExists(atPath: drawn.stillURL.path))
         #expect(!drawn.sample.isEmpty)
         // Drawn at the time asked: later is lighter, as the page draws it.
@@ -841,7 +841,7 @@ struct LampAnimationRendererTests {
         let first = try await render()
         try draw("#0000ff")
         let second = try await render()
-        #expect(first.videoURL.lastPathComponent.range(of: #"^scene-[0-9a-f]{8}\.mp4$"#, options: .regularExpression) != nil)
+        #expect(first.videoURL.lastPathComponent.range(of: #"^scene-[0-9a-f]{16}\.mp4$"#, options: .regularExpression) != nil)
         #expect(first.stillURL.deletingPathExtension().lastPathComponent == first.videoURL.deletingPathExtension().lastPathComponent)
         #expect(first.videoURL != second.videoURL)
         #expect(FileManager.default.fileExists(atPath: second.videoURL.path))

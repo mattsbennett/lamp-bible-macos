@@ -1018,7 +1018,7 @@ for you. Put it on the image block beside its `video`, or beside a `clip` that
 is a file:
 
 ```json
-"video": "Assets/sea-1a2b3c4d.mp4",
+"video": "Assets/sea-1a2b3c4d5e6f7a8b.mp4",
 "videoRange": { "low": 0.18, "high": 0.62, "bytes": 18234567 }
 ```
 
@@ -1323,7 +1323,7 @@ on an image block like any other.
 
 For a picture rather than a video, pass `still: true` and `at`, a time in
 seconds within the loop: Lamp draws that one frame and writes it as a still
-alone, `Assets/name-1a2b3c4d.jpg`, and no video, for an image block's
+alone, `Assets/name-1a2b3c4d5e6f7a8b.jpg`, and no video, for an image block's
 `assetPath`.
 
 Write the page in `Assets`, beside the deck, in UTF-8. It imports three.js as `three`
@@ -1358,7 +1358,7 @@ window.lamp = {
 
 Then call `render_animation` with `"page": "Assets/tabernacle.html"`. It writes
 a video and its still beside the page, named after it and what was drawn, such
-as `Assets/tabernacle-1a2b3c4d.mp4` and `Assets/tabernacle-1a2b3c4d.jpg`, and
+as `Assets/tabernacle-1a2b3c4d5e6f7a8b.mp4` and `Assets/tabernacle-1a2b3c4d5e6f7a8b.jpg`, and
 returns frames from across the loop: look at them, and fix the page until they
 show what you meant. Use the pair it names on an image block, with `assetPath`
 the still and `video` the video, and an `altText` that says what moves. The
@@ -1448,7 +1448,7 @@ made.
   that looks the same, within a deck's limit (100 MB for a loop, 250 MB for a
   clip; over it, at 1080p, and refused past that), takes its first frame as
   its still, and writes both into `Assets`, named after the video and what it
-  holds, such as `Assets/tabernacle-1a2b3c4d.mp4` and `.jpg`. Use them as an
+  holds, such as `Assets/tabernacle-1a2b3c4d5e6f7a8b.mp4` and `.jpg`. Use them as an
   animation's are, and write the names into the deck again after every
   prepare: they change whenever the video does. A tiny source can come out
   a little larger than it went in; that is the price of one format every

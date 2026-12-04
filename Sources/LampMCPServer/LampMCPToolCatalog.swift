@@ -464,7 +464,7 @@ public enum LampMCPToolCatalog {
             draw a frame twice, and render(duration) must look like render(0) \
             so the loop closes. Lamp draws every frame \
             itself and writes a video and its first frame beside the page, \
-            named after the page and what was drawn (Assets/name-1a2b3c4d.mp4 \
+            named after the page and what was drawn (Assets/name-1a2b3c4d5e6f7a8b.mp4 \
             and .jpg), for an image block's video and assetPath. The names \
             change whenever the animation does, so write them into the deck \
             again after every render. Returns frames from across the loop to look at, \
@@ -478,7 +478,7 @@ public enum LampMCPToolCatalog {
             checked, so render again for a fresh range whenever the file is \
             replaced; and drewWith: webgpu, webgl, webgl+webgpu, or null for a page that \
             drew with neither. With still: true it draws the page once, at the \
-            time at, and writes a still alone (Assets/name-1a2b3c4d.jpg) and no \
+            time at, and writes a still alone (Assets/name-1a2b3c4d5e6f7a8b.jpg) and no \
             video: for a picture made the way an animation is. On a Mac without WebGPU, three tries WebGL in its \
             place, which can't do what only WebGPU can (compute, subgroups): a \
             page needing that has no fallback there. Needs a \
@@ -593,7 +593,7 @@ public enum LampMCPToolCatalog {
             within a deck's limit (100 MB for a looping video, 250 MB for a \
             clip; over it, at 1080p), takes its first frame as its still, and \
             writes both into the workspace's Assets folder, named after the \
-            video and what it holds (Assets/name-1a2b3c4d.mp4 and .jpg). A loop \
+            video and what it holds (Assets/name-1a2b3c4d5e6f7a8b.mp4 and .jpg). A loop \
             is silent; a clip keeps its sound. The names change whenever the \
             video does, so write them into the deck again after every prepare. \
             Returns frames from across it, for a loop its last frame and \

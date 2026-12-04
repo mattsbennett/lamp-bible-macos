@@ -87,7 +87,7 @@ struct LampVideoFramesTests {
         #expect(CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC)
         #expect(abs(result.seconds - 2) < 0.01, "seconds \(result.seconds)")
         #expect(result.width == 160 && result.height == 90)
-        #expect(result.videoURL.lastPathComponent.range(of: #"^scene-[0-9a-f]{8}\.mp4$"#, options: .regularExpression) != nil)
+        #expect(result.videoURL.lastPathComponent.range(of: #"^scene-[0-9a-f]{16}\.mp4$"#, options: .regularExpression) != nil)
         #expect(!result.sourceHasSound && !result.keptSound && !result.flattenedTransparency)
         // Each frame where it was: red at the start, blue three quarters in.
         let first = try colour(result.samples[0].jpeg)

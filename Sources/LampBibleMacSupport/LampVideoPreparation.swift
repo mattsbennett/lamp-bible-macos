@@ -481,8 +481,9 @@ public enum LampVideoPreparation {
     }
 
     /// The other videos and stills in the open folder `assets` named as this
-    /// tool names what it makes from the same source, `<stem>-<8 hex>`, less
-    /// `current` itself.
+    /// tool names what it makes from the same source, `<stem>-<16 hex>`, or
+    /// `<stem>-<8 hex>` as it named them before, less `current` itself: plain
+    /// files only, and only ASCII hex, as the tool writes.
     nonisolated static func earlierCopies(of current: String, in assets: Int32) -> [String] {
         guard let dash = current.lastIndex(of: "-") else { return [] }
         let stem = String(current[..<dash])
@@ -498,7 +499,11 @@ public enum LampVideoPreparation {
             let kind = (name as NSString).pathExtension
             guard ["mp4", "jpg"].contains(kind), base != current, base.hasPrefix(stem + "-") else { continue }
             let mark = base.dropFirst(stem.count + 1)
-            guard mark.count == 8, mark.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { continue }
+            guard mark.count == 16 || mark.count == 8,
+                  mark.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }) else { continue }
+            var status = stat()
+            guard fstatat(dirfd(listing), name, &status, AT_SYMLINK_NOFOLLOW) == 0,
+                  (status.st_mode & S_IFMT) == S_IFREG else { continue }
             names.append(name)
         }
         return names.sorted()
