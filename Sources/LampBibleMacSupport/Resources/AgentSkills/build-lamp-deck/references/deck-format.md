@@ -1108,11 +1108,14 @@ Or give `render_design` the template's own page, `lamp/kit/templates/cards.html`
 with no page of yours at all: Lamp draws it from its kit alone, so it draws
 the same on any Mac, and writes the still in `Assets`. Prefer this for a
 template: Slide Studio shows such a design's settings as controls the
-writer can change, and draws it again in a new theme when asked; a design
-whose page is in the workspace it draws only as stored. A kit page reads no
-file of the workspace, so a `word-study` with a `picture` needs the
-six-line page in `Assets`, beside the picture; Studio offers no `picture`
-setting.
+writer can change, and draws it again in a new theme when asked, on any
+Mac. A design whose page is in the workspace Studio treats the same way only
+on the Mac that holds this workspace, drawing the page here and writing its
+still into the library; on another Mac it is drawn as stored, and Studio
+says why. A kit page reads no file of the workspace, so a `word-study` with
+a `picture` needs the six-line page in `Assets`, beside the picture; Studio
+offers no control for a `picture` setting, and draws again with the one you
+gave.
 
 Name another template in place of `cards`, and choose its settings with
 `render_design`'s `settings`, such as `{"columns": 4, "rule": false}`. Each
@@ -1303,10 +1306,14 @@ What holds for every design page, a template's or your own:
   goes too, with each block's `frame`, where the previous design gave it. `render_deck`, in the workspace, draws each design's
   page again without writing and notes a slide whose still is no longer
   what its page draws, or whose page isn't there. Nothing redraws a design
-  by itself. In Slide Studio, a writer changing a kit template's setting
-  draws that design again; a change of theme or shape there draws nothing,
-  and Studio says how many designs are drawn in the old look and offers
-  Redraw Designs, which draws them all as one step of undo.
+  by itself. In Slide Studio, a writer changing a design's setting draws
+  that design again, a kit template's on any Mac and one whose page is in
+  the workspace on the Mac that holds it; a change of theme or shape there
+  draws nothing, and Studio says how many designs are drawn in the old look
+  and offers Redraw Designs, which draws them all as one step of undo. When
+  Studio draws a page again and it no longer gives the design's `drawn.with`,
+  as after you change the page, it says so and offers Draw Again; it never
+  redraws it by itself.
 - **From Slide Studio's gallery.** Add Design shows the kit's nine
   templates drawn in the deck's look, and inserts one as a new slide, drawn
   whole, with a placeholder block in each frame: a design you find there
