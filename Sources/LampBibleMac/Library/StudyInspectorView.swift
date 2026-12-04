@@ -3017,7 +3017,7 @@ struct DictionaryResultView: View {
                 // such as BDB's longest carries over 1,500 links.
                 let drawn = drawnTexts(of: sense)
                 let layout = ScriptureLinkPlacement.layout(
-                    sense.scriptureLinks, drawing: drawn,
+                    sense.scriptureLinks, entryLinks: sense.dictionaryLinks, drawing: drawn,
                     hiddenShortDefinition: drawn.contains { $0.field == .shortDefinition } ? nil : sense.shortDefinition
                 )
                 VStack(alignment: .leading, spacing: 7) {
@@ -3058,7 +3058,7 @@ struct DictionaryResultView: View {
                     // the text, and any whose words weren't found or whose place
                     // was taken.
                     let unmatchedScripture = layout.unplaced
-                    let unmatchedDictionary = unmatchedDictionaryLinks(in: sense)
+                    let unmatchedDictionary = layout.unplacedEntries
                     if !unmatchedScripture.isEmpty || !unmatchedDictionary.isEmpty {
                         ScriptureLinkedText(
                             text: "",
@@ -3131,6 +3131,7 @@ struct DictionaryResultView: View {
             text: drawn.text,
             links: [],
             placedLinks: drawn.placed,
+            placedEntryLinks: drawn.placedEntries,
             dictionaryLinks: sense.dictionaryLinks,
             dictionaryModuleID: result.moduleID,
             styles: sense.styles.filter { $0.field == drawn.field },
@@ -3161,22 +3162,6 @@ struct DictionaryResultView: View {
         return texts
     }
 
-    private func unmatchedDictionaryLinks(
-        in sense: LampDictionarySense
-    ) -> [LampDictionaryLink] {
-        let visibleText = [
-            sense.gloss,
-            sense.shortDefinition,
-            sense.definition == sense.shortDefinition ? nil : sense.definition,
-            sense.derivation,
-            sense.usage,
-        ].compactMap { $0 }
-        return sense.dictionaryLinks.filter { link in
-            !visibleText.contains {
-                $0.range(of: link.inlineLabel, options: [.caseInsensitive]) != nil
-            }
-        }
-    }
 }
 
 /// A chapter's commentary as read: its pages, and their fingerprint, worked
@@ -4262,6 +4247,9 @@ private struct ScriptureLinkedText: View {
     /// Where `links` go, where the caller has placed them already: a
     /// lexicon's sense places every field's at once. Ranges into `text`.
     var placedLinks: [ScriptureLinkPlacement.Placed]?
+    /// The same for `dictionaryLinks`, which then serve only to name a
+    /// tapped key's entry.
+    var placedEntryLinks: [ScriptureLinkPlacement.EntryPlaced]?
     var dictionaryLinks: [LampDictionaryLink] = []
     var dictionaryModuleID: String?
     var appendedLinks: [LampScriptureLink] = []
@@ -4368,7 +4356,15 @@ private struct ScriptureLinkedText: View {
             occupiedRanges.append(placed.range)
         }
 
-        for link in dictionaryLinks {
+        for placed in placedEntryLinks ?? [] {
+            guard let attributedRange = attributedRange(for: placed.range, in: result),
+                  let url = placed.link.inlineURL else { continue }
+            result[attributedRange].link = url
+            markLink(&result[attributedRange], toWord: true)
+            occupiedRanges.append(placed.range)
+        }
+
+        for link in placedEntryLinks == nil ? dictionaryLinks : [] {
             guard let stringRange = ScriptureLinkPlacement.firstAvailableRange(
                 of: link.inlineLabel,
                 in: text,
@@ -4549,27 +4545,66 @@ enum ScriptureLinkPlacement {
         field: LampDictionaryStyle.Field? = nil,
         offset: Int = 0
     ) -> [Placed] {
-        let units = annotations(links).filter { unit in
-            guard let field, let linkField = unit[0].field else { return true }
+        placeAll(links, entryLinks: [], in: text, field: field, offset: offset).passages
+    }
+
+    /// An entry link placed in a text, such as a Strong's number a
+    /// derivation names.
+    struct EntryPlaced: Equatable {
+        let range: Range<String.Index>
+        let link: LampDictionaryLink
+    }
+
+    /// A field's passage and entry links placed together: first every link
+    /// core gave a place, which doesn't move, so where one kind lands never
+    /// depends on where the other did; then the rest by their words, the
+    /// passages first, in the places left.
+    static func placeAll(
+        _ links: [LampScriptureLink],
+        entryLinks: [LampDictionaryLink],
+        in text: String,
+        field: LampDictionaryStyle.Field?,
+        offset: Int
+    ) -> (passages: [Placed], entries: [EntryPlaced]) {
+        func belongs(_ linkField: LampDictionaryStyle.Field?) -> Bool {
+            guard let field, let linkField else { return true }
             return linkField == field
         }
+        let units = annotations(links).filter { belongs($0[0].field) }
+        let entries = entryLinks.filter { belongs($0.field) }
+        let resolved = stringRanges(
+            of: units.map { field != nil && $0[0].field == field ? $0[0].range : nil }
+                + entries.map { field != nil && $0.field == field ? $0.range : nil },
+            after: offset, in: text
+        )
+        var occupied: [Range<String.Index>] = []
         var placed: [(range: Range<String.Index>, label: String, links: [LampScriptureLink])] = []
+        var placedEntries: [EntryPlaced] = []
         var unplaced: [[LampScriptureLink]] = []
-        let ranged = units.map { unit in field != nil && unit[0].field == field ? unit[0].range : nil }
-        let resolved = stringRanges(of: ranged, after: offset, in: text)
+        var unplacedEntries: [LampDictionaryLink] = []
+        // Where core placed one is where it is: one colliding with another
+        // is printed after the text, not moved to the same words somewhere
+        // the source didn't mark.
         for (index, unit) in units.enumerated() {
             if let range = resolved[index] {
-                // Where core placed it is where it is: one colliding with
-                // another is printed after the text, not moved to the same
-                // words somewhere the source didn't mark.
-                if !placed.contains(where: { $0.range.overlaps(range) }) {
+                if !occupied.contains(where: { $0.overlaps(range) }) {
                     placed.append((range, unit[0].inlineLabel, unit))
+                    occupied.append(range)
                 }
             } else {
                 unplaced.append(unit)
             }
         }
-        var occupied = placed.map(\.range)
+        for (index, entry) in entries.enumerated() {
+            if let range = resolved[units.count + index] {
+                if !occupied.contains(where: { $0.overlaps(range) }) {
+                    placedEntries.append(EntryPlaced(range: range, link: entry))
+                    occupied.append(range)
+                }
+            } else {
+                unplacedEntries.append(entry)
+            }
+        }
         for unit in unplaced {
             let label = unit[0].inlineLabel
             if let range = firstAvailableRange(of: label, in: text, occupiedRanges: occupied) {
@@ -4580,36 +4615,65 @@ enum ScriptureLinkPlacement {
                 placed[index].links += unit
             }
         }
-        return placed
-            .sorted { $0.range.lowerBound < $1.range.lowerBound }
-            .map { Placed(range: $0.range, links: $0.links) }
+        for entry in unplacedEntries {
+            if let range = firstAvailableRange(of: entry.inlineLabel, in: text, occupiedRanges: occupied) {
+                placedEntries.append(EntryPlaced(range: range, link: entry))
+                occupied.append(range)
+            }
+        }
+        return (
+            placed.sorted { $0.range.lowerBound < $1.range.lowerBound }
+                .map { Placed(range: $0.range, links: $0.links) },
+            placedEntries.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        )
     }
 
-    /// The links as the drawn fields should see them. A short definition
-    /// isn't drawn where the definition opens with it; a link core placed
-    /// in it goes on the same words of the definition where the two read
-    /// alike up to its end. Anywhere else its field isn't drawn, so no
+    /// Whether a link core placed at `range` in a short definition that
+    /// isn't drawn goes on the same words of the definition. A short
+    /// definition isn't drawn where the definition opens with it; its link
+    /// goes there where the two read alike up to its end. Anywhere else no
     /// field takes it and it is printed after the sense: looked for by its
     /// words, it could land on a later copy of them that cites another
-    /// passage.
+    /// passage or entry.
+    static func carriesToDefinition(
+        _ range: Range<Int>?,
+        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
+        hiddenShortDefinition: String?
+    ) -> Bool {
+        guard let range, let short = hiddenShortDefinition?.unicodeScalars,
+              let definition = drawn.first(where: { $0.field == .definition }),
+              definition.prefix == 0 else { return false }
+        let opening = definition.text.unicodeScalars
+        return range.upperBound <= short.count && range.upperBound <= opening.count
+            && short.prefix(range.upperBound).elementsEqual(opening.prefix(range.upperBound))
+    }
+
     static func placeable(
         _ links: [LampScriptureLink],
         drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
         hiddenShortDefinition: String?
     ) -> [LampScriptureLink] {
-        guard let short = hiddenShortDefinition?.unicodeScalars,
-              let definition = drawn.first(where: { $0.field == .definition }),
-              definition.prefix == 0 else { return links }
-        let opening = definition.text.unicodeScalars
-        return links.map { link in
-            guard link.field == .shortDefinition, let range = link.range,
-                  range.upperBound <= short.count, range.upperBound <= opening.count,
-                  short.prefix(range.upperBound).elementsEqual(opening.prefix(range.upperBound))
+        links.map { link in
+            guard link.field == .shortDefinition,
+                  carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
             else { return link }
             return LampScriptureLink(
                 text: link.text, startReference: link.startReference, endReference: link.endReference,
-                annotation: link.annotation, field: .definition, range: range
+                annotation: link.annotation, field: .definition, range: link.range
             )
+        }
+    }
+
+    static func placeable(
+        _ links: [LampDictionaryLink],
+        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
+        hiddenShortDefinition: String?
+    ) -> [LampDictionaryLink] {
+        links.map { link in
+            guard link.field == .shortDefinition,
+                  carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
+            else { return link }
+            return LampDictionaryLink(text: link.text, key: link.key, field: .definition, range: link.range)
         }
     }
 
@@ -4620,12 +4684,14 @@ enum ScriptureLinkPlacement {
         let text: String
         let prefix: Int
         let placed: [Placed]
+        var placedEntries: [EntryPlaced] = []
     }
 
     /// A sense's links placed in every field it draws, and those none took.
     struct Layout {
         let fields: [DrawnField]
         let unplaced: [LampScriptureLink]
+        var unplacedEntries: [LampDictionaryLink] = []
 
         func drawn(_ field: LampDictionaryStyle.Field) -> DrawnField? {
             fields.first { $0.field == field }
@@ -4634,17 +4700,28 @@ enum ScriptureLinkPlacement {
 
     static func layout(
         _ links: [LampScriptureLink],
+        entryLinks: [LampDictionaryLink] = [],
         drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
         hiddenShortDefinition: String? = nil
     ) -> Layout {
         let links = placeable(links, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
+        let entryLinks = placeable(entryLinks, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
         var taken: Set<String> = []
+        var takenEntries: Set<String> = []
         let fields = drawn.map { field, text, prefix in
-            let placed = place(links, in: text, field: field, offset: prefix)
-            for spot in placed { taken.formUnion(spot.links.map(\.id)) }
-            return DrawnField(field: field, text: text, prefix: prefix, placed: placed)
+            let placed = placeAll(links, entryLinks: entryLinks, in: text, field: field, offset: prefix)
+            for spot in placed.passages { taken.formUnion(spot.links.map(\.id)) }
+            takenEntries.formUnion(placed.entries.map(\.link.id))
+            return DrawnField(
+                field: field, text: text, prefix: prefix,
+                placed: placed.passages, placedEntries: placed.entries
+            )
         }
-        return Layout(fields: fields, unplaced: links.filter { !taken.contains($0.id) })
+        return Layout(
+            fields: fields,
+            unplaced: links.filter { !taken.contains($0.id) },
+            unplacedEntries: entryLinks.filter { !takenEntries.contains($0.id) }
+        )
     }
 
     /// The links as tap targets, in the order each first comes: all of one

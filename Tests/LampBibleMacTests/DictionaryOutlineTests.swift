@@ -227,4 +227,35 @@ struct DictionaryOutlineTests {
         let shifted = ScriptureLinkPlacement.stringRanges(of: [0..<3], after: 2, in: text)
         #expect(shifted.map { $0.map { String(text[$0]) } } == ["1:1"])
     }
+
+    // Entry links (a Strong's number) placed with the passages.
+
+    @Test func anEntryLinkStaysOnItsWordsWhereverThePassagesGo() {
+        // WSD's G1453: once the passage "15" went on its own words, an
+        // earlier unmarked "1537" was free, and the entry link took it.
+        let text = "1537 in 15:3; from ek (1537)"
+        let passage = LampScriptureLink(text: "15", startReference: 40_015_003, annotation: 0, field: .derivation, range: 8..<10)
+        let entry = LampDictionaryLink(text: "1537", key: "G1537", field: .derivation, range: 23..<27)
+        let placed = ScriptureLinkPlacement.placeAll([passage], entryLinks: [entry], in: text, field: .derivation, offset: 0)
+        #expect(placed.passages.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [8])
+        #expect(placed.entries.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [23])
+    }
+
+    @Test func anEntryLinkWithoutAPlaceIsFoundByItsWordsInThePlacesLeft() {
+        let text = "G25 and G25"
+        let passage = LampScriptureLink(text: "G25", startReference: 1_001_001)
+        let entry = LampDictionaryLink(text: "G25", key: "G25")
+        let placed = ScriptureLinkPlacement.placeAll([passage], entryLinks: [entry], in: text, field: .definition, offset: 0)
+        #expect(placed.entries.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [8])
+    }
+
+    @Test func entryLinksNoFieldTakesArePrintedAfterTheSense() {
+        let elsewhere = LampDictionaryLink(text: "G26", key: "G26", field: .usage, range: 0..<3)
+        let placedOne = LampDictionaryLink(text: "G25", key: "G25", field: .definition, range: 5..<8)
+        let unwritten = LampDictionaryLink(key: "G27")
+        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, "from G25 and G26", 0)]
+        let layout = ScriptureLinkPlacement.layout([], entryLinks: [elsewhere, placedOne, unwritten], drawing: drawn)
+        #expect(layout.unplacedEntries.map(\.key) == ["G26", "G27"])
+        #expect(layout.drawn(.definition)?.placedEntries.map(\.link.key) == ["G25"])
+    }
 }
