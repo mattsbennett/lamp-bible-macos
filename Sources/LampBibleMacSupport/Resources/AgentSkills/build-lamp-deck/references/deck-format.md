@@ -1245,16 +1245,19 @@ What holds for every design page, a template's or your own:
   frames still move once `render(0)` returns, by a timer or an animation of
   its own, is refused. A three.js page, WebGPU included, draws as an
   animation's does.
-- **Give it the deck.** Pass `deck`, the deck's file at the workspace's top
-  (`presentation.lampdeck`; a deck in a subfolder is refused for now), and
-  the `slide` the design goes on: Lamp draws in the deck's theme with that
-  slide's own theme and ground laid over it, at the deck's shape, 1920 by
-  1080 or 1440 by 1080. A `theme` in place of the deck draws widescreen, for
-  trying a page out.
+- **Give it the deck.** Pass `deck`, the deck's file in the workspace
+  (`presentation.lampdeck`), and the `slide` the design goes on. A deck
+  finds its pictures beside it, so for a deck in a folder, such as
+  `talks/easter.lampdeck`, the page is in that folder's `Assets`
+  (`talks/Assets/cards.html`) and its still is written there. Lamp draws
+  in the deck's theme with that slide's own theme and ground laid over it,
+  at the deck's shape, 1920 by 1080 or 1440 by 1080. A `theme` in place of
+  the deck draws widescreen, for trying a page out.
 - **What comes back.** The still, written beside the page as
-  `Assets/name-1a2b3c4d5e6f7a8b.jpg` (a kit template's in `Assets`), its
-  name the page's and sixteen hex digits that stand for its bytes, and
-  `use`: the slide's `design`, a
+  `Assets/name-1a2b3c4d5e6f7a8b.jpg` (a kit template's in the `Assets`
+  beside the deck), its name the page's and sixteen hex digits that stand
+  for its bytes, and `use`, which names the page and the still as the deck
+  does, from its own folder: the slide's `design`, a
   `composition` of the frames, each with its size, scale, ink and rule, and,
   only where the page drew no frames, a `background` block naming the still.
   Set the design as the slide's `design` and the composition as its

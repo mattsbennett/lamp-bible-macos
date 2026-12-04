@@ -17,13 +17,16 @@ extension LampDesignTool {
         /// The deck file at this path in the workspace, and the slide whose
         /// own theme is laid over the deck's, numbered from 1; the deck's
         /// own where no slide is given. The size follows the deck's aspect.
+        /// A deck finds its pictures beside it, so the page is in the
+        /// `Assets` beside the deck, and its still is written there.
         case deck(path: String, slide: Int?)
         /// A theme given whole, drawn widescreen.
         case theme(LampPresentationTheme)
     }
 
     public struct Request: Sendable, Equatable {
-        /// The page, relative to the workspace, under `Assets`.
+        /// The page, relative to the workspace, under the `Assets` beside the
+        /// deck (the workspace's own, with a theme), or a kit page.
         public var page: String
         public var source: Source
         /// What `window.lampSettings` holds.
@@ -86,6 +89,8 @@ extension LampDesignTool {
     }
 
     public struct Report: Encodable, Sendable {
+        /// Where the still was written, relative to the workspace; `use`
+        /// names it as the deck does, from the deck's folder.
         public var still: String
         public var width: Int
         public var height: Int
@@ -118,12 +123,28 @@ extension LampDesignTool {
     public static func render(
         _ request: Request, in workspace: URL, session: LampDesignRenderer
     ) async throws -> Result {
+        // The deck's folder, before anything is read or written: a deck finds
+        // its pictures beside it, so a page drawn for it is in the Assets
+        // beside it and its still goes there. `page` is the page as the deck
+        // names it, from that folder, in its Assets: nothing else of the
+        // folder, a kit template's name included, is taken for it. Compared
+        // by scalars, so the folder is the bytes the deck's path gave.
+        var deckFolder = ""
+        if case .deck(let path, _) = request.source { deckFolder = LampWorkspaceFiles.folder(ofDeckAt: path) }
+        var page = request.page
+        if !deckFolder.isEmpty, !LampDesignRenderer.isKitPage(request.page) {
+            let folder = (deckFolder + "/").unicodeScalars
+            guard request.page.unicodeScalars.starts(with: folder + (LampDesignRenderer.assets + "/").unicodeScalars) else {
+                throw ToolError.pageNotBesideDeck(page: request.page, folder: deckFolder)
+            }
+            page = String(String.UnicodeScalarView(request.page.unicodeScalars.dropFirst(folder.count)))
+        }
         // Directly in Assets, before anything is read or written: its still
         // goes beside it, and only Assets' own files sync (Codex, round 5
-        // on item 6).
-        let inAssets = request.page.hasPrefix(LampDesignRenderer.assets + "/")
-            ? String(request.page.dropFirst(LampDesignRenderer.assets.count + 1)) : request.page
-        if request.page.hasPrefix(LampDesignRenderer.assets + "/"), inAssets.contains("/") {
+        // on item 6). By scalars, as the walk splits a path: a slash with a
+        // combining mark on it is one Swift character, and still a folder.
+        let assets = (LampDesignRenderer.assets + "/").unicodeScalars
+        if page.unicodeScalars.starts(with: assets), page.unicodeScalars.dropFirst(assets.count).contains("/") {
             throw ToolError.pageNotInAssets(request.page)
         }
         let applied = try checkedSettings(request.settings)
@@ -131,12 +152,18 @@ extension LampDesignTool {
         // The page's folder held open from the start, as the animation
         // renderer holds its own: the still goes into this folder, and
         // only while the page's path still names it (Codex, round 2).
-        let folder = try PageFolder(page: request.page, in: workspace)
+        let folder = try PageFolder(page: page, in: workspace, deckFolder: deckFolder)
         let drawn = try await session.render(
-            page: request.page, in: workspace, size: size, theme: theme, settings: applied
+            page: page, in: workspace, folder: deckFolder, size: size, theme: theme, settings: applied
         )
         afterDrawing?()
-        let still = try write(drawn.still, besidePage: request.page, into: folder, in: workspace, size: size)
+        // Where it was written, in the workspace, and as the deck names it,
+        // from its folder.
+        let still = try write(drawn.still, besidePage: page, into: folder, in: workspace, size: size)
+        let stillAsNamed = LampWorkspaceFiles.path(
+            String(still.unicodeScalars.split(separator: "/").last.map { String(String.UnicodeScalarView($0)) } ?? still),
+            besideDeckIn: folder.besideDeck
+        )
         var notes = drawn.notes
         let offered = Set(drawn.settings.map(\.name))
         for name in applied.keys.sorted() where !offered.contains(name) {
@@ -157,9 +184,9 @@ extension LampDesignTool {
             use: {
                 let composition = LampPresentationComposition(frames: deckFrames(of: drawn.frames))
                 let design = LampPresentationSlideDesign(
-                    page: request.page,
+                    page: page,
                     settings: designSettings(of: applied),
-                    still: still,
+                    still: stillAsNamed,
                     drawn: .init(with: drawn.fingerprint, frames: composition.frames)
                 )
                 return Use(design: design, composition: composition)
@@ -207,11 +234,6 @@ extension LampDesignTool {
         case .theme(let theme):
             return (theme, .widescreen)
         case .deck(let path, let number):
-            // A deck at the workspace's top only, for now, before anything is
-            // read or written: in a subfolder, the deck tools and
-            // `--render-deck` would look for the still in different places
-            // (Codex, round 4 on item 6; the plan's follow-ups).
-            guard !path.contains("/") else { throw ToolError.deckNotAtTop(path) }
             let deck: LampPresentationDeck
             do {
                 deck = try LampPresentationDeckStore.decodeUnvalidated(try LampDeckTools.deckFile(path, in: workspace))
@@ -245,7 +267,7 @@ extension LampDesignTool {
     /// drawings (Codex, round 3 on item 8).
     @MainActor
     public static func staleNotes(
-        in deck: LampPresentationDeck, numbers: [Int], workspace: URL?,
+        in deck: LampPresentationDeck, numbers: [Int], workspace: URL?, folder: String = "",
         budget: Duration = .seconds(120), session: () async throws -> LampDesignRenderer
     ) async throws -> [Int: String] {
         var notes: [Int: String] = [:]
@@ -276,11 +298,14 @@ extension LampDesignTool {
             // workspace holds, and with none (record 0135; Codex, on item
             // 10's third commit); a workspace page only in its workspace.
             let kitPage = LampDesignRenderer.isKitPage(page)
+            // A workspace page is beside the deck, in its folder.
+            let pageInWorkspace = kitPage ? page : LampWorkspaceFiles.path(page, besideDeckIn: folder)
             if !kitPage {
                 guard let workspace else { continue }
-                guard FileManager.default.fileExists(atPath: workspace.appendingPathComponent(page).path) else {
-                    notes[number] = "This slide's design was drawn by ‘\(page)’, which isn't in the workspace, so whether "
-                        + "its still is current can't be checked; it is drawn as stored."
+                // Reached as the renderer reaches it, through no link.
+                guard LampWorkspaceFiles.exists(pageInWorkspace, in: workspace) else {
+                    notes[number] = "This slide's design was drawn by ‘\(pageInWorkspace)’, which isn't in the workspace, so "
+                        + "whether its still is current can't be checked; it is drawn as stored."
                     continue
                 }
             }
@@ -325,8 +350,8 @@ extension LampDesignTool {
                     group.addTask { @MainActor in
                         do {
                             return .drawn(try await renderer.render(
-                                page: page, in: workspace ?? URL(fileURLWithPath: "/var/empty"), size: size, theme: theme,
-                                settings: applied
+                                page: page, in: workspace ?? URL(fileURLWithPath: "/var/empty"), folder: folder,
+                                size: size, theme: theme, settings: applied
                             ).fingerprint)
                         } catch LampDesignRenderer.RenderError.notAPage where kitPage {
                             // A template this Lamp's kit doesn't list.
@@ -378,7 +403,7 @@ extension LampDesignTool {
                 notes[number] = "This slide's design is stale: its page, a file it reads, its settings or the slide's "
                     + "theme have changed since its still was drawn. Lamp draws the still as stored; "
                     + (workspace == nil ? "from a writing's workspace, run " : "run ")
-                    + "render_design on ‘\(page)’ again and paste its use."
+                    + "render_design on ‘\(pageInWorkspace)’ again and paste its use."
             }
         }
         return notes
@@ -406,25 +431,37 @@ extension LampDesignTool {
     /// The page's folder, reached from the workspace a folder at a time, no
     /// step a link, and held open.
     final class PageFolder {
+        /// Its path in the workspace.
         let path: String
+        /// Its path as the deck names it, from the deck's folder.
+        let besideDeck: String
         let handle: Int32
 
-        init(page: String, in workspace: URL) throws {
-            // A kit page's still goes into the workspace's Assets, where a
-            // design's still is kept (record 0135; Codex, on item 10's third
-            // commit).
+        init(page: String, in workspace: URL, deckFolder: String = "") throws {
+            // A kit page, drawn from the kit alone, has no folder of its own
+            // here, so its still goes into the Assets beside the deck, where
+            // a design's still is kept (Codex, on item 10's third commit).
             let kitPage = LampDesignRenderer.isKitPage(page)
-            path = kitPage ? LampDesignRenderer.assets : (page as NSString).deletingLastPathComponent
+            besideDeck = kitPage ? LampDesignRenderer.assets : (page as NSString).deletingLastPathComponent
+            path = LampWorkspaceFiles.path(besideDeck, besideDeckIn: deckFolder)
             let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard root >= 0 else { throw ToolError.stillNotWritten("the workspace can't be opened") }
             defer { close(root) }
             // A page whose folder isn't reached is no page, as the renderer
             // would say.
-            // A workspace with no Assets yet is given one for a kit page's
+            // A deck's folder with no Assets yet is given one for a kit page's
             // still, as a page's own folder holds the page (Codex, on item
-            // 10's third commit); one that is a link is still refused below.
-            if kitPage, mkdirat(root, path, 0o755) != 0, errno != EEXIST {
-                throw ToolError.stillNotWritten("the workspace's Assets folder can't be made")
+            // 10's third commit); one that is a link is still refused below,
+            // and the deck's folder is reached as any folder is.
+            if kitPage {
+                guard let beside = deckFolder.isEmpty ? dup(root) : try? LampWorkspaceFiles.openPlainFolder(deckFolder, in: root),
+                      beside >= 0
+                else { throw ToolError.stillNotWritten("the deck's folder can't be opened") }
+                defer { close(beside) }
+                if mkdirat(beside, LampDesignRenderer.assets, 0o755) != 0, errno != EEXIST {
+                    throw ToolError.stillNotWritten(deckFolder.isEmpty
+                        ? "the workspace's Assets folder can't be made" : "the Assets folder beside the deck can't be made")
+                }
             }
             guard kitPage || page.hasPrefix(LampDesignRenderer.assets + "/"),
                   let handle = try? LampWorkspaceFiles.openPlainFolder(path, in: root)

@@ -986,6 +986,51 @@ struct DesignKitTests {
         #expect(Set(notes.keys) == [1, 2, 3, 4], "\(notes)")
     }
 
+    /// A deck in a folder of the workspace has its design's page checked
+    /// beside it, in that folder's Assets: drawn there, a page gives the
+    /// fingerprint it gives at the top, since it is fingerprinted as the
+    /// deck names it, so a still drawn for it is current; one drawn from
+    /// other bytes, its page only beside the deck, is said stale (a page
+    /// that can't be drawn is said nothing of, so this is what shows the
+    /// page was read there); and a page only at the top, not beside the
+    /// deck, is said missing by its path in the workspace.
+    @Test func aDeckInAFolderHasItsDesignCheckedBesideIt() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = Self.kitPage("lampKit.ground({ grain: 0 });")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("talks/Assets"), withIntermediateDirectories: true)
+        try page.write(to: root.appendingPathComponent("talks/Assets/one.html"), atomically: true, encoding: .utf8)
+        try page.write(to: root.appendingPathComponent("Assets/one.html"), atomically: true, encoding: .utf8)
+        try page.write(to: root.appendingPathComponent("talks/Assets/three.html"), atomically: true, encoding: .utf8)
+        let session = LampDesignRenderer(three: three, options: .waitingOut)
+        defer { session.close() }
+        let slide = LampPresentationSlide(layout: .title, blocks: [.init(kind: .title, text: "One")])
+        let (theme, size) = LampDesignTool.theme(of: slide, in: LampPresentationDeck(title: "D", slides: [slide]))
+        let beside = try await session.render(page: "Assets/one.html", in: root, folder: "talks", size: size, theme: theme)
+        let atTop = try await session.render(page: "Assets/one.html", in: root, size: size, theme: theme)
+        #expect(beside.fingerprint == atTop.fingerprint)
+
+        // The page at the top now only "two", which isn't beside the deck.
+        try FileManager.default.moveItem(at: root.appendingPathComponent("Assets/one.html"), to: root.appendingPathComponent("Assets/two.html"))
+        var current = slide
+        current.design = LampPresentationSlideDesign(page: "Assets/one.html", still: "Assets/one-0.jpg", drawn: .init(with: beside.fingerprint))
+        var elsewhere = slide
+        elsewhere.design = LampPresentationSlideDesign(page: "Assets/two.html", still: "Assets/two-0.jpg", drawn: .init(with: "w"))
+        var stale = slide
+        stale.design = LampPresentationSlideDesign(page: "Assets/three.html", still: "Assets/three-0.jpg", drawn: .init(with: "w"))
+        let deck = LampPresentationDeck(title: "D", slides: [current, elsewhere, stale])
+        let notes = try await LampDesignTool.staleNotes(in: deck, numbers: [1, 2, 3], workspace: root, folder: "talks", session: { session })
+        #expect(notes[1] == nil, "\(notes)")
+        #expect(notes[3]?.contains("render_design on ‘talks/Assets/three.html’") == true, "\(notes)")
+
+        // The deck's folder reached through a link is no page there: said
+        // missing, reached as the renderer reaches it.
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("linked"), withDestinationURL: root.appendingPathComponent("talks"))
+        let linked = try await LampDesignTool.staleNotes(in: deck, numbers: [1], workspace: root, folder: "linked", session: { session })
+        #expect(linked[1]?.contains("‘linked/Assets/one.html’, which isn't in the workspace") == true, "\(linked)")
+        #expect(notes[2]?.contains("‘talks/Assets/two.html’, which isn't in the workspace") == true, "\(notes)")
+    }
+
     /// Past its budget the stale check draws nothing more and says which
     /// slides it didn't check, so render_deck still returns its previews
     /// (Codex, round 9 on item 8). With none, none is drawn.

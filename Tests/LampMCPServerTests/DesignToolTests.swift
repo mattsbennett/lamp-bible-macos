@@ -502,31 +502,99 @@ struct DesignToolTests {
         #expect(Set(assets) == ["cards.html", "cards"], "\(assets)")
     }
 
-    /// A deck in a subfolder is refused before anything is read or written:
-    /// the deck tools and `--render-deck` look for its pictures in different
-    /// folders, so no path to the still would serve both (Codex, round 4 on
-    /// item 6).
-    @Test func aDeckInASubfolderIsRefusedAndNothingWritten() async throws {
+    /// A deck in a folder of the workspace finds its pictures beside it,
+    /// as the deck format and every other reader of a deck say, so a page
+    /// drawn for it is in that folder's Assets, its still is written there,
+    /// and `use` names both as the deck does, from its folder. The page is
+    /// fingerprinted as the deck names it, so it draws the same still, with
+    /// the same `with`, as it does for the same deck at the top.
+    @Test func aDeckInAFolderIsDrawnForBesideIt() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let drafts = fixture.workspace.appendingPathComponent("drafts", isDirectory: true)
-        try FileManager.default.createDirectory(at: drafts, withIntermediateDirectories: true)
+        let talks = fixture.workspace.appendingPathComponent("talks", isDirectory: true)
+        try FileManager.default.createDirectory(at: talks.appendingPathComponent("Assets"), withIntermediateDirectories: true)
         try FileManager.default.copyItem(
-            at: fixture.workspace.appendingPathComponent("presentation.lampdeck"), to: drafts.appendingPathComponent("talk.lampdeck")
+            at: fixture.workspace.appendingPathComponent("presentation.lampdeck"), to: talks.appendingPathComponent("easter.lampdeck")
         )
-        await #expect(throws: LampDesignTool.ToolError.deckNotAtTop("drafts/talk.lampdeck")) {
-            try await fixture.handler.call(name: "render_design", arguments: [
-                "page": .string("Assets/cards.html"), "deck": .string("drafts/talk.lampdeck"), "slide": .int(1),
-            ])
-        }
-        let assets = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
-        #expect(assets == ["cards.html"], "\(assets)")
-        #expect(try FileManager.default.contentsOfDirectory(atPath: drafts.path) == ["talk.lampdeck"])
-        // The same deck at the top draws.
+        try Data(Self.page.utf8).write(to: talks.appendingPathComponent("Assets/cards.html"))
         let drawn = try report(try await fixture.handler.call(name: "render_design", arguments: [
-            "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"), "slide": .int(1),
+            "page": .string("talks/Assets/cards.html"), "deck": .string("talks/easter.lampdeck"), "slide": .int(2),
         ]))
-        #expect(drawn["still"] is String)
+        let still = try #require(drawn["still"] as? String)
+        #expect(still.range(of: #"^talks/Assets/cards-[0-9a-f]{16}\.jpg$"#, options: .regularExpression) != nil, "\(still)")
+        #expect(FileManager.default.fileExists(atPath: fixture.workspace.appendingPathComponent(still).path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+            == ["cards.html"])
+        let use = try #require(drawn["use"] as? [String: Any])
+        let design = try JSONDecoder().decode(
+            LampPresentationSlideDesign.self, from: JSONSerialization.data(withJSONObject: try #require(use["design"]))
+        )
+        let named = String(still.dropFirst("talks/".count))
+        #expect(design.page == "Assets/cards.html" && design.still == named, "\(design)")
+
+        let atTop = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("Assets/cards.html"), "deck": .string("presentation.lampdeck"), "slide": .int(2),
+        ]))
+        #expect(atTop["with"] as? String == drawn["with"] as? String)
+        #expect(atTop["still"] as? String == named)
+
+        // A kit template's still goes into the Assets beside the deck, made
+        // where the deck's folder has none.
+        let bare = fixture.workspace.appendingPathComponent("bare", isDirectory: true)
+        try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: fixture.workspace.appendingPathComponent("presentation.lampdeck"), to: bare.appendingPathComponent("talk.lampdeck")
+        )
+        let kit = try report(try await fixture.handler.call(name: "render_design", arguments: [
+            "page": .string("lamp/kit/templates/quote.html"), "deck": .string("bare/talk.lampdeck"), "slide": .int(1),
+        ]))
+        let kitStill = try #require(kit["still"] as? String)
+        #expect(kitStill.hasPrefix("bare/Assets/quote-") && kitStill.hasSuffix(".jpg"), "\(kitStill)")
+        #expect(FileManager.default.fileExists(atPath: fixture.workspace.appendingPathComponent(kitStill).path))
+        let kitDesign = try JSONDecoder().decode(
+            LampPresentationSlideDesign.self,
+            from: JSONSerialization.data(withJSONObject: try #require((kit["use"] as? [String: Any])?["design"]))
+        )
+        #expect(kitDesign.page == "lamp/kit/templates/quote.html" && kitDesign.still == String(kitStill.dropFirst("bare/".count)))
+    }
+
+    /// For a deck in a folder, a page anywhere but the Assets beside it is
+    /// refused before anything is read or written: its still would be where
+    /// the deck doesn't look.
+    @Test func aPageNotBesideItsDeckIsRefusedAndNothingWritten() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let talks = fixture.workspace.appendingPathComponent("talks", isDirectory: true)
+        try FileManager.default.createDirectory(at: talks, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: fixture.workspace.appendingPathComponent("presentation.lampdeck"), to: talks.appendingPathComponent("easter.lampdeck")
+        )
+        // Nothing else of its folder is taken for the page: not a kit
+        // template's name under it, nor a page beside the deck itself.
+        for page in [
+            "Assets/cards.html", "talksAssets/cards.html", "other/Assets/cards.html",
+            "talks/lamp/kit/templates/quote.html", "talks/notes.html",
+        ] {
+            await #expect(throws: LampDesignTool.ToolError.pageNotBesideDeck(page: page, folder: "talks")) {
+                try await fixture.handler.call(name: "render_design", arguments: [
+                    "page": .string(page), "deck": .string("talks/easter.lampdeck"), "slide": .int(1),
+                ])
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+            == ["cards.html"])
+        // A folder inside Assets, its slash under a combining mark, is still
+        // a folder, beside the deck or at the top.
+        for (page, deck) in [("talks/Assets/cards/\u{301}x.html", "talks/easter.lampdeck"), ("Assets/cards/\u{301}x.html", "presentation.lampdeck")] {
+            await #expect(throws: LampDesignTool.ToolError.pageNotInAssets(page)) {
+                try await fixture.handler.call(name: "render_design", arguments: [
+                    "page": .string(page), "deck": .string(deck), "slide": .int(1),
+                ])
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
+            == ["cards.html"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: talks.path) == ["easter.lampdeck"])
     }
 
     /// A slide given that isn't a whole number is refused, not read as no

@@ -410,7 +410,8 @@ public enum LampMCPToolCatalog {
         "In a session opened on a writing's workspace, the deck's file there, relative to it, such as "
             + "presentation.lampdeck, in place of deck. Lamp reads it as a plain file reached from the "
             + "workspace without following a link, and refuses a link, a file with a second name (a hard "
-            + "link), a folder and anything outside the workspace."
+            + "link), a folder and anything outside the workspace. The files the deck names are found beside it, "
+            + "in its own folder, as Lamp finds them."
     )
 
     /// Reading the writings that have an agent workspace.
@@ -542,7 +543,9 @@ public enum LampMCPToolCatalog {
             window.lamp?.ready has settled, calling window.lamp.render(0) if it \
             has one, and writes the still beside the page, named after the page \
             and what was drawn (Assets/name-1a2b3c4d5e6f7a8b.jpg); a kit \
-            template's, in Assets. It never writes the \
+            template's, in the Assets beside the deck. A deck finds its \
+            pictures beside it, so for a deck in a folder of the workspace \
+            the page is in that folder's Assets. It never writes the \
             deck. Returns frames (each frame's rect for the words, with surface, \
             what the page drew for them to stand on), takes, the page's \
             settings, applied (what window.lampSettings held), with (a \
@@ -557,8 +560,8 @@ public enum LampMCPToolCatalog {
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
-                    "page": string("The page, relative to the workspace, under Assets, such as Assets/cards.html; or one of Lamp's kit templates by its own name, such as lamp/kit/templates/cards.html, drawn from the kit alone."),
-                    "deck": string("The deck file, relative to the workspace, such as presentation.lampdeck: its theme, and its aspect for the size. Give this or theme."),
+                    "page": string("The page, relative to the workspace, directly in the Assets folder beside the deck (the workspace's own with a theme), such as Assets/cards.html, or talks/Assets/cards.html for talks/easter.lampdeck; or one of Lamp's kit templates by its own name, such as lamp/kit/templates/cards.html, drawn from the kit alone."),
+                    "deck": string("The deck file, relative to the workspace, such as presentation.lampdeck or talks/easter.lampdeck: its theme, and its aspect for the size. Give this or theme."),
                     "slide": integer("With deck: the slide, from 1, whose own theme and ground are laid over the deck's."),
                     "theme": .object([
                         "type": .string("object"),

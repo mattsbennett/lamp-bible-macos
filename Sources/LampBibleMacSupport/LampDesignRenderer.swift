@@ -492,9 +492,11 @@ public final class LampDesignRenderer {
         keepWebGPU = nil
     }
 
-    /// Draws `page`, a path in `workspace` under its `Assets` folder, at
+    /// Draws `page`, a path under `Assets` as a deck names it, the `Assets`
+    /// beside a deck standing in `folder` of `workspace` (`""`, its top), at
     /// `size` in `theme` with `settings`, and reads its frames and settings
-    /// schema. The page is served the files of `Assets`, Lamp's three.js and
+    /// schema. What is fingerprinted is `page` as the deck names it, so a
+    /// design draws the same wherever its deck stands. The page is served the files of `Assets`, Lamp's three.js and
     /// Lamp's kit, and nothing else (records 0114 and 0119): `Assets` is opened from the
     /// workspace, following no link, when the drawing starts, and every file
     /// is read through that folder as `LampWorkspaceFiles.openSoleFile`
@@ -504,6 +506,7 @@ public final class LampDesignRenderer {
     public func render(
         page: String,
         in workspace: URL,
+        folder: String = "",
         size: Size = .widescreen,
         theme: LampPresentationTheme,
         settings: [String: Value] = [:]
@@ -544,7 +547,9 @@ public final class LampDesignRenderer {
             let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard root >= 0 else { throw RenderError.notAPage(page) }
             defer { Darwin.close(root) }
-            guard let opened = try? LampWorkspaceFiles.openPlainFolder(Self.assets, in: root) else {
+            guard let opened = try? LampWorkspaceFiles.openPlainFolder(
+                LampWorkspaceFiles.path(Self.assets, besideDeckIn: folder), in: root
+            ) else {
                 throw RenderError.notAPage(page)
             }
             do {

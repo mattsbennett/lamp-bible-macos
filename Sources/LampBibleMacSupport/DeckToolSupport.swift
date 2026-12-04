@@ -160,9 +160,10 @@ public enum LampDeckTools {
     /// holds their wording to the script's, and it could not: `keyNotFound`
     /// knows the key is absent but not what belonged there, which is why the
     /// script can say "expected a string" and this cannot.
-    /// With `workspace`, the files the deck names are looked for there, as
-    /// beside the deck, reached as `LampWorkspaceFiles` reaches a file.
-    public static func validate(deckJSON: Data, workspace: URL? = nil) -> ValidationReport {
+    /// With `workspace`, the files the deck names are looked for beside it
+    /// there, in `folder`, the deck file's folder (`""`, the top, for a deck
+    /// given as its text), reached as `LampWorkspaceFiles` reaches a file.
+    public static func validate(deckJSON: Data, workspace: URL? = nil, folder: String = "") -> ValidationReport {
         let deck: LampPresentationDeck
         do {
             deck = try LampPresentationDeckStore.decodeUnvalidated(deckJSON)
@@ -176,20 +177,23 @@ public enum LampDeckTools {
                 slideCount: nil
             )
         }
+        let deckFolder = folder
         let issues = workspace.map { folder in
             // A video's size and codec, read from its boxes as the skill's
             // validator reads them, for the warnings that point to
             // prepare_video.
             LampPresentationDeckValidator.validate(
                 deck,
-                assetExists: { LampWorkspaceFiles.exists($0, in: folder) },
+                assetExists: { LampWorkspaceFiles.exists(LampWorkspaceFiles.path($0, besideDeckIn: deckFolder), in: folder) },
                 // From the very file the workspace's walk opened, following
                 // no link.
                 videoFacts: { path in
-                    let root = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                    let root = LampWorkspaceFiles.openRoot(folder)
                     guard root >= 0 else { return nil }
                     defer { close(root) }
-                    guard let file = try? LampWorkspaceFiles.openPlainFile(path, in: root) else { return nil }
+                    guard let file = try? LampWorkspaceFiles.openPlainFile(
+                        LampWorkspaceFiles.path(path, besideDeckIn: deckFolder), in: root
+                    ) else { return nil }
                     return LampPresentationVideoFacts.read(from: FileHandle(fileDescriptor: file, closeOnDealloc: true))
                 }
             )
@@ -394,8 +398,9 @@ public enum LampDeckTools {
     /// image gets to see them without a folder to write them into.
     @MainActor
     ///
-    /// With `workspace`, the deck is drawn as if it stood there: the files it
-    /// names are brought beside it from the workspace first
+    /// With `workspace`, the deck is drawn as if it stood there, in `folder`,
+    /// its file's folder (`""`, the top, for a deck given as its text): the
+    /// files it names are brought from beside it there first
     /// (`LampWorkspaceFiles.bringIn`). Without, it is drawn alone, and every
     /// file it names reads as missing.
     ///
@@ -409,6 +414,7 @@ public enum LampDeckTools {
         slideNumbers: [Int]?,
         width: Double,
         workspace: URL? = nil,
+        folder: String = "",
         plain: Bool = false,
         designSession: (() async throws -> LampDesignRenderer)? = nil
     ) async throws -> RenderResult {
@@ -422,7 +428,9 @@ public enum LampDeckTools {
             try deckJSON.write(to: deckURL)
             if let workspace, let deck = try? LampPresentationDeckStore.decodeUnvalidated(deckJSON) {
                 let named = LampWorkspaceFiles.paths(in: deck)
-                LampWorkspaceFiles.bringIn(pictures: named.pictures, movies: named.movies, from: workspace, into: deckFolder)
+                LampWorkspaceFiles.bringIn(
+                    pictures: named.pictures, movies: named.movies, from: workspace, besideDeckIn: folder, into: deckFolder
+                )
             }
             let manuscriptURL = try manuscript.map { text -> URL in
                 let url = scratch.appendingPathComponent("draft.md")
@@ -448,7 +456,8 @@ public enum LampDeckTools {
             if let designSession,
                let deck = try? LampPresentationDeckStore.decodeUnvalidated(deckJSON) {
                 let stale = try await LampDesignTool.staleNotes(
-                    in: deck, numbers: report.slides.map(\.index), workspace: workspace, session: designSession
+                    in: deck, numbers: report.slides.map(\.index), workspace: workspace, folder: folder,
+                    session: designSession
                 )
                 for index in report.slides.indices {
                     guard let note = stale[report.slides[index].index] else { continue }
@@ -563,14 +572,15 @@ public enum LampDeckTools {
 
     /// Surveys the picture behind slide `slideNumber` of the deck, as the
     /// canvas that draws it reads it (`LampPresentationSlideCanvas.survey()`):
-    /// with `workspace`, the files it names are brought beside it first, as
-    /// `render` brings them.
+    /// with `workspace`, the files it names are brought from beside it there,
+    /// in `folder`, first, as `render` brings them.
     @MainActor
     public static func surveyBackdrop(
         deckJSON: Data,
         slideNumber: Int,
         libraryRoot: URL?,
-        workspace: URL? = nil
+        workspace: URL? = nil,
+        folder: String = ""
     ) async throws -> BackdropSurveyReport {
         let deck: LampPresentationDeck
         do { deck = try LampPresentationDeckStore.decodeUnvalidated(deckJSON) } catch {
@@ -586,7 +596,9 @@ public enum LampDeckTools {
             try FileManager.default.createDirectory(at: deckFolder, withIntermediateDirectories: true)
             if let workspace {
                 let named = surveyedFiles(of: slide)
-                LampWorkspaceFiles.bringIn(pictures: named.pictures, movies: named.movies, from: workspace, into: deckFolder)
+                LampWorkspaceFiles.bringIn(
+                    pictures: named.pictures, movies: named.movies, from: workspace, besideDeckIn: folder, into: deckFolder
+                )
             }
             let library = libraryRoot.map { LampPresentationDeckStore(rootURL: $0) }
             let resolve: (LampPresentationBlock) -> URL? = { block in

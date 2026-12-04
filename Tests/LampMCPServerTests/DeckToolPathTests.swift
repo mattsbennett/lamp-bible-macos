@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 @testable import LampBibleMacSupport
 import LampCore
 import MCP
@@ -73,6 +75,100 @@ struct DeckToolPathTests {
         await #expect(throws: LampDeckTools.ToolError.noSuchSlide(2, 1)) {
             try await fixture.handler.call(name: "survey_backdrop", arguments: path.merging(["slide": .int(2)]) { $1 })
         }
+    }
+
+    /// A deck in a folder of the workspace has the files it names found
+    /// beside it, in that folder, as the deck format says and as Lamp's
+    /// library, Slide Studio, the phone, the skill's validator and
+    /// `lamp-mcp --render-deck` find them; reached as any workspace file is,
+    /// so not through a link. The same deck given as its text stands at the
+    /// top.
+    @Test func aDeckInAFolderFindsItsFilesBesideIt() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        func picture(_ id: String, _ path: String) -> String {
+            #"{"id":"\#(id)","layout":"image","isHidden":false,"speakerNotes":"","blocks":[{"id":"b\#(id)","kind":"image","text":"","assetPath":"\#(path)","altText":"A picture","placement":"background"}]}"#
+        }
+        let deck = #"{"schemaVersion":1,"id":"60910124-99b3-48ca-9310-11c63ed118c2","title":"Easter","aspectRatio":"widescreen","#
+            + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
+            + #""slides":[\#(picture("s1", "Assets/near.png")),\#(picture("s2", "Assets/far.png")),\#(picture("s3", "Linked/near.png"))]}"#
+        let manager = FileManager.default
+        let talks = fixture.workspace.appendingPathComponent("talks", isDirectory: true)
+        try manager.createDirectory(at: talks.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: fixture.workspace.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        try Data(deck.utf8).write(to: talks.appendingPathComponent("easter.lampdeck"))
+        let png = try Self.png()
+        try png.write(to: talks.appendingPathComponent("Assets/near.png"))
+        try png.write(to: fixture.workspace.appendingPathComponent("Assets/far.png"))
+        try manager.createSymbolicLink(at: talks.appendingPathComponent("Linked"), withDestinationURL: talks.appendingPathComponent("Assets"))
+        let byPath: [String: Value] = ["path": .string("talks/easter.lampdeck")]
+        let byText: [String: Value] = ["deck": .string(deck)]
+
+        func missing(_ arguments: [String: Value]) async throws -> Set<String> {
+            let report = try #require(try JSONSerialization.jsonObject(
+                with: Data(text(try await fixture.handler.call(name: "validate_deck", arguments: arguments)).utf8)
+            ) as? [String: Any])
+            let issues = try #require(report["issues"] as? [[String: Any]])
+            return Set(issues.compactMap { issue -> String? in
+                guard let path = issue["path"] as? String, path.hasSuffix(".assetPath") else { return nil }
+                return path
+            })
+        }
+        #expect(try await missing(byPath) == ["slides[1].blocks[0].assetPath", "slides[2].blocks[0].assetPath"])
+        // A `deck` that is no text is no deck, as the file is read.
+        #expect(try await missing(byPath.merging(["deck": .null]) { $1 })
+            == ["slides[1].blocks[0].assetPath", "slides[2].blocks[0].assetPath"])
+        #expect(try await missing(byText) == ["slides[0].blocks[0].assetPath", "slides[2].blocks[0].assetPath"])
+
+        // The report is JSON, its slashes escaped.
+        let drawn = text(try await fixture.handler.call(name: "render_deck", arguments: byPath.merging(["width": .int(320)]) { $1 }))
+            .replacingOccurrences(of: "\\/", with: "/")
+        #expect(drawn.contains("No file at 'Assets/far.png'") && !drawn.contains("No file at 'Assets/near.png'"), "\(drawn)")
+
+        // The picture behind the first slide is surveyed beside the deck,
+        // and is missing to the same deck standing at the top.
+        let surveyed = text(try await fixture.handler.call(name: "survey_backdrop", arguments: byPath.merging(["slide": .int(1)]) { $1 }))
+        #expect(surveyed.contains("Assets/near.png"), "\(surveyed)")
+        await #expect(throws: (any Error).self) {
+            try await fixture.handler.call(name: "survey_backdrop", arguments: byText.merging(["slide": .int(1)]) { $1 })
+        }
+    }
+
+    /// The workspace is opened afresh for the files a deck names, after the
+    /// deck was read, and refused where it is a link by then, as the deck's
+    /// own file is: nothing is found or brought in through it.
+    @Test func aWorkspaceThatIsALinkHasNothingFoundThroughIt() throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let manager = FileManager.default
+        try manager.createDirectory(at: fixture.workspace.appendingPathComponent("Assets"), withIntermediateDirectories: true)
+        try Self.png().write(to: fixture.workspace.appendingPathComponent("Assets/near.png"))
+        let linked = fixture.root.appendingPathComponent("linked")
+        try manager.createSymbolicLink(at: linked, withDestinationURL: fixture.workspace)
+        #expect(LampWorkspaceFiles.exists("Assets/near.png", in: fixture.workspace))
+        #expect(!LampWorkspaceFiles.exists("Assets/near.png", in: linked))
+        let into = fixture.root.appendingPathComponent("into", isDirectory: true)
+        try manager.createDirectory(at: into, withIntermediateDirectories: true)
+        LampWorkspaceFiles.bringIn(pictures: ["Assets/near.png"], movies: [], from: linked, into: into)
+        #expect(try manager.subpathsOfDirectory(atPath: into.path).filter { $0.hasSuffix(".png") }.isEmpty)
+        LampWorkspaceFiles.bringIn(pictures: ["Assets/near.png"], movies: [], from: fixture.workspace, into: into)
+        #expect(try manager.subpathsOfDirectory(atPath: into.path).filter { $0.hasSuffix(".png") } == ["Assets/near.png"])
+    }
+
+    /// A small PNG of one colour.
+    private static func png() throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 36))
+        let image = try #require(context.makeImage())
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 
     /// Nothing outside the workspace is read: not by a path that leaves it,

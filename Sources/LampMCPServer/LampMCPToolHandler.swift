@@ -273,7 +273,7 @@ public actor LampMCPToolHandler {
             // In a writing's workspace, the deck stands there, and its
             // files are looked for beside it.
             return try result(LampDeckTools.validate(
-                deckJSON: try deckJSON(arguments), workspace: workspaceURL
+                deckJSON: try deckJSON(arguments), workspace: workspaceURL, folder: deckFolder(arguments)
             ))
 
         case "build_deck":
@@ -316,7 +316,8 @@ public actor LampMCPToolHandler {
             let json = try deckJSON(arguments)
             let library = libraryRootURL, workspace = workspaceURL
             return try result(try await LampDeckTools.surveyBackdrop(
-                deckJSON: json, slideNumber: slide, libraryRoot: library, workspace: workspace
+                deckJSON: json, slideNumber: slide, libraryRoot: library, workspace: workspace,
+                folder: deckFolder(arguments)
             ))
 
         case "render_animation":
@@ -404,6 +405,15 @@ public actor LampMCPToolHandler {
         }
     }
 
+    /// The folder in the workspace the deck stands in, whose files are found
+    /// beside it: its file's, given as `path`, or the workspace's top for a
+    /// deck given as its text. Read once `deckJSON` has taken the arguments,
+    /// and as it reads them: a `deck` that is no text, `null` say, isn't one.
+    private func deckFolder(_ arguments: [String: Value]) -> String {
+        guard arguments["deck"]?.stringValue == nil, let path = arguments["path"]?.stringValue else { return "" }
+        return LampWorkspaceFiles.folder(ofDeckAt: path)
+    }
+
     /// Draws the slides and sends the pictures back with the report.
     ///
     /// Each image is its own content item, titled, because a client shows them
@@ -419,6 +429,7 @@ public actor LampMCPToolHandler {
             slideNumbers: slides?.isEmpty == true ? nil : slides,
             width: Double(arguments["width"]?.intValue ?? 1_600),
             workspace: workspaceURL,
+            folder: deckFolder(arguments),
             plain: arguments["plain"]?.boolValue ?? false,
             // Asked for only where a design is checked (core record 0130).
             designSession: { [self] in try await self.designRenderer() }

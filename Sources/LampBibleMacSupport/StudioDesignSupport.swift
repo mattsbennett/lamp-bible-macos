@@ -12,7 +12,7 @@ public enum LampDesignTool {
     public enum ToolError: Error, LocalizedError, Equatable {
         case badSetting(String)
         case badTheme(String)
-        case deckNotAtTop(String)
+        case pageNotBesideDeck(page: String, folder: String)
         case pageNotInAssets(String)
         case stillNotWritten(String)
 
@@ -27,11 +27,10 @@ public enum LampDesignTool {
                 "‘\(path.prefix(200))’ is in a folder inside Assets. A design page sits directly in Assets, so its "
                     + "still does too: a deck's pictures sync to other devices only from there. Nothing was drawn or "
                     + "written."
-            case .deckNotAtTop(let path):
-                "‘\(path.prefix(200))’ isn't at the workspace's top. render_design draws for a deck there, such as "
-                    + "presentation.lampdeck, for now: Lamp's deck tools find a subfolder deck's pictures from the "
-                    + "workspace's top and lamp-mcp --render-deck from the deck's own folder, so no one path to the "
-                    + "still serves both. Nothing was drawn or written."
+            case .pageNotBesideDeck(let page, let folder):
+                "‘\(page.prefix(200))’ isn't in the Assets folder beside the deck, ‘\(folder.prefix(200))/Assets’. A deck "
+                    + "finds its pictures beside it, so a page drawn for it, and the still written beside the page, go "
+                    + "there. Nothing was drawn or written."
             }
         }
     }

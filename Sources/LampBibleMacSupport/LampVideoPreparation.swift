@@ -805,6 +805,22 @@ public enum LampWorkspaceFiles {
         return parts
     }
 
+    /// The folder a deck file at `deckPath` in the workspace stands in, `""`
+    /// for the workspace's top, split on the slash scalar as `parts` splits
+    /// a path. The files a deck names are found beside it: so the deck
+    /// format says, and so Lamp's library, Slide Studio, the phone, the
+    /// skill's validator and `lamp-mcp --render-deck` find them.
+    nonisolated public static func folder(ofDeckAt deckPath: String) -> String {
+        guard let slash = deckPath.unicodeScalars.lastIndex(of: "/") else { return "" }
+        return String(String.UnicodeScalarView(deckPath.unicodeScalars[..<slash]))
+    }
+
+    /// `named`, a path a deck names, as a path in the workspace for a deck
+    /// standing in `folder` (`folder(ofDeckAt:)`).
+    nonisolated public static func path(_ named: String, besideDeckIn folder: String) -> String {
+        folder.isEmpty ? named : folder + "/" + named
+    }
+
     /// The folder at `relativePath` under the open folder `workspace`, each
     /// step a folder opened without following a link. The caller closes it.
     nonisolated public static func openPlainFolder(_ relativePath: String, in workspace: Int32) throws -> Int32 {
@@ -919,9 +935,16 @@ public enum LampWorkspaceFiles {
         return (file, status)
     }
 
+    /// The workspace itself, opened afresh, or -1: refused where it has
+    /// become a link since the deck was read from it, as the deck's own
+    /// file is, so a walk begun here stays in it.
+    nonisolated public static func openRoot(_ workspace: URL) -> Int32 {
+        open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    }
+
     /// Whether `relativePath` is a plain file in `workspace`, reached so.
     nonisolated public static func exists(_ relativePath: String, in workspace: URL) -> Bool {
-        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let root = openRoot(workspace)
         guard root >= 0 else { return false }
         defer { close(root) }
         guard let file = try? openPlainFile(relativePath, in: root) else { return false }
@@ -961,22 +984,23 @@ public enum LampWorkspaceFiles {
         finished = true
     }
 
-    /// Puts the files a deck names, from `workspace`, at the same paths under
-    /// `folder`, for a deck written there to be drawn or checked as if it
-    /// stood in the workspace. A picture is cloned or copied; a video or a
+    /// Puts the files a deck names, from beside it in `workspace`, its folder
+    /// there `deckFolder`, at the same paths under `folder`, for a deck
+    /// written there to be drawn or checked as if it stood in the workspace.
+    /// A picture is cloned or copied; a video or a
     /// clip, which a drawing shows as its still, is only marked as there, by
     /// a file of its size with nothing written in it (sparse), so a range
     /// measured from it (`videoRange.bytes`, record 0072) is still trusted.
     /// A path not reached is left out, and reads as missing.
     nonisolated public static func bringIn(
-        pictures: [String], movies: [String], from workspace: URL, into folder: URL
+        pictures: [String], movies: [String], from workspace: URL, besideDeckIn deckFolder: String = "", into folder: URL
     ) {
-        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let root = openRoot(workspace)
         guard root >= 0 else { return }
         defer { close(root) }
         for (path, keepsContent) in pictures.map({ ($0, true) }) + movies.map({ ($0, false) }) {
             guard LampPresentationDeckValidator.isSafeAssetPath(path),
-                  let file = try? openPlainFile(path, in: root) else { continue }
+                  let file = try? openPlainFile(self.path(path, besideDeckIn: deckFolder), in: root) else { continue }
             defer { close(file) }
             let destination = folder.appendingPathComponent(path)
             let parent = destination.deletingLastPathComponent()
