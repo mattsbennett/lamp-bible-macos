@@ -472,9 +472,6 @@ public struct LampStudioLook: Equatable, Sendable {
 /// designs was drawn in, and the drawings that changed (core record 0138).
 public struct LampStudioBatch: Sendable {
     public var deckID: String
-    /// The writing the deck was from when the batch began, whose workspace
-    /// its workspace designs were drawn from.
-    public var writingID: String?
     public var looks: [String: LampStudioLook]
     public var drawings: [LampStudioBatchDrawing]
     /// The slides whose design came back with the fingerprint it holds, its
@@ -637,9 +634,6 @@ public enum LampStudioDesign {
         // Another deck, even one copied from it with its slides' IDs: none
         // of it (Codex, round 2 on item 10's sixth commit).
         guard deck.id == batch.deckID else { return nil }
-        // Nor the same deck relinked to another writing since it began
-        // (Codex, round 1 on item 10's eighth commit).
-        guard sameBytes(deck.writingID, batch.writingID) else { return nil }
         // Every design it drew, a changed still or not, still in its look.
         for (slideID, look) in batch.looks {
             guard let slide = deck.slides.first(where: { $0.id == slideID }) else { continue }
@@ -1056,11 +1050,7 @@ public final class LampStudioDesigner {
     public func applying(
         _ drawing: LampStudioDrawing, for request: Request, to deck: LampPresentationDeck, altText: String
     ) -> LampPresentationDeck? {
-        // And from the writing it was drawn from: a reload that relinks the
-        // deck to another writing drops it (Codex, round 1 on item 10's
-        // eighth commit).
         guard deck.id == request.deckID, request.epoch == epoch, let asked = asked[drawing.slideID],
-              LampStudioDesign.sameBytes(deck.writingID, request.writingID),
               let slide = deck.slides.first(where: { $0.id == drawing.slideID }),
               LampStudioDesign.sameBytes(slide.design, asked.over),
               let edited = LampStudioDesign.applying(drawing, to: deck, asking: asked.page, settings: asked.settings, altText: altText)
@@ -1080,6 +1070,32 @@ public final class LampStudioDesigner {
         // these IDs (Codex, round 7 on item 10's fifth commit).
         failures = [:]
         epoch += 1
+    }
+
+    /// Whether the deck on screen changing from `previous` to `updated` is a
+    /// move to another deck: another deck's ID, or the same deck from another
+    /// writing, whose workspace its designs' pages would be drawn from
+    /// (Codex, rounds 1 and 2 on item 10's eighth commit).
+    public static func isAnotherDeck(from previous: LampPresentationDeck?, to updated: LampPresentationDeck?) -> Bool {
+        guard let previous, let updated else { return previous?.id != updated?.id }
+        return previous.id != updated.id || !LampStudioDesign.sameBytes(previous.writingID, updated.writingID)
+    }
+
+    /// The deck on screen changed from `previous` to `updated`. Another deck
+    /// (`isAnotherDeck`) forgets everything asked (`forgetAll`): a drawing in
+    /// flight, a setting's drawing waiting and a Redraw Designs land in
+    /// neither, and no edit starts from settings asked of the other. In the
+    /// same deck, a slide gone has nothing more drawn for it.
+    public func deckChanged(from previous: LampPresentationDeck?, to updated: LampPresentationDeck?) {
+        if Self.isAnotherDeck(from: previous, to: updated) {
+            forgetAll()
+            return
+        }
+        guard let previous, let updated else { return }
+        let kept = Set(updated.slides.map(\.id))
+        for slide in previous.slides where !kept.contains(slide.id) && isDrawing(slide.id) {
+            forget(slide.id)
+        }
     }
 
     /// Asks for `request`: drawn now where its slide has none in flight,
@@ -1289,7 +1305,6 @@ public final class LampStudioDesigner {
                 drawings: drawings, confirmed: confirmed
             )
             done.failed = failed
-            done.writingID = deck.writingID
             batchLanded?(done)
         }
     }

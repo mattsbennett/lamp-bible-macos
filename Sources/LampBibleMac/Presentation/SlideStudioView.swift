@@ -825,7 +825,7 @@ struct SlideStudioView: View {
             // undo or a redo forgets it before the deck changes (`undoEdit`),
             // and a drawing lands only where the slide's design is still the
             // one it was asked over (`LampStudioDesigner.applying`).
-            if previousDeck?.id != updatedDeck?.id { redrawFailures = 0 }
+            if LampStudioDesigner.isAnotherDeck(from: previousDeck, to: updatedDeck) { redrawFailures = 0 }
             // What it says of designs in an old look, read from the deck now,
             // where what it reads changed: not on a typed word.
             if LampStudioLooks.inputsChanged(from: previousDeck, to: updatedDeck) {
@@ -836,13 +836,9 @@ struct SlideStudioView: View {
                     designsInOldLook = []
                 }
             }
-            if previousDeck?.id != updatedDeck?.id { designer?.forgetAll() } else if let designer, let previousDeck, let updatedDeck {
-                // A slide gone: nothing more is drawn for it.
-                let kept = Set(updatedDeck.slides.map(\.id))
-                for slide in previousDeck.slides where !kept.contains(slide.id) && designer.isDrawing(slide.id) {
-                    designer.forget(slide.id)
-                }
-            }
+            // Another deck, or the same deck relinked to another writing,
+            // forgets what was asked; a slide gone, what was asked of it.
+            designer?.deckChanged(from: previousDeck, to: updatedDeck)
             if let previousDeck, !isRestoring, previousDeck.id == updatedDeck?.id {
                 // Only an edit to the deck on screen. Changing deck is a move,
                 // not something to undo, and `applySelection` clears the

@@ -438,9 +438,9 @@ struct StudioWorkspacePageTests {
         #expect(key("\u{E9}") == key("\u{E9}"))
     }
 
-    /// A drawing, and a batch, begun for the deck from one writing land
-    /// nowhere once a reload relinks the deck to another; and the old look
-    /// is read again when the writing changes.
+    /// A deck relinked to another writing is another deck: a drawing in
+    /// flight for the old writing, and a Redraw Designs under way, land
+    /// nowhere and write no still; and the old look is read again.
     @Test func aDeckRelinkedToAnotherWritingTakesNothingDrawnForTheOld() async throws {
         let library = try Library()
         defer { library.remove() }
@@ -451,24 +451,66 @@ struct StudioWorkspacePageTests {
         blank.slides[0].design = nil
         var relinked = blank
         relinked.source = LampPresentationSource(kind: .writing, id: "another")
+        #expect(LampStudioDesigner.isAnotherDeck(from: blank, to: relinked))
+        #expect(!LampStudioDesigner.isAnotherDeck(from: blank, to: blank))
         designer.ask(Self.request(["passage": .bool(false)]))
+        designer.deckChanged(from: blank, to: relinked)
         await designer.settled()
-        let (drawing, request) = try #require(landed.drawings.first)
-        #expect(designer.applying(drawing, for: request, to: relinked, altText: "A") == nil)
-        #expect(designer.applying(drawing, for: request, to: blank, altText: "A") != nil)
+        #expect(landed.drawings.isEmpty && Self.stills(library).isEmpty)
 
         let batches = StudioDesignerTests.Batches()
         designer.batchLanded = { batches.landed.append($0) }
         var themed = Self.mixedDeck()
         themed.theme.backgroundColor = "#202A44"
-        designer.redrawAll(themed)
-        await designer.settled()
-        let batch = try #require(batches.landed.first)
         var moved = themed
         moved.source = LampPresentationSource(kind: .writing, id: "another")
-        #expect(LampStudioDesign.applyingBatch(batch, to: moved, skipping: { _ in false }, altText: { _ in "A" }) == nil)
-        #expect(LampStudioDesign.applyingBatch(batch, to: themed, skipping: { _ in false }, altText: { _ in "A" }) != nil)
+        designer.redrawAll(themed)
+        designer.deckChanged(from: themed, to: moved)
+        await designer.settled()
+        #expect(batches.landed.isEmpty && designer.batch == nil && Self.stills(library).isEmpty)
         #expect(LampStudioLooks.inputsChanged(from: themed, to: moved))
+    }
+
+    /// A setting's drawing on its way for the deck from one writing, the
+    /// deck then relinked to another, and a second setting edited: the edit
+    /// starts from the slide's own settings, not those asked of the old
+    /// writing, and nothing asked of it lands.
+    @Test func aPendingSettingDoesntCrossAWritingRelink() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let landed = StudioDesignerTests.Landed()
+        let (designer, session) = Self.designer(library, landed)
+        defer { session.close() }
+        let deck = Self.deck(writingID: Self.writingID)
+        var relinked = deck
+        relinked.source = LampPresentationSource(kind: .writing, id: "another")
+        // The other writing's workspace holds the same page.
+        try FileManager.default.copyItem(
+            at: library.workspace, to: library.root.appendingPathComponent(LampWritingWorkspace.steps(writingID: "another"))
+        )
+        let slide = try #require(deck.slides.first)
+        let design = try #require(slide.design)
+        func edit(_ settings: [String: LampPresentationSlideDesign.Setting], in deck: LampPresentationDeck) {
+            designer.ask(.init(
+                deckID: deck.id, slideID: "s", page: Self.page, settings: settings, theme: .vespers, size: .widescreen,
+                design: design, writingID: deck.writingID
+            ))
+        }
+        edit(["passage": .bool(false)], in: deck)
+        #expect(designer.pendingSettings(for: slide) == ["passage": .bool(false)])
+        designer.deckChanged(from: deck, to: relinked)
+        let relinkedSlide = try #require(relinked.slides.first)
+        #expect(designer.pendingSettings(for: relinkedSlide) == nil)
+        // The second edit, as Studio builds it: from what the slide holds.
+        var second = designer.pendingSettings(for: relinkedSlide) ?? design.settings ?? [:]
+        second["picture"] = .text("scroll.jpg")
+        edit(second, in: relinked)
+        await designer.settled()
+        #expect(landed.drawings.count == 1)
+        #expect(landed.drawings.allSatisfy { $0.0.settings == ["passage": .bool(true), "picture": .text("scroll.jpg")] })
+        for (drawing, request) in landed.drawings where request.writingID == Self.writingID {
+            #expect(designer.applying(drawing, for: request, to: relinked, altText: "A") == nil)
+        }
     }
 
     /// A read of one slide's controls speaks for another slide drawing the
