@@ -200,8 +200,7 @@ struct LibraryAdditionTests {
     /// another picture, and of a translation carrying one. This covers
     /// `installReporting`'s report as `LibraryModel.install` counts it, not
     /// the SwiftUI view, which shows the string.
-    @Test(.enabled(if: ModuleMediaFixture.reportsRoomForAnInstall, "the volume reports no room for an install"))
-    func areportFromARealInstallIsCountedAsItHappened() async throws {
+    @Test func areportFromARealInstallIsCountedAsItHappened() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-addition-media-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

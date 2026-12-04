@@ -49,8 +49,7 @@ extension LibrarySyncControllerPassTests {
     /// `installReporting`, called here directly, so the pane itself is not
     /// run). One pass publishes the module without the table and both
     /// pictures, and the next writes nothing.
-    @Test(.enabled(if: ModuleMediaFixture.reportsRoomForAnInstall, "the volume reports no room for an install"))
-    func ahandImportedCommentaryPublishesItsModuleStrippedAndItsPictures() async throws {
+    @Test func ahandImportedCommentaryPublishesItsModuleStrippedAndItsPictures() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
         let (plain, modulePath, picturePath) = try module(.commentary, in: harness)
@@ -78,10 +77,7 @@ extension LibrarySyncControllerPassTests {
     /// without them. The second publishes it stripped, over the heavy copy,
     /// with its pictures as members. The third writes and fetches nothing:
     /// two passes converge, and nothing loops (plan D7).
-    @Test(
-        .enabled(if: ModuleMediaFixture.reportsRoomForAnInstall, "the volume reports no room for an install"),
-        arguments: [LampModuleKind.commentary, .book]
-    )
+    @Test(arguments: [LampModuleKind.commentary, .book])
     func amoduleOnTheServerCarryingPicturesEndsStrippedThereWithItsPicturesAsMembers(
         kind: LampModuleKind
     ) async throws {
