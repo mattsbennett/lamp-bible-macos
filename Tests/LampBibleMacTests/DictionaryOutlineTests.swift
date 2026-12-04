@@ -311,4 +311,11 @@ struct DictionaryOutlineTests {
         let placed = ScriptureLinkPlacement.place([john, romans], in: text, field: .definition)
         #expect(placed.map { String(text[$0.range]) } == ["Jn 3:16", "Rom 8:1"])
     }
+
+    @Test func aRangeTakingTheCROfALineBreakStaysOnItsOwnWords() {
+        let text = "3:16 and see 3:16\r\nmore"
+        let link = LampScriptureLink(text: "3:16", startReference: 62_003_016, annotation: 0, field: .definition, range: 13..<18)
+        let placed = ScriptureLinkPlacement.place([link], in: text, field: .definition)
+        #expect(placed.map { text.unicodeScalars.distance(from: text.unicodeScalars.startIndex, to: $0.range.lowerBound) } == [13])
+    }
 }

@@ -4763,15 +4763,18 @@ enum ScriptureLinkPlacement {
                 scalars.formIndex(after: &upper)
                 length += 1
             }
-            guard length == range.count,
-                  var lower = String.Index(cursor, within: text),
-                  var end = String.Index(upper, within: text) else { continue }
-            // Without a separator space it shares with its neighbour, so
-            // two annotations side by side don't collide over it.
-            while lower < end, text[lower].isWhitespace { lower = text.index(after: lower) }
-            while end > lower, text[text.index(before: end)].isWhitespace { end = text.index(before: end) }
-            guard lower < end else { continue }
-            resolved[index] = lower..<end
+            guard length == range.count else { continue }
+            // Without edge spaces, a separator two annotations side by side
+            // share or the CR of a line break, trimmed scalar by scalar
+            // before the ends are checked against the characters.
+            var first = cursor
+            var end = upper
+            while first < end, scalars[first].properties.isWhitespace { scalars.formIndex(after: &first) }
+            while end > first, scalars[scalars.index(before: end)].properties.isWhitespace { scalars.formIndex(before: &end) }
+            guard first < end,
+                  let lower = String.Index(first, within: text),
+                  let upperBound = String.Index(end, within: text) else { continue }
+            resolved[index] = lower..<upperBound
         }
         return resolved
     }
