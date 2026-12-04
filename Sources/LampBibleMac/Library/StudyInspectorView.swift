@@ -4605,9 +4605,13 @@ enum ScriptureLinkPlacement {
                 unplacedEntries.append(entry)
             }
         }
+        // Words are looked for in the field's own text, never in a heading
+        // the app prints before it ("Usage: ").
+        let scalars = text.unicodeScalars
+        let fieldStart = scalars.index(scalars.startIndex, offsetBy: min(max(offset, 0), scalars.count))
         for unit in unplaced {
             let label = unit[0].inlineLabel
-            if let range = firstAvailableRange(of: label, in: text, occupiedRanges: occupied) {
+            if let range = firstAvailableRange(of: label, in: text, from: fieldStart, occupiedRanges: occupied) {
                 placed.append((range, label, unit))
                 occupied.append(range)
             } else if unit[0].annotation == nil,
@@ -4616,7 +4620,7 @@ enum ScriptureLinkPlacement {
             }
         }
         for entry in unplacedEntries {
-            if let range = firstAvailableRange(of: entry.inlineLabel, in: text, occupiedRanges: occupied) {
+            if let range = firstAvailableRange(of: entry.inlineLabel, in: text, from: fieldStart, occupiedRanges: occupied) {
                 placedEntries.append(EntryPlaced(range: range, link: entry))
                 occupied.append(range)
             }
@@ -4653,15 +4657,23 @@ enum ScriptureLinkPlacement {
         drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
         hiddenShortDefinition: String?
     ) -> [LampScriptureLink] {
-        links.map { link in
-            guard link.field == .shortDefinition,
-                  carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
-            else { return link }
-            return LampScriptureLink(
-                text: link.text, startReference: link.startReference, endReference: link.endReference,
-                annotation: link.annotation, field: .definition, range: link.range
-            )
+        // Carried links come last, so the definition's own annotations take
+        // their words first and one carried onto the same words is printed
+        // after the sense instead.
+        var own: [LampScriptureLink] = []
+        var carried: [LampScriptureLink] = []
+        for link in links {
+            if link.field == .shortDefinition,
+               carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition) {
+                carried.append(LampScriptureLink(
+                    text: link.text, startReference: link.startReference, endReference: link.endReference,
+                    annotation: link.annotation, field: .definition, range: link.range
+                ))
+            } else {
+                own.append(link)
+            }
         }
+        return own + carried
     }
 
     static func placeable(
@@ -4669,12 +4681,17 @@ enum ScriptureLinkPlacement {
         drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
         hiddenShortDefinition: String?
     ) -> [LampDictionaryLink] {
-        links.map { link in
-            guard link.field == .shortDefinition,
-                  carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
-            else { return link }
-            return LampDictionaryLink(text: link.text, key: link.key, field: .definition, range: link.range)
+        var own: [LampDictionaryLink] = []
+        var carried: [LampDictionaryLink] = []
+        for link in links {
+            if link.field == .shortDefinition,
+               carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition) {
+                carried.append(LampDictionaryLink(text: link.text, key: link.key, field: .definition, range: link.range))
+            } else {
+                own.append(link)
+            }
         }
+        return own + carried
     }
 
     /// A field of a sense as drawn: its text after any label, the label's
@@ -4799,11 +4816,12 @@ enum ScriptureLinkPlacement {
     static func firstAvailableRange(
         of label: String,
         in text: String,
+        from start: String.Index? = nil,
         occupiedRanges: [Range<String.Index>]
     ) -> Range<String.Index>? {
         guard !label.isEmpty else { return nil }
         for options: String.CompareOptions in [[], [.caseInsensitive]] {
-            var searchRange = text.startIndex..<text.endIndex
+            var searchRange = (start ?? text.startIndex)..<text.endIndex
             while let range = text.range(of: label, options: options, range: searchRange) {
                 if !occupiedRanges.contains(where: { $0.overlaps(range) }) { return range }
                 guard range.upperBound < text.endIndex else { break }

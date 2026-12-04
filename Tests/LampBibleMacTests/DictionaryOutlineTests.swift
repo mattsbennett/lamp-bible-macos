@@ -258,4 +258,25 @@ struct DictionaryOutlineTests {
         #expect(layout.unplacedEntries.map(\.key) == ["G26", "G27"])
         #expect(layout.drawn(.definition)?.placedEntries.map(\.link.key) == ["G25"])
     }
+
+    @Test func theDefinitionsOwnAnnotationTakesItsWordsBeforeACarriedOne() {
+        let definition = "See John 3:16 and more"
+        let carried = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 9..<13)
+        let own = LampScriptureLink(text: "3:16", startReference: 62_003_016, annotation: 1, field: .definition, range: 9..<13)
+        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
+        let layout = ScriptureLinkPlacement.layout([carried, own], drawing: drawn, hiddenShortDefinition: "See John 3:16")
+        #expect(layout.drawn(.definition)?.placed.map { $0.links.map(\.startReference) } == [[62_003_016]])
+        #expect(layout.unplaced.map(\.startReference) == [43_003_016])
+    }
+
+    @Test func wordsAreNeverFoundInTheHeadingBeforeAField() {
+        let entry = LampDictionaryLink(text: "Derivation", key: "G1")
+        let passage = LampScriptureLink(text: "Usage", startReference: 1_001_001)
+        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [
+            (.derivation, "Derivation: from a root", 12), (.usage, "Usage: often", 7),
+        ]
+        let layout = ScriptureLinkPlacement.layout([passage], entryLinks: [entry], drawing: drawn)
+        #expect(layout.unplacedEntries.map(\.key) == ["G1"])
+        #expect(layout.unplaced.map(\.startReference) == [1_001_001])
+    }
 }
