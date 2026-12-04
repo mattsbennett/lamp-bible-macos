@@ -275,4 +275,14 @@ struct DictionaryOutlineTests {
         let link = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 0..<4)
         #expect(ScriptureLinkPlacement.placeable([link], drawing: [.shortDefinition, .definition]) == [link])
     }
+
+    @Test func aListWithoutWordsGoesPassageByPassage() {
+        let text = "see John 3:16 and Romans 8:1"
+        let john = LampScriptureLink(startReference: 43_003_016, annotation: 0)
+        let romans = LampScriptureLink(startReference: 45_008_001, annotation: 0)
+        let placed = ScriptureLinkPlacement.place([john, romans], in: text, field: .definition)
+        #expect(!placed.isEmpty)
+        #expect(placed.allSatisfy { $0.links.count == 1 })
+        #expect(ScriptureLinkPlacement.groupedByLabel([john, romans]).map(\.count) == [1, 1])
+    }
 }

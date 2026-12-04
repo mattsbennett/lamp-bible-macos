@@ -4607,7 +4607,12 @@ enum ScriptureLinkPlacement {
         // the app prints before it ("Usage: ").
         let scalars = text.unicodeScalars
         let fieldStart = scalars.index(scalars.startIndex, offsetBy: min(max(offset, 0), scalars.count))
-        for unit in unplaced {
+        // A list with no words of its own goes passage by passage, each by
+        // its own name: the first's name isn't the list's.
+        let byWords = unplaced.flatMap { unit in
+            unit.count > 1 && !hasOwnWords(unit[0]) ? unit.map { [$0] } : [unit]
+        }
+        for unit in byWords {
             let label = unit[0].inlineLabel
             if let range = firstAvailableRange(of: label, in: text, from: fieldStart, occupiedRanges: occupied) {
                 placed.append((range, label, unit))
@@ -4700,6 +4705,12 @@ enum ScriptureLinkPlacement {
         )
     }
 
+    /// Whether the source printed words for the link, which a list's
+    /// passages share; without them its label is its own passage's name.
+    static func hasOwnWords(_ link: LampScriptureLink) -> Bool {
+        !(link.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     /// The links as tap targets, in the order each first comes: all of one
     /// annotation's passages together, and each link no annotation gave on
     /// its own.
@@ -4761,7 +4772,9 @@ enum ScriptureLinkPlacement {
         var groups: [[LampScriptureLink]] = []
         var groupOfKey: [String: Int] = [:]
         for link in links {
-            let key = link.annotation.map { "annotation:\($0)" } ?? "label:" + link.inlineLabel
+            let key = hasOwnWords(link)
+                ? link.annotation.map { "annotation:\($0)" } ?? "label:" + link.inlineLabel
+                : "label:" + link.inlineLabel
             if let index = groupOfKey[key] {
                 groups[index].append(link)
             } else {
@@ -4782,7 +4795,13 @@ enum ScriptureLinkPlacement {
         for options: String.CompareOptions in [[], [.caseInsensitive]] {
             var searchRange = (start ?? text.startIndex)..<text.endIndex
             while let range = text.range(of: label, options: options, range: searchRange) {
-                if !occupiedRanges.contains(where: { $0.overlaps(range) }) { return range }
+                // A match whose ends aren't character boundaries can't be
+                // drawn as a link: passed over rather than counted placed.
+                if !occupiedRanges.contains(where: { $0.overlaps(range) }),
+                   String.Index(range.lowerBound, within: text) != nil,
+                   String.Index(range.upperBound, within: text) != nil {
+                    return range
+                }
                 guard range.upperBound < text.endIndex else { break }
                 searchRange = range.upperBound..<text.endIndex
             }
