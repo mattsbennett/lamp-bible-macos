@@ -1053,6 +1053,7 @@ public final class LampStudioDesigner {
     public func forget(_ slideID: String) {
         askedAt[slideID] = nil
         asked[slideID] = nil
+        readings[slideID] = nil
         redraws.forget(slideID)
         if !redraws.isDrawing(slideID) { drawingSlides.remove(slideID) }
     }

@@ -507,11 +507,17 @@ struct SlideStudioView: View {
         return made
     }
 
-    /// Whether the deck holds a design Redraw Designs would draw.
+    /// Whether the deck may hold a design Redraw Designs would draw: a kit
+    /// design, or one whose page is in a writing's workspace in a deck from a
+    /// writing. Read from the deck alone, since the menu is read as the deck
+    /// changes, a typed word included; one whose workspace isn't here is
+    /// passed over when the batch is asked.
     private var deckHasDrawableDesign: Bool {
         guard let deck else { return false }
-        let drawable = drawable(in: deck)
-        return deck.slides.contains { $0.design?.page.map(drawable) == true }
+        return deck.slides.contains { slide in
+            guard let page = slide.design?.page else { return false }
+            return LampDesignRenderer.isKitPage(page) || (deck.writingID != nil && LampDesignRenderer.isWorkspacePage(page))
+        }
     }
 
     /// Whether a design's page in `deck` can be drawn here: a kit page, or
@@ -5181,8 +5187,12 @@ private struct StudioDesignSettings: View {
     let designer: LampStudioDesigner
     @State private var drag = UUID().uuidString
     /// Where the page is drawn from, looked for as the slide's page or
-    /// writing changes, not on every redraw of the view.
-    @State private var source: LampStudioPage?
+    /// writing changes, not on every redraw of the view, by the key it was
+    /// looked for under: another slide's is not this one's.
+    @State private var found: (key: String, source: LampStudioPage)?
+
+    private var key: String { LampStudioDesigner.schemaKey(page: page, writingID: deck.writingID) }
+    private var source: LampStudioPage? { found?.key == key ? found?.source : nil }
 
     private var page: String { slide.design?.page ?? "" }
 
@@ -5220,10 +5230,10 @@ private struct StudioDesignSettings: View {
         }
         // The page's controls, from a drawing that writes nothing: a page's
         // own in each writing's workspace, and only where it is here.
-        .task(id: LampStudioDesigner.schemaKey(page: page, writingID: deck.writingID)) {
-            let found = designer.source(of: page, writingID: deck.writingID)
-            source = found
-            if found.isDrawable, designer.schema(for: page, writingID: deck.writingID) == nil {
+        .task(id: key) {
+            let source = designer.source(of: page, writingID: deck.writingID)
+            found = (key, source)
+            if source.isDrawable, designer.schema(for: page, writingID: deck.writingID) == nil {
                 designer.ask(request(slide.design?.settings ?? [:], writes: false))
             }
         }
