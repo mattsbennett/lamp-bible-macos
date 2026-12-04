@@ -193,11 +193,17 @@ QUOTE_MARKS = {'"', "\u201c", "\u201d"}
 
 
 def has_typed_outer_quotation_marks(text: str) -> bool:
-    trimmed = (text or "").strip()
-    if len(trimmed) < 2 or trimmed[0] not in QUOTE_MARKS or trimmed[-1] not in QUOTE_MARKS:
+    """Mirrors `hasTypedOuterQuotationMarks`, which reads characters: a mark
+    with a combining mark on it is no quotation mark to Lamp."""
+    trimmed = (text or "").strip(SWIFT_WHITESPACE)
+
+    def mark(index: int) -> bool:
+        return trimmed[index] in QUOTE_MARKS and stands_alone(trimmed, index)
+
+    if len(trimmed) < 2 or not mark(0) or not mark(len(trimmed) - 1):
         return False
     # Marks at both ends with another between them belong to the text.
-    return not any(ch in QUOTE_MARKS for ch in trimmed[1:-1])
+    return not any(mark(index) for index in range(1, len(trimmed) - 1))
 
 
 def quote_groups(blocks: list) -> list[tuple[int, int]]:
@@ -427,6 +433,17 @@ def in_ranges(code: int, ranges) -> bool:
 # letters, `น้ำ` counted two characters where Swift counts one (Codex, round
 # 6 on item 8).
 SPACING_MARK_LETTERS = {0x0E33, 0x0EB3}
+
+
+def stands_alone(text: str, index: int) -> bool:
+    """Whether the code point at `index` is a whole character to Swift:
+    nothing before it joins it and nothing after it extends it. Read a pair
+    at a time, which is exact for a code point that is not itself a joiner,
+    an emoji, a regional indicator, a Hangul jamo or an Indic consonant, as
+    the quotation marks and the letters asked about here are not."""
+    return (index == 0 or grapheme_count(text[index - 1:index + 1]) == 2) and (
+        index + 1 >= len(text) or grapheme_count(text[index:index + 2]) == 2
+    )
 
 
 def grapheme_count(text: str) -> int:
@@ -776,9 +793,11 @@ def timeline_split(line: str) -> bool:
     return start > 0 and start + len(sep) < len(line)
 
 
-# What Lamp counts as space at a line's ends: Foundation's
-# whitespacesAndNewlines, zero-width space included, which Python's own
-# strip() keeps. And what ends a line: Swift's Character.isNewline.
+# What Lamp trims, at a line's ends or a value's: Foundation's
+# whitespacesAndNewlines, exactly. Python's own strip() differs both ways: it
+# keeps the zero-width space, which Lamp trims, and takes away the
+# information separators U+001C to U+001F, which Lamp keeps. So every trim
+# here names this set. And what ends a line: Swift's Character.isNewline.
 SWIFT_WHITESPACE = (
     "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
     "\u2007\u2008\u2009\u200a\u200b\u2028\u2029\u202f\u205f\u3000"
@@ -2612,7 +2631,7 @@ def undrawn_in_layout(layout: str, blocks: list, variant: object = None) -> list
 def clip_origin(source):
     """Where a clip plays from, as core's `LampPresentationClip.origin(of:)`
     reads it: ("file", path), ("youtube", id), ("vimeo", id), or None."""
-    text = source.strip() if isinstance(source, str) else ""
+    text = source.strip(SWIFT_WHITESPACE) if isinstance(source, str) else ""
     if not text:
         return None
     try:
@@ -2652,7 +2671,7 @@ def clip_warnings_and_errors(clip, kind, has_video, block_path):
     if not isinstance(clip, dict):
         return [f"{block_path}.clip: expected an object with a source"], []
     source = clip.get("source")
-    text = source.strip() if isinstance(source, str) else ""
+    text = source.strip(SWIFT_WHITESPACE) if isinstance(source, str) else ""
     if not text:
         errors.append(f"{block_path}.clip: a clip needs a source: a file such as Assets/clip.mp4, or a YouTube or Vimeo address")
     elif clip_origin(text) is None:
@@ -2921,8 +2940,9 @@ def safe_asset_path(value):
     """
     if not isinstance(value, str):
         return False
-    value = value.strip()
-    if not value or len(value) > 1024:
+    value = value.strip(SWIFT_WHITESPACE)
+    # Swift's limit counts characters, which are never more than code points.
+    if not value or (len(value) > 1024 and grapheme_count(value) > 1024):
         return False
     if value[0] in ("/", "~", "\\"):
         return False
@@ -2967,6 +2987,15 @@ def grammar_feature(name: object) -> str | None:
         if raw.lower() == folded or "".join(c for c in title.lower() if c.isalpha()) == folded:
             return raw
     return None
+
+
+def strongs_key_is_prefixed(key: str) -> bool:
+    """Whether a Strong's key begins with H or G as Lamp reads it: trimmed,
+    uppercased, and its first character whole, so a G with a mark or a
+    spacing vowel sign on it is not a G. Mirrors
+    `LampStrongsKeyShape.normalized` and the chart check's `key.first`."""
+    key = key.strip(SWIFT_WHITESPACE).upper()
+    return key[:1] in {"H", "G"} and stands_alone(key, 0)
 
 
 def chart_issues(block: dict) -> tuple[list[str], list[str]]:
@@ -3026,10 +3055,10 @@ def chart_issues(block: dict) -> tuple[list[str], list[str]]:
         strongs = source.get("strongs")
         if not nonempty(strongs):
             errors.append("chart.source.strongs: a Strong's key is required")
-        elif not str(strongs).strip()[:1].upper() in {"H", "G"}:
+        elif not strongs_key_is_prefixed(strongs):
             warnings.append(
                 "chart.source.strongs: a key usually begins with H or G, as in G26; "
-                f"{str(strongs).strip()!r} may not match any tag"
+                f"{strongs.strip(SWIFT_WHITESPACE)!r} may not match any tag"
             )
         # A chart by translation compares `translations` and never reads this,
         # but the field itself is still expected, as an empty string.
@@ -3519,7 +3548,7 @@ def validate(deck: object, deck_directory: Path | None = None) -> tuple[list[str
         anchor = slide.get("notesAnchor")
         if anchor is not None and not isinstance(anchor, str):
             errors.append(f"{path}.notesAnchor: expected a string")
-        elif isinstance(anchor, str) and not anchor.strip():
+        elif isinstance(anchor, str) and not anchor.strip(SWIFT_WHITESPACE):
             errors.append(f"{path}.notesAnchor: cannot be empty; omit it instead")
         elif isinstance(anchor, str) and not follows_manuscript:
             warnings.append(
@@ -4044,7 +4073,9 @@ def main() -> int:
 
     errors, warnings = validate(document, deck_directory=path.resolve().parent)
     if document.get("speakerNotesSource") == "manuscript" and not any(
-        isinstance(slide, dict) and (slide.get("notesAnchor") or "").strip()
+        isinstance(slide, dict)
+        and isinstance(slide.get("notesAnchor"), str)
+        and slide["notesAnchor"].strip(SWIFT_WHITESPACE)
         for slide in document.get("slides", [])
         if isinstance(slide, dict)
     ):

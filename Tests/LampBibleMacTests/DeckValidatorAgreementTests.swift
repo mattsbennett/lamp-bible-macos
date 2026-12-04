@@ -2056,6 +2056,126 @@ struct DeckValidatorAgreementTests {
         }
     }
 
+    /// The script trims exactly what Lamp trims, Foundation's
+    /// whitespacesAndNewlines, wherever it trims, never Python's own
+    /// `strip()`, which keeps a zero-width space and takes away the
+    /// information separators. So `Assets/` and a zero-width space names no
+    /// file to either, a clip's `.mp4` and a file separator is no movie to
+    /// either, and so on at each place: both say each case, or neither does.
+    /// What they count beside a trim, they count as Swift does too, in
+    /// characters.
+    @Test func bothValidatorsTrimWhatLampTrims() throws {
+        let zeroWidth = "\u{200B}", separator = "\u{1C}"
+        func picture(_ block: LampPresentationBlock) -> LampPresentationDeck {
+            LampPresentationDeck(title: "Trim", slides: [.init(layout: .image, blocks: [block])])
+        }
+        func chart(_ strongs: String) -> LampPresentationDeck {
+            picture(.init(kind: .chart, chart: .init(
+                source: .init(strongs: strongs, translationID: "T"), by: .book,
+                values: [.init(label: "One", value: 1)]
+            )))
+        }
+        func quotation(_ text: String) -> LampPresentationDeck {
+            LampPresentationDeck(title: "Trim", slides: [
+                .init(layout: .quotation, blocks: [.init(kind: .quotation, text: text)]),
+            ])
+        }
+        func path(_ assetPath: String) -> LampPresentationDeck {
+            picture(.init(kind: .image, assetPath: assetPath, altText: "A"))
+        }
+        let block = "slides[0].blocks[0]"
+        let strongs = "\(block).chart.source.strongs"
+        // The name, the deck, what is said and where, words the saying holds
+        // (lowercased), and whether both say it.
+        let cases: [(String, LampPresentationDeck, LampPresentationDeckIssue.Severity, String, String, Bool)] = [
+            ("a picture's path", path("Assets/" + zeroWidth), .error, "\(block).assetPath", "", true),
+            ("a picture's video", picture(.init(
+                kind: .image, assetPath: "Assets/a.jpg", altText: "A", video: "Assets/" + zeroWidth
+            )), .error, "\(block).video", "", true),
+            // Not one Lamp plays, rather than one missing, which either says
+            // of a playable file not there.
+            ("a clip's file", picture(.init(
+                kind: .image, assetPath: "Assets/a.jpg", altText: "A",
+                clip: .init(source: "Assets/c.mp4" + separator)
+            )), .warning, "\(block).clip", "plays clips from", true),
+            ("typed quotation marks", quotation(zeroWidth + "\u{201C}Quoted words.\u{201D}"),
+             .warning, "\(block).text", "quotation marks", true),
+            ("a Strong's key Lamp trims", chart(zeroWidth + "G26"), .warning, strongs, "", false),
+            ("a Strong's key Lamp keeps", chart(separator + "G26"), .warning, strongs, "", true),
+            // A G with a mark or a spacing vowel sign on it is no G, nor a
+            // quotation mark with a mark on it a quotation mark.
+            ("a Strong's key's marked G", chart("G\u{301}26"), .warning, strongs, "", true),
+            ("a Strong's key's G and a vowel sign", chart("G\u{E33}26"), .warning, strongs, "", true),
+            ("a marked quotation mark", quotation(zeroWidth + "\u{201C}\u{301}Quoted words.\u{201D}"),
+             .warning, "\(block).text", "quotation marks", false),
+            // A path's length is its characters, not its code points.
+            ("a long path of 1,024 characters", path("Assets/" + String(repeating: "e\u{301}", count: 1_013) + ".jpg"),
+             .error, "\(block).assetPath", "", false),
+            ("a long path of 1,025 characters", path("Assets/" + String(repeating: "e\u{301}", count: 1_014) + ".jpg"),
+             .error, "\(block).assetPath", "", true),
+            ("a notes anchor", LampPresentationDeck(
+                title: "Trim", source: .init(kind: .devotional, id: "abc"),
+                slides: [.init(
+                    layout: .titleAndBody, blocks: [.init(kind: .body, text: "Body")], notesAnchor: zeroWidth
+                )],
+                speakerNotesSource: .manuscript
+            ), .warning, "slides", "notesanchor", true),
+        ]
+        for (name, deck, severity, path, words, said) in cases {
+            let swift = LampPresentationDeckValidator.validate(deck, assetExists: { _ in false })
+                .filter { $0.severity == severity && $0.path == path }.map { $0.message.lowercased() }
+            let python = try pythonIssues(forJSON: JSONEncoder().encode(deck), severity)
+                .filter { $0.path == path }.map { $0.message.lowercased() }
+            // Swift's `contains("")` is false.
+            #expect(swift.contains { words.isEmpty || $0.contains(words) } == said, "\(name): swift said \(swift)")
+            #expect(python.contains { words.isEmpty || $0.contains(words) } == said, "\(name): python said \(python)")
+        }
+
+        // An anchor of nothing Lamp keeps is no anchor, which the script
+        // alone says is an error, and one that isn't a string is said to be
+        // one, not a crash of the script.
+        let anchored = #"{"schemaVersion":1,"id":"d","title":"Trim","aspectRatio":"widescreen","#
+            + ##""theme":{"id":"lamp-dark","accentColor":"#F59E0B","backgroundColor":"#111827","foregroundColor":"#F9FAFB"},"##
+            + #""source":{"kind":"devotional","id":"abc"},"speakerNotesSource":"manuscript","#
+            + #""slides":[{"id":"s","layout":"title-and-body","isHidden":false,"speakerNotes":"","notesAnchor":ANCHOR,"#
+            + #""blocks":[{"id":"b","kind":"body","text":"Body"}]}]}"#
+        for anchor in [#""​""#, "true"] {
+            let errors = try pythonIssues(forJSON: Data(anchored.replacingOccurrences(of: "ANCHOR", with: anchor).utf8), .error)
+            #expect(errors.map(\.path) == ["slides[0].notesAnchor"], "\(anchor): \(errors)")
+        }
+    }
+
+    /// The script's warnings, or its errors, each its path and its message.
+    private func pythonIssues(
+        forJSON json: Data, _ severity: LampPresentationDeckIssue.Severity
+    ) throws -> [(path: String, message: String)] {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let deckURL = directory.appendingPathComponent("presentation.lampdeck")
+        try json.write(to: deckURL)
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", scriptURL.path, deckURL.path]
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let prefix = severity == .error ? "ERROR " : "WARNING "
+        return String(decoding: data, as: UTF8.self)
+            .split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix(prefix) }
+            .map { line in
+                let said = line.dropFirst(prefix.count)
+                let colon = said.firstIndex(of: ":") ?? said.endIndex
+                return (String(said[..<colon]), String(said[colon...]))
+            }
+    }
+
     /// The script's exit status for the deck `json`.
     private func pythonExitStatus(forJSON json: Data) throws -> Int32 {
         let directory = FileManager.default.temporaryDirectory
