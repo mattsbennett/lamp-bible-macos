@@ -106,6 +106,41 @@ extension TipTapReviewMarksPageTests {
         #expect(olderAt != nil && deliveries.last == onPage && olderAt! < deliveries.count - 1, "\(deliveries)")
     }
 
+    /// The page's text reaches the host as a native Swift string, not one
+    /// bridged from WebKit's UTF-16 `NSString`: SwiftUI compares the
+    /// writing's text many times a view update, and a bridged one made each
+    /// comparison a walk through Core Foundation with normalization, which
+    /// held the main thread as typing resumed after a pause.
+    @Test func thePagesTextReachesTheHostNative() async throws {
+        let start = "Caf\u{E9} \u{201C}quoted\u{201D} \u{2014} and more."
+        let (coordinator, webView) = try await editor(start)
+        defer { coordinator.detach() }
+        var held: String?
+        coordinator.onContentChanged = { held = $0 }
+        coordinator.currentText = { held ?? start }
+        await typeInPage(webView)
+        try await flushed(coordinator)
+        let delivered = try #require(held)
+        #expect(delivered.contains("\u{201C}quoted\u{201D}"))
+        #expect(delivered.isContiguousUTF8, "the delivered text is native")
+    }
+
+    /// The copy is the same text, scalar for scalar, as reading the bridged
+    /// string gives: a lone surrogate, which a page can hold, reads as
+    /// U+FFFD either way.
+    @Test func aNativeCopyIsTheSameText() {
+        let units: [UInt16] = Array("Caf\u{E9} \u{201C}q\u{201D} \u{1F642} ".utf16) + [0xD800] + Array(" end".utf16)
+        let bridged = units.withUnsafeBufferPointer {
+            NSString(characters: $0.baseAddress!, length: $0.count)
+        } as String
+        #expect(!bridged.isContiguousUTF8, "the case under test is a bridged string")
+        let native = TipTapEditorCoordinator.nativeText(bridged)
+        #expect(native.isContiguousUTF8)
+        #expect(Array(native.unicodeScalars) == Array(bridged.unicodeScalars))
+        #expect(native.unicodeScalars.contains("\u{FFFD}"))
+        #expect(TipTapEditorCoordinator.nativeText("") == "")
+    }
+
     /// A read is answered though the host let go of its editor as it asked,
     /// as a view torn down for the next document does.
     @Test func aReadIsAnsweredThoughItsEditorIsLetGoOf() async throws {

@@ -56,6 +56,32 @@ MEASURES = [
     ("studio-drag", 1),
     ("studio-first-draw", 6),
     ("studio-first-draw-later", 6),
+    ("writing-typing", 1),
+    ("writing-typing-varied", 1),
+    ("writing-typing-unmarked", 1),
+    ("writing-typing-sync", 1),
+]
+
+# Measures whose copy syncs, to an empty folder the app makes in the scratch
+# home (`LampMeasure.syncToScratchFolder`); every other launch has sync off.
+# Their launch's first pass publishes the whole clone, so they get longer.
+SYNCING = {"writing-typing-sync"}
+
+# Preferences a measure's launches start with, written to the copy's own
+# domain: the writing editor as the owner keeps it, with AI features (and so
+# Writing Tools) on, the details pane and review marks shown and the window's
+# writing list hidden.
+WRITING_PREFERENCES = [
+    ("ai.enabled", "-bool", "true"),
+    ("devotional.editor.showsDetails", "-bool", "true"),
+    ("writing.reviewMarks", "-bool", "true"),
+    ("writing.editorShowsLibrary", "-bool", "false"),
+    ("devotional.editor.fontSize", "-float", "15"),
+]
+PREFERENCES = {name: WRITING_PREFERENCES for name, _ in MEASURES if name.startswith("writing-")}
+PREFERENCES["writing-typing-unmarked"] = [
+    (key, kind, "false" if key == "writing.reviewMarks" else value)
+    for key, kind, value in WRITING_PREFERENCES
 ]
 
 BUNDLE_ID = "com.neus.Lamp-Bible.macOS.measure"
@@ -349,18 +375,21 @@ class WindowShowed(Exception):
 
 def launch(copy, home, measure, output, log, guard):
     """Runs one launch to its end; the reason it failed, or None."""
+    for key, kind, value in PREFERENCES.get(measure, []):
+        run(["defaults", "write", BUNDLE_ID, key, kind, value], stdout=subprocess.DEVNULL)
     environment = {key: value for key, value in os.environ.items() if not key.startswith("CLAUDE")}
     command = [
         "open", "-n", "-g", "-W", "--env", f"CFFIXED_USER_HOME={home}",
         "--stdout", str(log), "--stderr", str(log), str(copy), "--args",
         "--lamp-measure", measure, "--lamp-measure-output", str(output),
-        "-sync.provider", "off", "-sync.automatic", "NO",
+    ] + ([] if measure in SYNCING else ["-sync.provider", "off", "-sync.automatic", "NO"]) + [
         "-ApplePersistenceIgnoreState", "YES", "-SUEnableAutomaticChecks", "NO",
         "-NSAppSleepDisabled", "YES",
     ]
     process = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.monotonic() + LAUNCH_LIMIT
+    limit = LAUNCH_LIMIT + (300 if measure in SYNCING else 0)
+    deadline = time.monotonic() + limit
     pid = None
     problem = None
     while process.poll() is None:
@@ -377,7 +406,7 @@ def launch(copy, home, measure, output, log, guard):
                     stop(pid, copy)
                     break
         if time.monotonic() > deadline:
-            problem = f"still running after {LAUNCH_LIMIT} s"
+            problem = f"still running after {limit} s"
             stop(pid, copy)
             break
         time.sleep(0.2)

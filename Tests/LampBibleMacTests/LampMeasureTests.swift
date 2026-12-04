@@ -85,7 +85,7 @@ struct LampMeasureTests {
             let parts = line.split(separator: "\"")
             return parts.count >= 2 ? String(parts[1]) : nil
         }
-        let names = LampMeasure.measures.map(\.name)
+        let names = LampMeasure.measures.map(\.name) + LampMeasure.writingMeasures.map(\.name)
         #expect(Set(names).count == names.count)
         #expect(named == names)
     }

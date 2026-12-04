@@ -8,6 +8,7 @@ import ObjectiveC
 import Observation
 import os
 import SwiftUI
+import WebKit
 
 /// Lamp's standing measurement harness: a launch with `--lamp-measure <name>
 /// --lamp-measure-output <file>` runs one scripted measure, writes each
@@ -88,6 +89,98 @@ enum LampMeasure {
             try await firstDrawing(studio, recorder, after: .milliseconds(500))
         },
     ]
+
+    /// A measure run in the writing editor rather than Studio: the library's
+    /// longest writing, open in a writing window, its page loaded.
+    struct WritingMeasure {
+        let name: String
+        let run: @MainActor (WritingProbe, Recorder) async throws -> Void
+    }
+
+    static let writingMeasures: [WritingMeasure] = [
+        // Keystrokes into the visual editor after a pause, each timed from
+        // when it was due to the app holding the page's frame that shows it:
+        // runs of deletes and of letters, two seconds apart.
+        WritingMeasure(name: "writing-typing") { writing, recorder in
+            try await typing(writing, recorder) { _ in .seconds(2) }
+        },
+        // The same with pauses from 1.6 to 2.5 s, a writer's pauses varying,
+        // so that some runs begin as the autosave after the last lands.
+        WritingMeasure(name: "writing-typing-varied") { writing, recorder in
+            try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
+        },
+        // The same writing with review marks off (`scripts/measure.py` sets
+        // it), against the varied run with them on.
+        WritingMeasure(name: "writing-typing-unmarked") { writing, recorder in
+            try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
+        },
+        // The same with sync on, to a folder inside the scratch home: the
+        // launch's pass done first, and each autosave then followed by the
+        // pass the local-work check starts, as with the owner's server.
+        WritingMeasure(name: "writing-typing-sync") { writing, recorder in
+            try await syncPassed()
+            try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
+        },
+    ]
+
+    /// The measures that sync, to a folder of their own in the scratch home.
+    nonisolated static let syncingMeasures: Set<String> = ["writing-typing-sync"]
+
+    /// Points sync at an empty folder in the scratch home, before anything
+    /// reads the setting: a measure never syncs with a real server.
+    private static func syncToScratchFolder() throws {
+        guard let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], !home.isEmpty else {
+            throw MeasureError("no scratch home to sync in")
+        }
+        let folder = URL(fileURLWithPath: home).appendingPathComponent("sync-folder", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bookmark = try folder.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "sync.webdav.endpoint")
+        defaults.removeObject(forKey: "sync.webdav.username")
+        defaults.removeObject(forKey: "sync.lastCompleted")
+        defaults.set(bookmark, forKey: "sync.folderBookmark")
+        defaults.set("folder", forKey: "sync.provider")
+        defaults.set(true, forKey: "sync.automatic")
+    }
+
+    /// Returns once a sync pass has completed in this launch.
+    private static func syncPassed() async throws {
+        let key = "sync.lastCompleted"
+        if UserDefaults.standard.object(forKey: key) != nil { return }
+        for await _ in NotificationCenter.default.notifications(named: UserDefaults.didChangeNotification) {
+            if UserDefaults.standard.object(forKey: key) != nil { return }
+        }
+        throw MeasureError("no sync pass completed")
+    }
+
+    /// The keystrokes of one launch: five runs of deletes and five of
+    /// letters, in turn, each of fifteen keys pressed 90 ms apart, as a
+    /// writer deletes a phrase or types one, each run after the pause `gap`
+    /// gives for it.
+    private static func typing(
+        _ writing: WritingProbe, _ recorder: Recorder, pause gap: (Int) -> Duration
+    ) async throws {
+        try await writing.prepare()
+        let interval = 90.0
+        for run in 0..<10 {
+            try await pause(gap(run))
+            let key: WritingProbe.Key = run % 2 == 0 ? .delete : .letter
+            let presses = try await writing.press(key, count: 15, every: interval)
+            recorder.note(["run": run, "key": key.rawValue, "first due ms since 1970": writing.lastStart])
+            for (index, press) in presses.enumerated() {
+                let sample = recorder.begin()
+                let place = index == 0 ? "first" : "later"
+                sample.record("\(place) \(key.rawValue): in page", ms: press.inPage)
+                sample.record("\(place) \(key.rawValue): page frame", ms: press.pageFrame)
+                sample.record("\(place) \(key.rawValue): shown", ms: press.shown)
+                sample.record("\(place) \(key.rawValue): sent late", ms: press.sentLate)
+                sample.end()
+            }
+        }
+        recorder.note(writing.notes())
+    }
 
     private static func firstDrawing(_ studio: StudioProbe, _ recorder: Recorder, after wait: Duration) async throws {
         let slide = try studio.designSlide()
@@ -201,6 +294,14 @@ enum LampMeasure {
                 + "measures run only on a clone"])
             exit(1)
         }
+        if syncingMeasures.contains(launch.measure) {
+            do {
+                try syncToScratchFolder()
+            } catch {
+                recorder?.write(["kind": "failed", "reason": "sync couldn't be pointed at the scratch folder: \(error)"])
+                exit(1)
+            }
+        }
         LampMeasureWindows.keepOffScreen()
     }
 
@@ -228,7 +329,9 @@ enum LampMeasure {
     }
 
     /// The longest a launch may take before it's given up on.
-    private static let limit: Duration = .seconds(120)
+    private static var limit: Duration {
+        syncingMeasures.contains(launch?.measure ?? "") ? .seconds(420) : .seconds(120)
+    }
 
     private static func run(_ launch: Launch, root: URL, openWindow: OpenWindowAction) async {
         // None once the run has finished: a window showed before the library
@@ -251,13 +354,22 @@ enum LampMeasure {
                 "pid": Int(ProcessInfo.processInfo.processIdentifier),
                 "library": root.path,
             ])
-            guard let measure = measures.first(where: { $0.name == launch.measure }) else {
-                throw MeasureError("no measure named \(launch.measure)")
-            }
             guard isScratchLibrary(
                 root, fixedHome: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], realHome: realHome()
             ) else {
                 throw MeasureError("the library \(root.path) isn't inside CFFIXED_USER_HOME: measures run only on a clone")
+            }
+            if let measure = writingMeasures.first(where: { $0.name == launch.measure }) {
+                try await pause(.seconds(3))
+                let writing = try await openWriting(root: root, openWindow: openWindow)
+                recorder.note(writing.notes())
+                try await measure.run(writing, recorder)
+                watchdog.cancel()
+                finish(failed: nil)
+                return
+            }
+            guard let measure = measures.first(where: { $0.name == launch.measure }) else {
+                throw MeasureError("no measure named \(launch.measure)")
             }
             let store = LampPresentationDeckStore(rootURL: root)
             _ = try store.save(deck())
@@ -296,6 +408,10 @@ enum LampMeasure {
         } else {
             recorder.write(["kind": "done"])
         }
+        // A quit that hasn't ended in fifteen seconds is ended here, from
+        // off the main thread in case that is what holds it: the run is
+        // written, and the library is a clone.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) { exit(0) }
         NSApp.terminate(nil)
     }
 
@@ -615,6 +731,301 @@ extension LampMeasure {
             let deck: LampPresentationDeck?
             let designer: ObjectIdentifier?
         }
+    }
+}
+
+// MARK: - Writing
+
+extension LampMeasure {
+    private static var writingWaiter: CheckedContinuation<WKWebView, Never>?
+
+    /// Called by a writing editor's page once it first shows its document's
+    /// text: the writing the harness asked for is open and loaded.
+    static func writingPageLoaded(_ webView: WKWebView) {
+        guard launch != nil, let waiter = writingWaiter else { return }
+        writingWaiter = nil
+        waiter.resume(returning: webView)
+    }
+
+    /// The library's longest writing, opened in a writing window of its own,
+    /// once its page shows its text.
+    static func openWriting(root: URL, openWindow: OpenWindowAction) async throws -> WritingProbe {
+        let writings = try await LampLibrary(rootURL: root).personalDevotionals()
+        guard let longest = writings.max(by: { $0.content.utf8.count < $1.content.utf8.count }) else {
+            throw MeasureError("the library has no writing to type in")
+        }
+        let asked = ContinuousClock.now
+        let webView = await withCheckedContinuation { continuation in
+            writingWaiter = continuation
+            openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: longest.id))
+        }
+        guard let window = webView.window else { throw MeasureError("the writing's page is in no window") }
+        return WritingProbe(
+            webView: webView, window: window, writingBytes: longest.content.utf8.count,
+            openedMs: milliseconds(.now - asked)
+        )
+    }
+
+    /// The writing editor's page, typed into as a writer types: key events
+    /// sent to its window, which hands them to the web view as it hands a
+    /// writer's, and the page's own report of each one's frame.
+    @MainActor
+    final class WritingProbe: NSObject, WKScriptMessageHandler {
+        enum Key: String {
+            case delete
+            case letter
+
+            /// The characters and key code of this key's `index`th press: a
+            /// delete, or the next letter of a phrase.
+            func press(_ index: Int) -> (characters: String, keyCode: UInt16) {
+                switch self {
+                case .delete:
+                    return ("\u{7F}", 51)
+                case .letter:
+                    let phrase = Array("the quick brown fox jumps over")
+                    let character = phrase[index % phrase.count]
+                    let codes: [Character: UInt16] = [
+                        "t": 17, "h": 4, "e": 14, " ": 49, "q": 12, "u": 32, "i": 34, "c": 8, "k": 40,
+                        "b": 11, "r": 15, "o": 31, "w": 13, "n": 45, "f": 3, "x": 7, "j": 38, "m": 46,
+                        "p": 35, "s": 1, "v": 9,
+                    ]
+                    return (String(character), codes[character] ?? 0)
+                }
+            }
+        }
+
+        /// One keystroke, each time in milliseconds from when it was due.
+        struct Press {
+            /// When the app sent it: late where the main thread was busy.
+            let sentLate: Double
+            /// When the page's keydown began.
+            let inPage: Double
+            /// When the page's next frame began.
+            let pageFrame: Double
+            /// When the app heard from the page, after that frame: the main
+            /// thread has applied what the frame drew by then.
+            let shown: Double
+        }
+
+        private struct Report {
+            let key: String
+            let inPage: Double
+            let frame: Double
+            let received: Double
+        }
+
+        let webView: WKWebView
+        let window: NSWindow
+        let writingBytes: Int
+        let openedMs: Double
+        /// The page's clock less the app's, in milliseconds.
+        private var offset = 0.0
+        private var offsetSpread = 0.0
+        private var reports: [Int: Report] = [:]
+        private var sent = 0
+        private var waiter: (count: Int, continuation: CheckedContinuation<Void, Error>)?
+        private var lengths: [Int] = []
+        private var placed = ""
+        private var occlusionDetectionOff = false
+        /// When the last run of presses was first due, in ms since 1970.
+        private(set) var lastStart = 0.0
+        /// The main thread's busy stretches over 12 ms while typing: when
+        /// each began, in ms since 1970, and how long it ran.
+        private var stalls: [[Double]] = []
+        private var stallObserver: CFRunLoopObserver?
+
+        /// Notes each turn of the main run loop that runs longer than 12 ms,
+        /// from waking to going back to sleep.
+        private func watchStalls() {
+            var woke = Self.now()
+            let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+            let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, Int.max) { [weak self] _, activity in
+                let now = Self.now()
+                if activity == .afterWaiting {
+                    woke = now
+                } else if now - woke > 12 {
+                    MainActor.assumeIsolated { self?.stalls.append([woke, now - woke]) }
+                }
+            }
+            stallObserver = observer
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        }
+
+        init(webView: WKWebView, window: NSWindow, writingBytes: Int, openedMs: Double) {
+            self.webView = webView
+            self.window = window
+            self.writingBytes = writingBytes
+            self.openedMs = openedMs
+        }
+
+        /// Milliseconds since 1970 by the app's clock, as the page's
+        /// `performance.timeOrigin + performance.now()` counts.
+        private nonisolated static func now() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+        /// The window at the size of a writer's full screen, the page drawing
+        /// as a window in view does, its clock set against the app's, the
+        /// caret in a long paragraph halfway down, and the web view taking
+        /// the keys.
+        func prepare() async throws {
+            var frame = window.frame
+            frame.size = NSSize(width: 1470, height: 923)
+            window.setFrame(frame, display: true)
+            // A see-through window off the display counts as covered, and
+            // WebKit draws nothing for a covered window: no frame would come.
+            let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+            if webView.responds(to: occlusion) {
+                webView.setValue(false, forKey: "windowOcclusionDetectionEnabled")
+                occlusionDetectionOff = true
+            }
+            webView.configuration.userContentController.add(self, name: "lampMeasureTyping")
+            var best = Double.infinity
+            for _ in 0..<7 {
+                let before = Self.now()
+                guard let page = try await webView.evaluateJavaScript("performance.timeOrigin + performance.now()") as? Double
+                else { throw MeasureError("the page gave no time") }
+                let after = Self.now()
+                if after - before < best {
+                    best = after - before
+                    offset = page - (before + after) / 2
+                }
+            }
+            offsetSpread = best
+            guard let answer = try await webView.evaluateJavaScript(Self.installScript) as? String,
+                  answer.hasPrefix("placed") else {
+                throw MeasureError("the caret couldn't be placed in the writing")
+            }
+            placed = answer
+            guard window.makeFirstResponder(webView) else { throw MeasureError("the web view didn't take the keys") }
+            lengths.append(try await length())
+            watchStalls()
+        }
+
+        private func length() async throws -> Int {
+            try await webView.evaluateJavaScript("document.querySelector('.ProseMirror').textContent.length") as? Int ?? -1
+        }
+
+        /// Presses `key` `count` times, one due every `interval` ms, each sent
+        /// when due or, where the main thread was busy then, as soon as it is
+        /// free; returns each press once the page has reported its frame.
+        func press(_ key: Key, count: Int, every interval: Double) async throws -> [Press] {
+            let first = sent
+            let startInstant = ContinuousClock.now + .milliseconds(5)
+            let startEpoch = Self.now() + 5
+            lastStart = startEpoch
+            var due: [Double] = []
+            var sentAt: [Double] = []
+            for index in 0..<count {
+                due.append(startEpoch + Double(index) * interval)
+                try await Task.sleep(until: startInstant + .milliseconds(Double(index) * interval), clock: .continuous)
+                send(key.press(index))
+                sentAt.append(Self.now())
+                sent += 1
+            }
+            try await reported(through: first + count)
+            lengths.append(try await length())
+            return try (0..<count).map { index in
+                guard let report = reports[first + index] else { throw MeasureError("no report of key \(first + index)") }
+                let expected = key == .delete ? "Backspace" : String(key.press(index).characters)
+                guard report.key == expected else {
+                    throw MeasureError("the page reported \(report.key) where \(expected) was pressed")
+                }
+                return Press(
+                    sentLate: sentAt[index] - due[index],
+                    inPage: report.inPage - offset - due[index],
+                    pageFrame: report.frame - offset - due[index],
+                    shown: report.received - due[index]
+                )
+            }
+        }
+
+        private func send(_ press: (characters: String, keyCode: UInt16)) {
+            let timestamp = ProcessInfo.processInfo.systemUptime
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: timestamp,
+                    windowNumber: window.windowNumber, context: nil, characters: press.characters,
+                    charactersIgnoringModifiers: press.characters, isARepeat: false, keyCode: press.keyCode
+                ) else { continue }
+                window.sendEvent(event)
+            }
+        }
+
+        private func reported(through count: Int) async throws {
+            if reports.count >= count { return }
+            try await withCheckedThrowingContinuation { continuation in
+                waiter = (count, continuation)
+            }
+        }
+
+        nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            let received = Self.now()
+            MainActor.assumeIsolated {
+                guard let body = message.body as? [String: Any], let index = body["i"] as? Int,
+                      let key = body["key"] as? String, let inPage = body["inPage"] as? Double,
+                      let frame = body["frame"] as? Double else { return }
+                reports[index] = Report(key: key, inPage: inPage, frame: frame, received: received)
+                if let waiter, reports.count >= waiter.count {
+                    self.waiter = nil
+                    waiter.continuation.resume()
+                }
+            }
+        }
+
+        func notes() -> [String: Any] {
+            [
+                "writing bytes": writingBytes,
+                "writing opened ms": openedMs,
+                "page clock offset ms": offset,
+                "page clock read in ms": offsetSpread,
+                "caret": placed,
+                "text lengths": lengths,
+                "occlusion detection off": occlusionDetectionOff,
+                "window key": window.isKeyWindow,
+                "window frame": NSStringFromRect(window.frame),
+                "window occlusion visible": window.occlusionState.contains(.visible),
+                "first responder": window.firstResponder.map { String(describing: type(of: $0)) } ?? "none",
+                "web process": (webView.value(forKey: "_webProcessIdentifier") as? Int) ?? -1,
+                "main thread stalls over 12 ms": stalls,
+            ]
+        }
+
+        /// Reports each keydown's frame to the app, and puts the caret 20
+        /// characters from the end of a long paragraph halfway down the
+        /// writing, scrolled into view.
+        private static let installScript = """
+            (() => {
+              const now = () => performance.timeOrigin + performance.now();
+              let count = 0;
+              window.addEventListener('keydown', event => {
+                const i = count++;
+                const key = event.key;
+                const inPage = now();
+                requestAnimationFrame(() => {
+                  const frame = now();
+                  setTimeout(() => {
+                    window.webkit.messageHandlers.lampMeasureTyping.postMessage({ i, key, inPage, frame });
+                  }, 0);
+                });
+              }, true);
+              const root = document.querySelector('.ProseMirror');
+              const long = [...root.querySelectorAll(':scope > p')].filter(p => p.textContent.length > 300);
+              if (!long.length) return 'no long paragraph';
+              const paragraph = long[Math.floor(long.length / 2)];
+              let node, last = null;
+              const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+              while ((node = walker.nextNode())) { if (node.data.length > 60) last = node; }
+              if (!last) return 'no long text';
+              window.editorAPI.focus();
+              const range = document.createRange();
+              range.setStart(last, last.data.length - 20);
+              range.collapse(true);
+              const selection = window.getSelection();
+              selection.removeAllRanges();
+              selection.addRange(range);
+              paragraph.scrollIntoView({ block: 'center' });
+              return 'placed in a paragraph of ' + paragraph.textContent.length;
+            })()
+            """
     }
 }
 

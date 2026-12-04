@@ -755,6 +755,9 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         let isFirst = !hasLoadedContent
         hasLoadedContent = true
         if isFirst, documentKey != nil { reportReady() }
+        #if DEBUG || LAMP_MEASURE
+        if isFirst, documentKey != nil, let webView { LampMeasure.writingPageLoaded(webView) }
+        #endif
     }
 
     /// A pooled page is ready as it is attached, which is inside SwiftUI's view
@@ -912,7 +915,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 self.recoverFromFailedLoad()
                 return
             }
-            self.markdownAsLoaded = editorMarkdown
+            self.markdownAsLoaded = Self.nativeText(editorMarkdown)
             self.contentDidLoad()
             self.loadAttempts = 0
             self.applyReviewMarks()
@@ -996,7 +999,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// media links are made portable. Made portable, the same text reads
     /// differently once the media list has changed — a sync dropping a
     /// picture's ID, say — and an untouched file would be saved as edited.
-    private func deliver(pageMarkdown editorMarkdown: String) {
+    private func deliver(pageMarkdown pageText: String) {
+        let editorMarkdown = Self.nativeText(pageText)
         if !hasEdits, editorMarkdown == markdownAsLoaded { return }
         let markdown = portableMarkdown(from: editorMarkdown)
         hasEdits = true
@@ -1052,7 +1056,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         pageTextAtLastRead = nil
         evaluate("window.editorAPI.getContent()") { result in
             if waiting, let editorMarkdown = result as? String, generation == self.loadGeneration {
-                self.pageTextAtLastRead = editorMarkdown
+                self.pageTextAtLastRead = Self.nativeText(editorMarkdown)
             }
             // Given up on, it delivers nothing: the step went ahead without it,
             // and a page made since may hold typing it would replace.
@@ -1119,7 +1123,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             }
             if replaced {
                 self.lastExchanged = markdown
-                self.markdownAsLoaded = editorMarkdown
+                self.markdownAsLoaded = Self.nativeText(editorMarkdown)
                 self.hasEdits = false
                 self.applyReviewMarks()
             } else if self.page === asked {
@@ -1958,9 +1962,34 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         LampPortableDevotionalMedia.editorMarkdown(from: portableMarkdown)
     }
 
+    /// Text the page sent, as a native Swift string.
+    ///
+    /// WebKit hands the page's strings over as UTF-16 `NSString`s, and a Swift
+    /// string bridged from one compares by reading it a character at a time
+    /// through Core Foundation, normalizing as it goes: half a millisecond
+    /// for each comparison of a 45 KB writing, against a hundredth of one
+    /// for two native strings. The writing's text is compared over and over
+    /// in a view update — by SwiftUI for every view, binding, task and
+    /// change handler that holds it, and by the editor's own dirty check —
+    /// and with the bridged text those comparisons took most of the main
+    /// thread as typing went on after a pause. One copy here, about a tenth
+    /// of a millisecond for the same writing, makes each of them a byte
+    /// comparison. The units are read whole and decoded as Swift decodes any
+    /// UTF-16, so a lone surrogate reads as U+FFFD, as it did bridged.
+    static func nativeText(_ text: String) -> String {
+        if text.isContiguousUTF8 { return text }
+        let units = text as NSString
+        let length = units.length
+        guard length > 0 else { return "" }
+        return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: length) { buffer in
+            units.getCharacters(buffer.baseAddress!, range: NSRange(location: 0, length: length))
+            return String(decoding: UnsafeBufferPointer(buffer), as: UTF16.self)
+        }
+    }
+
     private func portableMarkdown(from editorMarkdown: String) -> String {
         LampPortableDevotionalMedia.portableMarkdown(
-            from: editorMarkdown,
+            from: Self.nativeText(editorMarkdown),
             devotionalID: mediaScopeID,
             richMediaIDs: richMediaIDs
         )
