@@ -161,26 +161,6 @@ struct DictionaryOutlineTests {
         #expect(ScriptureLinkPlacement.place([past], in: text, field: .definition).map(\.links) == [[past]])
     }
 
-    @Test func aHiddenShortDefinitionsLinkGoesOnTheSameWordsOfTheDefinition() {
-        let definition = "See John 3:16; 1 Jn 3:16 and more"
-        let opening = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 9..<13)
-        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
-        let layout = ScriptureLinkPlacement.layout([opening], drawing: drawn, hiddenShortDefinition: "See John 3:16…")
-        #expect(layout.unplaced.isEmpty)
-        #expect(layout.drawn(.definition)?.placed.map { definition.distance(from: definition.startIndex, to: $0.range.lowerBound) } == [9])
-    }
-
-    @Test func aHiddenShortDefinitionsLinkThatCantBeMatchedIsPrintedAfter() {
-        // The definition reads differently up to the link, so the words it
-        // marks can't be found there; the later "3:16" cites 1 John.
-        let definition = "See  John 3:16; 1 Jn 3:16"
-        let opening = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 9..<13)
-        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
-        let layout = ScriptureLinkPlacement.layout([opening], drawing: drawn, hiddenShortDefinition: "See John 3:16")
-        #expect(layout.unplaced.map(\.startReference) == [43_003_016])
-        #expect(layout.drawn(.definition)?.placed.isEmpty == true)
-    }
-
     @Test func linksPrintedApartAreOneEntryForEachAnnotation() {
         let a = LampScriptureLink(text: "7:21", startReference: 27_007_021, annotation: 0)
         let b = LampScriptureLink(text: "7:21", startReference: 40_007_021, annotation: 1)
@@ -259,16 +239,6 @@ struct DictionaryOutlineTests {
         #expect(layout.drawn(.definition)?.placedEntries.map(\.link.key) == ["G25"])
     }
 
-    @Test func theDefinitionsOwnAnnotationTakesItsWordsBeforeACarriedOne() {
-        let definition = "See John 3:16 and more"
-        let carried = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 9..<13)
-        let own = LampScriptureLink(text: "3:16", startReference: 62_003_016, annotation: 1, field: .definition, range: 9..<13)
-        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
-        let layout = ScriptureLinkPlacement.layout([carried, own], drawing: drawn, hiddenShortDefinition: "See John 3:16")
-        #expect(layout.drawn(.definition)?.placed.map { $0.links.map(\.startReference) } == [[62_003_016]])
-        #expect(layout.unplaced.map(\.startReference) == [43_003_016])
-    }
-
     @Test func wordsAreNeverFoundInTheHeadingBeforeAField() {
         let entry = LampDictionaryLink(text: "Derivation", key: "G1")
         let passage = LampScriptureLink(text: "Usage", startReference: 1_001_001)
@@ -280,14 +250,29 @@ struct DictionaryOutlineTests {
         #expect(layout.unplaced.map(\.startReference) == [1_001_001])
     }
 
-    @Test func theDefinitionsOwnEntryLinkTakesItsWordsBeforeACarriedPassage() {
-        let definition = "See G25 and more"
-        let carried = LampScriptureLink(text: "G25", startReference: 1_002_005, annotation: 0, field: .shortDefinition, range: 4..<7)
-        let own = LampDictionaryLink(text: "G25", key: "G25", field: .definition, range: 4..<7)
+
+    @Test func aHiddenShortDefinitionsLinkIsNeverMovedOntoTheDefinition() {
+        // "See John 3:16…" isn't drawn: the definition opens with it. Its
+        // link to John repeats the definition's and is dropped; its link to
+        // 1 John, which the definition doesn't give, is printed after, not
+        // put on the definition's second "3:16".
+        let definition = "See John 3:16; 1 Jn 3:16 and more"
+        let shortJohn = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 9..<13)
+        let shortOther = LampScriptureLink(text: "3:16", startReference: 62_003_017, annotation: 1, field: .shortDefinition, range: 9..<13)
+        let ownJohn = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 2, field: .definition, range: 9..<13)
+        let ownFirstJohn = LampScriptureLink(text: "3:16", startReference: 62_003_016, annotation: 3, field: .definition, range: 20..<24)
+        let shortEntry = LampDictionaryLink(text: "G25", key: "G25", field: .shortDefinition, range: 0..<3)
         let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
-        let layout = ScriptureLinkPlacement.layout([carried], entryLinks: [own], drawing: drawn, hiddenShortDefinition: "See G25")
-        #expect(layout.drawn(.definition)?.placedEntries.map(\.link.key) == ["G25"])
-        #expect(layout.drawn(.definition)?.placed.isEmpty == true)
-        #expect(layout.unplaced.map(\.startReference) == [1_002_005])
+        let layout = ScriptureLinkPlacement.layout(
+            [shortJohn, shortOther, ownJohn, ownFirstJohn], entryLinks: [shortEntry], drawing: drawn
+        )
+        #expect(layout.drawn(.definition)?.placed.map { $0.links.map(\.startReference) } == [[43_003_016], [62_003_016]])
+        #expect(layout.unplaced.map(\.startReference) == [62_003_017])
+        #expect(layout.unplacedEntries.map(\.key) == ["G25"])
+    }
+
+    @Test func aShortDefinitionThatIsDrawnKeepsItsLinks() {
+        let link = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 0..<4)
+        #expect(ScriptureLinkPlacement.placeable([link], drawing: [.shortDefinition, .definition]) == [link])
     }
 }

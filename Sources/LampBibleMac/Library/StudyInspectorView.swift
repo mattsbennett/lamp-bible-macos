@@ -3015,10 +3015,8 @@ struct DictionaryResultView: View {
     private func senseText(_ sense: LampDictionarySense) -> some View {
                 // Placed once for every field and the list after them: an entry
                 // such as BDB's longest carries over 1,500 links.
-                let drawn = drawnTexts(of: sense)
                 let layout = ScriptureLinkPlacement.layout(
-                    sense.scriptureLinks, entryLinks: sense.dictionaryLinks, drawing: drawn,
-                    hiddenShortDefinition: drawn.contains { $0.field == .shortDefinition } ? nil : sense.shortDefinition
+                    sense.scriptureLinks, entryLinks: sense.dictionaryLinks, drawing: drawnTexts(of: sense)
                 )
                 VStack(alignment: .leading, spacing: 7) {
                     // The header gives the first sense's part of speech; a
@@ -4559,22 +4557,13 @@ enum ScriptureLinkPlacement {
     /// core gave a place, which doesn't move, so where one kind lands never
     /// depends on where the other did; then the rest by their words, the
     /// passages first, in the places left.
-    /// `carried`: links of either kind carried here from a field not drawn,
-    /// placed after this field's own of both kinds, so a carried link never
-    /// takes the words of one the field itself marks.
     static func placeAll(
         _ links: [LampScriptureLink],
         entryLinks: [LampDictionaryLink],
-        carriedLinks: [LampScriptureLink] = [],
-        carriedEntryLinks: [LampDictionaryLink] = [],
         in text: String,
         field: LampDictionaryStyle.Field?,
         offset: Int
     ) -> (passages: [Placed], entries: [EntryPlaced]) {
-        let carriedIDs = Set(carriedLinks.map(\.id))
-        let carriedEntryIDs = Set(carriedEntryLinks.map(\.id))
-        let links = links + carriedLinks
-        let entryLinks = entryLinks + carriedEntryLinks
         func belongs(_ linkField: LampDictionaryStyle.Field?) -> Bool {
             guard let field, let linkField else { return true }
             return linkField == field
@@ -4594,26 +4583,24 @@ enum ScriptureLinkPlacement {
         // Where core placed one is where it is: one colliding with another
         // is printed after the text, not moved to the same words somewhere
         // the source didn't mark.
-        for carried in [false, true] {
-            for (index, unit) in units.enumerated() where carriedIDs.contains(unit[0].id) == carried {
-                if let range = resolved[index] {
-                    if !occupied.contains(where: { $0.overlaps(range) }) {
-                        placed.append((range, unit[0].inlineLabel, unit))
-                        occupied.append(range)
-                    }
-                } else {
-                    unplaced.append(unit)
+        for (index, unit) in units.enumerated() {
+            if let range = resolved[index] {
+                if !occupied.contains(where: { $0.overlaps(range) }) {
+                    placed.append((range, unit[0].inlineLabel, unit))
+                    occupied.append(range)
                 }
+            } else {
+                unplaced.append(unit)
             }
-            for (index, entry) in entries.enumerated() where carriedEntryIDs.contains(entry.id) == carried {
-                if let range = resolved[units.count + index] {
-                    if !occupied.contains(where: { $0.overlaps(range) }) {
-                        placedEntries.append(EntryPlaced(range: range, link: entry))
-                        occupied.append(range)
-                    }
-                } else {
-                    unplacedEntries.append(entry)
+        }
+        for (index, entry) in entries.enumerated() {
+            if let range = resolved[units.count + index] {
+                if !occupied.contains(where: { $0.overlaps(range) }) {
+                    placedEntries.append(EntryPlaced(range: range, link: entry))
+                    occupied.append(range)
                 }
+            } else {
+                unplacedEntries.append(entry)
             }
         }
         // Words are looked for in the field's own text, never in a heading
@@ -4643,64 +4630,27 @@ enum ScriptureLinkPlacement {
         )
     }
 
-    /// Whether a link core placed at `range` in a short definition that
-    /// isn't drawn goes on the same words of the definition. A short
-    /// definition isn't drawn where the definition opens with it; its link
-    /// goes there where the two read alike up to its end. Anywhere else no
-    /// field takes it and it is printed after the sense: looked for by its
-    /// words, it could land on a later copy of them that cites another
-    /// passage or entry.
-    static func carriesToDefinition(
-        _ range: Range<Int>?,
-        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
-        hiddenShortDefinition: String?
-    ) -> Bool {
-        guard let range, let short = hiddenShortDefinition?.unicodeScalars,
-              let definition = drawn.first(where: { $0.field == .definition }),
-              definition.prefix == 0 else { return false }
-        let opening = definition.text.unicodeScalars
-        return range.upperBound <= short.count && range.upperBound <= opening.count
-            && short.prefix(range.upperBound).elementsEqual(opening.prefix(range.upperBound))
-    }
-
-    /// The links of the drawn fields, and those carried to the definition.
+    /// The links the drawn fields and the list after them should see. A
+    /// short definition isn't drawn where the definition opens with it, and
+    /// its links aren't moved onto the definition's words: moved, one could
+    /// take words the definition marks for another passage or entry. One
+    /// that only repeats a link of the definition is dropped; any other has
+    /// no field to go in and is printed after the sense.
     static func placeable(
-        _ links: [LampScriptureLink],
-        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
-        hiddenShortDefinition: String?
-    ) -> (own: [LampScriptureLink], carried: [LampScriptureLink]) {
-        var own: [LampScriptureLink] = []
-        var carried: [LampScriptureLink] = []
-        for link in links {
-            if link.field == .shortDefinition,
-               carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition) {
-                carried.append(LampScriptureLink(
-                    text: link.text, startReference: link.startReference, endReference: link.endReference,
-                    annotation: link.annotation, field: .definition, range: link.range
-                ))
-            } else {
-                own.append(link)
-            }
-        }
-        return (own, carried)
+        _ links: [LampScriptureLink], drawing fields: Set<LampDictionaryStyle.Field>
+    ) -> [LampScriptureLink] {
+        guard !fields.contains(.shortDefinition) else { return links }
+        let defined = Set(links.filter { $0.field == .definition }.map(\.passageID))
+        return links.filter { $0.field != .shortDefinition || !defined.contains($0.passageID) }
     }
 
     static func placeable(
-        _ links: [LampDictionaryLink],
-        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
-        hiddenShortDefinition: String?
-    ) -> (own: [LampDictionaryLink], carried: [LampDictionaryLink]) {
-        var own: [LampDictionaryLink] = []
-        var carried: [LampDictionaryLink] = []
-        for link in links {
-            if link.field == .shortDefinition,
-               carriesToDefinition(link.range, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition) {
-                carried.append(LampDictionaryLink(text: link.text, key: link.key, field: .definition, range: link.range))
-            } else {
-                own.append(link)
-            }
-        }
-        return (own, carried)
+        _ links: [LampDictionaryLink], drawing fields: Set<LampDictionaryStyle.Field>
+    ) -> [LampDictionaryLink] {
+        guard !fields.contains(.shortDefinition) else { return links }
+        func entry(_ link: LampDictionaryLink) -> String { "\(link.key):\(link.text ?? "")" }
+        let defined = Set(links.filter { $0.field == .definition }.map(entry))
+        return links.filter { $0.field != .shortDefinition || !defined.contains(entry($0)) }
     }
 
     /// A field of a sense as drawn: its text after any label, the label's
@@ -4727,21 +4677,15 @@ enum ScriptureLinkPlacement {
     static func layout(
         _ links: [LampScriptureLink],
         entryLinks: [LampDictionaryLink] = [],
-        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
-        hiddenShortDefinition: String? = nil
+        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)]
     ) -> Layout {
-        let passages = placeable(links, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
-        let entries = placeable(entryLinks, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
-        let links = passages.own + passages.carried
-        let entryLinks = entries.own + entries.carried
+        let drawnFields = Set(drawn.map(\.field))
+        let links = placeable(links, drawing: drawnFields)
+        let entryLinks = placeable(entryLinks, drawing: drawnFields)
         var taken: Set<String> = []
         var takenEntries: Set<String> = []
         let fields = drawn.map { field, text, prefix in
-            let placed = placeAll(
-                passages.own, entryLinks: entries.own,
-                carriedLinks: passages.carried, carriedEntryLinks: entries.carried,
-                in: text, field: field, offset: prefix
-            )
+            let placed = placeAll(links, entryLinks: entryLinks, in: text, field: field, offset: prefix)
             for spot in placed.passages { taken.formUnion(spot.links.map(\.id)) }
             takenEntries.formUnion(placed.entries.map(\.link.id))
             return DrawnField(
@@ -4815,13 +4759,13 @@ enum ScriptureLinkPlacement {
     /// order each first comes.
     static func groupedByLabel(_ links: [LampScriptureLink]) -> [[LampScriptureLink]] {
         var groups: [[LampScriptureLink]] = []
-        func key(_ link: LampScriptureLink) -> String {
-            link.annotation.map { "annotation:\($0)" } ?? "label:" + link.inlineLabel
-        }
+        var groupOfKey: [String: Int] = [:]
         for link in links {
-            if let index = groups.firstIndex(where: { key($0[0]) == key(link) }) {
+            let key = link.annotation.map { "annotation:\($0)" } ?? "label:" + link.inlineLabel
+            if let index = groupOfKey[key] {
                 groups[index].append(link)
             } else {
+                groupOfKey[key] = groups.count
                 groups.append([link])
             }
         }
