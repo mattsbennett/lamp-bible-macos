@@ -4646,7 +4646,13 @@ enum ScriptureLinkPlacement {
     ) -> [LampScriptureLink] {
         guard !fields.contains(.shortDefinition) else { return links }
         let defined = Set(links.filter { $0.field == .definition }.map(\.passageID))
-        return links.filter { $0.field != .shortDefinition || !defined.contains($0.passageID) }
+        // A whole annotation goes or stays, so a list ("7:21, 28") the
+        // definition gives only part of is listed whole, not cut down to a
+        // label that names passages it doesn't open.
+        let repeated = Set(annotations(links.filter { $0.field == .shortDefinition })
+            .filter { unit in unit.allSatisfy { defined.contains($0.passageID) } }
+            .flatMap { $0.map(\.id) })
+        return links.filter { $0.field != .shortDefinition || !repeated.contains($0.id) }
     }
 
     static func placeable(
@@ -4758,9 +4764,14 @@ enum ScriptureLinkPlacement {
                 length += 1
             }
             guard length == range.count,
-                  String.Index(cursor, within: text) != nil,
-                  String.Index(upper, within: text) != nil else { continue }
-            resolved[index] = cursor..<upper
+                  var lower = String.Index(cursor, within: text),
+                  var end = String.Index(upper, within: text) else { continue }
+            // Without a separator space it shares with its neighbour, so
+            // two annotations side by side don't collide over it.
+            while lower < end, text[lower].isWhitespace { lower = text.index(after: lower) }
+            while end > lower, text[text.index(before: end)].isWhitespace { end = text.index(before: end) }
+            guard lower < end else { continue }
+            resolved[index] = lower..<end
         }
         return resolved
     }

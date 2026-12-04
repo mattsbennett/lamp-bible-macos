@@ -294,4 +294,21 @@ struct DictionaryOutlineTests {
         let repeated = LampDictionaryLink(text: "C", key: "A:B", field: .shortDefinition)
         #expect(ScriptureLinkPlacement.placeable([repeated, own], drawing: [.definition]).map(\.field) == [.definition])
     }
+
+    @Test func aListTheDefinitionGivesOnlyPartOfIsListedWhole() {
+        let first = LampScriptureLink(text: "7:21, 28", startReference: 27_007_021, annotation: 0, field: .shortDefinition)
+        let second = LampScriptureLink(text: "7:21, 28", startReference: 27_007_028, annotation: 0, field: .shortDefinition)
+        let own = LampScriptureLink(text: "7:21, 28", startReference: 27_007_021, annotation: 1, field: .definition)
+        #expect(ScriptureLinkPlacement.placeable([first, second, own], drawing: [.definition]) == [first, second, own])
+        let wholeOwn = LampScriptureLink(text: "7:21, 28", startReference: 27_007_028, annotation: 1, field: .definition)
+        #expect(ScriptureLinkPlacement.placeable([first, second, own, wholeOwn], drawing: [.definition]) == [own, wholeOwn])
+    }
+
+    @Test func neighboursSharingASpaceDoNotCollide() {
+        let text = "Jn 3:16 Rom 8:1"
+        let john = LampScriptureLink(text: "Jn 3:16", startReference: 43_003_016, annotation: 0, field: .definition, range: 0..<8)
+        let romans = LampScriptureLink(text: "Rom 8:1", startReference: 45_008_001, annotation: 1, field: .definition, range: 7..<15)
+        let placed = ScriptureLinkPlacement.place([john, romans], in: text, field: .definition)
+        #expect(placed.map { String(text[$0.range]) } == ["Jn 3:16", "Rom 8:1"])
+    }
 }
