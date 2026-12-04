@@ -5230,7 +5230,9 @@ private struct StudioDesignSettings: View {
         }
         // The page's controls, from a drawing that writes nothing: a page's
         // own in each writing's workspace, and only where it is here.
-        .task(id: key) {
+        // Looked for again after each drawing, as one Redraw Designs makes of
+        // a page put back since (Codex, round 1 on item 10's eighth commit).
+        .task(id: "\(key)\u{0}\(designer.drawn)") {
             let source = designer.source(of: page, writingID: deck.writingID)
             found = (key, source)
             if source.isDrawable, designer.schema(for: page, writingID: deck.writingID) == nil {
@@ -5322,7 +5324,7 @@ private struct StudioDesignSettings: View {
                 get: { shown },
                 set: { set(setting.name, .number($0.rounded()), as: .choice) }
             ), in: low...high, step: max(setting.step ?? 1, 1)) {
-                Text("\(label): \(Int(shown.rounded()))")
+                Text("\(label): \(LampStudioDesign.countText(shown))")
             }
         case .amount:
             VStack(alignment: .leading, spacing: 4) {

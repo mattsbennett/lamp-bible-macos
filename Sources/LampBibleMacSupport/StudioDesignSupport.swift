@@ -281,8 +281,14 @@ public enum LampStudioPage: Equatable, Sendable {
         var current = open(library.resolvingSymlinksInPath().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard current >= 0 else { return .notHere(.noWorkspace) }
         defer { close(current) }
-        let toWorkspace = folder.split(separator: "/").map(String.init)
-        let inWorkspace = page.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        // Split on the slash scalar, as the kernel splits a path: by
+        // characters, a writing whose ID starts with a combining mark would
+        // join it to the slash before, and one `openat` take two steps,
+        // following a link at the first (Codex, round 1 on item 10's eighth
+        // commit).
+        guard let toWorkspace = try? LampWorkspaceFiles.parts(of: folder),
+              let inWorkspace = try? LampWorkspaceFiles.parts(of: page)
+        else { return .notHere(.noPage) }
         // A step that isn't a plain folder: a link, or not there.
         func isLink(_ name: String) -> Bool {
             var status = stat()
@@ -466,6 +472,9 @@ public struct LampStudioLook: Equatable, Sendable {
 /// designs was drawn in, and the drawings that changed (core record 0138).
 public struct LampStudioBatch: Sendable {
     public var deckID: String
+    /// The writing the deck was from when the batch began, whose workspace
+    /// its workspace designs were drawn from.
+    public var writingID: String?
     public var looks: [String: LampStudioLook]
     public var drawings: [LampStudioBatchDrawing]
     /// The slides whose design came back with the fingerprint it holds, its
@@ -528,7 +537,10 @@ public struct LampStudioLooks: Sendable {
     /// theme or ground. A typed word doesn't, so Studio reads the old look
     /// again only where it does (Codex, round 7 on item 10's sixth commit).
     public static func inputsChanged(from previous: LampPresentationDeck?, to updated: LampPresentationDeck?) -> Bool {
+        // The writing too: it says which workspace designs can be drawn
+        // (Codex, round 1 on item 10's eighth commit).
         guard let previous, let updated, previous.id == updated.id, previous.theme == updated.theme,
+              LampStudioDesign.sameBytes(previous.writingID, updated.writingID),
               previous.aspectRatio == updated.aspectRatio, previous.slides.count == updated.slides.count
         else { return true }
         return zip(previous.slides, updated.slides).contains { was, now in
@@ -625,6 +637,9 @@ public enum LampStudioDesign {
         // Another deck, even one copied from it with its slides' IDs: none
         // of it (Codex, round 2 on item 10's sixth commit).
         guard deck.id == batch.deckID else { return nil }
+        // Nor the same deck relinked to another writing since it began
+        // (Codex, round 1 on item 10's eighth commit).
+        guard sameBytes(deck.writingID, batch.writingID) else { return nil }
         // Every design it drew, a changed still or not, still in its look.
         for (slideID, look) in batch.looks {
             guard let slide = deck.slides.first(where: { $0.id == slideID }) else { continue }
@@ -643,6 +658,14 @@ public enum LampStudioDesign {
             edited = next
         }
         return edited == deck ? nil : edited
+    }
+
+    /// A count setting's value as its control says it: whole, and any
+    /// finite number, since a workspace page's schema may bound a count past
+    /// what an `Int` holds (Codex, round 1 on item 10's eighth commit).
+    public static func countText(_ value: Double) -> String {
+        let whole = value.rounded()
+        return whole == 0 ? "0" : String(format: "%.0f", whole)
     }
 
     /// Whether two inputs are the same bytes, as the page is handed them and
@@ -830,16 +853,30 @@ public final class LampStudioDesigner {
     public func schema(for page: String, writingID: String?) -> [LampDesignRenderer.Setting]? {
         schemas[Self.schemaKey(page: page, writingID: writingID)]
     }
-    /// What the last drawing of each slide's design as its deck holds it
-    /// gave, by slide: a read of its controls, Draw Again or Redraw Designs.
-    /// Studio learns that a page changed outside it only so, by drawing it.
-    public private(set) var readings: [String: Reading] = [:]
-    public struct Reading: Equatable, Sendable {
-        public var deckID: String
-        /// The design drawn, with the settings it holds.
-        public var design: LampPresentationSlideDesign?
-        public var look: LampStudioLook
-        public var with: String
+    /// The fingerprint each drawing here gave, by what it drew
+    /// (`readingKey`): a read of a page's controls, a setting's drawing,
+    /// Draw Again or Redraw Designs. Studio learns that a page changed
+    /// outside it only so, by drawing it; and by what was drawn, not by
+    /// slide, so a read for one slide speaks for another drawing the same
+    /// page alike (Codex, round 1 on item 10's eighth commit).
+    public private(set) var readings: [String: String] = [:]
+
+    /// What a drawing's fingerprint follows but the page's files: the page
+    /// in its writing's workspace, the settings' bytes, the tokens and inks
+    /// the page is handed, and the size.
+    static func readingKey(
+        page: String, writingID: String?, settings: [String: LampPresentationSlideDesign.Setting],
+        theme: LampPresentationTheme, size: LampDesignRenderer.Size
+    ) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let values = (try? encoder.encode(settings)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        var tokens = LampDesignRenderer.Tokens(theme: theme, height: size.height)
+        tokens.notes = []
+        let look = tokens.properties.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+            + LampDesignRenderer.inkColors(of: theme).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        return ([schemaKey(page: page, writingID: writingID), values, "\(size.width)x\(size.height)"] + look)
+            .joined(separator: "\u{0}")
     }
     /// Why a slide's last drawing failed, until one lands.
     public private(set) var failures: [String: String] = [:]
@@ -949,21 +986,21 @@ public final class LampStudioDesigner {
     /// outside Studio. The still stays as it is until the author draws it
     /// again.
     public func isStale(_ slide: LampPresentationSlide, in deck: LampPresentationDeck) -> Bool {
-        guard let design = slide.design, let held = design.drawn?.with, let reading = readings[slide.id],
-              reading.deckID == deck.id, LampStudioDesign.sameBytes(reading.design, design),
-              reading.look.same(as: LampStudioLook(of: slide, in: deck))
-        else { return false }
-        return reading.with != held
+        guard let design = slide.design, let page = design.page, let held = design.drawn?.with else { return false }
+        let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
+        let key = Self.readingKey(page: page, writingID: deck.writingID, settings: design.settings ?? [:], theme: theme, size: size)
+        guard let read = readings[key] else { return false }
+        return read != held
     }
 
-    /// Notes what drawing `request` gave, where it drew the slide's design
-    /// with the settings the design holds.
+    /// Notes what drawing `request` gave. Kept a bounded number: past it,
+    /// what was noted is forgotten and learnt again by drawing.
     private func noteReading(_ request: Request, with fingerprint: String) {
-        guard let design = request.design, LampStudioDesign.sameBytes(request.settings, design.settings ?? [:]) else { return }
-        readings[request.slideID] = Reading(
-            deckID: request.deckID, design: design, look: LampStudioLook(theme: request.theme, size: request.size),
-            with: fingerprint
-        )
+        if readings.count >= 1_024 { readings = [:] }
+        readings[Self.readingKey(
+            page: request.page, writingID: request.writingID, settings: request.settings, theme: request.theme,
+            size: request.size
+        )] = fingerprint
     }
 
     /// Whether Studio offers Draw Again for `slide` of `deck`: its still is
@@ -1010,7 +1047,11 @@ public final class LampStudioDesigner {
     public func applying(
         _ drawing: LampStudioDrawing, for request: Request, to deck: LampPresentationDeck, altText: String
     ) -> LampPresentationDeck? {
+        // And from the writing it was drawn from: a reload that relinks the
+        // deck to another writing drops it (Codex, round 1 on item 10's
+        // eighth commit).
         guard deck.id == request.deckID, request.epoch == epoch, let asked = asked[drawing.slideID],
+              LampStudioDesign.sameBytes(deck.writingID, request.writingID),
               let slide = deck.slides.first(where: { $0.id == drawing.slideID }),
               LampStudioDesign.sameBytes(slide.design, asked.over),
               let edited = LampStudioDesign.applying(drawing, to: deck, asking: asked.page, settings: asked.settings, altText: altText)
@@ -1053,7 +1094,6 @@ public final class LampStudioDesigner {
     public func forget(_ slideID: String) {
         askedAt[slideID] = nil
         asked[slideID] = nil
-        readings[slideID] = nil
         redraws.forget(slideID)
         if !redraws.isDrawing(slideID) { drawingSlides.remove(slideID) }
     }
@@ -1240,6 +1280,7 @@ public final class LampStudioDesigner {
                 drawings: drawings, confirmed: confirmed
             )
             done.failed = failed
+            done.writingID = deck.writingID
             batchLanded?(done)
         }
     }

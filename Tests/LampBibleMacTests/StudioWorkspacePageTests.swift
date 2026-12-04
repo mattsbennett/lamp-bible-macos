@@ -24,14 +24,16 @@ enum StudioWorkspaceFixture {
     /// `Assets`.
     struct Library {
         let root: URL
+        let writingID: String
         var workspace: URL {
-            root.appendingPathComponent(LampWritingWorkspace.steps(writingID: StudioWorkspaceFixture.writingID))
+            root.appendingPathComponent(LampWritingWorkspace.steps(writingID: writingID))
         }
         var assets: URL { workspace.appendingPathComponent("Assets") }
         /// The library's `Presentations/Assets`, where Studio writes stills.
         var stills: URL { LampPresentationDeckStore(rootURL: root).assetsDirectoryURL }
 
-        init() throws {
+        init(writingID: String = StudioWorkspaceFixture.writingID) throws {
+            self.writingID = writingID
             root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-workspace-page-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
             try Data(StudioWorkspaceFixture.wordStudy.utf8).write(to: assets.appendingPathComponent("word.html"))
@@ -395,5 +397,89 @@ struct StudioWorkspacePageTests {
         let (again, asked) = try #require(landed.drawings.last)
         let redrawn = try #require(designer.applying(again, for: asked, to: deck, altText: "A"))
         #expect(!designer.isStale(try #require(redrawn.slides.first), in: redrawn))
+    }
+
+    // MARK: - Codex, round 1
+
+    /// A writing whose ID starts with a combining mark: its workspace's
+    /// first step is split from the folder before it on the slash, so a
+    /// link at `Writing` is still seen.
+    @Test func aWritingIDStartingWithAMarkIsWalkedStepByStep() throws {
+        let mark = "\u{301}w"
+        let library = try Library(writingID: mark)
+        defer { library.remove() }
+        #expect(library.find(writingID: mark).isDrawable)
+        let writing = library.root.appendingPathComponent("AgentWorkspaces/Writing")
+        let moved = library.root.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: writing, to: moved)
+        try FileManager.default.createSymbolicLink(at: writing, withDestinationURL: moved)
+        #expect(library.find(writingID: mark) == .notHere(.link))
+    }
+
+    /// A count's value said whole, whatever finite number a page bounds it
+    /// by.
+    @Test func aCountOfAnySizeIsSaid() {
+        #expect(LampStudioDesign.countText(3.4) == "3")
+        #expect(LampStudioDesign.countText(-0.2) == "0")
+        #expect(LampStudioDesign.countText(1e30).count == 31)
+    }
+
+    /// A drawing, and a batch, begun for the deck from one writing land
+    /// nowhere once a reload relinks the deck to another; and the old look
+    /// is read again when the writing changes.
+    @Test func aDeckRelinkedToAnotherWritingTakesNothingDrawnForTheOld() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let landed = StudioDesignerTests.Landed()
+        let (designer, session) = Self.designer(library, landed)
+        defer { session.close() }
+        var blank = Self.deck(writingID: Self.writingID)
+        blank.slides[0].design = nil
+        var relinked = blank
+        relinked.source = LampPresentationSource(kind: .writing, id: "another")
+        designer.ask(Self.request(["passage": .bool(false)]))
+        await designer.settled()
+        let (drawing, request) = try #require(landed.drawings.first)
+        #expect(designer.applying(drawing, for: request, to: relinked, altText: "A") == nil)
+        #expect(designer.applying(drawing, for: request, to: blank, altText: "A") != nil)
+
+        let batches = StudioDesignerTests.Batches()
+        designer.batchLanded = { batches.landed.append($0) }
+        var themed = Self.mixedDeck()
+        themed.theme.backgroundColor = "#202A44"
+        designer.redrawAll(themed)
+        await designer.settled()
+        let batch = try #require(batches.landed.first)
+        var moved = themed
+        moved.source = LampPresentationSource(kind: .writing, id: "another")
+        #expect(LampStudioDesign.applyingBatch(batch, to: moved, skipping: { _ in false }, altText: { _ in "A" }) == nil)
+        #expect(LampStudioDesign.applyingBatch(batch, to: themed, skipping: { _ in false }, altText: { _ in "A" }) != nil)
+        #expect(LampStudioLooks.inputsChanged(from: themed, to: moved))
+    }
+
+    /// A read of one slide's controls speaks for another slide drawing the
+    /// same page alike: both are said stale once the page is rewritten.
+    @Test func aReadForOneSlideSpeaksForAnotherDrawnAlike() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let landed = StudioDesignerTests.Landed()
+        let (designer, session) = Self.designer(library, landed)
+        defer { session.close() }
+        designer.ask(Self.request(["passage": .bool(false)]))
+        await designer.settled()
+        let (drawing, request) = try #require(landed.drawings.first)
+        var blank = Self.deck(writingID: Self.writingID)
+        blank.slides[0].design = nil
+        var deck = try #require(designer.applying(drawing, for: request, to: blank, altText: "A"))
+        var twin = deck.slides[0]
+        twin.id = "t"
+        deck.slides.append(twin)
+        try Data((Self.wordStudy + "<!-- rewritten -->").utf8).write(to: library.assets.appendingPathComponent("word.html"))
+        designer.ask(.init(
+            deckID: deck.id, slideID: "s", page: Self.page, settings: deck.slides[0].design?.settings ?? [:], theme: .vespers,
+            size: .widescreen, design: deck.slides[0].design, writes: false, writingID: deck.writingID
+        ))
+        await designer.settled()
+        #expect(designer.isStale(deck.slides[0], in: deck) && designer.isStale(deck.slides[1], in: deck))
     }
 }
