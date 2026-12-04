@@ -186,6 +186,55 @@ public enum AgentChatEffortChoice {
     }
 }
 
+/// Which of Antigravity's session modes a chat runs in.
+///
+/// The modes are Antigravity's own, as its `session/new` reports them
+/// (`modes.availableModes`), with its names. Lamp offers those of them that
+/// still put every edit and command to Lamp as a permission request, where
+/// Lamp's rules answer it: a reader chat's read-only rule, a writing's
+/// confinement to its workspace and its launch files, a command put to the
+/// person. `default` asks "before edits and commands"; `plan` is the one
+/// Antigravity counts as strict, and plans before it acts.
+///
+/// Held back, as Antigravity describes them: `accept-edits` ("Approve file
+/// edits in the workspace without asking") would write a writing's launch
+/// files, and change a reader chat's workspace, without Lamp seeing it;
+/// `auto` ("Approve edits and safe commands") would also run commands
+/// nobody was asked about. A mode Lamp has not met is held back too.
+public enum AgentChatModeChoice {
+    public static func defaultsKey(_ provider: AgentChatWireProvider) -> String {
+        "chat.mode.\(provider.rawValue)"
+    }
+
+    /// The mode a turn asks for when the chat has chosen none, or one Lamp
+    /// does not offer.
+    public static let asking = "default"
+
+    /// The modes in which every edit and command still reaches Lamp.
+    public static let offered = [asking, "plan"]
+
+    /// Whether Lamp lets a chat run in `mode`, byte for byte: what is sent
+    /// is one of Lamp's own spellings.
+    public static func isOffered(_ mode: String) -> Bool {
+        offered.contains { $0.utf8.elementsEqual(mode.utf8) }
+    }
+
+    /// The mode a turn sets on its session: the chat's choice where Lamp
+    /// offers it, else the asking one.
+    public static func sessionMode(for chosen: String?) -> String {
+        guard let chosen = AgentChatModelChoice.canonical(chosen) else { return asking }
+        return offered.first { $0.utf8.elementsEqual(chosen.utf8) } ?? asking
+    }
+
+    /// Why a mode Antigravity reports is not offered, for its menu.
+    public static let heldBackReason =
+        "Lamp doesn’t offer this mode: in it Antigravity would act without asking first, so Lamp couldn’t answer for what it does."
+
+    public static func hint(_ provider: AgentChatWireProvider) -> String {
+        "How Antigravity works through a message. Lamp offers the modes that ask before every edit and command."
+    }
+}
+
 /// Which variants the installed OpenCode says a model has.
 ///
 /// Read from the CLI's own list rather than named here. Variants are not one
@@ -340,12 +389,17 @@ public enum AgentChatChoicesPin {
         providerID: String,
         provider: AgentChatWireProvider,
         model: String,
-        effort: String
+        effort: String,
+        mode: String = ""
     ) -> (choices: AgentChatChoices, changed: Bool) {
         var pinned = choices
         var changed = pinned.pin(providerID, for: AgentChatChoices.providerKey)
         changed = pinned.pin(model, for: AgentChatModelChoice.defaultsKey(provider)) || changed
         changed = pinned.pin(effort, for: AgentChatEffortChoice.defaultsKey(provider)) || changed
+        // Only Antigravity has session modes to choose.
+        if provider == .antigravity {
+            changed = pinned.pin(mode, for: AgentChatModeChoice.defaultsKey(provider)) || changed
+        }
         return (pinned, changed)
     }
 }
@@ -374,6 +428,20 @@ public enum AgentChatChoicesStore {
               let choices = try? JSONDecoder().decode(AgentChatChoices.self, from: data)
         else { return AgentChatChoices() }
         return choices
+    }
+
+    /// Sets one choice and saves, on what the file holds now where there is
+    /// one rather than on `copy`, a pane's: another pane on the same chat
+    /// may have chosen something since, which saving the copy would put
+    /// back. Returns what was saved.
+    @discardableResult
+    public static func setting(
+        _ value: String, for key: String, over copy: AgentChatChoices, in workspace: URL
+    ) throws -> AgentChatChoices {
+        var updated = FileManager.default.fileExists(atPath: url(in: workspace).path) ? load(in: workspace) : copy
+        updated.set(value, for: key)
+        try save(updated, in: workspace)
+        return updated
     }
 
     public static func save(_ choices: AgentChatChoices, in workspace: URL) throws {
@@ -2139,11 +2207,38 @@ public struct AgentACPCatalogue: Equatable, Sendable {
     public var defaultModel: String?
     /// Each model's thinking levels; empty for a model that has none.
     public var levels: [String: [Choice]]
+    /// Every session mode Antigravity reports, in its order, offered or not;
+    /// see `AgentChatModeChoice`.
+    public var modes: [Choice]
 
-    public init(models: [Choice], defaultModel: String?, levels: [String: [Choice]]) {
+    public init(models: [Choice], defaultModel: String?, levels: [String: [Choice]], modes: [Choice] = []) {
         self.models = models
         self.defaultModel = defaultModel
         self.levels = levels
+        self.modes = modes
+    }
+
+    /// The reported modes a chat may choose; where Antigravity reports
+    /// none Lamp offers, the asking one, which every turn can ask for.
+    public var offeredModes: [Choice] {
+        let offered = modes.filter { AgentChatModeChoice.isOffered($0.value) }
+        return offered.isEmpty ? [Choice(value: AgentChatModeChoice.asking, name: "Default")] : offered
+    }
+
+    /// The session modes a `session/new` result reports: its `modes`, or
+    /// where it carries none, its `mode` config option.
+    public static func modes(in result: [String: Any]) -> [Choice] {
+        if let listed = (result["modes"] as? [String: Any])?["availableModes"] as? [[String: Any]] {
+            return listed.compactMap { entry in
+                guard let value = AgentChatModelChoice.canonical(entry["id"] as? String) else { return nil }
+                return Choice(value: value, name: AgentChatModelChoice.canonical(entry["name"] as? String) ?? value)
+            }
+        }
+        return option("mode", in: result)?.choices ?? []
+    }
+
+    public func modeName(_ value: String) -> String {
+        modes.first { $0.value == value }?.name ?? value
     }
 
     /// One select option from a `session/new` or `session/set_config_option`
@@ -2224,17 +2319,18 @@ public enum AgentACPRun {
     }
 
     /// What a turn sets on its session before the prompt, in order. First
-    /// the `default` mode — "Ask before edits and commands, per your
-    /// permission settings" — whatever the reader's own `agentMode` says,
-    /// because since 1.5.7 an unset one means `auto`, which approves edits
-    /// and safe commands without asking Lamp. Then the model and thinking
-    /// level, as Antigravity names its config options. Set on every turn: a
-    /// cold resume reports the defaults.
+    /// the mode: the chat's choice where Lamp offers it, else `default` —
+    /// "Ask before edits and commands, per your permission settings" —
+    /// whatever the reader's own `agentMode` says, because since 1.5.7 an
+    /// unset one means `auto`, which approves edits and safe commands
+    /// without asking Lamp (`AgentChatModeChoice`). Then the model and
+    /// thinking level, as Antigravity names its config options. Set on every
+    /// turn: a cold resume reports the defaults.
     public static func configuration(
-        sessionID: String, model: String?, effort: String?
+        sessionID: String, model: String?, effort: String?, mode: String? = nil
     ) -> [(method: String, params: [String: Any])] {
         var requests: [(method: String, params: [String: Any])] = [
-            ("session/set_mode", ["sessionId": sessionID, "modeId": "default"]),
+            ("session/set_mode", ["sessionId": sessionID, "modeId": AgentChatModeChoice.sessionMode(for: mode)]),
         ]
         if let model = AgentChatModelChoice.canonical(model) {
             requests.append(("session/set_config_option", ["sessionId": sessionID, "configId": "model", "value": model]))

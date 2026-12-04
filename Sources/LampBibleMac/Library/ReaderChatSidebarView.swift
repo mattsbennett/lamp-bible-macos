@@ -303,6 +303,12 @@ struct ReaderChatSidebarView: View {
                             kind: .effort, provider: provider, workspace: workspace,
                             chatChoices: $chatChoices
                         )
+                        if AgentChatProviderChoice.Kind.mode.isOffered(provider.wireProvider) {
+                            AgentChatProviderChoice(
+                                kind: .mode, provider: provider, workspace: workspace,
+                                chatChoices: $chatChoices
+                            )
+                        }
                         Spacer(minLength: 0)
                     }
                     .padding(.leading, -6)

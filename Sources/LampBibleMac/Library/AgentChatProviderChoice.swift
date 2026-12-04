@@ -20,11 +20,14 @@ struct AgentChatProviderChoice: View {
     enum Kind {
         case model
         case effort
+        /// Antigravity's session mode; see `AgentChatModeChoice`.
+        case mode
 
         var title: String {
             switch self {
             case .model: "Model"
             case .effort: "Effort"
+            case .mode: "Mode"
             }
         }
 
@@ -33,6 +36,7 @@ struct AgentChatProviderChoice: View {
             switch self {
             case .model: "Default model"
             case .effort: "Default effort"
+            case .mode: "Default mode"
             }
         }
 
@@ -40,6 +44,7 @@ struct AgentChatProviderChoice: View {
             switch self {
             case .model: AgentChatModelChoice.defaultsKey(provider)
             case .effort: AgentChatEffortChoice.defaultsKey(provider)
+            case .mode: AgentChatModeChoice.defaultsKey(provider)
             }
         }
 
@@ -47,6 +52,9 @@ struct AgentChatProviderChoice: View {
             switch self {
             case .model: AgentChatModelChoice.aliases(provider)
             case .effort: AgentChatEffortChoice.levels(provider)
+            // What the installed Antigravity reports, once asked; until
+            // then the asking mode, which every turn can ask for.
+            case .mode: [AgentChatModeChoice.asking]
             }
         }
 
@@ -54,7 +62,14 @@ struct AgentChatProviderChoice: View {
             switch self {
             case .model: AgentChatModelChoice.hint(provider)
             case .effort: AgentChatEffortChoice.hint(provider)
+            case .mode: AgentChatModeChoice.hint(provider)
             }
+        }
+
+        /// Whether a chat with this provider shows this control. Only
+        /// Antigravity has modes to choose.
+        func isOffered(_ provider: AgentChatWireProvider) -> Bool {
+            self != .mode || provider == .antigravity
         }
     }
 
@@ -77,6 +92,7 @@ struct AgentChatProviderChoice: View {
     @AppStorage(AgentChatEffortChoice.defaultsKey(.openCode)) private var openCodeEffort = ""
     @AppStorage(AgentChatModelChoice.defaultsKey(.antigravity)) private var antigravityModel = ""
     @AppStorage(AgentChatEffortChoice.defaultsKey(.antigravity)) private var antigravityEffort = ""
+    @AppStorage(AgentChatModeChoice.defaultsKey(.antigravity)) private var antigravityMode = ""
 
     /// This chat's own choices, held by the pane the chat is in so that the
     /// controls and the run all read one copy.
@@ -108,6 +124,8 @@ struct AgentChatProviderChoice: View {
         case (.effort, .openCode): $openCodeEffort
         case (.model, .antigravity): $antigravityModel
         case (.effort, .antigravity): $antigravityEffort
+        // Shown for Antigravity alone (`Kind.isOffered`).
+        case (.mode, _): $antigravityMode
         }
     }
 
@@ -154,9 +172,17 @@ struct AgentChatProviderChoice: View {
             case .model: return antigravity.models.map(\.value)
             case .effort:
                 if let levels = antigravity.levels(for: chatModel) { return levels.map(\.value) }
+            case .mode: return antigravity.offeredModes.map(\.value)
             }
         }
         return kind.offered(wire)
+    }
+
+    /// The modes Antigravity reports that Lamp holds back, shown in the
+    /// menu but not chosen, so the reader knows they exist and why.
+    private var heldBack: [String] {
+        guard kind == .mode, let antigravity else { return [] }
+        return antigravity.modes.map(\.value).filter { !AgentChatModeChoice.isOffered($0) }
     }
 
     /// What a menu calls a value: the provider's own name where it gives one.
@@ -165,6 +191,7 @@ struct AgentChatProviderChoice: View {
         switch kind {
         case .model: return antigravity.modelName(value)
         case .effort: return antigravity.levelName(value, model: chatModel)
+        case .mode: return antigravity.modeName(value)
         }
     }
 
@@ -176,12 +203,18 @@ struct AgentChatProviderChoice: View {
         return "\(provider.shortName) default"
     }
 
-    private var chosen: String? { AgentChatModelChoice.canonical(value) }
+    /// For a mode, one Lamp does not offer — kept from before, or typed —
+    /// counts as none: the turn asks for the asking mode instead.
+    private var chosen: String? {
+        let chosen = AgentChatModelChoice.canonical(value)
+        if kind == .mode, let mode = chosen, !AgentChatModeChoice.isOffered(mode) { return nil }
+        return chosen
+    }
 
     /// Whether this setting can reach the provider as things stand.
     private var isAvailable: Bool {
         switch kind {
-        case .model: true
+        case .model, .mode: true
         case .effort:
             AgentChatEffortChoice.isAvailable(provider: wire, model: chatModel)
                 && antigravity?.levels(for: chatModel)?.isEmpty != true
@@ -200,27 +233,43 @@ struct AgentChatProviderChoice: View {
     private var picker: some View {
         Menu {
             if isAvailable {
-                Button {
-                    choose("")
-                } label: {
-                    Label(defaultTitle, systemImage: chosen == nil ? "checkmark" : "")
+                // Antigravity's own default mode is one of those it lists,
+                // and is what a chat with none chosen asks for.
+                if kind != .mode {
+                    Button {
+                        choose("")
+                    } label: {
+                        Label(defaultTitle, systemImage: chosen == nil ? "checkmark" : "")
+                    }
                 }
                 if !offered.isEmpty {
-                    Divider()
+                    if kind != .mode { Divider() }
                     ForEach(offered, id: \.self) { option in
                         Button {
                             choose(option)
                         } label: {
-                            Label(title(option), systemImage: chosen == option ? "checkmark" : "")
+                            Label(title(option), systemImage: isChecked(option) ? "checkmark" : "")
                         }
                     }
                 }
-                Divider()
-                // Something the reader knows and this build does not: the only
-                // way a picker outlives the list it was written with.
-                Button(chosen == nil || offered.contains(chosen ?? "") ? "Other \(kind.title)…" : "Change…") {
-                    typed = value
-                    isEditing = true
+                if !heldBack.isEmpty {
+                    Divider()
+                    ForEach(heldBack, id: \.self) { option in
+                        Button(title(option)) {}
+                            .disabled(true)
+                            .help(AgentChatModeChoice.heldBackReason)
+                    }
+                }
+                // A mode is one Antigravity reports, never one typed: a
+                // typed one would be held back anyway.
+                if kind != .mode {
+                    Divider()
+                    // Something the reader knows and this build does not: the
+                    // only way a picker outlives the list it was written with.
+                    Button(chosen == nil || offered.contains(chosen ?? "") ? "Other \(kind.title)…" : "Change…") {
+                        typed = value
+                        isEditing = true
+                    }
                 }
             } else {
                 Text(unavailableReason)
@@ -245,7 +294,7 @@ struct AgentChatProviderChoice: View {
         .fixedSize()
         .help(helpText)
         .accessibilityLabel(kind.title)
-        .accessibilityValue(chosen.map(title) ?? defaultTitle)
+        .accessibilityValue(chosen.map(title) ?? (kind == .mode ? title(AgentChatModeChoice.asking) : defaultTitle))
         .popover(isPresented: $isEditing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(kind.title).font(.headline)
@@ -276,8 +325,17 @@ struct AgentChatProviderChoice: View {
         }
     }
 
+    /// Whether `option` is what this chat runs with; a chat with no mode
+    /// chosen runs in the asking one.
+    private func isChecked(_ option: String) -> Bool {
+        kind == .mode ? (chosen ?? AgentChatModeChoice.asking) == option : chosen == option
+    }
+
     private var helpText: String {
         guard isAvailable else { return unavailableReason }
+        if kind == .mode, chosen == nil {
+            return "Mode: \(title(AgentChatModeChoice.asking)), which asks before edits and commands"
+        }
         guard let chosen else {
             return "\(kind.title): whatever \(provider.shortName) uses by default"
         }
@@ -316,10 +374,12 @@ struct AgentChatProviderChoice: View {
         let written = editsTheModelsVariant
             ? AgentChatOpenCodeVariants.applying(variant: trimmed, to: chatModel)
             : trimmed
-        var updated = chatChoices
-        updated.set(written, for: writtenKey)
-        if let workspace { try? AgentChatChoicesStore.save(updated, in: workspace) }
-        chatChoices = updated
+        if let workspace {
+            chatChoices = (try? AgentChatChoicesStore.setting(written, for: writtenKey, over: chatChoices, in: workspace))
+                ?? { var updated = chatChoices; updated.set(written, for: writtenKey); return updated }()
+        } else {
+            chatChoices.set(written, for: writtenKey)
+        }
         // And what the app remembers, so the next new chat opens on this one's
         // choice rather than on the provider's default. Chats already open keep
         // what was pinned into them.
@@ -374,7 +434,8 @@ enum AgentChatOwnChoices {
             providerID: current.rawValue,
             provider: wire,
             model: UserDefaults.standard.string(forKey: AgentChatModelChoice.defaultsKey(wire)) ?? "",
-            effort: UserDefaults.standard.string(forKey: AgentChatEffortChoice.defaultsKey(wire)) ?? ""
+            effort: UserDefaults.standard.string(forKey: AgentChatEffortChoice.defaultsKey(wire)) ?? "",
+            mode: UserDefaults.standard.string(forKey: AgentChatModeChoice.defaultsKey(wire)) ?? ""
         )
         if result.changed { try? AgentChatChoicesStore.save(result.choices, in: workspace) }
         return result.choices

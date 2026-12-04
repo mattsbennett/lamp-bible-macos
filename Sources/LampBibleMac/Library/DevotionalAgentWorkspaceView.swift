@@ -270,7 +270,10 @@ enum AIProviderCommandRunner {
                 // answer at all: kept, the unread models would show levels
                 // they may not have for the rest of the app's run.
                 if !interrupted {
-                    catalogue = AgentACPCatalogue(models: models.choices, defaultModel: models.current, levels: levels)
+                    catalogue = AgentACPCatalogue(
+                        models: models.choices, defaultModel: models.current, levels: levels,
+                        modes: AgentACPCatalogue.modes(in: result)
+                    )
                 }
             }
             send(["id": nextID, "method": "session/close", "params": ["sessionId": sessionID]])
@@ -2017,6 +2020,12 @@ struct DevotionalAgentWorkspaceView: View {
             kind: .effort, provider: selectedProvider, workspace: workspaceURL,
             chatChoices: $chatChoices
         )
+        if AgentChatProviderChoice.Kind.mode.isOffered(selectedProvider.wireProvider) {
+            AgentChatProviderChoice(
+                kind: .mode, provider: selectedProvider, workspace: workspaceURL,
+                chatChoices: $chatChoices
+            )
+        }
     }
 
     @ViewBuilder

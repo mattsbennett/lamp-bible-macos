@@ -368,7 +368,8 @@ public extension LampAgentRemoteHosting {
             remembered[appProviderKey] = chosenProvider
             updated = AgentChatChoicesPin.pinning(
                 updated, providerID: chosenProvider, provider: provider,
-                model: appDefault(modelKey) ?? "", effort: appDefault(effortKey) ?? ""
+                model: appDefault(modelKey) ?? "", effort: appDefault(effortKey) ?? "",
+                mode: appDefault(AgentChatModeChoice.defaultsKey(provider)) ?? ""
             ).choices
         }
         for name in [change.model, change.effort].compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) })

@@ -556,6 +556,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         sessionID: String?,
         model: String?,
         effort: String?,
+        sessionMode: String? = nil,
         prompt: String,
         access: AgentChatAccess = .standard,
         answerSeconds: Double = AgentCodexRun.answerSeconds,
@@ -567,7 +568,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                 continuation.resume(returning: runACPSynchronously(
                     executableName: executableName, workingDirectory: workingDirectory, mode: mode,
                     writingServer: writingServer,
-                    sessionID: sessionID, model: model, effort: effort, prompt: prompt, access: access,
+                    sessionID: sessionID, model: model, effort: effort, sessionMode: sessionMode, prompt: prompt, access: access,
                     answerSeconds: answerSeconds, onLine: onLine, onApprovals: onApprovals
                 ))
             }
@@ -582,6 +583,7 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
         sessionID resumed: String?,
         model: String?,
         effort: String?,
+        sessionMode: String?,
         prompt: String,
         access: AgentChatAccess,
         answerSeconds: Double,
@@ -876,10 +878,14 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     // A model or level Antigravity does not know is said (the
                     // error is in the output) and the turn goes on without it;
                     // any other error ends the turn.
-                    if message["error"] != nil, method == "session/set_mode", mode.isReadOnly {
-                        // Without the asking mode, actions the session's own
-                        // mode approves would never reach Lamp's rule.
-                        refusal = "Antigravity wouldn’t switch to asking before it acts, so Lamp didn’t send this reader question."
+                    if message["error"] != nil, method == "session/set_mode" {
+                        // Without a mode that asks, actions the session's own
+                        // mode approves would never reach Lamp's rule: a
+                        // resumed session keeps the mode it last had, and a
+                        // new one may open on the reader's own.
+                        refusal = mode.isReadOnly
+                            ? "Antigravity wouldn’t switch to asking before it acts, so Lamp didn’t send this reader question."
+                            : "Antigravity wouldn’t switch to a mode that asks before it acts, so Lamp didn’t send this message."
                         failed = true
                         break reading
                     }
@@ -901,7 +907,9 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                             break reading
                         }
                         stateLock.lock(); session = sessionID; stateLock.unlock()
-                        configurationQueue = AgentACPRun.configuration(sessionID: sessionID, model: model, effort: effort)
+                        configurationQueue = AgentACPRun.configuration(
+                            sessionID: sessionID, model: model, effort: effort, mode: sessionMode
+                        )
                         if isCancelled { break reading }
                         if !configurationQueue.isEmpty {
                             let next = configurationQueue.removeFirst()
@@ -4423,6 +4431,10 @@ final class NativeAgentChatModel: ObservableObject {
             for: AgentChatEffortChoice.defaultsKey(wire),
             orAppDefault: UserDefaults.standard.string(forKey: AgentChatEffortChoice.defaultsKey(wire))
         )
+        let chosenMode = chatChoices.value(
+            for: AgentChatModeChoice.defaultsKey(wire),
+            orAppDefault: UserDefaults.standard.string(forKey: AgentChatModeChoice.defaultsKey(wire))
+        )
         let onLine: @Sendable (String) -> Void = { line in
             let parsed = AgentChatWireParser.parse(line, provider: wire)
             guard !parsed.isEmpty else { return }
@@ -4570,6 +4582,7 @@ final class NativeAgentChatModel: ObservableObject {
                 sessionID: resumedSessionID,
                 model: chosenModel,
                 effort: chosenEffort,
+                sessionMode: chosenMode,
                 prompt: prompt,
                 access: access,
                 onLine: onLine,
