@@ -663,8 +663,10 @@ public enum LampStudioDesign {
     /// A count setting's value as its control says it: whole, and any
     /// finite number, since a workspace page's schema may bound a count past
     /// what an `Int` holds (Codex, round 1 on item 10's eighth commit).
+    /// Half up, as the kit's `Math.round` rounds what it draws.
     public static func countText(_ value: Double) -> String {
-        let whole = value.rounded()
+        let down = value.rounded(.down)
+        let whole = value - down >= 0.5 ? down + 1 : down
         return whole == 0 ? "0" : String(format: "%.0f", whole)
     }
 
@@ -859,24 +861,31 @@ public final class LampStudioDesigner {
     /// outside it only so, by drawing it; and by what was drawn, not by
     /// slide, so a read for one slide speaks for another drawing the same
     /// page alike (Codex, round 1 on item 10's eighth commit).
-    public private(set) var readings: [String: String] = [:]
+    public private(set) var readings: [Data: String] = [:]
 
     /// What a drawing's fingerprint follows but the page's files: the page
-    /// in its writing's workspace, the settings' bytes, the tokens and inks
-    /// the page is handed, and the size.
+    /// in its writing's workspace, the settings, the tokens and inks the
+    /// page is handed, and the size. As bytes, as the fingerprint hashes
+    /// them: two spellings Swift's `String` holds equal, `é` composed and
+    /// decomposed, are two drawings (Codex, round 2 on item 10's eighth
+    /// commit).
     static func readingKey(
         page: String, writingID: String?, settings: [String: LampPresentationSlideDesign.Setting],
         theme: LampPresentationTheme, size: LampDesignRenderer.Size
-    ) -> String {
+    ) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let values = (try? encoder.encode(settings)).map { String(decoding: $0, as: UTF8.self) } ?? ""
         var tokens = LampDesignRenderer.Tokens(theme: theme, height: size.height)
         tokens.notes = []
         let look = tokens.properties.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
             + LampDesignRenderer.inkColors(of: theme).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-        return ([schemaKey(page: page, writingID: writingID), values, "\(size.width)x\(size.height)"] + look)
-            .joined(separator: "\u{0}")
+        var key = Data()
+        for part in [Data(schemaKey(page: page, writingID: writingID).utf8), (try? encoder.encode(settings)) ?? Data(),
+                     Data("\(size.width)x\(size.height)".utf8)] + look.map({ Data($0.utf8) }) {
+            key.append(part)
+            key.append(0)
+        }
+        return key
     }
     /// Why a slide's last drawing failed, until one lands.
     public private(set) var failures: [String: String] = [:]

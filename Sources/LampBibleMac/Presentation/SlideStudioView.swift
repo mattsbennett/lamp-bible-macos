@@ -5241,6 +5241,14 @@ private struct StudioDesignSettings: View {
         }
     }
 
+    /// Draws the design again, and looks for its page again: one gone
+    /// since it was last looked for is said, not left behind a button that
+    /// does nothing (Codex, round 2 on item 10's eighth commit).
+    private func drawAgain() {
+        designer.drawAgain(slide, in: deck)
+        found = (key, designer.source(of: page, writingID: deck.writingID))
+    }
+
     @ViewBuilder
     private var settingsControls: some View {
         if let schema = designer.schema(for: page, writingID: deck.writingID) {
@@ -5274,7 +5282,7 @@ private struct StudioDesignSettings: View {
             // (core record 0137): the slide draws its ground meanwhile.
             HStack(spacing: 8) {
                 Text("This design’s picture is missing.").font(.caption).foregroundStyle(.secondary)
-                Button("Draw Again") { designer.drawAgain(slide, in: deck) }
+                Button("Draw Again") { drawAgain() }
                     .controlSize(.small)
             }
         } else if designer.isStale(slide, in: deck) {
@@ -5284,7 +5292,7 @@ private struct StudioDesignSettings: View {
             HStack(spacing: 8) {
                 Text("This design’s picture is no longer what its page draws.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Draw Again") { designer.drawAgain(slide, in: deck) }
+                Button("Draw Again") { drawAgain() }
                     .controlSize(.small)
             }
         }

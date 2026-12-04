@@ -422,6 +422,20 @@ struct StudioWorkspacePageTests {
         #expect(LampStudioDesign.countText(3.4) == "3")
         #expect(LampStudioDesign.countText(-0.2) == "0")
         #expect(LampStudioDesign.countText(1e30).count == 31)
+        // Half up, as the kit draws it.
+        #expect(LampStudioDesign.countText(-1.5) == "-1" && LampStudioDesign.countText(2.5) == "3")
+    }
+
+    /// Two spellings of a setting Swift holds equal are two drawings to the
+    /// fingerprint, and two readings.
+    @Test func readingsAreKeptByTheSettingsBytes() {
+        func key(_ text: String) -> Data {
+            LampStudioDesigner.readingKey(
+                page: Self.page, writingID: Self.writingID, settings: ["word": .text(text)], theme: .vespers, size: .widescreen
+            )
+        }
+        #expect(key("\u{E9}") != key("e\u{301}"))
+        #expect(key("\u{E9}") == key("\u{E9}"))
     }
 
     /// A drawing, and a batch, begun for the deck from one writing land
