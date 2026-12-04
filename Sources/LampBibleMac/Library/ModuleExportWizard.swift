@@ -64,16 +64,10 @@ struct ModuleExportWizard: View {
 
     @State private var selectedChoiceID: String
     @State private var format = LampModuleExportFormat.lamp
-    @State private var isExporting = false
     @State private var errorMessage: String?
-    /// For a book or commentary: what core's dry run found to carry, once
-    /// it has answered for the module chosen. Nil while it counts, and for
-    /// every other kind.
-    @State private var mediaOffer: LampExportWithMedia.Offer?
-    @State private var includeMedia = false
-    /// What an export with media carried, shown in place of the footer's
-    /// buttons until the sheet is closed.
-    @State private var exportedMedia: String?
+    /// The offer of a book's or commentary's media files and the export
+    /// running, which outlasts any change to the selection.
+    @State private var media = LampExportWithMedia.SheetState()
 
     init(choices: [ModuleExportChoice], initialChoiceID: String?) {
         self.choices = choices
@@ -91,17 +85,16 @@ struct ModuleExportWizard: View {
         selectedChoice?.supportedFormats.contains(.markdown) == true
     }
 
-    /// The installed book or commentary chosen, being exported as a
-    /// `.lamp`: the only export that can carry its media files.
-    private var moduleThatCanCarryMedia: LampInstalledModule? {
-        guard format == .lamp, let choice = selectedChoice, case .installed(let module) = choice.source,
-              LampExportWithMedia.canCarryMedia(module.kind) else { return nil }
+    private var selectedInstalledModule: LampInstalledModule? {
+        guard let choice = selectedChoice, case .installed(let module) = choice.source else { return nil }
         return module
     }
 
-    private var exportsMedia: Bool {
-        guard moduleThatCanCarryMedia != nil, includeMedia, case .include? = mediaOffer else { return false }
-        return true
+    /// The installed book or commentary chosen, being exported as a
+    /// `.lamp`: the only export that can carry its media files, and the
+    /// only one counted.
+    private var dryRunKey: String? {
+        LampExportWithMedia.dryRunKey(installed: selectedInstalledModule, format: format)
     }
 
     var body: some View {
@@ -139,7 +132,7 @@ struct ModuleExportWizard: View {
                     .accessibilityLabel("Format: Lamp Module")
                 }
 
-                if moduleThatCanCarryMedia != nil {
+                if media.offerKey != nil {
                     mediaRows
                 }
 
@@ -151,23 +144,23 @@ struct ModuleExportWizard: View {
                 }
             }
             .formStyle(.grouped)
-            .disabled(isExporting || exportedMedia != nil)
+            .disabled(media.isExporting || media.exported != nil)
             .onChange(of: selectedChoiceID) { _, _ in
                 if !supportsMarkdown { format = .lamp }
             }
-            .task(id: selectedChoiceID) { await countMedia() }
+            .task(id: dryRunKey) { await countMedia(for: dryRunKey) }
 
             Divider()
             HStack(spacing: 8) {
-                if let exportedMedia {
-                    Label(exportedMedia, systemImage: "checkmark.circle")
+                if let exported = media.exported {
+                    Label(exported, systemImage: "checkmark.circle")
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Done") { dismiss() }
                         .buttonStyle(.lampProminent)
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    if isExporting, exportsMedia {
+                    if media.isBusyWithMedia {
                         ProgressView().controlSize(.small)
                         Text("Exporting with media files…")
                             .foregroundStyle(.secondary)
@@ -176,30 +169,30 @@ struct ModuleExportWizard: View {
                     Button("Cancel", role: .cancel) { dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .buttonStyle(.lampSecondary)
-                        .disabled(isExporting && exportsMedia)
+                        .disabled(media.isBusyWithMedia)
                     Button("Export…", systemImage: "square.and.arrow.up") {
                         chooseDestinationAndExport()
                     }
                     .buttonStyle(.lampProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(selectedChoice == nil || isExporting)
+                    .disabled(selectedChoice == nil || media.isExporting)
                     .help("Choose where to save the exported module")
                 }
             }
             .padding(16)
         }
         .frame(width: 540, height: 440)
-        .interactiveDismissDisabled(isExporting && exportsMedia)
+        .interactiveDismissDisabled(media.isBusyWithMedia)
         .alert(
             "Module Could Not Be Exported",
             isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
+                get: { errorMessage != nil || media.failed != nil },
+                set: { if !$0 { errorMessage = nil; media.dismissFailure() } }
             )
         ) {
-            Button("OK") { errorMessage = nil }
+            Button("OK") { errorMessage = nil; media.dismissFailure() }
         } message: {
-            Text(errorMessage ?? "The module could not be exported.")
+            Text(errorMessage ?? media.failed ?? "The module could not be exported.")
         }
     }
 
@@ -208,7 +201,7 @@ struct ModuleExportWizard: View {
     /// none where that helps.
     @ViewBuilder
     private var mediaRows: some View {
-        switch mediaOffer {
+        switch media.offer {
         case nil:
             LabeledContent("Media files") {
                 HStack(spacing: 6) {
@@ -218,7 +211,7 @@ struct ModuleExportWizard: View {
                 }
             }
         case .include(_, let size, let notes)?:
-            Toggle(isOn: $includeMedia) {
+            Toggle(isOn: $media.includeMedia) {
                 Text("Include media files")
                 Text(size)
             }
@@ -240,23 +233,22 @@ struct ModuleExportWizard: View {
         }
     }
 
-    /// Asks core what an export with media would carry, on the library's
-    /// actor rather than the main thread, for the module chosen. A newer
-    /// choice cancels this one, whose answer is then dropped.
-    private func countMedia() async {
-        mediaOffer = nil
-        includeMedia = false
-        guard let choice = selectedChoice, case .installed(let module) = choice.source,
-              LampExportWithMedia.canCarryMedia(module.kind) else { return }
+    /// Asks core what an export with media would carry for the selection
+    /// keyed `key`, on the library's actor rather than the main thread. No
+    /// key, as for Markdown, counts nothing. A newer selection cancels this
+    /// one, and its answer is then dropped.
+    private func countMedia(for key: String?) async {
+        media.select(key)
+        guard let key, let module = selectedInstalledModule else { return }
         let offer = await LampExportWithMedia.offer(for: module, in: model.library)
-        guard !Task.isCancelled, selectedChoiceID == choice.id else { return }
-        mediaOffer = offer
+        guard !Task.isCancelled else { return }
+        media.answer(offer, for: key)
     }
 
     private var formatDescription: String {
         switch format {
         case .lamp:
-            if exportsMedia {
+            if media.exportsMedia {
                 "A copy of the original module with its media files inside, for another library or a phone to install with them."
             } else if let choice = selectedChoice, case .personal = choice.source {
                 "A portable snapshot of the current personal collection, preserving its structured content and metadata."
@@ -280,20 +272,15 @@ struct ModuleExportWizard: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
 
-        isExporting = true
         errorMessage = nil
-        if exportsMedia, case .installed(let module) = choice.source {
+        if media.exportsMedia, case .installed(let module) = choice.source {
+            media.start(.withMedia)
             Task {
-                switch await LampExportWithMedia.export(module, from: model.library, to: destinationURL) {
-                case .exported(let words):
-                    exportedMedia = words
-                case .failed(let words):
-                    errorMessage = words
-                }
-                isExporting = false
+                media.end(await LampExportWithMedia.export(module, from: model.library, to: destinationURL))
             }
             return
         }
+        media.start(.plain)
         Task {
             do {
                 switch choice.source {
@@ -314,7 +301,7 @@ struct ModuleExportWizard: View {
             } catch {
                 errorMessage = error.localizedDescription
             }
-            isExporting = false
+            media.endPlain()
         }
     }
 }

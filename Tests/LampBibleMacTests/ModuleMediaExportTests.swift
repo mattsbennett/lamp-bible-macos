@@ -8,10 +8,16 @@ import Testing
 /// what it says (plan step M2).
 ///
 /// These test the seam the sheet calls, `LampExportWithMedia`, not the
-/// SwiftUI sheet: `ModuleExportWizard` shows `offer(for:in:)` as its rows and
-/// runs `export(_:from:to:)` on Export, and nothing else in it decides what
-/// is offered or said.
+/// SwiftUI sheet: `ModuleExportWizard` keys its dry run by `dryRunKey`,
+/// holds its offer and the export running in `SheetState`, shows
+/// `offer(for:in:)` as its rows and runs `export(_:from:to:)` on Export, and
+/// nothing else in it decides what is offered or said.
+///
+/// Wording is checked in `en_US`, named, so a Mac set to another region
+/// reads the same; the user sees their own.
 struct ModuleMediaExportTests {
+    static let en = Locale(identifier: "en_US")
+
     private func count(files: Int = 0, bytes: Int64 = 0, missing: Int = 0, notCarried: Int = 0) -> LampModuleMediaExport {
         var count = LampModuleMediaExport()
         count.files = files
@@ -21,19 +27,35 @@ struct ModuleMediaExportTests {
         return count
     }
 
+    private func offer(_ kind: LampModuleKind, _ count: Result<LampModuleMediaExport, Error>) -> LampExportWithMedia.Offer {
+        LampExportWithMedia.offer(kind: kind, count: count, locale: Self.en)
+    }
+
+    /// A book's.
+    private func offer(_ count: Result<LampModuleMediaExport, Error>) -> LampExportWithMedia.Offer {
+        offer(.book, count)
+    }
+
     // MARK: - The offer
 
     @Test func filesToCarryAreOfferedWithTheirCountAndSize() {
         let found = count(files: 314, bytes: 57_000_000)
-        #expect(
-            LampExportWithMedia.offer(kind: .book, count: .success(found))
-                == .include(found, size: "314 files, 57 MB", notes: [])
-        )
+        #expect(offer(.success(found)) == .include(found, size: "314 files, 57 MB", notes: []))
         let one = count(files: 1, bytes: 17)
+        #expect(offer(.commentary, .success(one)) == .include(one, size: "1 file, 17 bytes", notes: []))
+    }
+
+    /// Counts and sizes are written in the locale asked for, the user's in
+    /// the sheet: a French Mac reads its own digits.
+    @Test func countsAndSizesAreWrittenInTheLocaleAskedFor() {
+        let fr = Locale(identifier: "fr_FR")
+        let found = count(files: 20_000, bytes: 5_500_000_000)
+        #expect(LampExportWithMedia.size(of: found, locale: Self.en) == "20,000 files, 5.5 GB")
         #expect(
-            LampExportWithMedia.offer(kind: .commentary, count: .success(one))
-                == .include(one, size: "1 file, 17 bytes", notes: [])
+            LampExportWithMedia.size(of: found, locale: fr)
+                == "\(20_000.formatted(.number.locale(fr))) files, \(Int64(5_500_000_000).formatted(.byteCount(style: .file).locale(fr)))"
         )
+        #expect(LampExportWithMedia.size(of: found, locale: fr) != LampExportWithMedia.size(of: found, locale: Self.en))
     }
 
     /// Named files that aren't here are said, and so are files here that an
@@ -41,15 +63,12 @@ struct ModuleMediaExportTests {
     @Test func filesNotHereOrNotCarriedAreSaidBesideTheOffer() {
         let found = count(files: 2, bytes: 2_000_000, missing: 12, notCarried: 3)
         #expect(
-            LampExportWithMedia.offer(kind: .book, count: .success(found))
-                == .include(found, size: "2 files, 2 MB", notes: [
-                    "12 named files aren’t in this library and won’t be included.",
-                    "3 files here won’t be included, because an import would refuse them.",
-                ])
+            offer(.success(found)) == .include(found, size: "2 files, 2 MB", notes: [
+                "12 named files aren’t in this library and won’t be included.",
+                "3 files here won’t be included, because an import would refuse them.",
+            ])
         )
-        guard case .include(_, _, let notes) = LampExportWithMedia.offer(
-            kind: .book, count: .success(count(files: 2, bytes: 2, missing: 1, notCarried: 1))
-        ) else {
+        guard case .include(_, _, let notes) = offer(.success(count(files: 2, bytes: 2, missing: 1, notCarried: 1))) else {
             Issue.record("not offered")
             return
         }
@@ -62,63 +81,128 @@ struct ModuleMediaExportTests {
     /// More than an import takes is not offered: core would refuse the
     /// export. Each limit on its own.
     @Test func moreThanAnImportTakesOffersOnlyThePlainExport() {
-        let tooMany = count(files: LampModuleMedia.mostFiles + 1, bytes: 1)
+        #expect(
+            offer(.success(count(files: LampModuleMedia.mostFiles + 1, bytes: 1)))
+                == .plainOnly(reason: "Its media files (20,001 files, 1 byte) are more than Lamp takes in one module, so it exports without them.")
+        )
         let tooLarge = count(files: 2, bytes: LampModuleMedia.largestTotal + 1)
-        for found in [tooMany, tooLarge] {
-            #expect(!found.isWithinLimits)
-            #expect(
-                LampExportWithMedia.offer(kind: .book, count: .success(found))
-                    == .plainOnly(reason: """
-                        Its media files (\(LampExportWithMedia.size(of: found))) are more than Lamp takes \
-                        in one module, so it exports without them.
-                        """)
-            )
-        }
-        let atTheLimit = count(files: LampModuleMedia.mostFiles, bytes: LampModuleMedia.largestTotal)
-        guard case .include = LampExportWithMedia.offer(kind: .book, count: .success(atTheLimit)) else {
-            Issue.record("a count at the limits is within them")
-            return
-        }
+        #expect(!tooLarge.isWithinLimits)
+        #expect(
+            offer(.success(tooLarge)) == .plainOnly(reason: """
+                Its media files (\(LampExportWithMedia.size(of: tooLarge, locale: Self.en))) are more than Lamp takes \
+                in one module, so it exports without them.
+                """)
+        )
+        #expect(offer(.success(count(files: LampModuleMedia.mostFiles, bytes: LampModuleMedia.largestTotal))).isOffered)
     }
 
     /// A throw from the dry run offers only the plain export: core throws
     /// there wherever the export would. A reason is given where it helps.
     @Test func adryRunThatThrowsOffersOnlyThePlainExport() {
         #expect(
-            LampExportWithMedia.offer(kind: .book, count: .failure(LampModuleMedia.ExportError.notUTF8))
+            offer(.failure(LampModuleMedia.ExportError.notUTF8))
                 == .plainOnly(reason: "Its text isn’t stored as UTF-8, so its media files can’t go inside it.")
         )
         #expect(
-            LampExportWithMedia.offer(kind: .commentary, count: .failure(LampLibraryError.moduleNotFound("R")))
+            offer(.commentary, .failure(LampLibraryError.moduleNotFound("R")))
                 == .plainOnly(reason: "Lamp couldn’t read which media files it names, so it exports without them.")
         )
-        #expect(
-            LampExportWithMedia.offer(
-                kind: .book, count: .failure(LampModuleMedia.ExportError.kindCarriesNoMedia(.book))
-            ) == .plainOnly(reason: nil)
-        )
+        #expect(offer(.failure(LampModuleMedia.ExportError.kindCarriesNoMedia(.book))) == .plainOnly(reason: nil))
     }
 
     /// Nothing to carry offers nothing; nothing here of what it names says
     /// so; and a kind other than a book or commentary is never offered,
     /// whatever a count says (owner, D2).
     @Test func nothingToCarryOrAnotherKindOffersOnlyThePlainExport() {
-        #expect(LampExportWithMedia.offer(kind: .book, count: .success(count())) == .plainOnly(reason: nil))
-        #expect(
-            LampExportWithMedia.offer(kind: .book, count: .success(count(missing: 3)))
-                == .plainOnly(reason: "None of the 3 media files it names are in this library.")
-        )
-        #expect(
-            LampExportWithMedia.offer(kind: .book, count: .success(count(missing: 1)))
-                == .plainOnly(reason: "The 1 media file it names isn’t in this library.")
-        )
+        #expect(offer(.success(count())) == .plainOnly(reason: nil))
+        #expect(offer(.success(count(missing: 3))) == .plainOnly(reason: "None of the 3 media files it names are in this library."))
+        #expect(offer(.success(count(missing: 1))) == .plainOnly(reason: "The 1 media file it names isn’t in this library."))
         for kind in LampModuleKind.allCases where kind != .book && kind != .commentary {
             #expect(!LampExportWithMedia.canCarryMedia(kind))
-            #expect(
-                LampExportWithMedia.offer(kind: kind, count: .success(count(files: 2, bytes: 2))) == .plainOnly(reason: nil),
-                "\(kind)"
-            )
+            #expect(offer(kind, .success(count(files: 2, bytes: 2))) == .plainOnly(reason: nil), "\(kind)")
         }
+    }
+
+    /// Every file here over a limit carries nothing, and the sheet says
+    /// why rather than showing nothing. Found by Codex.
+    @Test func filesHereAnImportWouldRefuseAreAReasonForThePlainExport() {
+        #expect(
+            offer(.success(count(notCarried: 2)))
+                == .plainOnly(reason: "Its 2 media files here can’t be included, because an import would refuse them.")
+        )
+        #expect(
+            offer(.success(count(notCarried: 1)))
+                == .plainOnly(reason: "Its 1 media file here can’t be included, because an import would refuse it.")
+        )
+        #expect(
+            offer(.success(count(missing: 3, notCarried: 2)))
+                == .plainOnly(reason: "None of its media files can be included: 3 aren’t in this library, and an import would refuse the 2 here.")
+        )
+    }
+
+    // MARK: - The sheet's state
+
+    /// Only an installed book or commentary exported as `.lamp` is counted:
+    /// Markdown and every other kind start no dry run. Found by Codex.
+    @Test func onlyALampExportOfABookOrCommentaryIsCounted() {
+        let book = LampInstalledModule(id: "B", kind: .book, name: "Pictures")
+        #expect(LampExportWithMedia.dryRunKey(installed: book, format: .lamp) == "book:B")
+        #expect(LampExportWithMedia.dryRunKey(installed: book, format: .markdown) == nil)
+        let commentary = LampInstalledModule(id: "B", kind: .commentary, name: "Notes")
+        #expect(LampExportWithMedia.dryRunKey(installed: commentary, format: .lamp) == "commentary:B")
+        #expect(LampExportWithMedia.dryRunKey(installed: nil, format: .lamp) == nil)
+        for kind in LampModuleKind.allCases where kind != .book && kind != .commentary {
+            #expect(LampExportWithMedia.dryRunKey(installed: LampInstalledModule(id: "X", kind: kind, name: "X"), format: .lamp) == nil)
+        }
+    }
+
+    /// An offer starts the toggle on (owner, 2026-12-03); a plain-only one
+    /// leaves it off, and an answer for a selection gone is dropped.
+    @Test func anOfferStartsOnAndAStaleAnswerIsDropped() {
+        let found = count(files: 2, bytes: 2)
+        let offered = offer(.success(found))
+        var state = LampExportWithMedia.SheetState()
+        state.select("book:B")
+        #expect(state.offer == nil && !state.exportsMedia)
+        state.answer(offered, for: "book:B")
+        #expect(state.includeMedia && state.exportsMedia)
+
+        state.select("book:C")
+        state.answer(offered, for: "book:B")
+        #expect(state.offer == nil && !state.includeMedia, "an answer for the module no longer chosen")
+        state.answer(.plainOnly(reason: nil), for: "book:C")
+        #expect(!state.includeMedia && !state.exportsMedia)
+
+        state.select(nil)
+        #expect(!state.exportsMedia)
+    }
+
+    /// An export with media keeps the sheet busy, Cancel off, through any
+    /// change of selection (a library refresh removing the module), and
+    /// says what it did when it ends. Found by Codex.
+    @Test func anExportWithMediaHoldsThroughARefreshAndReportsItsEnd() {
+        var state = LampExportWithMedia.SheetState()
+        state.select("book:B")
+        state.answer(offer(.success(count(files: 2, bytes: 2))), for: "book:B")
+        state.start(.withMedia)
+        state.select(nil)
+        state.select("commentary:R")
+        #expect(state.isBusyWithMedia && state.isExporting)
+        state.end(.exported("Exported “Pictures” with 2 media files, 2 bytes."))
+        #expect(!state.isBusyWithMedia && !state.isExporting)
+        #expect(state.exported == "Exported “Pictures” with 2 media files, 2 bytes.")
+
+        var failing = LampExportWithMedia.SheetState()
+        failing.start(.withMedia)
+        failing.select("book:C")
+        failing.end(.failed("why"))
+        #expect(failing.failed == "why" && failing.exported == nil && !failing.isExporting)
+
+        var plain = LampExportWithMedia.SheetState()
+        plain.start(.plain)
+        #expect(plain.isExporting && !plain.isBusyWithMedia)
+        plain.endPlain()
+        #expect(!plain.isExporting)
     }
 
     // MARK: - The words
@@ -142,20 +226,27 @@ struct ModuleMediaExportTests {
              "With its media files it would be larger than Lamp takes in one module. Export it without them."),
         ]
         for (error, words) in cases {
-            #expect(LampExportWithMedia.failure(error) == words)
+            #expect(LampExportWithMedia.failure(error, locale: Self.en) == words)
             #expect(words != error.localizedDescription, "core's own sentence, not plain words: \(error)")
         }
         let other = LampLibraryError.moduleNotFound("B")
-        #expect(LampExportWithMedia.failure(other) == other.localizedDescription)
+        #expect(LampExportWithMedia.failure(other, locale: Self.en) == other.localizedDescription)
     }
 
-    @Test func anExportSaysWhatItCarried() {
+    /// From core's final count: what went, and what didn't (plan D9).
+    @Test func anExportSaysWhatItCarriedAndWhatItLeftOut() {
+        let exported = { LampExportWithMedia.exported("Pictures", $0, locale: Self.en) }
+        #expect(exported(count(files: 314, bytes: 57_000_000)) == "Exported “Pictures” with 314 media files, 57 MB.")
         #expect(
-            LampExportWithMedia.exported("Pictures", count(files: 314, bytes: 57_000_000, missing: 2))
-                == "Exported “Pictures” with 314 media files, 57 MB."
+            exported(count(files: 312, bytes: 57_000_000, missing: 2))
+                == "Exported “Pictures” with 312 media files, 57 MB; 2 named files weren’t in this library."
         )
-        #expect(LampExportWithMedia.exported("Pictures", count(files: 1, bytes: 17)) == "Exported “Pictures” with 1 media file, 17 bytes.")
-        #expect(LampExportWithMedia.exported("Pictures", count()) == "Exported “Pictures” with no media files.")
+        #expect(
+            exported(count(files: 1, bytes: 17, missing: 1, notCarried: 3))
+                == "Exported “Pictures” with 1 media file, 17 bytes; 1 named file wasn’t in this library; 3 files here weren’t included, because an import would refuse them."
+        )
+        #expect(exported(count(notCarried: 1)) == "Exported “Pictures” with no media files; 1 file here wasn’t included, because an import would refuse it.")
+        #expect(exported(count()) == "Exported “Pictures” with no media files.")
     }
 
     // MARK: - A real export, installed elsewhere
@@ -207,15 +298,15 @@ struct ModuleMediaExportTests {
         try libraries.put(ModuleMediaFixture.two, at: "\(folder)/two.png", in: library)
         let bytes = Int64(ModuleMediaFixture.one.count + ModuleMediaFixture.two.count)
 
-        let offer = await LampExportWithMedia.offer(for: module, in: library)
+        let offer = await LampExportWithMedia.offer(for: module, in: library, locale: Self.en)
         let expected = count(files: 2, bytes: bytes, missing: 1)
-        #expect(offer == .include(expected, size: LampExportWithMedia.size(of: expected), notes: [
+        #expect(offer == .include(expected, size: LampExportWithMedia.size(of: expected, locale: Self.en), notes: [
             "1 named file isn’t in this library and won’t be included.",
         ]))
 
         let destination = libraries.exports.appendingPathComponent("\(module.id).lamp")
-        let outcome = await LampExportWithMedia.export(module, from: library, to: destination)
-        #expect(outcome == .exported(LampExportWithMedia.exported(module.name, expected)))
+        let outcome = await LampExportWithMedia.export(module, from: library, to: destination, locale: Self.en)
+        #expect(outcome == .exported(LampExportWithMedia.exported(module.name, expected, locale: Self.en)))
 
         let installation = try await libraries.other.installReporting(from: destination)
         var placed = LampLibraryAddition.MediaTally()
@@ -227,6 +318,30 @@ struct ModuleMediaExportTests {
         #expect(!FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("gone.png").path))
         let stored = try #require(try ModuleMediaFixture.storedModule(in: libraries.other.rootURL))
         #expect(try !ModuleMediaFixture.tables(inModule: Data(contentsOf: stored)).contains("module_media"))
+    }
+
+    /// A file gone between the dry run and the export is said by the
+    /// export's own count as not here, and the rest still go (plan D9).
+    /// Found by Codex.
+    @Test func afileGoneAfterTheDryRunIsSaidAsNotHere() async throws {
+        let libraries = try Libraries()
+        defer { libraries.remove() }
+        let library = libraries.library
+        let module = try await library.install(
+            from: ModuleMediaFixture.book(id: "B", pictures: ["one.png", "two.png", "gone.png"], in: libraries.fixtures)
+        )
+        try libraries.put(ModuleMediaFixture.one, at: "Media/Books/B/one.png", in: library)
+        try libraries.put(ModuleMediaFixture.two, at: "Media/Books/B/two.png", in: library)
+        #expect(await LampExportWithMedia.offer(for: module, in: library, locale: Self.en).isOffered)
+
+        try FileManager.default.removeItem(at: library.rootURL.appendingPathComponent("Media/Books/B/two.png"))
+        let destination = libraries.exports.appendingPathComponent("B.lamp")
+        #expect(
+            await LampExportWithMedia.export(module, from: library, to: destination, locale: Self.en)
+                == .exported("Exported “Pictures” with 1 media file, \(ModuleMediaFixture.one.count) bytes; 2 named files weren’t in this library.")
+        )
+        let installation = try await libraries.other.installReporting(from: destination)
+        #expect(installation.media.files.map(\.path) == ["one.png"])
     }
 
     /// A real dry run that throws, with the module's stored file gone,
