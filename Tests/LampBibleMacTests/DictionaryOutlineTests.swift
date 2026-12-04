@@ -74,22 +74,15 @@ struct DictionaryOutlineTests {
         #expect(passages.map(\.endReference) == [nil, 27_007_029])
     }
 
-    @Test func twoListsPrintedAlikeEachOpenTheirOwnPassages() {
-        let text = "Dn 7:21, 28; so Mt 7:21, 28"
-        let daniel = [27_007_021, 27_007_028].map { LampScriptureLink(text: "7:21, 28", startReference: $0) }
-        let matthew = [40_007_021, 40_007_028].map { LampScriptureLink(text: "7:21, 28", startReference: $0) }
-        let placed = ScriptureLinkPlacement.place(daniel + matthew, in: text)
-        #expect(placed.map(\.links) == [daniel, matthew])
-        #expect(placed.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [3, 19])
-    }
-
-    @Test func aLinkTheLabelDoesNotCountJoinsTheListBeforeIt() {
-        let text = "7:21 and nothing else"
-        let links = [27_007_021, 27_007_028].map { LampScriptureLink(text: "7:21", startReference: $0) }
-        #expect(ScriptureLinkPlacement.place(links, in: text).map(\.links) == [links])
-        #expect(ScriptureLinkPlacement.passageCount(in: "1:1, 3; 5") == 3)
-        #expect(ScriptureLinkPlacement.passageCount(in: "Gen 1:1") == 1)
-        #expect(ScriptureLinkPlacement.passageCount(in: "") == 1)
+    @Test func citationsWrittenAlikeEachKeepTheirOwnPlace() {
+        // A verse written "1,5", as some lexicons do, is one passage: two
+        // such citations link each where it stands, as they always did.
+        let text = "Gn 1,5; Ex 1,5"
+        let genesis = LampScriptureLink(text: "1,5", startReference: 1_001_005)
+        let exodus = LampScriptureLink(text: "1,5", startReference: 2_001_005)
+        let placed = ScriptureLinkPlacement.place([genesis, exodus], in: text)
+        #expect(placed.map(\.links) == [[genesis], [exodus]])
+        #expect(placed.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [3, 11])
     }
 
     @Test func aLabelPrintedTwiceStillLinksEachPlaceToItsOwnPassage() {

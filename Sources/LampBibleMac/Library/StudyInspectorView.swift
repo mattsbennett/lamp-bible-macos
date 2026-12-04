@@ -4511,16 +4511,14 @@ extension LampScriptureLink {
 }
 
 /// Where a text's passage links go: each at the first place its label
-/// stands that no earlier link has taken. A source can print one label for
-/// several passages ("7:21, 28"), each its own link with that label; before,
-/// all but the first were dropped, so only the first passage opened.
-///
-/// Core gives a list's passages one after another, so a run of links with
-/// one label is cut into lists as long as the label names ("7:21, 28" is
-/// two), each placed as one link. Two citations printed alike in one sense
-/// (Daniel's "7:21, 28" and Matthew's) then each open their own passages.
-/// A link left over, where the label names fewer than it carries, joins
-/// the list before it with that label.
+/// stands that no earlier link has taken, as before. A source can print one
+/// label for several passages ("7:21, 28"), each its own link with that
+/// label; where its label has no place left, a link joins the earlier one
+/// with that label rather than being dropped, so every passage of a list
+/// can be reached from it. Where one sense prints the same label for two
+/// citations, which passages belong to which isn't known until core says
+/// which annotation each link came from; until then the later citation's
+/// passages may open from the earlier label, as some did before.
 enum ScriptureLinkPlacement {
     struct Placed: Equatable {
         let range: Range<String.Index>
@@ -4529,41 +4527,15 @@ enum ScriptureLinkPlacement {
 
     static func place(_ links: [LampScriptureLink], in text: String) -> [Placed] {
         var placed: [(range: Range<String.Index>, label: String, links: [LampScriptureLink])] = []
-        for list in lists(links) {
-            let label = list[0].inlineLabel
+        for link in links {
+            let label = link.inlineLabel
             if let range = firstAvailableRange(of: label, in: text, occupiedRanges: placed.map(\.range)) {
-                placed.append((range, label, list))
+                placed.append((range, label, [link]))
             } else if let index = placed.lastIndex(where: { $0.label == label }) {
-                placed[index].links += list
+                placed[index].links.append(link)
             }
         }
         return placed.map { Placed(range: $0.range, links: $0.links) }
-    }
-
-    /// The links cut into the lists their labels name: each run of links
-    /// with one label, in pieces as long as the label's list.
-    static func lists(_ links: [LampScriptureLink]) -> [[LampScriptureLink]] {
-        var lists: [[LampScriptureLink]] = []
-        var runLabel: String?
-        for link in links {
-            let label = link.inlineLabel
-            if label == runLabel, let last = lists.last,
-               last.count < passageCount(in: label) {
-                lists[lists.count - 1].append(link)
-            } else {
-                lists.append([link])
-            }
-            runLabel = label
-        }
-        return lists
-    }
-
-    /// How many passages a printed label names: its pieces between commas
-    /// and semicolons that hold a number ("7:21, 28" is two, "Gen 1:1" one).
-    static func passageCount(in label: String) -> Int {
-        let pieces = label.split(whereSeparator: { $0 == "," || $0 == ";" })
-            .filter { $0.contains(where: \.isNumber) }
-        return max(pieces.count, 1)
     }
 
     /// Links printed apart from the text, one entry for each label, in the
