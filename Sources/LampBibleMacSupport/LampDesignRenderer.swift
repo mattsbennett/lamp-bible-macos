@@ -54,6 +54,19 @@ public final class LampDesignRenderer {
         let name = page.dropFirst(kitPagePrefix.count)
         return name.hasSuffix(".html") && !name.contains("/") && !name.hasPrefix(".") && name.count > ".html".count
     }
+    /// Whether `page` names a page in a workspace's `Assets` that a drawing
+    /// may serve: an HTML page under `Assets/`, and not under `Assets/lamp/`,
+    /// whose address would be the kit's or three.js's, served before Assets,
+    /// so it would draw Lamp's file, not its own (Codex round 3 on item 10's
+    /// third commit). A safe asset path first, so the checks after it, which
+    /// read its slashes and dots by characters, read what a walk would split
+    /// at.
+    nonisolated public static func isWorkspacePage(_ page: String) -> Bool {
+        guard LampPresentationDeckValidator.isSafeAssetPath(page), page.hasPrefix(assets + "/") else { return false }
+        let inAssets = String(page.dropFirst(assets.count + 1))
+        return !inAssets.lowercased().hasPrefix("lamp/")
+            && ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased())
+    }
     /// What a setting's value, or a schema's default, may be.
     public enum Value: Codable, Equatable, Sendable {
         case bool(Bool)
@@ -522,17 +535,7 @@ public final class LampDesignRenderer {
         // (record 0135; the slide design layer plan's item 10).
         let kitPage = Self.isKitPage(page)
         let inAssets = kitPage ? "" : String(page.dropFirst(Self.assets.count + 1))
-        // A workspace page under `lamp/` in Assets is refused: its address
-        // would be the kit's or three.js's, served before Assets, so it
-        // would draw Lamp's file, not its own (Codex round 3 on item 10's
-        // third commit).
-        // A safe asset path first, so the checks after it, which read its
-        // slashes and dots by characters, read what a walk would split at.
-        guard kitPage || (LampPresentationDeckValidator.isSafeAssetPath(page)
-                          && page.hasPrefix(Self.assets + "/")
-                          && !inAssets.lowercased().hasPrefix("lamp/")
-                          && ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased()))
-        else { throw RenderError.notAPage(page) }
+        guard kitPage || Self.isWorkspacePage(page) else { throw RenderError.notAPage(page) }
         // One drawing at a time, each in its turn: a second waits for the
         // first rather than being refused, so `render_deck`'s stale check
         // and `render_design`, sharing the helper's session, give the same

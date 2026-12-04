@@ -32,13 +32,26 @@ public enum LampWritingWorkspace {
     /// earlier library's folder (`moveEarlierFolder`), so nothing that finds
     /// a workspace can look before the move.
     public static func root(libraryRootURL: URL, fileManager: FileManager = .default) -> URL {
-        let workspaces = libraryRootURL.appendingPathComponent("AgentWorkspaces", isDirectory: true)
-        let root = workspaces.appendingPathComponent("Writing", isDirectory: true)
+        let workspaces = libraryRootURL.appendingPathComponent(workspacesFolder, isDirectory: true)
+        let root = workspaces.appendingPathComponent(writingFolder, isDirectory: true)
         moveEarlierFolder(
             from: workspaces.appendingPathComponent("Devotionals", isDirectory: true), to: root,
             fileManager: fileManager
         )
         return root
+    }
+
+    /// The folders from a library down to every writing's workspace.
+    static let workspacesFolder = "AgentWorkspaces"
+    static let writingFolder = "Writing"
+
+    /// `AgentWorkspaces/Writing/<folder>`: the steps from a library down to
+    /// a writing's workspace, worked out with nothing moved or made, for a
+    /// reader that must leave the library as it is, as Slide Studio drawing
+    /// a design's page does. `url` names the same folder, but asks `root`
+    /// first, which may move an earlier library's folder.
+    public static func steps(writingID: String) -> String {
+        "\(workspacesFolder)/\(writingFolder)/\(directoryName(for: writingID))"
     }
 
     /// One move at a time in this process, held for the whole of it, so no

@@ -211,6 +211,85 @@ public enum LampDesignTool {
     }
 }
 
+/// Where Studio draws a design's page from (the slide design layer plan's
+/// item 10, its eighth commit): the kit, the deck's own writing's workspace
+/// on this Mac, or nowhere here. A workspace page is drawn with the library
+/// as the renderer's workspace and the steps down to the writing's workspace
+/// as its folder, so the renderer opens every step from the library to
+/// `Assets` following no link, as it opens a workspace's own; a link is
+/// followed only to find the library itself. Studio never looks in another
+/// workspace for a page, nor takes the kit's in its place.
+public enum LampStudioPage: Equatable, Sendable {
+    /// A kit page, drawn from the kit alone.
+    case kit
+    /// A page in the writing's workspace at `folder`, steps from the
+    /// library (`LampWritingWorkspace.steps(writingID:)`).
+    case workspace(folder: String)
+    /// Not drawn on this Mac, and why: the design is drawn as stored.
+    case notHere(Absence)
+
+    public enum Absence: Equatable, Sendable {
+        /// The deck is from no writing.
+        case noWriting
+        /// Its writing has no workspace in this library.
+        case noWorkspace
+        /// The workspace holds no such page.
+        case noPage
+        /// A link is on the way to the page, or the page has a second name.
+        case link
+    }
+
+    /// Whether Studio can draw the page here.
+    public var isDrawable: Bool {
+        if case .notHere = self { false } else { true }
+    }
+
+    /// Where `page`, a design's page in a deck from the writing `writingID`,
+    /// is drawn from in the library at `library`. Each step is looked at as
+    /// the renderer will open it, following no link: a probe, which the
+    /// drawing's own walk repeats as it opens them. Nothing is moved or
+    /// made: `LampWritingWorkspace.url` would move an earlier library's
+    /// folder.
+    public static func find(_ page: String, writingID: String?, library: URL?) -> LampStudioPage {
+        if LampDesignRenderer.isKitPage(page) { return .kit }
+        guard let writingID else { return .notHere(.noWriting) }
+        guard let library else { return .notHere(.noWorkspace) }
+        guard LampDesignRenderer.isWorkspacePage(page) else { return .notHere(.noPage) }
+        let folder = LampWritingWorkspace.steps(writingID: writingID)
+        // Links followed to find the library, and from there none.
+        var current = open(library.resolvingSymlinksInPath().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard current >= 0 else { return .notHere(.noWorkspace) }
+        defer { close(current) }
+        let toWorkspace = folder.split(separator: "/").map(String.init)
+        let inWorkspace = page.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        // A step that isn't a plain folder: a link, or not there.
+        func isLink(_ name: String) -> Bool {
+            var status = stat()
+            return fstatat(current, name, &status, AT_SYMLINK_NOFOLLOW) == 0 && (status.st_mode & S_IFMT) == S_IFLNK
+        }
+        for (index, step) in (toWorkspace + inWorkspace.dropLast()).enumerated() {
+            let next = openat(current, step, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard next >= 0 else {
+                if isLink(step) { return .notHere(.link) }
+                return .notHere(index < toWorkspace.count ? .noWorkspace : .noPage)
+            }
+            close(current)
+            current = next
+        }
+        let name = inWorkspace[inWorkspace.count - 1]
+        if isLink(name) { return .notHere(.link) }
+        do {
+            let (file, _) = try LampWorkspaceFiles.openSoleFile(name, in: current)
+            close(file)
+        } catch .hardLink {
+            return .notHere(.link)
+        } catch {
+            return .notHere(.noPage)
+        }
+        return .workspace(folder: folder)
+    }
+}
+
 /// One drawing of a slide's design, as Studio asked for it and as it came
 /// back: the page, the settings and the look it was drawn for, the still
 /// written, its fingerprint and the frames the page reported. A plain value,
