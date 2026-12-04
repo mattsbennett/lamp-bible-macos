@@ -604,8 +604,9 @@ public enum LampStudioDesign {
     /// same deck, left drawn in the old look: another theme, ground or shape
     /// (`LampDesignTool.theme(of:in:)`), of the designs whose page `drawable`
     /// says Studio can draw, a kit page's unless the caller says more.
-    /// Nothing is redrawn for them (core record 0130); Studio says how many,
-    /// and offers Redraw Designs (0138).
+    /// Nothing is redrawn for them, since a still that changes by itself is
+    /// worse than one known to be old; Studio says how many, and offers
+    /// Redraw Designs.
     public static func designsInOldLook(
         from previous: LampPresentationDeck, to updated: LampPresentationDeck,
         drawable: (String) -> Bool = LampDesignRenderer.isKitPage
@@ -1230,8 +1231,8 @@ public final class LampStudioDesigner {
     @ObservationIgnored private var batchTask: Task<Void, Never>?
 
     /// Draws every design in `deck` whose page can be drawn here again, as
-    /// the deck holds it, one after another: Studio's Redraw Designs (core
-    /// record 0138). A kit design, and one whose page is in the deck's
+    /// the deck holds it, one after another: Studio's Redraw Designs,
+    /// written as one step of undo once all are drawn. A kit design, and one whose page is in the deck's
     /// writing's workspace on this Mac; one whose page isn't here is drawn as
     /// stored, and neither counted nor failed. A design whose drawing comes
     /// back with the fingerprint it holds, its still there, is left alone.

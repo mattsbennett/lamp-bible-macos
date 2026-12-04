@@ -5275,7 +5275,7 @@ private struct StudioDesignSettings: View {
             Text("Drawing the design…").font(.caption).foregroundStyle(.secondary)
         } else if designer.offersDrawAgain(slide, in: deck) {
             // Gone from the library, as another Mac's prune may take it
-            // (core record 0137): the slide draws its ground meanwhile.
+            // whatever this Mac holds: the slide draws its ground meanwhile.
             HStack(spacing: 8) {
                 Text("This design’s picture is missing.").font(.caption).foregroundStyle(.secondary)
                 Button("Draw Again") { drawAgain() }
