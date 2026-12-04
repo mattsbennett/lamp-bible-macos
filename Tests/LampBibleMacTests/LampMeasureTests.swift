@@ -1,0 +1,67 @@
+import Foundation
+import LampCore
+import Testing
+@testable import LampBibleMac
+import LampBibleMacSupport
+
+/// The measurement harness's parts that don't need the app running: what
+/// starts it, what it refuses, the deck it measures on, and that the script
+/// launching it names the same measures.
+@MainActor
+struct LampMeasureTests {
+    @Test func anOrdinaryLaunchStartsNothing() {
+        #expect(LampMeasure.launch(from: ["/Applications/Lamp Bible.app/Contents/MacOS/Lamp Bible"]) == nil)
+        #expect(LampMeasure.launch(from: ["Lamp Bible", "--lamp-measure", "studio-edit"]) == nil)
+        #expect(LampMeasure.launch(from: ["Lamp Bible", "--lamp-measure-output", "/tmp/x.jsonl"]) == nil)
+        #expect(LampMeasure.launch(from: ["Lamp Bible", "--lamp-measure"]) == nil)
+    }
+
+    @Test func aMeasuringLaunchNamesItsMeasureAndFile() {
+        let launch = LampMeasure.launch(from: [
+            "Lamp Bible", "-sync.provider", "off", "--lamp-measure", "studio-drag",
+            "--lamp-measure-output", "/tmp/out.jsonl",
+        ])
+        #expect(launch == LampMeasure.Launch(measure: "studio-drag", output: URL(fileURLWithPath: "/tmp/out.jsonl")))
+    }
+
+    @Test func itMeasuresOnlyInsideTheHomeItWasGiven() {
+        let real = "/Users/someone"
+        let clone = URL(fileURLWithPath: "/tmp/m/home/Library/Application Support/Lamp Bible/Library")
+        #expect(LampMeasure.isScratchLibrary(clone, fixedHome: "/tmp/m/home", realHome: real))
+        #expect(LampMeasure.isScratchLibrary(clone, fixedHome: "/tmp/m/home/", realHome: real))
+        // No fixed home, or the user's own: the real library.
+        #expect(!LampMeasure.isScratchLibrary(clone, fixedHome: nil, realHome: real))
+        #expect(!LampMeasure.isScratchLibrary(clone, fixedHome: "", realHome: real))
+        let own = URL(fileURLWithPath: "\(real)/Library/Application Support/Lamp Bible/Library")
+        #expect(!LampMeasure.isScratchLibrary(own, fixedHome: real, realHome: real))
+        #expect(!LampMeasure.isScratchLibrary(own, fixedHome: "/", realHome: real))
+        // A library beside the fixed home, sharing its name's start.
+        let beside = URL(fileURLWithPath: "/tmp/m/home2/Library/Application Support/Lamp Bible/Library")
+        #expect(!LampMeasure.isScratchLibrary(beside, fixedHome: "/tmp/m/home", realHome: real))
+    }
+
+    @Test func theDeckItMeasuresHoldsAKitDesignAndPassesTheValidator() throws {
+        let deck = LampMeasure.deck()
+        let slide = try #require(deck.slides.first)
+        #expect(slide.design?.page.map(LampDesignRenderer.isKitPage) == true)
+        #expect(slide.design?.settings?["columns"] == .number(3))
+        let errors = LampPresentationDeckValidator.validate(deck).filter { $0.severity == .error }
+        #expect(errors.isEmpty, "\(errors)")
+    }
+
+    @Test func theScriptLaunchesEveryMeasureTheAppHasAndNoOther() throws {
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/measure.py")
+        let text = try String(contentsOf: script, encoding: .utf8)
+        let block = try #require(text.range(of: "MEASURES = [").map { text[$0.upperBound...] })
+        let list = block[..<(block.range(of: "\n]")?.lowerBound ?? block.endIndex)]
+        let named = list.split(separator: "\n").compactMap { line -> String? in
+            let parts = line.split(separator: "\"")
+            return parts.count >= 2 ? String(parts[1]) : nil
+        }
+        let names = LampMeasure.measures.map(\.name)
+        #expect(Set(names).count == names.count)
+        #expect(named == names)
+    }
+}

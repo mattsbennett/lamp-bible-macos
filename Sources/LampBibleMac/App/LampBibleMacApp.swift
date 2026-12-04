@@ -156,6 +156,9 @@ struct LampBibleMacApp: App {
 
     init() {
         Self.raiseTheOpenFileLimit()
+        #if DEBUG || LAMP_MEASURE
+        LampMeasure.prepare()
+        #endif
         // `@AppStorage`'s default is that property wrapper's own fallback and is
         // never written to UserDefaults, so code reading the raw value gets
         // `false` until the switch is touched. Sync at launch reads it that way,

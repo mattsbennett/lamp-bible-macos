@@ -61,6 +61,7 @@
 		A10000000000000000000050 /* UnifiedDiffSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000004D /* UnifiedDiffSupport.swift */; };
 		A1000000000000000000004F /* AgentRevisionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000025 /* AgentRevisionSupport.swift */; };
 		A10000000000000000000001 /* LampBibleCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* LampBibleCommands.swift */; };
+		A10000000000000000005E01 /* LampMeasure.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000005E01 /* LampMeasure.swift */; };
 		A10000000000000000000002 /* LampBibleMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* LampBibleMacApp.swift */; };
 		A10000000000000000000003 /* LibraryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* LibraryModel.swift */; };
 		A10000000000000000000004 /* LibraryRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* LibraryRootView.swift */; };
@@ -260,6 +261,7 @@
 		B10000000000000000000901 /* LampVisuallyLosslessVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampVisuallyLosslessVideo.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000902 /* LampVideoPreparation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampVideoPreparation.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000001 /* LampBibleCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/LampBibleCommands.swift; sourceTree = SOURCE_ROOT; };
+		B10000000000000000005E01 /* LampMeasure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/LampMeasure.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000002 /* LampBibleMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/App/LampBibleMacApp.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000003 /* LibraryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/LibraryModel.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000004 /* LibraryRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/LibraryRootView.swift; sourceTree = SOURCE_ROOT; };
@@ -539,6 +541,7 @@
 			children = (
 				B10000000000000000000002 /* LampBibleMacApp.swift */,
 				B10000000000000000000001 /* LampBibleCommands.swift */,
+				B10000000000000000005E01 /* LampMeasure.swift */,
 				B10000000000000000000013 /* ReadingReminderScheduler.swift */,
 				B10000000000000000000017 /* LampMenuBarView.swift */,
 				B10000000000000000000015 /* LibrarySyncController.swift */,
@@ -910,6 +913,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000001 /* LampBibleCommands.swift in Sources */,
+				A10000000000000000005E01 /* LampMeasure.swift in Sources */,
 				A10000000000000000000014 /* ReadingReminderScheduler.swift in Sources */,
 				A10000000000000000000018 /* LampMenuBarView.swift in Sources */,
 				A10000000000000000000016 /* LibrarySyncController.swift in Sources */,

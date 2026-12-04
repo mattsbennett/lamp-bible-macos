@@ -249,6 +249,9 @@ struct LibraryRootView: View {
             // A writing editor waiting from the start, so the first writing
             // opened shows at once rather than after its web view loads.
             TipTapEditorPool.shared.prewarm(libraryRootURL: model.library.rootURL, compact: false)
+            #if DEBUG || LAMP_MEASURE
+            LampMeasure.libraryLoaded(root: model.library.rootURL, openWindow: openWindow)
+            #endif
         }
         .onChange(of: model.isRefreshing) { _, refreshing in
             if !refreshing { restoreReaderTabs() }

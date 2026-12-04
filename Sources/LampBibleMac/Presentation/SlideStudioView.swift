@@ -790,6 +790,9 @@ struct SlideStudioView: View {
             if !isLoading { inbox.note(decks) }
         }
         .task { if designer == nil { designer = makeDesigner() } }
+        #if DEBUG || LAMP_MEASURE
+        .modifier(LampMeasure.StudioHook(deck: deck, designer: designer) { deck })
+        #endif
         // The designer's callback holds this window's state: let go with
         // the window (Codex, on item 10's fifth commit).
         // What it asked is forgotten, so a drawing still to start draws
