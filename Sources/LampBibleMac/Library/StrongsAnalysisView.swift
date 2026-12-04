@@ -504,9 +504,7 @@ final class SeptuagintLoader {
                 keys: [key, LampStrongsKey.normalized(key)]
             )
             guard loadedKey == key else { return }
-            // Every level's: a nested lexicon gives the Hebrew on the sense it
-            // renders, which may sit under another.
-            words = LampSeptuagintSection.words(in: found.flatMap(\.everySense))
+            words = LampSeptuagintSection.words(in: found.flatMap(\.senses))
                 .map { Word(hebrew: $0) }
             // Their transliterations, so a reader with no Hebrew has
             // something to say them by. Without them the Hebrew is still

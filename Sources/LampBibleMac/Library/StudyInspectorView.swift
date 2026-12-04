@@ -4503,10 +4503,16 @@ extension LampScriptureLink {
 }
 
 /// Where a text's passage links go: each at the first place its label
-/// stands that no earlier link has taken. A link whose label stands only
-/// where an earlier link with the same label already is joins that link,
-/// since its source printed one label for several passages ("7:21, 28").
-/// Before, it was dropped, so only the first passage of a list opened.
+/// stands that no earlier link has taken. A source can print one label for
+/// several passages ("7:21, 28"), each its own link with that label; before,
+/// all but the first were dropped, so only the first passage opened.
+///
+/// Core gives a list's passages one after another, so a run of links with
+/// one label is cut into lists as long as the label names ("7:21, 28" is
+/// two), each placed as one link. Two citations printed alike in one sense
+/// (Daniel's "7:21, 28" and Matthew's) then each open their own passages.
+/// A link left over, where the label names fewer than it carries, joins
+/// the list before it with that label.
 enum ScriptureLinkPlacement {
     struct Placed: Equatable {
         let range: Range<String.Index>
@@ -4515,15 +4521,41 @@ enum ScriptureLinkPlacement {
 
     static func place(_ links: [LampScriptureLink], in text: String) -> [Placed] {
         var placed: [(range: Range<String.Index>, label: String, links: [LampScriptureLink])] = []
-        for link in links {
-            let label = link.inlineLabel
+        for list in lists(links) {
+            let label = list[0].inlineLabel
             if let range = firstAvailableRange(of: label, in: text, occupiedRanges: placed.map(\.range)) {
-                placed.append((range, label, [link]))
-            } else if let index = placed.firstIndex(where: { $0.label == label }) {
-                placed[index].links.append(link)
+                placed.append((range, label, list))
+            } else if let index = placed.lastIndex(where: { $0.label == label }) {
+                placed[index].links += list
             }
         }
         return placed.map { Placed(range: $0.range, links: $0.links) }
+    }
+
+    /// The links cut into the lists their labels name: each run of links
+    /// with one label, in pieces as long as the label's list.
+    static func lists(_ links: [LampScriptureLink]) -> [[LampScriptureLink]] {
+        var lists: [[LampScriptureLink]] = []
+        var runLabel: String?
+        for link in links {
+            let label = link.inlineLabel
+            if label == runLabel, let last = lists.last,
+               last.count < passageCount(in: label) {
+                lists[lists.count - 1].append(link)
+            } else {
+                lists.append([link])
+            }
+            runLabel = label
+        }
+        return lists
+    }
+
+    /// How many passages a printed label names: its pieces between commas
+    /// and semicolons that hold a number ("7:21, 28" is two, "Gen 1:1" one).
+    static func passageCount(in label: String) -> Int {
+        let pieces = label.split(whereSeparator: { $0 == "," || $0 == ";" })
+            .filter { $0.contains(where: \.isNumber) }
+        return max(pieces.count, 1)
     }
 
     /// Links printed apart from the text, one entry for each label, in the
@@ -5213,11 +5245,13 @@ enum DictionaryOutlineMarks {
         return result.senses.count > 1 ? "Sense \(index + 1)" : nil
     }
 
-    /// How far a row sits in from the column's edge. Past the fourth level
-    /// the labels carry the depth: eight levels at full width would leave
-    /// a narrow column a sliver of text.
+    /// How far a row sits in from the column's edge: a full step for each
+    /// of the first four levels, and a narrower one for each past them, so
+    /// a sense still sits in from its parent there without eight full steps
+    /// leaving a narrow column a sliver of text.
     static func indent(forDepth depth: Int) -> CGFloat {
-        CGFloat(min(max(depth, 0), 4)) * 18
+        let depth = max(depth, 0)
+        return CGFloat(min(depth, 4)) * 18 + CGFloat(max(depth - 4, 0)) * 8
     }
 
     private static func label(of sense: LampDictionarySense) -> String? {

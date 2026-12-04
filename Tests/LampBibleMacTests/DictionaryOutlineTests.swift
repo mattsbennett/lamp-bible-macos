@@ -50,10 +50,12 @@ struct DictionaryOutlineTests {
         #expect(DictionaryOutlineMarks.popoverHeading(for: result, at: 2) == nil)
     }
 
-    @Test func deepLevelsStopIndentingPastTheFourth() {
+    @Test func deepLevelsStillSitInFromTheirParentsByLess() {
         #expect(DictionaryOutlineMarks.indent(forDepth: 0) == 0)
         #expect(DictionaryOutlineMarks.indent(forDepth: 2) == 36)
-        #expect(DictionaryOutlineMarks.indent(forDepth: 7) == DictionaryOutlineMarks.indent(forDepth: 4))
+        #expect(DictionaryOutlineMarks.indent(forDepth: 4) == 72)
+        #expect(DictionaryOutlineMarks.indent(forDepth: 5) == 80)
+        #expect(DictionaryOutlineMarks.indent(forDepth: 8) == 104)
     }
 
     @Test func everyPassageOfAPrintedListIsReachableFromItsLabel() throws {
@@ -70,6 +72,24 @@ struct DictionaryOutlineTests {
         let passages = LampScriptureLink.passages(fromListURL: url)
         #expect(passages.map(\.startReference) == [27_007_021, 27_007_028])
         #expect(passages.map(\.endReference) == [nil, 27_007_029])
+    }
+
+    @Test func twoListsPrintedAlikeEachOpenTheirOwnPassages() {
+        let text = "Dn 7:21, 28; so Mt 7:21, 28"
+        let daniel = [27_007_021, 27_007_028].map { LampScriptureLink(text: "7:21, 28", startReference: $0) }
+        let matthew = [40_007_021, 40_007_028].map { LampScriptureLink(text: "7:21, 28", startReference: $0) }
+        let placed = ScriptureLinkPlacement.place(daniel + matthew, in: text)
+        #expect(placed.map(\.links) == [daniel, matthew])
+        #expect(placed.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [3, 19])
+    }
+
+    @Test func aLinkTheLabelDoesNotCountJoinsTheListBeforeIt() {
+        let text = "7:21 and nothing else"
+        let links = [27_007_021, 27_007_028].map { LampScriptureLink(text: "7:21", startReference: $0) }
+        #expect(ScriptureLinkPlacement.place(links, in: text).map(\.links) == [links])
+        #expect(ScriptureLinkPlacement.passageCount(in: "1:1, 3; 5") == 3)
+        #expect(ScriptureLinkPlacement.passageCount(in: "Gen 1:1") == 1)
+        #expect(ScriptureLinkPlacement.passageCount(in: "") == 1)
     }
 
     @Test func aLabelPrintedTwiceStillLinksEachPlaceToItsOwnPassage() {
