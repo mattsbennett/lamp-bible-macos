@@ -1200,6 +1200,11 @@ public enum AgentDeclaredWrites {
     public static func take(
         _ paths: Set<String>, in workspace: URL, fileManager: FileManager = .default
     ) -> [String: String?] {
+        // Asked about nothing — the editor's look asks every 700 ms, and
+        // mostly it saw no file change — nothing is read: payloads for
+        // files the look never sees stay, and reading them all each time
+        // held the main thread a few milliseconds a look as the writer typed.
+        guard !paths.isEmpty else { return [:] }
         let directory = AgentTerminalLaunchPlanner.wroteDirectory(in: workspace)
         guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else {
             return [:]

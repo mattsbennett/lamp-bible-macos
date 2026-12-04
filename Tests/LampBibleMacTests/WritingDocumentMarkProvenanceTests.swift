@@ -255,6 +255,19 @@ struct AgentDeclaredWritesTests {
         #expect(AgentDeclaredWrites.take([file.standardizedFileURL.path], in: root).isEmpty)
     }
 
+    /// Asked about no file, nothing is read: the editor's look asks every
+    /// 700 ms, mostly having seen nothing change, and read every payload
+    /// each time. Told by one it cannot use, which a read would remove.
+    @Test func askedAboutNoFileItReadsNone() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try leave(["tool_name": "Bash", "tool_input": ["command": "ls"]], in: root)
+        let directory = AgentTerminalLaunchPlanner.wroteDirectory(in: root)
+
+        #expect(AgentDeclaredWrites.take([], in: root).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1)
+    }
+
     /// The hook is installed for the CLI that documents it, on the tools
     /// that write files, and never stops a turn.
     @Test func thehookIsInstalledForTheToolsThatWriteFiles() throws {
