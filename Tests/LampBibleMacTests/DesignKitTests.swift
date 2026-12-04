@@ -1223,6 +1223,9 @@ struct DesignKitTests {
         #expect(LampDesignRenderer.isKitPage("lamp/kit/templates/cards.html"))
         #expect(!LampDesignRenderer.isKitPage("lamp/kit/templates/sub/cards.html"))
         #expect(!LampDesignRenderer.isKitPage("Assets/cards.html"))
+        // A second folder hidden under a combining mark is no safe path, so
+        // no kit page, wherever the question is asked.
+        #expect(!LampDesignRenderer.isKitPage("lamp/kit/templates/sub/\u{301}cards.html"))
     }
 
     /// A kit page whose bytes differ from the kit's manifest is said to be

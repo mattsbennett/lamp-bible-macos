@@ -2948,6 +2948,15 @@ def safe_asset_path(value):
         return False
     if "\\" in value or ":" in value or "\0" in value:
         return False
+    # As Lamp: each of `/ \ : ~ .` a whole character, with no mark on it and
+    # nothing joined to it, and no mark first. Lamp reads path syntax by
+    # characters and walks the path by code points, and refuses a path where
+    # the two would part, as `Assets\u0600/..` does: one part to Lamp, `..`
+    # to the walk.
+    if extends_grapheme(value[0]):
+        return False
+    if any(ch in "/\\:~." and not stands_alone(value, index) for index, ch in enumerate(value)):
+        return False
     parts = value.split("/")
     return all(part and part not in (".", "..") and not part.startswith(".") for part in parts)
 

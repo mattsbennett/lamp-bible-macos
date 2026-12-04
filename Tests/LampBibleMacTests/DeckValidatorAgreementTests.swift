@@ -2063,7 +2063,7 @@ struct DeckValidatorAgreementTests {
     /// file to either, a clip's `.mp4` and a file separator is no movie to
     /// either, and so on at each place: both say each case, or neither does.
     /// What they count beside a trim, they count as Swift does too, in
-    /// characters.
+    /// characters, and a path neither can read two ways is safe to neither.
     @Test func bothValidatorsTrimWhatLampTrims() throws {
         let zeroWidth = "\u{200B}", separator = "\u{1C}"
         func picture(_ block: LampPresentationBlock) -> LampPresentationDeck {
@@ -2113,6 +2113,13 @@ struct DeckValidatorAgreementTests {
              .error, "\(block).assetPath", "", false),
             ("a long path of 1,025 characters", path("Assets/" + String(repeating: "e\u{301}", count: 1_014) + ".jpg"),
              .error, "\(block).assetPath", "", true),
+            // Path syntax with a mark on it or joined to what precedes it, or
+            // a mark first, is no safe path to either: read by characters
+            // and split by code points, it would be read apart.
+            ("a mark after a slash", path("Assets/\u{301}x.jpg"), .error, "\(block).assetPath", "", true),
+            ("a mark at the start", path("\u{301}Assets/x.jpg"), .error, "\(block).assetPath", "", true),
+            ("a leading dot with a mark", path("Assets/.\u{301}x.jpg"), .error, "\(block).assetPath", "", true),
+            ("a slash joined to a prepended mark", path("Assets\u{600}/../x.jpg"), .error, "\(block).assetPath", "", true),
             ("a notes anchor", LampPresentationDeck(
                 title: "Trim", source: .init(kind: .devotional, id: "abc"),
                 slides: [.init(

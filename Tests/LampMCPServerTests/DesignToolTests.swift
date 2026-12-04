@@ -583,10 +583,14 @@ struct DesignToolTests {
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.appendingPathComponent("Assets").path)
             == ["cards.html"])
-        // A folder inside Assets, its slash under a combining mark, is still
-        // a folder, beside the deck or at the top.
-        for (page, deck) in [("talks/Assets/cards/\u{301}x.html", "talks/easter.lampdeck"), ("Assets/cards/\u{301}x.html", "presentation.lampdeck")] {
-            await #expect(throws: LampDesignTool.ToolError.pageNotInAssets(page)) {
+        // A slash under a combining mark, which would hide a folder inside
+        // Assets, or a kit template's name with one, is no safe path, beside
+        // the deck or at the top, and refused before anything is read.
+        for (page, deck) in [
+            ("talks/Assets/cards/\u{301}x.html", "talks/easter.lampdeck"), ("Assets/cards/\u{301}x.html", "presentation.lampdeck"),
+            ("lamp/kit/templates/nested/\u{301}quote.html", "talks/easter.lampdeck"),
+        ] {
+            await #expect(throws: LampDesignRenderer.RenderError.notAPage(page)) {
                 try await fixture.handler.call(name: "render_design", arguments: [
                     "page": .string(page), "deck": .string(deck), "slide": .int(1),
                 ])

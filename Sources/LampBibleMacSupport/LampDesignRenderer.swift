@@ -47,8 +47,10 @@ public final class LampDesignRenderer {
 
     /// Whether `page` names one of the kit's own pages, drawn from the kit
     /// alone: `lamp/kit/templates/<name>.html`, one name, no other step.
+    /// A safe asset path first, so its slashes and dots read by characters
+    /// are the ones a walk would split at.
     nonisolated public static func isKitPage(_ page: String) -> Bool {
-        guard page.hasPrefix(kitPagePrefix) else { return false }
+        guard LampPresentationDeckValidator.isSafeAssetPath(page), page.hasPrefix(kitPagePrefix) else { return false }
         let name = page.dropFirst(kitPagePrefix.count)
         return name.hasSuffix(".html") && !name.contains("/") && !name.hasPrefix(".") && name.count > ".html".count
     }
@@ -524,10 +526,12 @@ public final class LampDesignRenderer {
         // would be the kit's or three.js's, served before Assets, so it
         // would draw Lamp's file, not its own (Codex round 3 on item 10's
         // third commit).
-        guard kitPage || (page.hasPrefix(Self.assets + "/")
+        // A safe asset path first, so the checks after it, which read its
+        // slashes and dots by characters, read what a walk would split at.
+        guard kitPage || (LampPresentationDeckValidator.isSafeAssetPath(page)
+                          && page.hasPrefix(Self.assets + "/")
                           && !inAssets.lowercased().hasPrefix("lamp/")
-                          && ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased())
-                          && LampPresentationDeckValidator.isSafeAssetPath(page))
+                          && ["html", "htm"].contains((inAssets as NSString).pathExtension.lowercased()))
         else { throw RenderError.notAPage(page) }
         // One drawing at a time, each in its turn: a second waits for the
         // first rather than being refused, so `render_deck`'s stale check

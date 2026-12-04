@@ -129,6 +129,12 @@ extension LampDesignTool {
         // names it, from that folder, in its Assets: nothing else of the
         // folder, a kit template's name included, is taken for it. Compared
         // by scalars, so the folder is the bytes the deck's path gave.
+        // A safe asset path, before anything else reads it: the checks
+        // below read its slashes by characters, which the gate makes the
+        // ones a walk splits at.
+        guard LampPresentationDeckValidator.isSafeAssetPath(request.page) else {
+            throw LampDesignRenderer.RenderError.notAPage(request.page)
+        }
         var deckFolder = ""
         if case .deck(let path, _) = request.source { deckFolder = LampWorkspaceFiles.folder(ofDeckAt: path) }
         var page = request.page
@@ -141,10 +147,10 @@ extension LampDesignTool {
         }
         // Directly in Assets, before anything is read or written: its still
         // goes beside it, and only Assets' own files sync (Codex, round 5
-        // on item 6). By scalars, as the walk splits a path: a slash with a
-        // combining mark on it is one Swift character, and still a folder.
-        let assets = (LampDesignRenderer.assets + "/").unicodeScalars
-        if page.unicodeScalars.starts(with: assets), page.unicodeScalars.dropFirst(assets.count).contains("/") {
+        // on item 6).
+        let inAssets = page.hasPrefix(LampDesignRenderer.assets + "/")
+            ? String(page.dropFirst(LampDesignRenderer.assets.count + 1)) : page
+        if page.hasPrefix(LampDesignRenderer.assets + "/"), inAssets.contains("/") {
             throw ToolError.pageNotInAssets(request.page)
         }
         let applied = try checkedSettings(request.settings)
@@ -463,7 +469,7 @@ extension LampDesignTool {
                         ? "the workspace's Assets folder can't be made" : "the Assets folder beside the deck can't be made")
                 }
             }
-            guard kitPage || page.hasPrefix(LampDesignRenderer.assets + "/"),
+            guard kitPage || (LampPresentationDeckValidator.isSafeAssetPath(page) && page.hasPrefix(LampDesignRenderer.assets + "/")),
                   let handle = try? LampWorkspaceFiles.openPlainFolder(path, in: root)
             else { throw LampDesignRenderer.RenderError.notAPage(page) }
             self.handle = handle
