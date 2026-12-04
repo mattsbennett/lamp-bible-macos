@@ -107,4 +107,75 @@ struct DictionaryOutlineTests {
         let bad = try #require(URL(string: "lampbible://passages?passage=1-2-3&passage=x&passage=5"))
         #expect(LampScriptureLink.passages(fromListURL: bad).map(\.startReference) == [5])
     }
+
+    // A lexicon's links, placed by the words core says each marks.
+
+    @Test func anAnnotationGoesOnItsOwnWordsNotTheFirstThatMatch() {
+        // WSD's H53: the second "10" (1 Kgs 15:10) landed inside "9(10)".
+        let text = "1 Kgs 15:9(10), and 10 again"
+        let start = text.unicodeScalars.count - " again".unicodeScalars.count - 2
+        let link = LampScriptureLink(
+            text: "10", startReference: 11_015_010,
+            annotation: 1, field: .definition, range: start..<(start + 2)
+        )
+        let placed = ScriptureLinkPlacement.place([link], in: text, field: .definition)
+        #expect(placed.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [start])
+    }
+
+    @Test func twoAnnotationsPrintedAlikeEachOpenTheirOwnPassages() {
+        let text = "Dn 7:21, 28; so Mt 7:21, 28"
+        func list(_ annotation: Int, _ book: Int, at start: Int) -> [LampScriptureLink] {
+            [21, 28].map {
+                LampScriptureLink(
+                    text: "7:21, 28", startReference: book * 1_000_000 + 7_000 + $0,
+                    annotation: annotation, field: .definition, range: start..<(start + 8)
+                )
+            }
+        }
+        let daniel = list(0, 27, at: 3), matthew = list(1, 40, at: 19)
+        let placed = ScriptureLinkPlacement.place(daniel + matthew, in: text, field: .definition)
+        #expect(placed.map(\.links) == [daniel, matthew])
+        #expect(placed.map { text.distance(from: text.startIndex, to: $0.range.lowerBound) } == [3, 19])
+    }
+
+    @Test func aLinkInAnotherFieldIsLeftToThatField() {
+        let link = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .usage, range: 0..<4)
+        #expect(ScriptureLinkPlacement.place([link], in: "3:16", field: .definition).isEmpty)
+        #expect(ScriptureLinkPlacement.place([link], in: "3:16", field: .usage).map(\.links) == [[link]])
+    }
+
+    @Test func aLabelBeforeTheFieldMovesItsRangeAlong() {
+        let text = "Usage: see 3:16"
+        let link = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .usage, range: 4..<8)
+        let placed = ScriptureLinkPlacement.place([link], in: text, field: .usage, offset: "Usage: ".unicodeScalars.count)
+        #expect(placed.map { String(text[$0.range]) } == ["3:16"])
+    }
+
+    @Test func anAnnotationWithoutARangeIsFoundByItsWordsAndJoinsNoOther() {
+        let text = "see 3:16"
+        let first = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .definition)
+        let second = LampScriptureLink(text: "3:16", startReference: 62_003_016, annotation: 1, field: .definition)
+        let placed = ScriptureLinkPlacement.place([first, second], in: text, field: .definition)
+        #expect(placed.map(\.links) == [[first]])
+        let past = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .definition, range: 4..<40)
+        #expect(ScriptureLinkPlacement.place([past], in: text, field: .definition).map(\.links) == [[past]])
+    }
+
+    @Test func aLinkInAFieldNotDrawnIsLookedForWhereItsWordsAre() {
+        let link = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 2, field: .shortDefinition, range: 0..<4)
+        let kept = ScriptureLinkPlacement.placeable([link], drawing: [.shortDefinition])
+        #expect(kept == [link])
+        let moved = ScriptureLinkPlacement.placeable([link], drawing: [.definition])
+        #expect(moved.map(\.field) == [nil])
+        #expect(moved.map(\.range) == [nil])
+        #expect(moved.map(\.annotation) == [2])
+        #expect(ScriptureLinkPlacement.place(moved, in: "so 3:16", field: .definition).count == 1)
+    }
+
+    @Test func linksPrintedApartAreOneEntryForEachAnnotation() {
+        let a = LampScriptureLink(text: "7:21", startReference: 27_007_021, annotation: 0)
+        let b = LampScriptureLink(text: "7:21", startReference: 40_007_021, annotation: 1)
+        let c = LampScriptureLink(text: "7:28", startReference: 27_007_028, annotation: 0)
+        #expect(ScriptureLinkPlacement.groupedByLabel([a, b, c]) == [[a, c], [b]])
+    }
 }

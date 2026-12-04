@@ -3121,11 +3121,12 @@ struct DictionaryResultView: View {
     ) -> some View {
         ScriptureLinkedText(
             text: label + text,
-            links: sense.scriptureLinks,
+            links: ScriptureLinkPlacement.placeable(sense.scriptureLinks, drawing: drawnFields(of: sense)),
             dictionaryLinks: sense.dictionaryLinks,
             dictionaryModuleID: result.moduleID,
             styles: sense.styles.filter { $0.field == field },
             stylePrefix: label.unicodeScalars.count,
+            field: field,
             holdsLeftToRight: true
         )
     }
@@ -3133,6 +3134,20 @@ struct DictionaryResultView: View {
     /// Explicit dictionary `references` do not necessarily repeat their labels in
     /// the definition. Keep those visible as trailing links while annotations that
     /// do match prose remain inline.
+    /// The fields `senseText` draws for `sense`, by the same tests.
+    private func drawnFields(of sense: LampDictionarySense) -> Set<LampDictionaryStyle.Field> {
+        var fields: Set<LampDictionaryStyle.Field> = []
+        if sense.gloss != nil { fields.insert(.gloss) }
+        if let shortDefinition = sense.shortDefinition,
+           LampDictionarySenseText.showsShortDefinition(shortDefinition, beside: sense.definition) {
+            fields.insert(.shortDefinition)
+        }
+        if sense.definition != nil { fields.insert(.definition) }
+        if sense.derivation != nil { fields.insert(.derivation) }
+        if sense.usage != nil { fields.insert(.usage) }
+        return fields
+    }
+
     private func unmatchedScriptureLinks(
         in sense: LampDictionarySense
     ) -> [LampScriptureLink] {
@@ -4256,6 +4271,9 @@ private struct ScriptureLinkedText: View {
     /// counted from `stylePrefix` scalars into `text`.
     var styles: [LampDictionaryStyle] = []
     var stylePrefix = 0
+    /// The lexicon field `text` draws, whose links core places by their
+    /// words in it; nil for a commentary's text.
+    var field: LampDictionaryStyle.Field?
     /// For an English lexicon, whose senses can open on a Hebrew word.
     var holdsLeftToRight = false
     @AppStorage("commentary.typeface") private var typeface = ProseTypeface.commentaryDefault
@@ -4343,7 +4361,7 @@ private struct ScriptureLinkedText: View {
         }
         var occupiedRanges: [Range<String.Index>] = []
 
-        for placed in ScriptureLinkPlacement.place(links, in: text) {
+        for placed in ScriptureLinkPlacement.place(links, in: text, field: field, offset: stylePrefix) {
             guard let attributedRange = attributedRange(for: placed.range, in: result),
                   let url = LampScriptureLink.inlineURL(listing: placed.links) else { continue }
             result[attributedRange].link = url
@@ -4510,40 +4528,111 @@ extension LampScriptureLink {
     }
 }
 
-/// Where a text's passage links go: each at the first place its label
-/// stands that no earlier link has taken, as before. A source can print one
-/// label for several passages ("7:21, 28"), each its own link with that
-/// label; where its label has no place left, a link joins the earlier one
-/// with that label rather than being dropped, so every passage of a list
-/// can be reached from it. Where one sense prints the same label for two
-/// citations, which passages belong to which isn't known until core says
-/// which annotation each link came from; until then the later citation's
-/// passages may open from the earlier label, as some did before.
+/// Where a text's passage links go. A lexicon's annotation is one tap
+/// target, however many passages its list gives ("7:21, 28"), and goes on
+/// the very words core says it marks in the field drawn; one placed in
+/// another field is left to that field. Any other link goes, as always, at
+/// the first place its label stands that no earlier link has taken; a
+/// commentary's link whose label has no place left joins the earlier one
+/// with that label rather than being dropped.
 enum ScriptureLinkPlacement {
     struct Placed: Equatable {
         let range: Range<String.Index>
         let links: [LampScriptureLink]
     }
 
-    static func place(_ links: [LampScriptureLink], in text: String) -> [Placed] {
+    /// `field`: the lexicon field `text` draws, nil for a commentary's
+    /// text. `offset`: how many scalars of `text` come before the field's
+    /// own, such as a "Usage: " label, which a link's range does not count.
+    static func place(
+        _ links: [LampScriptureLink],
+        in text: String,
+        field: LampDictionaryStyle.Field? = nil,
+        offset: Int = 0
+    ) -> [Placed] {
+        let units = annotations(links).filter { unit in
+            guard let field, let linkField = unit[0].field else { return true }
+            return linkField == field
+        }
         var placed: [(range: Range<String.Index>, label: String, links: [LampScriptureLink])] = []
-        for link in links {
-            let label = link.inlineLabel
-            if let range = firstAvailableRange(of: label, in: text, occupiedRanges: placed.map(\.range)) {
-                placed.append((range, label, [link]))
-            } else if let index = placed.lastIndex(where: { $0.label == label }) {
-                placed[index].links.append(link)
+        var unplaced: [[LampScriptureLink]] = []
+        for unit in units {
+            if field != nil, unit[0].field == field,
+               let range = unit[0].range.flatMap({ stringRange(of: $0, after: offset, in: text) }),
+               !placed.contains(where: { $0.range.overlaps(range) }) {
+                placed.append((range, unit[0].inlineLabel, unit))
+            } else {
+                unplaced.append(unit)
             }
         }
-        return placed.map { Placed(range: $0.range, links: $0.links) }
+        for unit in unplaced {
+            let label = unit[0].inlineLabel
+            if let range = firstAvailableRange(of: label, in: text, occupiedRanges: placed.map(\.range)) {
+                placed.append((range, label, unit))
+            } else if unit[0].annotation == nil,
+                      let index = placed.lastIndex(where: { $0.label == label && $0.links[0].annotation == nil }) {
+                placed[index].links += unit
+            }
+        }
+        return placed
+            .sorted { $0.range.lowerBound < $1.range.lowerBound }
+            .map { Placed(range: $0.range, links: $0.links) }
     }
 
-    /// Links printed apart from the text, one entry for each label, in the
-    /// order each label first comes.
+    /// The links as one field's drawing should see them: one core placed in
+    /// a field that isn't drawn, such as a short definition the definition
+    /// repeats, is looked for by its words wherever they are drawn instead,
+    /// so it is not lost with its field.
+    static func placeable(
+        _ links: [LampScriptureLink], drawing fields: Set<LampDictionaryStyle.Field>
+    ) -> [LampScriptureLink] {
+        links.map { link in
+            guard let field = link.field, !fields.contains(field) else { return link }
+            return LampScriptureLink(
+                text: link.text, startReference: link.startReference,
+                endReference: link.endReference, annotation: link.annotation
+            )
+        }
+    }
+
+    /// The links as tap targets, in the order each first comes: all of one
+    /// annotation's passages together, and each link no annotation gave on
+    /// its own.
+    static func annotations(_ links: [LampScriptureLink]) -> [[LampScriptureLink]] {
+        var units: [[LampScriptureLink]] = []
+        var unitOfAnnotation: [Int: Int] = [:]
+        for link in links {
+            if let annotation = link.annotation, let index = unitOfAnnotation[annotation] {
+                units[index].append(link)
+            } else {
+                if let annotation = link.annotation { unitOfAnnotation[annotation] = units.count }
+                units.append([link])
+            }
+        }
+        return units
+    }
+
+    /// A range counted in scalars from `offset` into `text`, as a String
+    /// range; nil where it runs past the text or is empty.
+    static func stringRange(of range: Range<Int>, after offset: Int, in text: String) -> Range<String.Index>? {
+        let scalars = text.unicodeScalars
+        guard range.lowerBound >= 0, !range.isEmpty, offset >= 0,
+              offset + range.upperBound <= scalars.count else { return nil }
+        let lower = scalars.index(scalars.startIndex, offsetBy: offset + range.lowerBound)
+        let upper = scalars.index(lower, offsetBy: range.count)
+        return lower..<upper
+    }
+
+    /// Links printed apart from the text: one entry for each annotation,
+    /// and one for each label among the links no annotation gave, in the
+    /// order each first comes.
     static func groupedByLabel(_ links: [LampScriptureLink]) -> [[LampScriptureLink]] {
         var groups: [[LampScriptureLink]] = []
+        func key(_ link: LampScriptureLink) -> String {
+            link.annotation.map { "annotation:\($0)" } ?? "label:" + link.inlineLabel
+        }
         for link in links {
-            if let index = groups.firstIndex(where: { $0[0].inlineLabel == link.inlineLabel }) {
+            if let index = groups.firstIndex(where: { key($0[0]) == key(link) }) {
                 groups[index].append(link)
             } else {
                 groups.append([link])
