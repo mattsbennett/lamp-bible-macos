@@ -392,7 +392,7 @@ struct SlideStudioView: View {
     /// Draws the slides' designs again as their settings change (the slide
     /// design layer plan's item 10), made once the window is up.
     @State private var designer: LampStudioDesigner?
-    /// The slides whose kit design an edit here left drawn in the old look,
+    /// The slides whose design an edit here left drawn in the old look,
     /// as a theme edit does: said, with Redraw Designs beside it, and never
     /// redrawn by themselves (core records 0130 and 0138).
     @State private var designsInOldLook: Set<String> = []
@@ -472,7 +472,7 @@ struct SlideStudioView: View {
             ) else {
                 // Nothing to write: what it says, and a still put back where
                 // it was gone, drawn afresh.
-                designsInOldLook = looks.oldLook(in: current)
+                designsInOldLook = looks.oldLook(in: current, drawable: drawable(in: current))
                 stillsRedrawn += 1
                 return
             }
@@ -493,7 +493,7 @@ struct SlideStudioView: View {
                 // Drawn again as it was, as Draw Again may: its look is
                 // known now (Codex, round 7 on item 10's sixth commit).
                 looks.note(drawing.still, with: drawing.with, drawnIn: .init(theme: drawing.theme, size: drawing.size))
-                designsInOldLook = looks.oldLook(in: current)
+                designsInOldLook = looks.oldLook(in: current, drawable: drawable(in: current))
                 stillsRedrawn += 1
                 return
             }
@@ -508,8 +508,19 @@ struct SlideStudioView: View {
     }
 
     /// Whether the deck holds a design Redraw Designs would draw.
-    private var deckHasKitDesign: Bool {
-        deck?.slides.contains { $0.design?.page.map(LampDesignRenderer.isKitPage) == true } == true
+    private var deckHasDrawableDesign: Bool {
+        guard let deck else { return false }
+        let drawable = drawable(in: deck)
+        return deck.slides.contains { $0.design?.page.map(drawable) == true }
+    }
+
+    /// Whether a design's page in `deck` can be drawn here: a kit page, or
+    /// one in the deck's writing's workspace on this Mac.
+    private func drawable(in deck: LampPresentationDeck) -> (String) -> Bool {
+        let designer = designer
+        return { page in
+            LampDesignRenderer.isKitPage(page) || designer?.source(of: page, writingID: deck.writingID).isDrawable == true
+        }
     }
 
     /// Draws `template` and inserts it after the selected slide, as one
@@ -814,7 +825,7 @@ struct SlideStudioView: View {
             if LampStudioLooks.inputsChanged(from: previousDeck, to: updatedDeck) {
                 if let updatedDeck {
                     looks.noteUnseen(in: updatedDeck)
-                    designsInOldLook = looks.oldLook(in: updatedDeck)
+                    designsInOldLook = looks.oldLook(in: updatedDeck, drawable: drawable(in: updatedDeck))
                 } else {
                     designsInOldLook = []
                 }
@@ -836,7 +847,9 @@ struct SlideStudioView: View {
                 // Redraw Designs, and stops one under way (0138).
                 if let updatedDeck, designer?.batch != nil || redrawFailures > 0,
                    LampStudioLooks.inputsChanged(from: previousDeck, to: updatedDeck),
-                   !LampStudioDesign.designsInOldLook(from: previousDeck, to: updatedDeck).isEmpty {
+                   !LampStudioDesign.designsInOldLook(
+                       from: previousDeck, to: updatedDeck, drawable: drawable(in: updatedDeck)
+                   ).isEmpty {
                     designer?.cancelBatch()
                     // What the last batch couldn't draw is moot in a new look.
                     redrawFailures = 0
@@ -954,10 +967,10 @@ struct SlideStudioView: View {
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(deck == nil || hasErrors || !hasUnsavedChanges)
                 Divider()
-                // Draws every kit design again in the deck's look now, as
+                // Draws every design it can again in the deck's look now, as
                 // one step of undo (core record 0138).
                 Button("Redraw Designs", systemImage: "arrow.triangle.2.circlepath") { redrawDesigns() }
-                    .disabled(designer == nil || !deckHasKitDesign || designer?.batch != nil)
+                    .disabled(designer == nil || !deckHasDrawableDesign || designer?.batch != nil)
                 Divider()
                 Button("Import Deck…", systemImage: "square.and.arrow.down") { importDeck() }
                 Button("Export Deck…", systemImage: "square.and.arrow.up") { exportDeck() }

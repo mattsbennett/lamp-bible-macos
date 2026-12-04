@@ -265,4 +265,94 @@ struct StudioWorkspacePageTests {
         let here = Self.deck(writingID: Self.writingID)
         #expect(designer.offersDrawAgain(try #require(here.slides.first), in: here))
     }
+
+    // MARK: - Redraw Designs and the old look
+
+    /// Deck "d" from the writing: slide "k" holding the kit's cards, "w" the
+    /// word study in the workspace, and "a" a page the workspace lacks, each
+    /// drawn some time ago.
+    static func mixedDeck() -> LampPresentationDeck {
+        func slide(_ id: String, page: String, settings: [String: LampPresentationSlideDesign.Setting]) -> LampPresentationSlide {
+            var slide = LampPresentationSlide(id: id, layout: .titleAndBody, blocks: [.init(kind: .title, text: id)])
+            slide.design = LampPresentationSlideDesign(page: page, settings: settings, still: "Assets/old-\(id).jpg", drawn: .init(with: "old"))
+            return slide
+        }
+        var deck = LampPresentationDeck(title: "D", theme: .vespers, slides: [
+            slide("k", page: StudioDesignerTests.page, settings: ["columns": .number(3)]),
+            slide("w", page: page, settings: ["passage": .bool(false)]),
+            slide("a", page: "Assets/gone.html", settings: [:]),
+        ])
+        deck.id = "d"
+        deck.source = LampPresentationSource(kind: .writing, id: writingID)
+        return deck
+    }
+
+    /// Redraw Designs draws the kit design and the one here, and passes over
+    /// the one whose page isn't, failing nothing, as one step of undo; and
+    /// the old look counts the two it can draw.
+    @Test func redrawDesignsTakesInTheWorkspaceDesignHere() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let (designer, session) = Self.designer(library, StudioDesignerTests.Landed())
+        defer { session.close() }
+        let batches = StudioDesignerTests.Batches()
+        designer.batchLanded = { batches.landed.append($0) }
+        let deck = Self.mixedDeck()
+        var themed = deck
+        themed.theme.backgroundColor = "#202A44"
+        let drawable = { (page: String) in designer.source(of: page, writingID: deck.writingID).isDrawable }
+        #expect(LampStudioDesign.designsInOldLook(from: deck, to: themed, drawable: drawable) == ["k", "w"])
+        #expect(LampStudioDesign.designsInOldLook(from: deck, to: themed) == ["k"])
+        var looks = LampStudioLooks()
+        looks.noteUnseen(in: deck)
+        #expect(looks.oldLook(in: themed, drawable: drawable) == ["k", "w"])
+
+        designer.redrawAll(themed)
+        #expect(designer.batch == .init(drawn: 0, total: 2))
+        await designer.settled()
+        let batch = try #require(batches.landed.first)
+        #expect(batch.failed.isEmpty && designer.failures.isEmpty, "\(designer.failures)")
+        #expect(batch.drawings.map(\.drawing.slideID) == ["k", "w"])
+        let redrawn = try #require(LampStudioDesign.applyingBatch(batch, to: themed, skipping: { _ in false }, altText: { _ in "A" }))
+        #expect(redrawn.slides[1].design?.still?.hasPrefix("Assets/word-") == true)
+        #expect(redrawn.slides[2] == themed.slides[2])
+        let history = LampDeckEditHistory()
+        history.noteInteraction(.choice)
+        history.record(themed)
+        #expect(history.undo(from: redrawn) == themed && !history.canUndo)
+    }
+
+    /// Drawn again with nothing changed, both designs are confirmed and no
+    /// still is written; with the workspace's page rewritten on disk, its
+    /// design comes back changed and the kit's is confirmed.
+    @Test func aPageRewrittenOnDiskComesBackChanged() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let (designer, session) = Self.designer(library, StudioDesignerTests.Landed())
+        defer { session.close() }
+        let batches = StudioDesignerTests.Batches()
+        designer.batchLanded = { batches.landed.append($0) }
+        designer.redrawAll(Self.mixedDeck())
+        await designer.settled()
+        let first = try #require(batches.landed.first)
+        let redrawn = try #require(LampStudioDesign.applyingBatch(
+            first, to: Self.mixedDeck(), skipping: { _ in false }, altText: { _ in "A" }
+        ))
+        let written = Self.stills(library)
+        #expect(written.count == 2)
+
+        designer.redrawAll(redrawn)
+        await designer.settled()
+        let again = try #require(batches.landed.last)
+        #expect(batches.landed.count == 2 && again.drawings.isEmpty && Set(again.confirmed.keys) == ["k", "w"])
+        #expect(Self.stills(library) == written)
+
+        try Data((Self.wordStudy + "<!-- rewritten -->").utf8).write(to: library.assets.appendingPathComponent("word.html"))
+        designer.redrawAll(redrawn)
+        await designer.settled()
+        let rewritten = try #require(batches.landed.last)
+        #expect(batches.landed.count == 3 && rewritten.failed.isEmpty)
+        #expect(rewritten.drawings.map(\.drawing.slideID) == ["w"] && Set(rewritten.confirmed.keys) == ["k"])
+        #expect(rewritten.drawings.first?.drawing.with != redrawn.slides[1].design?.drawn?.with)
+    }
 }

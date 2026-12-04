@@ -536,11 +536,14 @@ public struct LampStudioLooks: Sendable {
         }
     }
 
-    /// The slides of `deck` whose kit design's still was drawn in a look
-    /// other than its slide's now.
-    public func oldLook(in deck: LampPresentationDeck) -> Set<String> {
+    /// The slides of `deck` whose design's still was drawn in a look other
+    /// than its slide's now, of the designs whose page `drawable` says Studio
+    /// can draw: a kit page's, unless the caller says more.
+    public func oldLook(
+        in deck: LampPresentationDeck, drawable: (String) -> Bool = LampDesignRenderer.isKitPage
+    ) -> Set<String> {
         Set(deck.slides.compactMap { slide in
-            guard let design = slide.design, let page = design.page, LampDesignRenderer.isKitPage(page),
+            guard let design = slide.design, let page = design.page, drawable(page),
                   let still = design.still, let drawn = looks[Self.key(still, design.drawn?.with)]
             else { return nil }
             return drawn.same(as: LampStudioLook(of: slide, in: deck)) ? nil : slide.id
@@ -588,15 +591,20 @@ public enum LampStudioDesign {
         return edited
     }
 
-    /// The slides of `updated` whose kit design an edit from `previous`, the
+    /// The slides of `updated` whose design an edit from `previous`, the
     /// same deck, left drawn in the old look: another theme, ground or shape
-    /// (`LampDesignTool.theme(of:in:)`). Nothing is redrawn for them (core
-    /// record 0130); Studio says how many, and offers Redraw Designs (0138).
-    public static func designsInOldLook(from previous: LampPresentationDeck, to updated: LampPresentationDeck) -> Set<String> {
+    /// (`LampDesignTool.theme(of:in:)`), of the designs whose page `drawable`
+    /// says Studio can draw, a kit page's unless the caller says more.
+    /// Nothing is redrawn for them (core record 0130); Studio says how many,
+    /// and offers Redraw Designs (0138).
+    public static func designsInOldLook(
+        from previous: LampPresentationDeck, to updated: LampPresentationDeck,
+        drawable: (String) -> Bool = LampDesignRenderer.isKitPage
+    ) -> Set<String> {
         guard previous.id == updated.id else { return [] }
         let before = Dictionary(previous.slides.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return Set(updated.slides.compactMap { slide in
-            guard let page = slide.design?.page, LampDesignRenderer.isKitPage(page), let was = before[slide.id] else { return nil }
+            guard let page = slide.design?.page, drawable(page), let was = before[slide.id] else { return nil }
             return LampStudioLook(of: slide, in: updated).same(as: LampStudioLook(of: was, in: previous)) ? nil : slide.id
         })
     }
@@ -1121,18 +1129,23 @@ public final class LampStudioDesigner {
     public var batchLanded: ((LampStudioBatch) -> Void)?
     @ObservationIgnored private var batchTask: Task<Void, Never>?
 
-    /// Draws every kit design in `deck` again, as the deck holds it, one
-    /// after another: Studio's Redraw Designs (core record 0138). A design
-    /// whose drawing comes back with the fingerprint it holds, its still
-    /// there, is left alone. Cancels one under way.
+    /// Draws every design in `deck` whose page can be drawn here again, as
+    /// the deck holds it, one after another: Studio's Redraw Designs (core
+    /// record 0138). A kit design, and one whose page is in the deck's
+    /// writing's workspace on this Mac; one whose page isn't here is drawn as
+    /// stored, and neither counted nor failed. A design whose drawing comes
+    /// back with the fingerprint it holds, its still there, is left alone.
+    /// Cancels one under way.
     public func redrawAll(_ deck: LampPresentationDeck) {
         cancelBatch()
         let jobs: [Request] = deck.slides.compactMap { slide in
-            guard let design = slide.design, let page = design.page, LampDesignRenderer.isKitPage(page) else { return nil }
+            guard let design = slide.design, let page = design.page,
+                  source(of: page, writingID: deck.writingID).isDrawable
+            else { return nil }
             let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
             return Request(
                 deckID: deck.id, slideID: slide.id, page: page, settings: design.settings ?? [:], theme: theme,
-                size: size, design: design
+                size: size, design: design, writingID: deck.writingID
             )
         }
         guard !jobs.isEmpty else { return }
