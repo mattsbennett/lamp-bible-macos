@@ -652,10 +652,19 @@ final class LibraryModel: ObservableObject {
             moduleInstallMessage = nil
             Task {
                 var installed: [LampInstalledModule] = []
+                // What became of the pictures a module carried inside it,
+                // which core places before the module goes in.
+                var media = LampLibraryAddition.MediaTally()
+                var current: URL?
                 do {
                     for url in lampURLs {
-                        let module = try await library.install(from: url)
+                        current = url
+                        let installation = try await library.installReporting(from: url)
+                        // In: a later failure is not this file's.
+                        current = nil
+                        let module = installation.module
                         installed.append(module)
+                        media.add(LampLibraryAddition.MediaTally(installation.media))
                         if module.kind == .plan {
                             try await library.setPlanSelected(moduleID: module.id, selected: true)
                         }
@@ -665,13 +674,14 @@ final class LibraryModel: ObservableObject {
                     }
                     await refreshLibrary()
                 } catch {
-                    errorMessage = error.localizedDescription
+                    errorMessage = current.map { LampLibraryAddition.installFailure(error, file: $0) }
+                        ?? error.localizedDescription
                 }
                 // Said even when one of several modules failed: what was
                 // installed is installed, and the error names the one that
                 // was not.
                 moduleInstallMessage = LampLibraryAddition.installSummary(
-                    installed, notModules: others
+                    installed, media: media, notModules: others
                 )
                 isImporting = false
             }

@@ -113,4 +113,131 @@ struct LibraryAdditionTests {
     @Test func awritingIsCalledAWriting() {
         #expect(LampModuleKind.devotional.additionDescription == "a writing")
     }
+
+    // MARK: - The pictures a module carried
+
+    private func tally(
+        added: Int = 0, alreadyHere: Int = 0, keptOther: Int = 0,
+        inTheWay: Int = 0, noPlace: Int = 0, skippedForKind: Int = 0
+    ) -> LampLibraryAddition.MediaTally {
+        var tally = LampLibraryAddition.MediaTally()
+        tally.added = added
+        tally.alreadyHere = alreadyHere
+        tally.keptOther = keptOther
+        tally.inTheWay = inTheWay
+        tally.noPlace = noPlace
+        tally.skippedForKind = skippedForKind
+        return tally
+    }
+
+    @Test func picturesAddedAreCounted() {
+        #expect(
+            LampLibraryAddition.installSummary([module("ESV Study Bible", kind: .book)], media: tally(added: 314))
+                == "Installed “ESV Study Bible”, a book. 314 pictures added."
+        )
+    }
+
+    /// A different picture of the same name already here is kept (owner,
+    /// D6), and said, beside the ones that went in.
+    @Test func apictureKeptAsItWasIsSaid() {
+        let summary = LampLibraryAddition.installSummary(
+            [module("ESV Study Bible", kind: .book)], media: tally(added: 312, keptOther: 2)
+        )
+
+        #expect(summary == """
+            Installed “ESV Study Bible”, a book. 312 pictures added. 2 pictures kept as they were \
+            (a different picture with the same name was already here).
+            """)
+    }
+
+    /// Pictures carried by a kind this version places none for: the text
+    /// installs, and the pictures are said to be skipped.
+    @Test func picturesOnAnotherKindAreSaidToBeSkipped() {
+        let summary = LampLibraryAddition.installSummary(
+            [module("My Notes", kind: .notes)], media: tally(skippedForKind: 3)
+        )
+
+        #expect(summary == """
+            Installed “My Notes”, a collection of notes. 3 pictures skipped: this kind of module \
+            doesn’t carry pictures in this version.
+            """)
+    }
+
+    @Test func everyOtherOutcomeIsSaidInOneLineEach() {
+        let summary = LampLibraryAddition.installSummary(
+            [module("ESV Study Bible", kind: .book)], media: tally(alreadyHere: 1, inTheWay: 1, noPlace: 2)
+        ) ?? ""
+
+        #expect(summary.contains(" 1 picture was already here."))
+        #expect(summary.contains(" 1 picture not added: a folder or a link is where it goes."))
+        #expect(summary.contains(" 2 pictures not added: the module has no picture folder of its own in this library."))
+    }
+
+    /// A module with no pictures inside it says what it always said.
+    @Test func amoduleCarryingNoPicturesSaysNothingMore() {
+        let plain = [module("Berean Standard Bible")]
+        #expect(
+            LampLibraryAddition.installSummary(plain, media: LampLibraryAddition.MediaTally())
+                == LampLibraryAddition.installSummary(plain)
+        )
+        #expect(LampLibraryAddition.installSummary(plain) == "Installed “Berean Standard Bible”, a translation.")
+    }
+
+    /// The seam between core's report and the words: a real install of a
+    /// book carrying two pictures, one of whose names is taken here by
+    /// another picture, and of a translation carrying one. This covers
+    /// `installReporting`'s report as `LibraryModel.install` counts it, not
+    /// the SwiftUI view, which shows the string.
+    @Test func areportFromARealInstallIsCountedAsItHappened() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-addition-media-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixtures = root.appendingPathComponent("fixtures", isDirectory: true)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true))
+        let mine = library.rootURL.appendingPathComponent("Media/Books/B/two.png")
+        try FileManager.default.createDirectory(at: mine.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: mine)
+
+        let book = try ModuleMediaFixture.carrying(
+            ModuleMediaFixture.book(id: "B", pictures: ["one.png", "two.png"], in: fixtures),
+            files: [("one.png", ModuleMediaFixture.one), ("two.png", ModuleMediaFixture.two)], in: fixtures
+        )
+        let translation = try ModuleMediaFixture.carrying(
+            ModuleMediaFixture.translation(id: "T", in: fixtures),
+            files: [("one.png", ModuleMediaFixture.one)], in: fixtures
+        )
+        var counted = LampLibraryAddition.MediaTally()
+        counted.add(.init(try await library.installReporting(from: book).media))
+        counted.add(.init(try await library.installReporting(from: translation).media))
+
+        #expect(counted == tally(added: 1, keptOther: 1, skippedForKind: 1))
+        #expect(try Data(contentsOf: mine) == Data("mine".utf8))
+    }
+
+    // MARK: - When it fails
+
+    @Test func thenewRefusalsAreSaidInWords() {
+        let file = url("ESVSB.lamp")
+        #expect(
+            LampLibraryAddition.installFailure(LampLibraryError.invalidModuleMedia("a path is not UTF-8 text"), file: file)
+                == "“ESVSB.lamp” wasn’t added: the pictures inside it can’t be taken in (a path is not UTF-8 text). Nothing in your library was changed."
+        )
+        #expect(
+            LampLibraryAddition.installFailure(LampLibraryError.moduleTooLarge, file: file)
+                == "“ESVSB.lamp” wasn’t added: it unpacks to more than Lamp can take in."
+        )
+        #expect(
+            LampLibraryAddition.installFailure(LampLibraryError.insufficientSpace, file: file)
+                == "“ESVSB.lamp” wasn’t added: this Mac doesn’t have enough free space for it. Free some space, then add it again."
+        )
+    }
+
+    /// Any other error says what it said before, after the file it is about.
+    @Test func otherErrorsKeepTheirWordsAndNameTheFile() {
+        let error = LampLibraryError.decompressionFailed
+        #expect(
+            LampLibraryAddition.installFailure(error, file: url("nasb.lamp"))
+                == "“nasb.lamp” wasn’t added. \(error.localizedDescription)"
+        )
+    }
 }
