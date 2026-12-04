@@ -2969,23 +2969,34 @@ struct DictionaryResultView: View {
         .animation(.easeInOut(duration: 0.16), value: isDetailShown)
     }
 
-    /// The senses as a lexicon numbers them: the number in a gutter of its
-    /// own, so each sense's text starts at one edge and the numbers can be
-    /// run down by eye.
+    /// The senses as the lexicon prints them: each sense's mark in a gutter
+    /// of its own, so its text starts at one edge and the marks can be run
+    /// down by eye, and the senses under it indented beneath it.
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            ForEach(Array(result.senses.enumerated()), id: \.offset) { index, sense in
+        let rows = result.outline
+        let marks = DictionaryOutlineMarks.marks(for: result)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                if index > 0 {
+                    if row.depth == 0 {
+                        Divider().padding(.vertical, 20)
+                    } else {
+                        Spacer().frame(height: 12)
+                    }
+                }
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    if result.senses.count > 1 {
-                        Text("\(index + 1)")
-                            .font(.system(size: fontSize + 3, weight: .bold).monospacedDigit())
+                    if let mark = marks[index] {
+                        Text(mark.text)
+                            .font(row.depth == 0
+                                ? .system(size: fontSize + 3, weight: .bold).monospacedDigit()
+                                : .system(size: fontSize, weight: .semibold, design: typeface.design))
                             .foregroundStyle(.primary)
                             .frame(minWidth: 16, alignment: .leading)
-                            .accessibilityLabel("Sense \(index + 1)")
+                            .accessibilityLabel(mark.isNumber ? "Sense \(mark.text)" : mark.text)
                     }
-                    senseText(sense)
+                    senseText(row.sense)
                 }
-                if index < result.senses.count - 1 { Divider() }
+                .padding(.leading, DictionaryOutlineMarks.indent(forDepth: row.depth))
             }
         }
         .padding(.vertical, 8)
@@ -4270,6 +4281,11 @@ private struct ScriptureLinkedText: View {
                     guard let link = LampScriptureLink(previewURL: url) else { return .systemAction }
                     preview = .scripture(link)
                     return .handled
+                case LampScriptureLink.passageListHost:
+                    let passages = LampScriptureLink.passages(fromListURL: url)
+                    guard !passages.isEmpty else { return .systemAction }
+                    preview = passages.count == 1 ? .scripture(passages[0]) : .passages(passages)
+                    return .handled
                 case "dictionary":
                     guard let key = components.queryItems?
                         .first(where: { $0.name == "key" })?.value else {
@@ -4297,6 +4313,11 @@ private struct ScriptureLinkedText: View {
                         link: link,
                         contextAmount: previewContextAmount
                     )
+                case .passages(let links):
+                    ScripturePassageListPopover(
+                        links: links,
+                        contextAmount: previewContextAmount
+                    )
                 case .dictionary(let link, let moduleID):
                     DictionaryReferencePopover(
                         link: link,
@@ -4314,21 +4335,18 @@ private struct ScriptureLinkedText: View {
         }
         var occupiedRanges: [Range<String.Index>] = []
 
-        for link in links {
-            guard let stringRange = firstAvailableRange(
-                of: link.inlineLabel,
-                occupiedRanges: occupiedRanges
-            ),
-                  let attributedRange = attributedRange(for: stringRange, in: result),
-                  let url = link.inlineURL else { continue }
+        for placed in ScriptureLinkPlacement.place(links, in: text) {
+            guard let attributedRange = attributedRange(for: placed.range, in: result),
+                  let url = LampScriptureLink.inlineURL(listing: placed.links) else { continue }
             result[attributedRange].link = url
             markLink(&result[attributedRange])
-            occupiedRanges.append(stringRange)
+            occupiedRanges.append(placed.range)
         }
 
         for link in dictionaryLinks {
-            guard let stringRange = firstAvailableRange(
+            guard let stringRange = ScriptureLinkPlacement.firstAvailableRange(
                 of: link.inlineLabel,
+                in: text,
                 occupiedRanges: occupiedRanges
             ),
                   let attributedRange = attributedRange(for: stringRange, in: result),
@@ -4341,10 +4359,10 @@ private struct ScriptureLinkedText: View {
         if !appendedLinks.isEmpty {
             if !text.isEmpty { result.append(AttributedString(" ")) }
             result.append(AttributedString("("))
-            for (index, link) in appendedLinks.enumerated() {
+            for (index, group) in ScriptureLinkPlacement.groupedByLabel(appendedLinks).enumerated() {
                 if index > 0 { result.append(AttributedString("; ")) }
-                var label = AttributedString(link.inlineLabel)
-                if let url = link.inlineURL {
+                var label = AttributedString(group[0].inlineLabel)
+                if let url = LampScriptureLink.inlineURL(listing: group) {
                     label.link = url
                     label.foregroundColor = .lampLink
                 }
@@ -4384,22 +4402,6 @@ private struct ScriptureLinkedText: View {
         run.foregroundColor = toWord ? .lampOriginalLanguage : .lampLink
     }
 
-    private func firstAvailableRange(
-        of label: String,
-        occupiedRanges: [Range<String.Index>]
-    ) -> Range<String.Index>? {
-        guard !label.isEmpty else { return nil }
-        for options: String.CompareOptions in [[], [.caseInsensitive]] {
-            var searchRange = text.startIndex..<text.endIndex
-            while let range = text.range(of: label, options: options, range: searchRange) {
-                if !occupiedRanges.contains(where: { $0.overlaps(range) }) { return range }
-                guard range.upperBound < text.endIndex else { break }
-                searchRange = range.upperBound..<text.endIndex
-            }
-        }
-        return nil
-    }
-
     private func attributedRange(
         for stringRange: Range<String.Index>,
         in attributed: AttributedString
@@ -4414,11 +4416,13 @@ private struct ScriptureLinkedText: View {
 
 private enum LinkedTextPreview: Identifiable {
     case scripture(LampScriptureLink)
+    case passages([LampScriptureLink])
     case dictionary(LampDictionaryLink, moduleID: String?)
 
     var id: String {
         switch self {
         case .scripture(let link): "scripture:\(link.id)"
+        case .passages(let links): "passages:" + links.map(\.id).joined(separator: ",")
         case .dictionary(let link, let moduleID):
             "dictionary:\(moduleID ?? "any"):\(link.id)"
         }
@@ -4449,6 +4453,42 @@ extension LampScriptureLink {
         return components.url
     }
 
+    /// The host of a passage list's URL: one label the source prints for
+    /// several passages, as a lexicon writes "7:21, 28".
+    static let passageListHost = "passages"
+
+    /// One link's `inlineURL`, or for several sharing one label a URL that
+    /// carries every passage, so each can be reached from it.
+    static func inlineURL(listing links: [LampScriptureLink]) -> URL? {
+        guard links.count > 1 else { return links.first?.inlineURL }
+        var components = URLComponents()
+        components.scheme = "lampbible"
+        components.host = passageListHost
+        components.queryItems = links.map { link in
+            URLQueryItem(
+                name: "passage",
+                value: link.endReference.map { "\(link.startReference)-\($0)" } ?? String(link.startReference)
+            )
+        }
+        return components.url
+    }
+
+    /// The passages a list's URL carries, in its order; empty for any
+    /// other URL.
+    static func passages(fromListURL url: URL) -> [LampScriptureLink] {
+        guard url.scheme == "lampbible", url.host == passageListHost,
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        else { return [] }
+        return items.compactMap { item in
+            guard item.name == "passage", let value = item.value else { return nil }
+            let bounds = value.split(separator: "-", omittingEmptySubsequences: false)
+            guard (1...2).contains(bounds.count), let start = Int(bounds[0]) else { return nil }
+            guard bounds.count == 2 else { return LampScriptureLink(startReference: start) }
+            guard let end = Int(bounds[1]) else { return nil }
+            return LampScriptureLink(startReference: start, endReference: end)
+        }
+    }
+
     /// The reference an `inlineURL` stands for.
     init?(previewURL url: URL) {
         guard url.scheme == "lampbible", url.host == "read",
@@ -4459,6 +4499,92 @@ extension LampScriptureLink {
             startReference: reference,
             endReference: items.first(where: { $0.name == "end" })?.value.flatMap(Int.init)
         )
+    }
+}
+
+/// Where a text's passage links go: each at the first place its label
+/// stands that no earlier link has taken. A link whose label stands only
+/// where an earlier link with the same label already is joins that link,
+/// since its source printed one label for several passages ("7:21, 28").
+/// Before, it was dropped, so only the first passage of a list opened.
+enum ScriptureLinkPlacement {
+    struct Placed: Equatable {
+        let range: Range<String.Index>
+        let links: [LampScriptureLink]
+    }
+
+    static func place(_ links: [LampScriptureLink], in text: String) -> [Placed] {
+        var placed: [(range: Range<String.Index>, label: String, links: [LampScriptureLink])] = []
+        for link in links {
+            let label = link.inlineLabel
+            if let range = firstAvailableRange(of: label, in: text, occupiedRanges: placed.map(\.range)) {
+                placed.append((range, label, [link]))
+            } else if let index = placed.firstIndex(where: { $0.label == label }) {
+                placed[index].links.append(link)
+            }
+        }
+        return placed.map { Placed(range: $0.range, links: $0.links) }
+    }
+
+    /// Links printed apart from the text, one entry for each label, in the
+    /// order each label first comes.
+    static func groupedByLabel(_ links: [LampScriptureLink]) -> [[LampScriptureLink]] {
+        var groups: [[LampScriptureLink]] = []
+        for link in links {
+            if let index = groups.firstIndex(where: { $0[0].inlineLabel == link.inlineLabel }) {
+                groups[index].append(link)
+            } else {
+                groups.append([link])
+            }
+        }
+        return groups
+    }
+
+    static func firstAvailableRange(
+        of label: String,
+        in text: String,
+        occupiedRanges: [Range<String.Index>]
+    ) -> Range<String.Index>? {
+        guard !label.isEmpty else { return nil }
+        for options: String.CompareOptions in [[], [.caseInsensitive]] {
+            var searchRange = text.startIndex..<text.endIndex
+            while let range = text.range(of: label, options: options, range: searchRange) {
+                if !occupiedRanges.contains(where: { $0.overlaps(range) }) { return range }
+                guard range.upperBound < text.endIndex else { break }
+                searchRange = range.upperBound..<text.endIndex
+            }
+        }
+        return nil
+    }
+}
+
+/// A passage list's previews: the passages its one label stands for, each
+/// chosen by name above the passage shown.
+private struct ScripturePassageListPopover: View {
+    let links: [LampScriptureLink]
+    let contextAmount: ScripturePreviewContextAmount
+    @State private var chosen = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            UnderlinedTabs(
+                label: "Passage",
+                items: links.indices.map { index in
+                    (id: index, title: LampBibleReferenceFormatter.describeRange(
+                        from: links[index].startReference,
+                        to: links[index].endReference ?? links[index].startReference
+                    ))
+                },
+                selection: $chosen
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            ScriptureReferencePopover(
+                link: links[min(chosen, links.count - 1)],
+                contextAmount: contextAmount
+            )
+        }
+        .frame(width: 420)
     }
 }
 
@@ -5052,6 +5178,54 @@ private struct DictionaryReferencePopover: View {
     }
 }
 
+/// The mark beside each sense of an entry: the lexicon's own label ("1.",
+/// "a.", "Qal") wherever it prints any, else a number for each top-level
+/// sense where there are several, as a lexicon without labels has always
+/// been drawn. A lexicon that labels its senses is never numbered over.
+enum DictionaryOutlineMarks {
+    struct Mark: Equatable {
+        let text: String
+        let isNumber: Bool
+    }
+
+    /// One for each row of `result.outline`, nil where the row has none.
+    static func marks(for result: LampDictionaryResult) -> [Mark?] {
+        let rows = result.outline
+        if rows.contains(where: { label(of: $0.sense) != nil }) {
+            return rows.map { row in label(of: row.sense).map { Mark(text: $0, isNumber: false) } }
+        }
+        guard result.senses.count > 1 else { return rows.map { _ in nil } }
+        var number = 0
+        return rows.map { row in
+            guard row.depth == 0 else { return nil }
+            number += 1
+            return Mark(text: "\(number)", isNumber: true)
+        }
+    }
+
+    /// A popover's heading over its top-level sense at `index`, by the
+    /// same rule among the top-level senses it shows.
+    static func popoverHeading(for result: LampDictionaryResult, at index: Int) -> String? {
+        guard result.senses.indices.contains(index) else { return nil }
+        if result.senses.contains(where: { label(of: $0) != nil }) {
+            return label(of: result.senses[index])
+        }
+        return result.senses.count > 1 ? "Sense \(index + 1)" : nil
+    }
+
+    /// How far a row sits in from the column's edge. Past the fourth level
+    /// the labels carry the depth: eight levels at full width would leave
+    /// a narrow column a sliver of text.
+    static func indent(forDepth depth: Int) -> CGFloat {
+        CGFloat(min(max(depth, 0), 4)) * 18
+    }
+
+    private static func label(of sense: LampDictionarySense) -> String? {
+        let label = sense.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return label.isEmpty ? nil : label
+    }
+}
+
 private struct DictionaryPopoverEntryView: View {
     let result: LampDictionaryResult
     let fontSize: Double
@@ -5076,8 +5250,8 @@ private struct DictionaryPopoverEntryView: View {
             }
             ForEach(Array(result.senses.enumerated()), id: \.offset) { index, sense in
                 VStack(alignment: .leading, spacing: 5) {
-                    if result.senses.count > 1 {
-                        Text("Sense \(index + 1)")
+                    if let heading = DictionaryOutlineMarks.popoverHeading(for: result, at: index) {
+                        Text(heading)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }

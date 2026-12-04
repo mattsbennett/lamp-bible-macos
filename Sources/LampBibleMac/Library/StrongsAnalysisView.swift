@@ -504,7 +504,9 @@ final class SeptuagintLoader {
                 keys: [key, LampStrongsKey.normalized(key)]
             )
             guard loadedKey == key else { return }
-            words = LampSeptuagintSection.words(in: found.flatMap(\.senses))
+            // Every level's: a nested lexicon gives the Hebrew on the sense it
+            // renders, which may sit under another.
+            words = LampSeptuagintSection.words(in: found.flatMap(\.everySense))
                 .map { Word(hebrew: $0) }
             // Their transliterations, so a reader with no Hebrew has
             // something to say them by. Without them the Hebrew is still
@@ -521,7 +523,7 @@ final class SeptuagintLoader {
                     let key = LampStrongsKey.normalized(entry.key)
                     guard meanings[key] == nil else { continue }
                     let meaning = headwords[key]?.shortGloss
-                        ?? entry.senses.lazy.compactMap(\.definition).first {
+                        ?? entry.everySense.lazy.compactMap(\.definition).first {
                             !$0.trimmingCharacters(in: .whitespaces).isEmpty
                         }
                     if let meaning { meanings[key] = meaning }
