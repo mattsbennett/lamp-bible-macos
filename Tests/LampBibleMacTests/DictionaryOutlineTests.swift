@@ -52,10 +52,10 @@ struct DictionaryOutlineTests {
 
     @Test func deepLevelsStillSitInFromTheirParentsByLess() {
         #expect(DictionaryOutlineMarks.indent(forDepth: 0) == 0)
-        #expect(DictionaryOutlineMarks.indent(forDepth: 2) == 36)
-        #expect(DictionaryOutlineMarks.indent(forDepth: 4) == 72)
-        #expect(DictionaryOutlineMarks.indent(forDepth: 5) == 80)
-        #expect(DictionaryOutlineMarks.indent(forDepth: 8) == 104)
+        #expect(DictionaryOutlineMarks.indent(forDepth: 2) == 50)
+        #expect(DictionaryOutlineMarks.indent(forDepth: 4) == 100)
+        #expect(DictionaryOutlineMarks.indent(forDepth: 5) == 110)
+        #expect(DictionaryOutlineMarks.indent(forDepth: 8) == 140)
     }
 
     @Test func everyPassageOfAPrintedListIsReachableFromItsLabel() throws {

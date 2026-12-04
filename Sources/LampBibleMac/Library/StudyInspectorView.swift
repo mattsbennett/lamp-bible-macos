@@ -2975,6 +2975,9 @@ struct DictionaryResultView: View {
     private var detail: some View {
         let rows = result.outline
         let marks = DictionaryOutlineMarks.marks(for: result)
+        // Where any row is marked every row keeps the gutter, so an unmarked
+        // sense's text still starts inside its parent's.
+        let keepsGutter = marks.contains { $0 != nil }
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 if index > 0 {
@@ -2993,6 +2996,11 @@ struct DictionaryResultView: View {
                             .foregroundStyle(.primary)
                             .frame(minWidth: 16, alignment: .leading)
                             .accessibilityLabel(mark.isNumber ? "Sense \(mark.text)" : mark.text)
+                    } else if keepsGutter {
+                        Text(verbatim: " ")
+                            .font(.system(size: fontSize))
+                            .frame(minWidth: 16, alignment: .leading)
+                            .accessibilityHidden(true)
                     }
                     senseText(row.sense)
                 }
@@ -4611,10 +4619,13 @@ private struct ScripturePassageListPopover: View {
             )
             .padding(.horizontal, 16)
             .padding(.top, 12)
+            // A preview of its own for each passage, so a load still running
+            // for the one left cannot show its error over the one chosen.
             ScriptureReferencePopover(
                 link: links[min(chosen, links.count - 1)],
                 contextAmount: contextAmount
             )
+            .id(chosen)
         }
         .frame(width: 420)
     }
@@ -5245,13 +5256,14 @@ enum DictionaryOutlineMarks {
         return result.senses.count > 1 ? "Sense \(index + 1)" : nil
     }
 
-    /// How far a row sits in from the column's edge: a full step for each
-    /// of the first four levels, and a narrower one for each past them, so
-    /// a sense still sits in from its parent there without eight full steps
-    /// leaving a narrow column a sliver of text.
+    /// How far a row sits in from the column's edge: for each of the first
+    /// four levels the gutter and its spacing, so a sense's mark stands
+    /// under its parent's text, and a narrower step for each level past
+    /// them, so a sense still sits in from its parent there without eight
+    /// full steps leaving a narrow column a sliver of text.
     static func indent(forDepth depth: Int) -> CGFloat {
         let depth = max(depth, 0)
-        return CGFloat(min(depth, 4)) * 18 + CGFloat(max(depth - 4, 0)) * 8
+        return CGFloat(min(depth, 4)) * 25 + CGFloat(max(depth - 4, 0)) * 10
     }
 
     private static func label(of sense: LampDictionarySense) -> String? {
