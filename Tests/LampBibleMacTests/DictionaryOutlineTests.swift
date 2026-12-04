@@ -285,4 +285,13 @@ struct DictionaryOutlineTests {
         #expect(placed.allSatisfy { $0.links.count == 1 })
         #expect(ScriptureLinkPlacement.groupedByLabel([john, romans]).map(\.count) == [1, 1])
     }
+
+    @Test func onlyTheSameKeyAndWordsCountAsARepeat() {
+        let hidden = LampDictionaryLink(text: "B:C", key: "A", field: .shortDefinition)
+        let own = LampDictionaryLink(text: "C", key: "A:B", field: .definition)
+        let kept = ScriptureLinkPlacement.placeable([hidden, own], drawing: [.definition])
+        #expect(kept.map(\.key) == ["A", "A:B"])
+        let repeated = LampDictionaryLink(text: "C", key: "A:B", field: .shortDefinition)
+        #expect(ScriptureLinkPlacement.placeable([repeated, own], drawing: [.definition]).map(\.field) == [.definition])
+    }
 }

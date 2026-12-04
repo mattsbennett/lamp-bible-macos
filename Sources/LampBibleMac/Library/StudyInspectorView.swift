@@ -4653,7 +4653,7 @@ enum ScriptureLinkPlacement {
         _ links: [LampDictionaryLink], drawing fields: Set<LampDictionaryStyle.Field>
     ) -> [LampDictionaryLink] {
         guard !fields.contains(.shortDefinition) else { return links }
-        func entry(_ link: LampDictionaryLink) -> String { "\(link.key):\(link.text ?? "")" }
+        func entry(_ link: LampDictionaryLink) -> [String?] { [link.key, link.text] }
         let defined = Set(links.filter { $0.field == .definition }.map(entry))
         return links.filter { $0.field != .shortDefinition || !defined.contains(entry($0)) }
     }
