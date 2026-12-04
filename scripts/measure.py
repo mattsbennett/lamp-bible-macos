@@ -26,9 +26,11 @@ n, median, p90, min and max, in milliseconds.
   window server: a helper it compiles into --work kills any process running
   the copy's executable that has a window on screen that isn't see-through,
   and the run stops there, naming it.
-- See-through windows cost about 30 ms a drawing against a visible one
-  (Studio drew in about 134 ms where its window showed, about 160 see-
-  through), so these figures compare only with this harness's own.
+- See-through windows cost little: a drawing took 134 ms with Studio's
+  window showing and 133-139 ms see-through. The drag is eight steps asked
+  at once, timed from the asking, and latest-wins draws the first step and
+  the last: two drawings. Item 10's 212 ms drag was timed from the last
+  step, so it isn't this figure.
 - --work must be outside ~/Documents (a copy reading there asks for access
   at every launch), and is kept between runs for its derived data.
 
@@ -60,8 +62,8 @@ BUNDLE_ID = "com.neus.Lamp-Bible.macOS.measure"
 REPO = Path(__file__).resolve().parent.parent
 REAL_SUPPORT = Path.home() / "Library" / "Application Support" / "Lamp Bible"
 LAUNCH_LIMIT = 180  # seconds; the app gives itself up after 120
-FOOTNOTE = ("Windows see-through, as the harness keeps them: about 30 ms a drawing slower than a visible window, "
-            "so compare only with this harness's own figures.")
+FOOTNOTE = ("Windows see-through, as the harness keeps them (a few ms a drawing at most against a visible window). "
+            "The drag is timed from its asking, and draws twice.")
 
 # Watches the window server for a window of the copy that shows: any window on
 # screen, not see-through and bigger than a point, owned by a process running
