@@ -355,4 +355,45 @@ struct StudioWorkspacePageTests {
         #expect(rewritten.drawings.map(\.drawing.slideID) == ["w"] && Set(rewritten.confirmed.keys) == ["k"])
         #expect(rewritten.drawings.first?.drawing.with != redrawn.slides[1].design?.drawn?.with)
     }
+
+    // MARK: - Stale
+
+    /// A page rewritten on disk: the next read of the controls says the
+    /// design is stale, lands nothing and writes no still; Draw Again draws
+    /// it, and it is stale no longer.
+    @Test func aPageRewrittenOutsideStudioIsSaidStale() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let landed = StudioDesignerTests.Landed()
+        let (designer, session) = Self.designer(library, landed)
+        defer { session.close() }
+        designer.ask(Self.request(["passage": .bool(false)]))
+        await designer.settled()
+        let (drawing, request) = try #require(landed.drawings.first)
+        var blank = Self.deck(writingID: Self.writingID)
+        blank.slides[0].design = nil
+        let deck = try #require(designer.applying(drawing, for: request, to: blank, altText: "A"))
+        let slide = try #require(deck.slides.first)
+        func readControls(of slide: LampPresentationSlide, in deck: LampPresentationDeck) async {
+            designer.ask(.init(
+                deckID: deck.id, slideID: slide.id, page: Self.page, settings: slide.design?.settings ?? [:], theme: .vespers,
+                size: .widescreen, design: slide.design, writes: false, writingID: deck.writingID
+            ))
+            await designer.settled()
+        }
+        await readControls(of: slide, in: deck)
+        #expect(!designer.isStale(slide, in: deck))
+
+        try Data((Self.wordStudy + "<!-- rewritten -->").utf8).write(to: library.assets.appendingPathComponent("word.html"))
+        let stills = Self.stills(library)
+        await readControls(of: slide, in: deck)
+        #expect(designer.isStale(slide, in: deck))
+        #expect(landed.drawings.count == 1 && Self.stills(library) == stills)
+
+        designer.drawAgain(slide, in: deck)
+        await designer.settled()
+        let (again, asked) = try #require(landed.drawings.last)
+        let redrawn = try #require(designer.applying(again, for: asked, to: deck, altText: "A"))
+        #expect(!designer.isStale(try #require(redrawn.slides.first), in: redrawn))
+    }
 }

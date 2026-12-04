@@ -5265,6 +5265,16 @@ private struct StudioDesignSettings: View {
                 Button("Draw Again") { designer.drawAgain(slide, in: deck) }
                     .controlSize(.small)
             }
+        } else if designer.isStale(slide, in: deck) {
+            // Its page drew otherwise when last drawn here, as after an edit
+            // to the page outside Studio: said, and drawn again only when the
+            // author asks.
+            HStack(spacing: 8) {
+                Text("This design’s picture is no longer what its page draws.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Draw Again") { designer.drawAgain(slide, in: deck) }
+                    .controlSize(.small)
+            }
         }
         if let failure = designer.failures[slide.id] {
             Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

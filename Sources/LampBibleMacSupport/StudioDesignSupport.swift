@@ -830,6 +830,17 @@ public final class LampStudioDesigner {
     public func schema(for page: String, writingID: String?) -> [LampDesignRenderer.Setting]? {
         schemas[Self.schemaKey(page: page, writingID: writingID)]
     }
+    /// What the last drawing of each slide's design as its deck holds it
+    /// gave, by slide: a read of its controls, Draw Again or Redraw Designs.
+    /// Studio learns that a page changed outside it only so, by drawing it.
+    public private(set) var readings: [String: Reading] = [:]
+    public struct Reading: Equatable, Sendable {
+        public var deckID: String
+        /// The design drawn, with the settings it holds.
+        public var design: LampPresentationSlideDesign?
+        public var look: LampStudioLook
+        public var with: String
+    }
     /// Why a slide's last drawing failed, until one lands.
     public private(set) var failures: [String: String] = [:]
     /// How long each written drawing took, from its asking to its handing
@@ -930,6 +941,29 @@ public final class LampStudioDesigner {
         let folder = LampPresentationDeckStore.assetsDirectoryName + "/"
         guard let still = design.drawnStill, still.hasPrefix(folder) else { return true }
         return !FileManager.default.fileExists(atPath: assets.appendingPathComponent(String(still.dropFirst(folder.count))).path)
+    }
+
+    /// Whether `slide`'s design, as `deck` holds it, was last drawn here in
+    /// the slide's look to a fingerprint other than the one it holds: its
+    /// still is no longer what its page draws, as when the page was changed
+    /// outside Studio. The still stays as it is until the author draws it
+    /// again.
+    public func isStale(_ slide: LampPresentationSlide, in deck: LampPresentationDeck) -> Bool {
+        guard let design = slide.design, let held = design.drawn?.with, let reading = readings[slide.id],
+              reading.deckID == deck.id, LampStudioDesign.sameBytes(reading.design, design),
+              reading.look.same(as: LampStudioLook(of: slide, in: deck))
+        else { return false }
+        return reading.with != held
+    }
+
+    /// Notes what drawing `request` gave, where it drew the slide's design
+    /// with the settings the design holds.
+    private func noteReading(_ request: Request, with fingerprint: String) {
+        guard let design = request.design, LampStudioDesign.sameBytes(request.settings, design.settings ?? [:]) else { return }
+        readings[request.slideID] = Reading(
+            deckID: request.deckID, design: design, look: LampStudioLook(theme: request.theme, size: request.size),
+            with: fingerprint
+        )
     }
 
     /// Whether Studio offers Draw Again for `slide` of `deck`: its still is
@@ -1235,6 +1269,7 @@ public final class LampStudioDesigner {
             )
             drawn += 1
             schemas[Self.schemaKey(page: job.page, writingID: job.writingID)] = picture.settings
+            noteReading(job, with: picture.fingerprint)
             failures[job.slideID] = nil
             // Drawn as it was: left alone, and nothing written.
             if let design = job.design, design.drawn?.with == picture.fingerprint,
@@ -1266,6 +1301,7 @@ public final class LampStudioDesigner {
             )
             drawn += 1
             schemas[Self.schemaKey(page: request.page, writingID: request.writingID)] = picture.settings
+            noteReading(request, with: picture.fingerprint)
             failures[request.slideID] = nil
             // A drawing asked again while it drew, as a drag's first is,
             // writes no still: it would land nowhere, and an unused file in
