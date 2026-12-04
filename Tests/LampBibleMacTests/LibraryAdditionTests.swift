@@ -130,10 +130,16 @@ struct LibraryAdditionTests {
         return tally
     }
 
-    @Test func picturesAddedAreCounted() {
+    /// Counted as media files: a report names each by its path, which
+    /// cannot tell a picture from a recording.
+    @Test func mediaFilesAddedAreCounted() {
         #expect(
             LampLibraryAddition.installSummary([module("ESV Study Bible", kind: .book)], media: tally(added: 314))
-                == "Installed “ESV Study Bible”, a book. 314 pictures added."
+                == "Installed “ESV Study Bible”, a book. 314 media files added."
+        )
+        #expect(
+            LampLibraryAddition.installSummary([module("ESV Study Bible", kind: .book)], media: tally(added: 1))
+                == "Installed “ESV Study Bible”, a book. 1 media file added."
         )
     }
 
@@ -145,8 +151,8 @@ struct LibraryAdditionTests {
         )
 
         #expect(summary == """
-            Installed “ESV Study Bible”, a book. 312 pictures added. 2 pictures kept as they were \
-            (a different picture with the same name was already here).
+            Installed “ESV Study Bible”, a book. 312 media files added. 2 media files kept as they were \
+            (a different file with the same name was already here).
             """)
     }
 
@@ -158,8 +164,8 @@ struct LibraryAdditionTests {
         )
 
         #expect(summary == """
-            Installed “My Notes”, a collection of notes. 3 pictures skipped: this kind of module \
-            doesn’t carry pictures in this version.
+            Installed “My Notes”, a collection of notes. 3 media files skipped: this kind of module \
+            doesn’t carry media files in this version.
             """)
     }
 
@@ -168,9 +174,15 @@ struct LibraryAdditionTests {
             [module("ESV Study Bible", kind: .book)], media: tally(alreadyHere: 1, inTheWay: 1, noPlace: 2)
         ) ?? ""
 
-        #expect(summary.contains(" 1 picture was already here."))
-        #expect(summary.contains(" 1 picture not added: a folder or a link is where it goes."))
-        #expect(summary.contains(" 2 pictures not added: the module has no picture folder of its own in this library."))
+        #expect(summary.contains(" 1 media file was already here."))
+        // About the files, never guessing what is in the way, nor that the
+        // whole module has no folder: one nested path can be blocked while
+        // the rest go in.
+        #expect(summary.contains(" 1 media file couldn’t be put in place: something else is already at that path."))
+        #expect(summary.contains(
+            " 2 media files couldn’t be put in place: their paths aren’t one Lamp writes this module’s media to in this library."
+        ))
+        #expect(!summary.contains("folder"))
     }
 
     /// A module with no pictures inside it says what it always said.
@@ -188,7 +200,8 @@ struct LibraryAdditionTests {
     /// another picture, and of a translation carrying one. This covers
     /// `installReporting`'s report as `LibraryModel.install` counts it, not
     /// the SwiftUI view, which shows the string.
-    @Test func areportFromARealInstallIsCountedAsItHappened() async throws {
+    @Test(.enabled(if: ModuleMediaFixture.reportsRoomForAnInstall, "the volume reports no room for an install"))
+    func areportFromARealInstallIsCountedAsItHappened() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-addition-media-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -220,7 +233,7 @@ struct LibraryAdditionTests {
         let file = url("ESVSB.lamp")
         #expect(
             LampLibraryAddition.installFailure(LampLibraryError.invalidModuleMedia("a path is not UTF-8 text"), file: file)
-                == "“ESVSB.lamp” wasn’t added: the pictures inside it can’t be taken in (a path is not UTF-8 text). Nothing in your library was changed."
+                == "“ESVSB.lamp” wasn’t added: the media files inside it can’t be taken in (a path is not UTF-8 text). This file changed nothing in your library."
         )
         #expect(
             LampLibraryAddition.installFailure(LampLibraryError.moduleTooLarge, file: file)
@@ -232,12 +245,14 @@ struct LibraryAdditionTests {
         )
     }
 
-    /// Any other error says what it said before, after the file it is about.
-    @Test func otherErrorsKeepTheirWordsAndNameTheFile() {
+    /// Any other error may come after some writes (the database in, the
+    /// module file not), so it says only that installing couldn't finish,
+    /// naming the file, with core's sentence: never that nothing was added.
+    @Test func otherErrorsSayTheInstallCouldNotFinish() {
         let error = LampLibraryError.decompressionFailed
         #expect(
             LampLibraryAddition.installFailure(error, file: url("nasb.lamp"))
-                == "“nasb.lamp” wasn’t added. \(error.localizedDescription)"
+                == "Installing “nasb.lamp” couldn’t finish. \(error.localizedDescription)"
         )
     }
 }

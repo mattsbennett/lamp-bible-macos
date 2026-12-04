@@ -67,9 +67,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
 
     private static let log = Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "sync")
 
-    /// Says in the log what a module arriving with its own pictures left
-    /// alone: a picture kept because another of its name was here (owner,
-    /// D6), one with no place here, and those a kind of module carries that
+    /// Says in the log what a module arriving with its own media files
+    /// (pictures and recordings) left alone: a file kept because another of
+    /// its name was here (owner, D6), one with no place here, and those a
+    /// kind of module carries that
     /// this version places none for. The pass goes on either way: the text
     /// is in, and what is here is what the next pass publishes. Counts and
     /// the layout folder are public; the module's path is private, since an
@@ -82,7 +83,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         guard leftAlone > 0 || report.skippedForKind > 0 else { return }
         let folder = path.split(separator: "/").first.map(String.init) ?? ""
         log.warning("""
-            A module in \(folder, privacy: .public) arrived with pictures inside it: \
+            A module in \(folder, privacy: .public) arrived with media files inside it: \
             \(leftAlone, privacy: .public) left alone here, \(report.skippedForKind, privacy: .public) \
             skipped for its kind (\(path, privacy: .private))
             """)

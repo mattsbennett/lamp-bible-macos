@@ -72,23 +72,27 @@ public enum LampLibraryAddition {
         return sentence
     }
 
-    /// What became of the pictures the installed modules carried inside
-    /// them (`LampModuleMediaReport`), counted over every module installed
-    /// at once. A module that carried none adds nothing, so its summary is
-    /// what it always was.
+    /// What became of the media files (pictures and recordings) the
+    /// installed modules carried inside them (`LampModuleMediaReport`),
+    /// counted over every module installed at once. A module that carried
+    /// none adds nothing, so its summary is what it always was.
+    ///
+    /// Said as "media files": a report names each file by its path only,
+    /// so the count cannot tell a picture from a recording.
     public struct MediaTally: Equatable, Sendable {
         /// Put where the module reads them.
         public var added = 0
-        /// The same picture was there already.
+        /// The same file was there already.
         public var alreadyHere = 0
-        /// A different picture of the same name was there, and is kept
+        /// A different file of the same name was there, and is kept
         /// (owner, D6).
         public var keptOther = 0
-        /// A folder, a link or anything but a file is where it goes.
+        /// Something other than a file is at the path, or where one of its
+        /// folders goes.
         public var inTheWay = 0
-        /// The module has no picture folder of its own in this library.
+        /// The path is not one this library writes the module's media to.
         public var noPlace = 0
-        /// Carried by a kind of module this version places no pictures for.
+        /// Carried by a kind of module this version places no media for.
         public var skippedForKind = 0
 
         public init() {}
@@ -115,58 +119,63 @@ public enum LampLibraryAddition {
             skippedForKind += other.skippedForKind
         }
 
-        /// One sentence for each thing that happened, in that order.
+        /// One sentence for each thing that happened, in that order. Each
+        /// is about the files it counts, never the module's folder as a
+        /// whole: one nested path can be blocked while the rest go in.
         var sentences: [String] {
             var lines: [String] = []
             if added > 0 {
-                lines.append("\(pictures(added)) added.")
+                lines.append("\(files(added)) added.")
             }
             if alreadyHere > 0 {
-                lines.append("\(pictures(alreadyHere)) \(alreadyHere == 1 ? "was" : "were") already here.")
+                lines.append("\(files(alreadyHere)) \(alreadyHere == 1 ? "was" : "were") already here.")
             }
             if keptOther > 0 {
                 lines.append("""
-                    \(pictures(keptOther)) kept as \(keptOther == 1 ? "it was" : "they were") \
-                    (a different picture with the same name was already here).
+                    \(files(keptOther)) kept as \(keptOther == 1 ? "it was" : "they were") \
+                    (a different file with the same name was already here).
                     """)
             }
             if inTheWay > 0 {
                 lines.append("""
-                    \(pictures(inTheWay)) not added: a folder or a link is where \
-                    \(inTheWay == 1 ? "it goes" : "they go").
+                    \(files(inTheWay)) couldn’t be put in place: something else is already at \
+                    \(inTheWay == 1 ? "that path" : "those paths").
                     """)
             }
             if noPlace > 0 {
                 lines.append("""
-                    \(pictures(noPlace)) not added: the module has no picture folder of its own \
-                    in this library.
+                    \(files(noPlace)) couldn’t be put in place: \(noPlace == 1 ? "its path isn’t" : "their paths aren’t") \
+                    one Lamp writes this module’s media to in this library.
                     """)
             }
             if skippedForKind > 0 {
                 lines.append("""
-                    \(pictures(skippedForKind)) skipped: this kind of module doesn’t carry pictures \
+                    \(files(skippedForKind)) skipped: this kind of module doesn’t carry media files \
                     in this version.
                     """)
             }
             return lines
         }
 
-        private func pictures(_ count: Int) -> String {
-            count == 1 ? "1 picture" : "\(count) pictures"
+        private func files(_ count: Int) -> String {
+            count == 1 ? "1 media file" : "\(count) media files"
         }
     }
 
-    /// What to say when `file` could not be installed. The errors an
-    /// install of a module carrying pictures adds are put in plain words;
-    /// every other error says what it always said, after the file's name,
-    /// so that of several files the one that failed is known.
+    /// What to say when `file` could not be installed.
+    ///
+    /// Core refuses the first three before writing anything, so they say
+    /// the file wasn't added, and that it changed nothing: only that file,
+    /// since others chosen with it may have gone in. Any other error may
+    /// come after some writes (the database in, the module file not), so it
+    /// says only that installing couldn't finish, with core's sentence.
     public static func installFailure(_ error: Error, file: URL) -> String {
         let name = quoted(file.lastPathComponent)
         switch error as? LampLibraryError {
         case .invalidModuleMedia(let reason)?:
             return """
-                \(name) wasn’t added: the pictures inside it can’t be taken in (\(reason)). \
-                Nothing in your library was changed.
+                \(name) wasn’t added: the media files inside it can’t be taken in (\(reason)). \
+                This file changed nothing in your library.
                 """
         case .moduleTooLarge?:
             return "\(name) wasn’t added: it unpacks to more than Lamp can take in."
@@ -176,7 +185,7 @@ public enum LampLibraryAddition {
                 Free some space, then add it again.
                 """
         default:
-            return "\(name) wasn’t added. \(error.localizedDescription)"
+            return "Installing \(name) couldn’t finish. \(error.localizedDescription)"
         }
     }
 

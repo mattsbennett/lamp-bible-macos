@@ -14,6 +14,23 @@ import SQLite3
 /// with core's own codec.
 enum ModuleMediaFixture {
     static let one = Data("the first picture".utf8)
+
+    /// Whether the temporary folder's volume reports room for an install of
+    /// a module carrying media, which core checks before staging its files
+    /// (`requireSpace`: the files, the module twice, and 64 MiB more) and
+    /// refuses with `insufficientSpace` where the volume says there is too
+    /// little. Core reads the volume itself and takes no probe a test could
+    /// hand in, and a restricted runner has reported 0 for
+    /// `volumeAvailableCapacityForImportantUsage` with 208 GiB free. A test
+    /// that installs such a module successfully is enabled on this, so a
+    /// runner that misreports skips it rather than failing it. No answer
+    /// at all is room: core then checks nothing.
+    static var reportsRoomForAnInstall: Bool {
+        let values = try? FileManager.default.temporaryDirectory
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let available = values?.volumeAvailableCapacityForImportantUsage else { return true }
+        return available >= 256 << 20
+    }
     static let two = Data("the second picture".utf8)
 
     /// A book compiled as a publisher's would be, whose media names
