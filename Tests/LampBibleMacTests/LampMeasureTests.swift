@@ -27,20 +27,42 @@ struct LampMeasureTests {
         #expect(launch == LampMeasure.Launch(measure: "studio-drag", output: URL(fileURLWithPath: "/tmp/out.jsonl")))
     }
 
-    @Test func itMeasuresOnlyInsideTheHomeItWasGiven() {
-        let real = "/Users/someone"
-        let clone = URL(fileURLWithPath: "/tmp/m/home/Library/Application Support/Lamp Bible/Library")
-        #expect(LampMeasure.isScratchLibrary(clone, fixedHome: "/tmp/m/home", realHome: real))
-        #expect(LampMeasure.isScratchLibrary(clone, fixedHome: "/tmp/m/home/", realHome: real))
+    @Test func itMeasuresOnlyInsideTheHomeItWasGiven() throws {
+        let files = FileManager.default
+        let top = files.temporaryDirectory.appendingPathComponent("measure-\(UUID().uuidString)", isDirectory: true)
+        defer { try? files.removeItem(at: top) }
+        func folder(_ path: String) throws -> URL {
+            let url = top.appendingPathComponent(path, isDirectory: true)
+            try files.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }
+        let real = try folder("real").path
+        let own = try folder("real/Library/Application Support/Lamp Bible/Library")
+        let home = try folder("home").path
+        let clone = try folder("home/Library/Application Support/Lamp Bible/Library")
+        #expect(LampMeasure.isScratchLibrary(clone, fixedHome: home, realHome: real))
+        #expect(LampMeasure.isScratchLibrary(clone, fixedHome: home + "/", realHome: real))
         // No fixed home, or the user's own: the real library.
         #expect(!LampMeasure.isScratchLibrary(clone, fixedHome: nil, realHome: real))
         #expect(!LampMeasure.isScratchLibrary(clone, fixedHome: "", realHome: real))
-        let own = URL(fileURLWithPath: "\(real)/Library/Application Support/Lamp Bible/Library")
         #expect(!LampMeasure.isScratchLibrary(own, fixedHome: real, realHome: real))
         #expect(!LampMeasure.isScratchLibrary(own, fixedHome: "/", realHome: real))
         // A library beside the fixed home, sharing its name's start.
-        let beside = URL(fileURLWithPath: "/tmp/m/home2/Library/Application Support/Lamp Bible/Library")
-        #expect(!LampMeasure.isScratchLibrary(beside, fixedHome: "/tmp/m/home", realHome: real))
+        let beside = try folder("home2/Library/Application Support/Lamp Bible/Library")
+        #expect(!LampMeasure.isScratchLibrary(beside, fixedHome: home, realHome: real))
+        // A link on the way that leads out of the home: refused, however
+        // the path reads.
+        let support = try folder("linked/Library/Application Support")
+        try files.createSymbolicLink(
+            at: support.appendingPathComponent("Lamp Bible"),
+            withDestinationURL: URL(fileURLWithPath: real).appendingPathComponent("Library/Application Support/Lamp Bible")
+        )
+        let throughLink = support.appendingPathComponent("Lamp Bible/Library", isDirectory: true)
+        #expect(!LampMeasure.isScratchLibrary(throughLink, fixedHome: top.appendingPathComponent("linked").path,
+                                              realHome: real))
+        // A library that doesn't exist yet can't be checked: refused.
+        let missing = top.appendingPathComponent("home/Library/Application Support/Other/Library")
+        #expect(!LampMeasure.isScratchLibrary(missing, fixedHome: home, realHome: real))
     }
 
     @Test func theDeckItMeasuresHoldsAKitDesignAndPassesTheValidator() throws {

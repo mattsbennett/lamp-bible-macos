@@ -221,25 +221,33 @@ def make_copy(built, work):
 
 def clone_library(source, work):
     """A scratch home holding a clone of the library, where the app looks for
-    it, less its decks, so Studio lists only the harness's own. Nothing is
-    deleted through a link: a folder that leads out of the clone stops it."""
+    it, less its decks, so Studio lists only the harness's own. A clone
+    holding any link at all, wherever it leads, is refused, naming it,
+    before anything in it is deleted or the copy reads it."""
     home = work / "home"
     shutil.rmtree(home, ignore_errors=True)
     support = home / "Library" / "Application Support"
     support.mkdir(parents=True)
     clone = support / "Lamp Bible"
     run(["cp", "-cR", str(source), str(clone)])
-    inside = clone.resolve()
-    for folder in (clone / "Library", clone / "Library" / "Presentations", clone / "SlideStudioDrafts"):
-        if folder.is_symlink() or (folder.exists() and inside not in folder.resolve().parents):
-            die(f"{folder} leads out of the clone: clone a library without links")
+    link = first_link(clone)
+    if link:
+        die(f"the library holds a link, {link.relative_to(clone)} -> {os.readlink(link)}: "
+            "measures run only on a clone with none")
     for deck in (clone / "Library" / "Presentations").glob("*.lampdeck"):
-        if deck.is_symlink():
-            deck.unlink()
-        else:
-            shutil.rmtree(deck) if deck.is_dir() else deck.unlink()
+        shutil.rmtree(deck) if deck.is_dir() else deck.unlink()
     shutil.rmtree(clone / "SlideStudioDrafts", ignore_errors=True)
     return home
+
+
+def first_link(folder):
+    """The first symbolic link under `folder`, or None."""
+    for parent, folders, files in os.walk(folder):
+        for name in folders + files:
+            path = Path(parent) / name
+            if path.is_symlink():
+                return path
+    return None
 
 
 def forget_preferences(home):
@@ -382,12 +390,13 @@ def launch(copy, home, measure, output, log, guard):
     shown = guard_tripped(guard)
     if shown:
         raise WindowShowed(shown)
-    if problem:
-        return problem
+    # A window the app reports wins over any other reason the launch failed.
     lines = read_lines(output)
     failed = next((line["reason"] for line in lines if line.get("kind") == "failed"), None)
     if failed and failed.startswith(WINDOW_SHOWED):
         raise WindowShowed(failed[len(WINDOW_SHOWED):].lstrip(": "))
+    if problem:
+        return problem
     if failed:
         return failed
     if not any(line.get("kind") == "done" for line in lines):
@@ -459,7 +468,8 @@ def main():
         if not (REPO.parent / sibling).exists():
             die(f"the Xcode project reads ../{sibling}, and there is none beside {REPO}")
     known = dict(MEASURES)
-    chosen = [name.strip() for name in arguments.measures.split(",") if name.strip()]
+    # Each measure once, in the order given: a launch's file is its measure's.
+    chosen = list(dict.fromkeys(name.strip() for name in arguments.measures.split(",") if name.strip()))
     unknown = [name for name in chosen if name not in known]
     if unknown:
         die(f"no measure named {', '.join(unknown)}")
@@ -470,17 +480,21 @@ def main():
         built = build(work, arguments.lock_name)
     commits = built_from(work)
     copy = make_copy(built, work)
-    guard = window_guard(work, copy)
-    home = clone_library(library, work)
     results = work / "results" / time.strftime("%Y%m%d-%H%M%S")
     (results / "logs").mkdir(parents=True)
     descriptor = descriptor_stamp()
-    forget_preferences(home)
 
     samples = []
     loads = []
     failures = []
+    guard = None
+    home = work / "home"
+    # Whatever ends the run, a refused clone included, the guard and the copy
+    # stop and the scratch home goes.
     try:
+        guard = window_guard(work, copy)
+        home = clone_library(library, work)
+        forget_preferences(home)
         stopped = False
         for measure in chosen:
             if stopped:
@@ -507,8 +521,9 @@ def main():
                     shutil.rmtree(root / "Library" / "Saved Application State" / f"{BUNDLE_ID}.savedState",
                                   ignore_errors=True)
     finally:
-        if guard.poll() is None:
+        if guard is not None and guard.poll() is None:
             guard.kill()
+            guard.wait()
         if RUNNING.get("pid") and alive(RUNNING["pid"]):
             stop(RUNNING["pid"], copy)
         forget_preferences(home)

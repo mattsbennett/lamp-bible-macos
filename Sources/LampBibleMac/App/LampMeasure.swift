@@ -69,6 +69,8 @@ enum LampMeasure {
                 let sample = recorder.begin()
                 studio.ask(columns: steps, of: slide)
                 // Latest-wins draws the first step and then the last.
+                // "settled" holds once the drawing flag clears, a change
+                // of its own, and is timed to it.
                 try await studio.reach([
                     ("first drawn", { studio.designer.drawn > drawnBefore }),
                     ("last drawn", { studio.designer.drawn > drawnBefore + 1 }),
@@ -93,7 +95,8 @@ enum LampMeasure {
         if wait > .zero { try await pause(until: studio.opened + wait) }
         let columns = studio.nextColumns(of: slide)
         let sample = recorder.begin()
-        recorder.note(["asked after open ms": milliseconds(sample.start - studio.opened)])
+        // Its own stage, timed from Studio's hook: "held" is from the ask.
+        sample.record("asked after open", ms: milliseconds(sample.start - studio.opened))
         studio.ask(columns: [columns], of: slide)
         try await studio.reach([("held", { studio.columns(of: slide) == columns })], in: sample)
     }
@@ -148,14 +151,22 @@ enum LampMeasure {
     }
 
     /// Whether `root`, a library root, lies inside the home
-    /// `CFFIXED_USER_HOME` names, and that home isn't the user's own.
+    /// `CFFIXED_USER_HOME` names, and that home isn't the user's own: each
+    /// with every link followed, so a link anywhere on the way can't lead
+    /// out. A root that doesn't exist isn't one.
     nonisolated static func isScratchLibrary(_ root: URL, fixedHome: String?, realHome: String) -> Bool {
-        guard let fixedHome, !fixedHome.isEmpty else { return false }
-        let home = URL(fileURLWithPath: fixedHome).resolvingSymlinksInPath().standardizedFileURL.path
-        let real = URL(fileURLWithPath: realHome).resolvingSymlinksInPath().standardizedFileURL.path
-        let library = root.resolvingSymlinksInPath().standardizedFileURL.path
+        guard let fixedHome, !fixedHome.isEmpty, let home = realPath(fixedHome), let library = realPath(root.path)
+        else { return false }
+        let real = realPath(realHome) ?? realHome
         guard home != real, home != "/" else { return false }
-        return library.hasPrefix(home.hasSuffix("/") ? home : home + "/")
+        return library.hasPrefix(home + "/")
+    }
+
+    /// `path` with every link followed, or nil where it doesn't exist.
+    nonisolated static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     // MARK: - Running
@@ -169,8 +180,9 @@ enum LampMeasure {
     /// opens see-through, so nothing appears on the Mac's display while it
     /// runs.
     ///
-    /// It checks the home first, before the library is read or any window
-    /// made: a launch outside a scratch home quits before it touches anything.
+    /// It checks the library root first, before the library is read or any
+    /// window made: a launch whose library isn't inside its scratch home quits
+    /// before it touches anything.
     static func prepare() {
         guard let launch else { return }
         do {
@@ -179,13 +191,14 @@ enum LampMeasure {
             NSLog("LampMeasure: can't write %@: %@", launch.output.path, error.localizedDescription)
             exit(1)
         }
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        // The root the library model opens, as it finds it.
+        let root = LampLibrary().rootURL
         guard isScratchLibrary(
-            home.appendingPathComponent("Library"),
-            fixedHome: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], realHome: realHome()
+            root, fixedHome: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], realHome: realHome()
         ) else {
-            recorder?.write(["kind": "failed", "reason": "the home \(home.path) isn't the one CFFIXED_USER_HOME names, "
-                + "away from the user's own: measures run only on a clone"])
+            recorder?.write(["kind": "failed", "reason": "the library \(root.path) isn't inside the home "
+                + "CFFIXED_USER_HOME names, away from the user's own, with every link followed: "
+                + "measures run only on a clone"])
             exit(1)
         }
         LampMeasureWindows.keepOffScreen()
@@ -383,15 +396,13 @@ extension LampMeasure {
             }
 
             func reach(_ stage: String, at instant: ContinuousClock.Instant) {
-                let ms = LampMeasure.milliseconds(instant - start)
-                recorder.signposter.emitEvent("stage", id: id, "\(stage, privacy: .public) \(ms) ms")
-                recorder.write(["kind": "sample", "sample": number, "stage": stage, "ms": ms])
+                record(stage, ms: LampMeasure.milliseconds(instant - start))
             }
 
-            /// Stages reached at a moment that can't be told: noted, not
-            /// sampled, so the table counts only stages timed.
-            func unknown(_ stages: [String]) {
-                recorder.note(["sample": number, "stages untimed": stages])
+            /// A stage timed from somewhere other than the sample's start.
+            func record(_ stage: String, ms: Double) {
+                recorder.signposter.emitEvent("stage", id: id, "\(stage, privacy: .public) \(ms) ms")
+                recorder.write(["kind": "sample", "sample": number, "stage": stage, "ms": ms])
             }
 
             func end() {
@@ -414,7 +425,6 @@ extension LampMeasure {
         /// When Studio first held the harness's deck and its designer.
         let opened = ContinuousClock.now
         private let readDeck: @MainActor () -> LampPresentationDeck?
-        private var wakes: [Wake] = []
 
         init(designer: LampStudioDesigner, deck: @escaping @MainActor () -> LampPresentationDeck?) {
             self.designer = designer
@@ -468,105 +478,118 @@ extension LampMeasure {
             _ = try await until { self.designer.schemas[page] != nil }
         }
 
-        /// Records each of `stages` as it first holds, ending the sample
-        /// once all have. A wake is timed to the change that woke it, so
-        /// where several stages are first seen at one wake, only the first
-        /// listed is known to hold from then: the others came about at some
-        /// moment before this task ran again (a still written, the deck
-        /// given the drawing), and are noted as unknown rather than timed.
+        /// Records each of `stages` at the instant it first holds, ending
+        /// the sample once all have.
         func reach(_ stages: [(String, @MainActor () -> Bool)], in sample: Recorder.Sample) async throws {
             var left = stages
-            var woken = ContinuousClock.now
-            while true {
-                let holding = left.filter { $0.1() }.map(\.0)
-                if let first = holding.first {
-                    sample.reach(first, at: woken)
-                    if holding.count > 1 { sample.unknown(Array(holding.dropFirst())) }
-                    left.removeAll { holding.contains($0.0) }
+            try await wait { instant in
+                left.removeAll { stage in
+                    guard stage.1() else { return false }
+                    sample.reach(stage.0, at: instant)
+                    return true
                 }
-                if left.isEmpty { break }
-                woken = try await nextChange()
+                return left.isEmpty
             }
             sample.end()
         }
 
         /// The instant `condition` first held, checked as the designer or the
         /// deck on screen changes.
-        func until(_ condition: @MainActor () -> Bool) async throws -> ContinuousClock.Instant {
-            var woken = ContinuousClock.now
-            while !condition() { woken = try await nextChange() }
-            return woken
+        func until(_ condition: @escaping @MainActor () -> Bool) async throws -> ContinuousClock.Instant {
+            var held: ContinuousClock.Instant?
+            try await wait { instant in
+                guard condition() else { return false }
+                held = instant
+                return true
+            }
+            return held ?? .now
         }
 
-        /// The deck on screen changed.
+        /// The deck on screen changed: what's waited on is checked now, as
+        /// of now.
         func deckChanged() {
-            let now = ContinuousClock.now
-            let woken = wakes
-            wakes = []
-            woken.forEach { $0.fire(at: now) }
+            lastChange = .now
+            check()
         }
 
-        /// The instant of the next change the designer makes to what Studio
-        /// shows, or the deck on screen makes. Taken as it happens, so a
-        /// stage is timed to the change that made it hold, not to when this
-        /// task next ran.
-        private func nextChange() async throws -> ContinuousClock.Instant {
+        // How a stage is timed: every change the designer makes is noted as
+        // it is made, and what's waited on is checked once the main queue
+        // has run what made it, timed to the latest change made by then. A
+        // stage that holds is never given the instant of a change before the
+        // one that made it hold: a still written, the deck given its drawing
+        // or the drawing flag cleared each come with a change of their own.
+
+        private var lastChange = ContinuousClock.now
+        private var waiters: [Waiter] = []
+
+        private final class Waiter {
+            let step: @MainActor (ContinuousClock.Instant) -> Bool
+            var continuation: CheckedContinuation<Void, Error>?
+
+            init(step: @escaping @MainActor (ContinuousClock.Instant) -> Bool) {
+                self.step = step
+            }
+        }
+
+        /// Returns once `step`, called now and after each change with the
+        /// instant it is timed to, says it is done.
+        private func wait(_ step: @escaping @MainActor (ContinuousClock.Instant) -> Bool) async throws {
+            if !watching {
+                watching = true
+                watch()
+            }
+            if step(.now) { return }
             try Task.checkCancellation()
-            let wake = Wake()
-            let instant = await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    wake.arm(continuation)
-                    wakes.append(wake)
-                    let designer = designer
-                    withObservationTracking {
-                        _ = designer.drawn
-                        _ = designer.timings
-                        _ = designer.drawingSlides
-                        _ = designer.failures
-                        _ = designer.schemas
-                    } onChange: {
-                        wake.fire(at: .now)
-                    }
+            let waiter = Waiter(step: step)
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    waiter.continuation = continuation
+                    waiters.append(waiter)
                 }
             } onCancel: {
-                wake.fire(at: .now)
+                Task { @MainActor in self.end(waiter, throwing: CancellationError()) }
             }
-            wakes.removeAll { $0 === wake }
-            try Task.checkCancellation()
-            if let failure = designer.failures.values.first {
-                throw MeasureError("a drawing failed: \(failure)")
-            }
-            return instant
         }
 
-        /// One wait's wake-up: whichever signal comes first resumes it, once.
-        private final class Wake: @unchecked Sendable {
-            private let lock = NSLock()
-            private var continuation: CheckedContinuation<ContinuousClock.Instant, Never>?
-            private var firedAt: ContinuousClock.Instant?
+        private func end(_ waiter: Waiter, throwing error: Error? = nil) {
+            waiters.removeAll { $0 === waiter }
+            guard let continuation = waiter.continuation else { return }
+            waiter.continuation = nil
+            if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
 
-            func arm(_ continuation: CheckedContinuation<ContinuousClock.Instant, Never>) {
-                lock.lock()
-                if let firedAt {
-                    lock.unlock()
-                    continuation.resume(returning: firedAt)
-                    return
-                }
-                self.continuation = continuation
-                lock.unlock()
+        private func check() {
+            if let failure = designer.failures.values.first {
+                waiters.forEach { end($0, throwing: MeasureError("a drawing failed: \(failure)")) }
+                return
             }
+            let instant = lastChange
+            for waiter in waiters where waiter.step(instant) { end(waiter) }
+        }
 
-            func fire(at instant: ContinuousClock.Instant) {
-                lock.lock()
-                guard firedAt == nil else {
-                    lock.unlock()
-                    return
+        private var watching = false
+
+        /// Notes each change the designer makes to what Studio shows as it is
+        /// made, watching again at once so a second change in the same turn
+        /// is noted too, and checks once the main queue has run it.
+        private func watch() {
+            let designer = designer
+            withObservationTracking {
+                _ = designer.drawn
+                _ = designer.timings
+                _ = designer.drawingSlides
+                _ = designer.failures
+                _ = designer.schemas
+            } onChange: { [weak self] in
+                let instant = ContinuousClock.now
+                // The designer is main-actor bound: its changes, and so this
+                // call, are on the main thread.
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.lastChange = instant
+                    self.watch()
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.check() } }
                 }
-                firedAt = instant
-                let continuation = continuation
-                self.continuation = nil
-                lock.unlock()
-                continuation?.resume(returning: instant)
             }
         }
     }
