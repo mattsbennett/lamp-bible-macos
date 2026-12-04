@@ -1,0 +1,206 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@testable import LampBibleMac
+@testable import LampBibleMacSupport
+
+/// The chat's end is the last row's where the list's own height overshoots
+/// it: a row just added is given a guessed height, and a view put at the end
+/// of the guess stood over empty space past the waiting dots, inside the
+/// list's height, so the pane showed nothing (owner, 2026-12-04).
+@MainActor
+struct AgentChatEndRowTests {
+    /// A list laid out top down, as SwiftUI's is.
+    final class FlippedView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    /// A 600-point chat over a list `height` tall, with the message field's
+    /// 63-point inset, and a 35-point ending row whose bottom is at
+    /// `rowBottom`; in a window never shown, which a view needs to count.
+    private func chat(height: CGFloat, rowBottom: CGFloat?) -> (window: NSWindow, scroll: NSScrollView, row: NSView?) {
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 400, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 600))
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 63, right: 0)
+        let document = FlippedView(frame: NSRect(x: 0, y: 0, width: 400, height: height))
+        scroll.documentView = document
+        var row: NSView?
+        if let rowBottom {
+            let view = NSView(frame: NSRect(x: 18, y: rowBottom - 35, width: 60, height: 35))
+            document.addSubview(view)
+            row = view
+        }
+        window.contentView = scroll
+        return (window, scroll, row)
+    }
+
+    private func scroll(_ scroll: NSScrollView, to y: CGFloat) {
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    /// 537 points show above the field, so the end puts the row's bottom,
+    /// with its margin, at the 537th.
+    @Test func theEndIsTheEndingRowsWhereTheListOvershootsIt() throws {
+        let shown: CGFloat = 600 - 63
+        // A guessed row of 600 points below a row ending at 935.
+        let guessed = chat(height: 1535, rowBottom: 935)
+        #expect(ChatScrollEndKeeper.end(of: guessed.scroll, endingRow: guessed.row)
+            == 935 + ChatScrollEndKeeper.endingRowMargin - shown)
+        // The list's end is the row's, give or take its padding: the list's.
+        let measured = chat(height: 943, rowBottom: 935)
+        #expect(ChatScrollEndKeeper.end(of: measured.scroll, endingRow: measured.row) == 943 - shown)
+        // No ending row drawn: the list's.
+        let none = chat(height: 1535, rowBottom: nil)
+        #expect(ChatScrollEndKeeper.end(of: none.scroll, endingRow: nil) == 1535 - shown)
+        // A short chat stands at the top.
+        let short = chat(height: 1535, rowBottom: 100)
+        #expect(ChatScrollEndKeeper.end(of: short.scroll, endingRow: short.row) == 0)
+        // A row from another list says nothing of this one.
+        #expect(ChatScrollEndKeeper.end(of: none.scroll, endingRow: guessed.row) == 1535 - shown)
+    }
+
+    /// Standing at the guess's end, the view goes back to the row; a reader
+    /// scrolled up above it is left there.
+    @Test func theKeeperPutsTheViewBackToTheEndingRow() throws {
+        let shown: CGFloat = 600 - 63
+        let guessed = chat(height: 1535, rowBottom: 935)
+        let keeper = ChatScrollEndKeeper.keeper(for: guessed.scroll)
+        keeper.addEndingRow(try #require(guessed.row))
+        scroll(guessed.scroll, to: 1535 - shown)
+        keeper.clamp()
+        #expect(guessed.scroll.contentView.bounds.origin.y == 935 + ChatScrollEndKeeper.endingRowMargin - shown)
+        scroll(guessed.scroll, to: 120)
+        keeper.clamp()
+        #expect(guessed.scroll.contentView.bounds.origin.y == 120)
+        // Gone, the row is forgotten: the list's end holds again.
+        keeper.rowGone(try #require(guessed.row))
+        #expect(keeper.endingRow == nil)
+    }
+
+    /// Two drawn at once, a message being prepared below another's turn:
+    /// the lower is the chat's last row, whichever came last.
+    @Test func theLowestEndingRowIsTheChatsEnd() throws {
+        let guessed = chat(height: 1535, rowBottom: 935)
+        let lower = try #require(guessed.row)
+        let upper = NSView(frame: NSRect(x: 18, y: 500, width: 60, height: 35))
+        guessed.scroll.documentView?.addSubview(upper)
+        let keeper = ChatScrollEndKeeper.keeper(for: guessed.scroll)
+        keeper.addEndingRow(lower)
+        keeper.addEndingRow(upper)
+        #expect(keeper.endingRow === lower)
+        keeper.rowGone(lower)
+        #expect(keeper.endingRow === upper)
+    }
+}
+
+/// The real pane, with a long conversation, sending a message: the waiting
+/// dots are in view while the message is prepared. Before, the pane stood at
+/// the end of the new rows' guessed height and showed nothing until the
+/// reply began.
+@MainActor
+@Suite(.serialized)
+struct AgentChatSendStaysInViewTests {
+    private func allViews(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(allViews) }
+
+    private func chatScroll(in root: NSView) -> NSScrollView? {
+        allViews(root).compactMap { $0 as? NSScrollView }
+            .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+    }
+
+    /// Whether a view of the kind named is drawn within what the chat shows,
+    /// above the message field: in part, or with `whole`, all of it.
+    private func shows(_ kind: String, in root: NSView, whole: Bool = false) -> Bool {
+        guard let scroll = chatScroll(in: root), let document = scroll.documentView else { return false }
+        let clip = scroll.contentView
+        var shown = clip.bounds
+        shown.size.height -= scroll.contentInsets.bottom
+        return allViews(document).contains {
+            guard String(describing: type(of: $0)).contains(kind) else { return false }
+            let frame = $0.convert($0.bounds, to: clip)
+            return whole ? shown.contains(frame) : shown.intersects(frame)
+        }
+    }
+
+    /// Where the chat stands and what it shows, for a wait that never ends.
+    private func geometry(_ root: NSView) -> String {
+        guard let scroll = chatScroll(in: root), let document = scroll.documentView else { return "no chat" }
+        let clip = scroll.contentView
+        let pins = allViews(document).filter { String(describing: type(of: $0)).contains("PinView") }
+            .map { "\($0.convert($0.bounds, to: clip))" }
+        return "view \(clip.bounds), list \(document.frame.height), inset \(scroll.contentInsets.bottom), dots \(pins)"
+    }
+
+    /// Waits until `condition` holds, however long the machine takes; the
+    /// time limit is the bound, against a pane that never shows it, and
+    /// what the pane showed then is said.
+    private func waitUntil(_ window: NSWindow, _ condition: () -> Bool) async throws {
+        while !condition() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            do {
+                try await Task.sleep(for: .milliseconds(25))
+            } catch {
+                Issue.record("Still waiting: \(geometry(window.contentView!))")
+                throw error
+            }
+        }
+    }
+
+    /// Five minutes, as for the other hosted panes: a full run shares the
+    /// main thread with suites that take minutes.
+    @Test(.timeLimit(.minutes(5)))
+    func theWaitingDotsAreInViewAsAMessageIsPrepared() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("chat-end-\(UUID().uuidString)", isDirectory: true)
+        let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/w1", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Ten turns, each reply longer than the pane: rows far above are
+        // put away and given guessed heights.
+        var messages: [AgentChatTranscript.Message] = []
+        var date = Date().addingTimeInterval(-100_000)
+        let paragraph = String(repeating: "A long reply about the writing and the passages it quotes. ", count: 12)
+        for index in 0..<10 {
+            messages.append(.init(role: .user, text: "Question \(index) about this section?", date: date))
+            date += 1
+            messages.append(.init(role: .assistant, text: "\(paragraph)\n\n\(paragraph)\n\n- one\n- two\n\n\(paragraph)", date: date))
+            date += 1
+        }
+        let provider = AIProviderCLI.antigravity
+        try AgentChatTranscriptStore.save(
+            AgentChatTranscript(conversationID: UUID(), startedAt: date, messages: messages),
+            providerID: provider.rawValue, in: workspace
+        )
+        NativeAgentChatView.connectionForTesting = .connected
+        defer { NativeAgentChatView.connectionForTesting = nil }
+        let model = KeptAgentChats.model(provider: provider, workspace: workspace, mode: .writing)
+        defer { KeptAgentChats.release(provider: provider, workspace: workspace) }
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 420, height: 640),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: NativeAgentChatView(provider: provider, workspace: workspace)
+            .identityShownByHost()
+            .frame(width: 420, height: 640))
+        window.orderBack(nil)
+        defer { window.close() }
+        // The last reply's prose, in view.
+        try await waitUntil(window) { model.messages.count == 20 && shows("TextView", in: window.contentView!) }
+        let token = try #require(model.showSending("Tighten this paragraph"))
+        defer { model.clearSending(token) }
+        // The dots carry `ChatEndPin`, whose view is the whole bubble. Judged
+        // once the view has stood still past SwiftyChat's scroll and the
+        // pin's second look, not as a scroll passes over the dots.
+        var last: CGFloat = -1
+        var still = 0
+        try await waitUntil(window) {
+            let y = chatScroll(in: window.contentView!)?.contentView.bounds.origin.y ?? -1
+            still = y == last ? still + 1 : 0
+            last = y
+            return still >= 20 && shows("PinView", in: window.contentView!, whole: true)
+        }
+    }
+}

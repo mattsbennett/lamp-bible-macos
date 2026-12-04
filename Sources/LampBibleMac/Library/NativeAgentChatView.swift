@@ -2150,10 +2150,10 @@ private struct AgentWaitingBubble: View {
 
 /// Scrolls the chat to its true end once the row it sits in has been laid
 /// out, and again after SwiftyChat's own 0.2 s scroll has finished, which
-/// was aimed at the estimate. The end is the clip view's own limit, so it
-/// counts the message field's inset. It acts when the row appears, which is
-/// just after a message is sent, so a reader who scrolls up while the reply
-/// is awaited is left where they are.
+/// was aimed at the estimate. The end is this row's, the last, where the
+/// document's own end lies well past it (`ChatScrollEndKeeper.end`). It acts
+/// when the row appears, which is just after a message is sent, so a reader
+/// who scrolls up while the reply is awaited is left where they are.
 private struct ChatEndPin: NSViewRepresentable {
     func makeNSView(context: Context) -> PinView { PinView() }
     func updateNSView(_ view: PinView, context: Context) {}
@@ -2163,6 +2163,7 @@ private struct ChatEndPin: NSViewRepresentable {
         /// pin is for SwiftyChat's scroll, not for a reader who has moved.
         private var readerScrolled = false
         private var scrollObservers: [NSObjectProtocol] = []
+        private var keeper: ChatScrollEndKeeper?
 
         deinit {
             scrollObservers.forEach(NotificationCenter.default.removeObserver)
@@ -2172,8 +2173,13 @@ private struct ChatEndPin: NSViewRepresentable {
             super.viewDidMoveToWindow()
             scrollObservers.forEach(NotificationCenter.default.removeObserver)
             scrollObservers = []
-            guard window != nil else { return }
+            guard window != nil, let scrollView = enclosingScrollView else {
+                keeper?.rowGone(self)
+                return
+            }
             readerScrolled = false
+            keeper = ChatScrollEndKeeper.keeper(for: scrollView)
+            keeper?.addEndingRow(self)
             // A trackpad starts a live scroll; a legacy mouse wheel only
             // reports one in progress.
             scrollObservers = [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification].map { name in
@@ -2187,14 +2193,8 @@ private struct ChatEndPin: NSViewRepresentable {
 
         private func pin() {
             guard !readerScrolled, let scrollView = enclosingScrollView,
-                  let document = scrollView.documentView else { return }
+                  let end = ChatScrollEndKeeper.end(of: scrollView, endingRow: keeper?.endingRow ?? self) else { return }
             let clip = scrollView.contentView
-            // Asked for the document's foot and given back the furthest the
-            // view may go, insets counted. A huge number in its place came
-            // back as 0, the top: precision lost in the clamp.
-            var far = clip.bounds
-            far.origin.y = document.frame.maxY
-            let end = clip.constrainBoundsRect(far).origin.y
             guard abs(clip.bounds.origin.y - end) > 0.5 else { return }
             clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: end))
             scrollView.reflectScrolledClipView(clip)
@@ -2220,8 +2220,15 @@ private struct ChatScrollEndKeeping: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window != nil, let scrollView = enclosingScrollView else { return }
+            guard window != nil, let scrollView = enclosingScrollView else {
+                // Put away, or gone: no longer the row the chat ends with.
+                keeper?.rowGone(self)
+                return
+            }
             keeper = ChatScrollEndKeeper.keeper(for: scrollView)
+            // It sits in the waiting dots or the arriving reply, one of
+            // which is the chat's last row.
+            keeper?.addEndingRow(self)
             keeper?.clampSoon()
         }
 
@@ -2251,6 +2258,18 @@ private struct ChatScrollEndKeeping: NSViewRepresentable {
 /// the end, insets counted, so a reader who has scrolled up is left where
 /// they are; and not while they are scrolling, so an overscroll still
 /// springs back on its own.
+///
+/// **The end is the last row's where the list's own height overshoots it.**
+/// A row just added is given a guessed height, about an average row's, and
+/// SwiftyChat scrolls to the list's end at once, which is then the guess's
+/// end. The rows drawn there are a few points tall, the guess is not
+/// corrected until the list next changes, and the view stood over empty
+/// space past the waiting dots, inside the list's height, where a check
+/// against that height saw nothing wrong: blank from Send until the reply
+/// began, or for the whole of a turn (owner, 2026-12-04, still). The
+/// waiting dots and the arriving reply say where they are, and the lowest of
+/// them drawn is the chat's last row (`endingRow`): two can be drawn at once,
+/// a message still being prepared below another's turn.
 @MainActor
 final class ChatScrollEndKeeper: NSObject {
     /// Held by the scroll view itself, so it goes when the scroll view does.
@@ -2265,6 +2284,58 @@ final class ChatScrollEndKeeper: NSObject {
 
     private weak var scrollView: NSScrollView?
     private weak var watchedDocument: NSView?
+    /// Views in the waiting dots and the arriving replies drawn now.
+    private let endingRows = NSHashTable<NSView>.weakObjects()
+
+    func addEndingRow(_ row: NSView) {
+        endingRows.add(row)
+    }
+
+    /// Put away, or gone: it says nothing more of where the chat ends.
+    func rowGone(_ row: NSView) {
+        endingRows.remove(row)
+    }
+
+    /// The lowest of the ending rows drawn in this list, which is the
+    /// chat's last row: the list ends with the waiting dots or a reply.
+    var endingRow: NSView? {
+        guard let scrollView, let document = scrollView.documentView else { return nil }
+        let clip = scrollView.contentView
+        return endingRows.allObjects
+            .filter { $0.window != nil && $0.isDescendant(of: document) }
+            .max { $0.convert($0.bounds, to: clip).maxY < $1.convert($1.bounds, to: clip).maxY }
+    }
+
+    /// How much further down the list's own end may lie than the ending row
+    /// before it is taken for a guess. More than any row's padding below its
+    /// drawn part, far less than the guessed row that put it there.
+    static let guessSlack: CGFloat = 40
+    /// What is left below the ending row when the view is put back to it,
+    /// as the row's own padding leaves.
+    static let endingRowMargin: CGFloat = 12
+
+    /// Where the view stands at the chat's end: the furthest the clip view
+    /// allows, insets counted, or, where that lies well past the bottom of
+    /// `endingRow`, just past that row. Nil without a document.
+    static func end(of scrollView: NSScrollView, endingRow: NSView?) -> CGFloat? {
+        guard let document = scrollView.documentView else { return nil }
+        let clip = scrollView.contentView
+        // Asked for the document's foot and given back the furthest the
+        // view may go, insets counted. A huge number in its place came
+        // back as 0, the top: precision lost in the clamp.
+        var far = clip.bounds
+        far.origin.y = document.frame.maxY
+        let listEnd = clip.constrainBoundsRect(far).origin.y
+        guard let row = endingRow, row.window != nil, row.isDescendant(of: document) else { return listEnd }
+        let rowBottom = row.convert(row.bounds, to: clip).maxY
+        let shown = clip.bounds.height - scrollView.contentInsets.bottom
+        let rowEnd = rowBottom + endingRowMargin - shown
+        guard rowEnd + guessSlack < listEnd else { return listEnd }
+        // Never above the top, where a short chat stands anyway.
+        var top = clip.bounds
+        top.origin.y = rowEnd
+        return max(rowEnd, clip.constrainBoundsRect(top).origin.y)
+    }
     private var observers: [NSObjectProtocol] = []
     private var documentObserver: NSObjectProtocol?
     private var readerIsScrolling = false
@@ -2329,15 +2400,15 @@ final class ChatScrollEndKeeper: NSObject {
         }
     }
 
-    private func clamp() {
+    func clamp() {
         watchDocument()
         guard !readerIsScrolling, let scrollView, scrollView.window != nil else { return }
         let clip = scrollView.contentView
-        // The clip view's own limit for where it stands now, so the message
-        // field's inset is counted as the end's, not as past it.
-        let allowed = clip.constrainBoundsRect(clip.bounds)
-        guard clip.bounds.origin.y > allowed.origin.y + 0.5 else { return }
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: allowed.origin.y))
+        // The clip view's own limit, so the message field's inset is counted
+        // as the end's, not as past it; or the ending row's.
+        guard let end = Self.end(of: scrollView, endingRow: endingRow),
+              clip.bounds.origin.y > end + 0.5 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: end))
         scrollView.reflectScrolledClipView(clip)
     }
 }
@@ -6611,8 +6682,20 @@ struct NativeAgentChatView: View {
         }
     }
 
+    #if DEBUG
+    /// The connection a test's pane takes as checked, with no CLI asked.
+    static var connectionForTesting: AIProviderConnectionState?
+    #endif
+
     @MainActor
     private func refreshConnectionState() async {
+        #if DEBUG
+        if let tested = Self.connectionForTesting {
+            connectionState = tested
+            onConnectionChanged?(tested)
+            return
+        }
+        #endif
         connectionState = .checking
         connectionState = await AIProviderCommandRunner.connectionState(for: provider)
         onConnectionChanged?(connectionState)
