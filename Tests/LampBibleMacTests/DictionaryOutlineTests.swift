@@ -178,4 +178,25 @@ struct DictionaryOutlineTests {
         let c = LampScriptureLink(text: "7:28", startReference: 27_007_028, annotation: 0)
         #expect(ScriptureLinkPlacement.groupedByLabel([a, b, c]) == [[a, c], [b]])
     }
+
+    @Test func anAnnotationWhosePlaceIsTakenIsNotMovedToOtherWords() {
+        let text = "Jn 3:16 and later Jn 3:16"
+        let short = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .definition, range: 3..<7)
+        let long = LampScriptureLink(text: "Jn 3:16", startReference: 43_003_017, annotation: 1, field: .definition, range: 0..<7)
+        let placed = ScriptureLinkPlacement.place([short, long], in: text, field: .definition)
+        #expect(placed.map(\.links) == [[short]])
+    }
+
+    @Test func aLinkNoFieldTakesIsPrintedAfterTheSense() {
+        // A usage annotation with no place, whose words stand only in the
+        // definition, was hidden: the words were there, so it wasn't listed.
+        let usage = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .usage)
+        let placedOne = LampScriptureLink(text: "1:1", startReference: 43_001_001, annotation: 1, field: .definition, range: 4..<7)
+        let reference = LampScriptureLink(startReference: 1_001_001)
+        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [
+            (.definition, "see 1:1 and 3:16", 0), (.usage, "Usage: often", 7),
+        ]
+        let left = ScriptureLinkPlacement.unplaced([usage, placedOne, reference], drawing: drawn)
+        #expect(left.map(\.startReference) == [43_003_016, 1_001_001])
+    }
 }

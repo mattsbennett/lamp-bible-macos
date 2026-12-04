@@ -3121,7 +3121,7 @@ struct DictionaryResultView: View {
     ) -> some View {
         ScriptureLinkedText(
             text: label + text,
-            links: ScriptureLinkPlacement.placeable(sense.scriptureLinks, drawing: drawnFields(of: sense)),
+            links: ScriptureLinkPlacement.placeable(sense.scriptureLinks, drawing: Set(drawnTexts(of: sense).map(\.field))),
             dictionaryLinks: sense.dictionaryLinks,
             dictionaryModuleID: result.moduleID,
             styles: sense.styles.filter { $0.field == field },
@@ -3134,35 +3134,36 @@ struct DictionaryResultView: View {
     /// Explicit dictionary `references` do not necessarily repeat their labels in
     /// the definition. Keep those visible as trailing links while annotations that
     /// do match prose remain inline.
-    /// The fields `senseText` draws for `sense`, by the same tests.
-    private func drawnFields(of sense: LampDictionarySense) -> Set<LampDictionaryStyle.Field> {
-        var fields: Set<LampDictionaryStyle.Field> = []
-        if sense.gloss != nil { fields.insert(.gloss) }
-        if let shortDefinition = sense.shortDefinition,
-           LampDictionarySenseText.showsShortDefinition(shortDefinition, beside: sense.definition) {
-            fields.insert(.shortDefinition)
-        }
-        if sense.definition != nil { fields.insert(.definition) }
-        if sense.derivation != nil { fields.insert(.derivation) }
-        if sense.usage != nil { fields.insert(.usage) }
-        return fields
-    }
-
+    /// The links no field's text took, printed after the sense so every
+    /// passage can be reached: those its `references` list beside the
+    /// text, and any whose words weren't found or whose place was taken.
+    /// Worked out by placing them as the fields do, not by looking for
+    /// their words, which can stand in a field a link doesn't belong to.
     private func unmatchedScriptureLinks(
         in sense: LampDictionarySense
     ) -> [LampScriptureLink] {
-        let visibleText = [
-            sense.gloss,
-            sense.shortDefinition,
-            sense.definition == sense.shortDefinition ? nil : sense.definition,
-            sense.derivation,
-            sense.usage,
-        ].compactMap { $0 }
-        return sense.scriptureLinks.filter { link in
-            !visibleText.contains {
-                $0.range(of: link.inlineLabel, options: [.caseInsensitive]) != nil
-            }
+        ScriptureLinkPlacement.unplaced(sense.scriptureLinks, drawing: drawnTexts(of: sense))
+    }
+
+    /// Each field `senseText` draws, as it draws it: the text after any
+    /// label, and the label's length in scalars.
+    private func drawnTexts(
+        of sense: LampDictionarySense
+    ) -> [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] {
+        var texts: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = []
+        func add(_ field: LampDictionaryStyle.Field, _ text: String?, label: String = "") {
+            guard let text else { return }
+            texts.append((field, label + text, label.unicodeScalars.count))
         }
+        add(.gloss, sense.gloss)
+        if let shortDefinition = sense.shortDefinition,
+           LampDictionarySenseText.showsShortDefinition(shortDefinition, beside: sense.definition) {
+            add(.shortDefinition, shortDefinition)
+        }
+        add(.definition, sense.definition)
+        add(.derivation, sense.derivation, label: "Derivation: ")
+        add(.usage, sense.usage, label: "Usage: ")
+        return texts
     }
 
     private func unmatchedDictionaryLinks(
@@ -4558,9 +4559,13 @@ enum ScriptureLinkPlacement {
         var unplaced: [[LampScriptureLink]] = []
         for unit in units {
             if field != nil, unit[0].field == field,
-               let range = unit[0].range.flatMap({ stringRange(of: $0, after: offset, in: text) }),
-               !placed.contains(where: { $0.range.overlaps(range) }) {
-                placed.append((range, unit[0].inlineLabel, unit))
+               let range = unit[0].range.flatMap({ stringRange(of: $0, after: offset, in: text) }) {
+                // Where core placed it is where it is: one colliding with
+                // another is printed after the text, not moved to the same
+                // words somewhere the source didn't mark.
+                if !placed.contains(where: { $0.range.overlaps(range) }) {
+                    placed.append((range, unit[0].inlineLabel, unit))
+                }
             } else {
                 unplaced.append(unit)
             }
@@ -4593,6 +4598,21 @@ enum ScriptureLinkPlacement {
                 endReference: link.endReference, annotation: link.annotation
             )
         }
+    }
+
+    /// The links none of `drawn` takes, placed as each field places them.
+    static func unplaced(
+        _ links: [LampScriptureLink],
+        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)]
+    ) -> [LampScriptureLink] {
+        let links = placeable(links, drawing: Set(drawn.map(\.field)))
+        var placed: Set<String> = []
+        for (field, text, prefix) in drawn {
+            for spot in place(links, in: text, field: field, offset: prefix) {
+                placed.formUnion(spot.links.map(\.id))
+            }
+        }
+        return links.filter { !placed.contains($0.id) }
     }
 
     /// The links as tap targets, in the order each first comes: all of one
