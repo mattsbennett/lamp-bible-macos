@@ -20,16 +20,11 @@ struct CommentaryFrontMatterSearchTests {
     }
 
     /// The commentary results of a search through the model, once it has
-    /// answered.
+    /// answered: the search the model runs is awaited, not a clock, which a
+    /// loaded full run outlasted (it failed once so, 2026-12-03).
     private func search(_ words: String, kind: LampModuleKind?, in model: LibraryModel) async throws -> [LampModuleSearchResult] {
-        model.searchModules(words, kind: kind)
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(10)
-        // It waits out the typing delay first.
-        try await Task.sleep(for: .milliseconds(300))
-        while model.isModuleSearching, clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        let search = try #require(model.searchModules(words, kind: kind))
+        await search.value
         #expect(!model.isModuleSearching, "the search answered")
         return model.moduleSearchResults.filter { $0.kind == .commentary }
     }

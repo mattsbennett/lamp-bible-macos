@@ -1117,6 +1117,11 @@ final class LibraryModel: ObservableObject {
         return themes
     }
 
+    /// Searches the modules after the typing delay, and returns the search
+    /// running, for a caller that goes on only once it has answered or been
+    /// replaced: nil where there is nothing to search and the results are
+    /// emptied at once.
+    @discardableResult
     func searchModules(
         _ query: String,
         kind: LampModuleKind? = nil,
@@ -1128,7 +1133,7 @@ final class LibraryModel: ObservableObject {
         highlightThemes: Set<LampHighlightMark>? = nil,
         listsHighlights: Bool = false,
         devotionalCriteria: LampDevotionalSearchCriteria = .init()
-    ) {
+    ) -> Task<Void, Never>? {
         moduleSearchTask?.cancel()
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         // A date, tag or category is a search in its own right: core answers
@@ -1143,7 +1148,7 @@ final class LibraryModel: ObservableObject {
             moduleSearchCutKinds = []
             moduleSearchScripture = nil
             isModuleSearching = false
-            return
+            return nil
         }
         // Scripture from the reading translation, on the page of every kind.
         let reading = kind == nil ? readingTranslationID : nil
@@ -1164,7 +1169,7 @@ final class LibraryModel: ObservableObject {
         } else {
             isModuleSearching = true
         }
-        moduleSearchTask = Task {
+        let search = Task {
             do {
                 // The delay is for typing; a search already on screen is only
                 // being checked.
@@ -1253,6 +1258,8 @@ final class LibraryModel: ObservableObject {
             }
             if !Task.isCancelled { isModuleSearching = false }
         }
+        moduleSearchTask = search
+        return search
     }
 
     /// Puts a search's answer on screen, publishing only what changed: a
