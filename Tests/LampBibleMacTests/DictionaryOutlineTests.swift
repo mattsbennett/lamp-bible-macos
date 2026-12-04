@@ -196,7 +196,26 @@ struct DictionaryOutlineTests {
         let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [
             (.definition, "see 1:1 and 3:16", 0), (.usage, "Usage: often", 7),
         ]
-        let left = ScriptureLinkPlacement.unplaced([usage, placedOne, reference], drawing: drawn)
+        let left = ScriptureLinkPlacement.layout([usage, placedOne, reference], drawing: drawn).unplaced
         #expect(left.map(\.startReference) == [43_003_016, 1_001_001])
+    }
+
+    @Test func aRangeEndingInsideACharacterIsFoundByItsWordsInstead() {
+        // "\r\n" is one character: a range ending between them can't be drawn.
+        let text = "see 3:16\r\nand more"
+        let inside = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .definition, range: 4..<9)
+        let placed = ScriptureLinkPlacement.place([inside], in: text, field: .definition)
+        #expect(placed.map { String(text[$0.range]) } == ["3:16"])
+        let layout = ScriptureLinkPlacement.layout([inside], drawing: [(.definition, text, 0)])
+        #expect(layout.unplaced.isEmpty)
+        #expect(layout.drawn(.definition)?.placed.count == 1)
+    }
+
+    @Test func manyRangesResolveInAnyOrder() {
+        let text = "a 1:1 b 2:2 c 3:3"
+        let resolved = ScriptureLinkPlacement.stringRanges(of: [14..<17, nil, 2..<5, 6..<7, 15..<99, 4..<4], after: 0, in: text)
+        #expect(resolved.map { $0.map { String(text[$0]) } } == ["3:3", nil, "1:1", "b", nil, nil])
+        let shifted = ScriptureLinkPlacement.stringRanges(of: [0..<3], after: 2, in: text)
+        #expect(shifted.map { $0.map { String(text[$0]) } } == ["1:1"])
     }
 }
