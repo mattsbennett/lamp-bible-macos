@@ -279,4 +279,15 @@ struct DictionaryOutlineTests {
         #expect(layout.unplacedEntries.map(\.key) == ["G1"])
         #expect(layout.unplaced.map(\.startReference) == [1_001_001])
     }
+
+    @Test func theDefinitionsOwnEntryLinkTakesItsWordsBeforeACarriedPassage() {
+        let definition = "See G25 and more"
+        let carried = LampScriptureLink(text: "G25", startReference: 1_002_005, annotation: 0, field: .shortDefinition, range: 4..<7)
+        let own = LampDictionaryLink(text: "G25", key: "G25", field: .definition, range: 4..<7)
+        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
+        let layout = ScriptureLinkPlacement.layout([carried], entryLinks: [own], drawing: drawn, hiddenShortDefinition: "See G25")
+        #expect(layout.drawn(.definition)?.placedEntries.map(\.link.key) == ["G25"])
+        #expect(layout.drawn(.definition)?.placed.isEmpty == true)
+        #expect(layout.unplaced.map(\.startReference) == [1_002_005])
+    }
 }

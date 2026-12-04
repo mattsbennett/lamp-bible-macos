@@ -4559,13 +4559,22 @@ enum ScriptureLinkPlacement {
     /// core gave a place, which doesn't move, so where one kind lands never
     /// depends on where the other did; then the rest by their words, the
     /// passages first, in the places left.
+    /// `carried`: links of either kind carried here from a field not drawn,
+    /// placed after this field's own of both kinds, so a carried link never
+    /// takes the words of one the field itself marks.
     static func placeAll(
         _ links: [LampScriptureLink],
         entryLinks: [LampDictionaryLink],
+        carriedLinks: [LampScriptureLink] = [],
+        carriedEntryLinks: [LampDictionaryLink] = [],
         in text: String,
         field: LampDictionaryStyle.Field?,
         offset: Int
     ) -> (passages: [Placed], entries: [EntryPlaced]) {
+        let carriedIDs = Set(carriedLinks.map(\.id))
+        let carriedEntryIDs = Set(carriedEntryLinks.map(\.id))
+        let links = links + carriedLinks
+        let entryLinks = entryLinks + carriedEntryLinks
         func belongs(_ linkField: LampDictionaryStyle.Field?) -> Bool {
             guard let field, let linkField else { return true }
             return linkField == field
@@ -4585,24 +4594,26 @@ enum ScriptureLinkPlacement {
         // Where core placed one is where it is: one colliding with another
         // is printed after the text, not moved to the same words somewhere
         // the source didn't mark.
-        for (index, unit) in units.enumerated() {
-            if let range = resolved[index] {
-                if !occupied.contains(where: { $0.overlaps(range) }) {
-                    placed.append((range, unit[0].inlineLabel, unit))
-                    occupied.append(range)
+        for carried in [false, true] {
+            for (index, unit) in units.enumerated() where carriedIDs.contains(unit[0].id) == carried {
+                if let range = resolved[index] {
+                    if !occupied.contains(where: { $0.overlaps(range) }) {
+                        placed.append((range, unit[0].inlineLabel, unit))
+                        occupied.append(range)
+                    }
+                } else {
+                    unplaced.append(unit)
                 }
-            } else {
-                unplaced.append(unit)
             }
-        }
-        for (index, entry) in entries.enumerated() {
-            if let range = resolved[units.count + index] {
-                if !occupied.contains(where: { $0.overlaps(range) }) {
-                    placedEntries.append(EntryPlaced(range: range, link: entry))
-                    occupied.append(range)
+            for (index, entry) in entries.enumerated() where carriedEntryIDs.contains(entry.id) == carried {
+                if let range = resolved[units.count + index] {
+                    if !occupied.contains(where: { $0.overlaps(range) }) {
+                        placedEntries.append(EntryPlaced(range: range, link: entry))
+                        occupied.append(range)
+                    }
+                } else {
+                    unplacedEntries.append(entry)
                 }
-            } else {
-                unplacedEntries.append(entry)
             }
         }
         // Words are looked for in the field's own text, never in a heading
@@ -4652,14 +4663,12 @@ enum ScriptureLinkPlacement {
             && short.prefix(range.upperBound).elementsEqual(opening.prefix(range.upperBound))
     }
 
+    /// The links of the drawn fields, and those carried to the definition.
     static func placeable(
         _ links: [LampScriptureLink],
         drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
         hiddenShortDefinition: String?
-    ) -> [LampScriptureLink] {
-        // Carried links come last, so the definition's own annotations take
-        // their words first and one carried onto the same words is printed
-        // after the sense instead.
+    ) -> (own: [LampScriptureLink], carried: [LampScriptureLink]) {
         var own: [LampScriptureLink] = []
         var carried: [LampScriptureLink] = []
         for link in links {
@@ -4673,14 +4682,14 @@ enum ScriptureLinkPlacement {
                 own.append(link)
             }
         }
-        return own + carried
+        return (own, carried)
     }
 
     static func placeable(
         _ links: [LampDictionaryLink],
         drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
         hiddenShortDefinition: String?
-    ) -> [LampDictionaryLink] {
+    ) -> (own: [LampDictionaryLink], carried: [LampDictionaryLink]) {
         var own: [LampDictionaryLink] = []
         var carried: [LampDictionaryLink] = []
         for link in links {
@@ -4691,7 +4700,7 @@ enum ScriptureLinkPlacement {
                 own.append(link)
             }
         }
-        return own + carried
+        return (own, carried)
     }
 
     /// A field of a sense as drawn: its text after any label, the label's
@@ -4721,12 +4730,18 @@ enum ScriptureLinkPlacement {
         drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
         hiddenShortDefinition: String? = nil
     ) -> Layout {
-        let links = placeable(links, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
-        let entryLinks = placeable(entryLinks, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
+        let passages = placeable(links, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
+        let entries = placeable(entryLinks, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
+        let links = passages.own + passages.carried
+        let entryLinks = entries.own + entries.carried
         var taken: Set<String> = []
         var takenEntries: Set<String> = []
         let fields = drawn.map { field, text, prefix in
-            let placed = placeAll(links, entryLinks: entryLinks, in: text, field: field, offset: prefix)
+            let placed = placeAll(
+                passages.own, entryLinks: entries.own,
+                carriedLinks: passages.carried, carriedEntryLinks: entries.carried,
+                in: text, field: field, offset: prefix
+            )
             for spot in placed.passages { taken.formUnion(spot.links.map(\.id)) }
             takenEntries.formUnion(placed.entries.map(\.link.id))
             return DrawnField(
