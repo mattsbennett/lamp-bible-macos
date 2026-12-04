@@ -3015,7 +3015,11 @@ struct DictionaryResultView: View {
     private func senseText(_ sense: LampDictionarySense) -> some View {
                 // Placed once for every field and the list after them: an entry
                 // such as BDB's longest carries over 1,500 links.
-                let layout = ScriptureLinkPlacement.layout(sense.scriptureLinks, drawing: drawnTexts(of: sense))
+                let drawn = drawnTexts(of: sense)
+                let layout = ScriptureLinkPlacement.layout(
+                    sense.scriptureLinks, drawing: drawn,
+                    hiddenShortDefinition: drawn.contains { $0.field == .shortDefinition } ? nil : sense.shortDefinition
+                )
                 VStack(alignment: .leading, spacing: 7) {
                     // The header gives the first sense's part of speech; a
                     // sense that only repeats it says nothing new.
@@ -4581,18 +4585,30 @@ enum ScriptureLinkPlacement {
             .map { Placed(range: $0.range, links: $0.links) }
     }
 
-    /// The links as one field's drawing should see them: one core placed in
-    /// a field that isn't drawn, such as a short definition the definition
-    /// repeats, is looked for by its words wherever they are drawn instead,
-    /// so it is not lost with its field.
+    /// The links as the drawn fields should see them. A short definition
+    /// isn't drawn where the definition opens with it; a link core placed
+    /// in it goes on the same words of the definition where the two read
+    /// alike up to its end. Anywhere else its field isn't drawn, so no
+    /// field takes it and it is printed after the sense: looked for by its
+    /// words, it could land on a later copy of them that cites another
+    /// passage.
     static func placeable(
-        _ links: [LampScriptureLink], drawing fields: Set<LampDictionaryStyle.Field>
+        _ links: [LampScriptureLink],
+        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
+        hiddenShortDefinition: String?
     ) -> [LampScriptureLink] {
-        links.map { link in
-            guard let field = link.field, !fields.contains(field) else { return link }
+        guard let short = hiddenShortDefinition?.unicodeScalars,
+              let definition = drawn.first(where: { $0.field == .definition }),
+              definition.prefix == 0 else { return links }
+        let opening = definition.text.unicodeScalars
+        return links.map { link in
+            guard link.field == .shortDefinition, let range = link.range,
+                  range.upperBound <= short.count, range.upperBound <= opening.count,
+                  short.prefix(range.upperBound).elementsEqual(opening.prefix(range.upperBound))
+            else { return link }
             return LampScriptureLink(
-                text: link.text, startReference: link.startReference,
-                endReference: link.endReference, annotation: link.annotation
+                text: link.text, startReference: link.startReference, endReference: link.endReference,
+                annotation: link.annotation, field: .definition, range: range
             )
         }
     }
@@ -4618,9 +4634,10 @@ enum ScriptureLinkPlacement {
 
     static func layout(
         _ links: [LampScriptureLink],
-        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)]
+        drawing drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)],
+        hiddenShortDefinition: String? = nil
     ) -> Layout {
-        let links = placeable(links, drawing: Set(drawn.map(\.field)))
+        let links = placeable(links, drawing: drawn, hiddenShortDefinition: hiddenShortDefinition)
         var taken: Set<String> = []
         let fields = drawn.map { field, text, prefix in
             let placed = place(links, in: text, field: field, offset: prefix)

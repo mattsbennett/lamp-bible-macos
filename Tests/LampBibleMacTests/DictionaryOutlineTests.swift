@@ -161,15 +161,24 @@ struct DictionaryOutlineTests {
         #expect(ScriptureLinkPlacement.place([past], in: text, field: .definition).map(\.links) == [[past]])
     }
 
-    @Test func aLinkInAFieldNotDrawnIsLookedForWhereItsWordsAre() {
-        let link = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 2, field: .shortDefinition, range: 0..<4)
-        let kept = ScriptureLinkPlacement.placeable([link], drawing: [.shortDefinition])
-        #expect(kept == [link])
-        let moved = ScriptureLinkPlacement.placeable([link], drawing: [.definition])
-        #expect(moved.map(\.field) == [nil])
-        #expect(moved.map(\.range) == [nil])
-        #expect(moved.map(\.annotation) == [2])
-        #expect(ScriptureLinkPlacement.place(moved, in: "so 3:16", field: .definition).count == 1)
+    @Test func aHiddenShortDefinitionsLinkGoesOnTheSameWordsOfTheDefinition() {
+        let definition = "See John 3:16; 1 Jn 3:16 and more"
+        let opening = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 9..<13)
+        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
+        let layout = ScriptureLinkPlacement.layout([opening], drawing: drawn, hiddenShortDefinition: "See John 3:16…")
+        #expect(layout.unplaced.isEmpty)
+        #expect(layout.drawn(.definition)?.placed.map { definition.distance(from: definition.startIndex, to: $0.range.lowerBound) } == [9])
+    }
+
+    @Test func aHiddenShortDefinitionsLinkThatCantBeMatchedIsPrintedAfter() {
+        // The definition reads differently up to the link, so the words it
+        // marks can't be found there; the later "3:16" cites 1 John.
+        let definition = "See  John 3:16; 1 Jn 3:16"
+        let opening = LampScriptureLink(text: "3:16", startReference: 43_003_016, annotation: 0, field: .shortDefinition, range: 9..<13)
+        let drawn: [(field: LampDictionaryStyle.Field, text: String, prefix: Int)] = [(.definition, definition, 0)]
+        let layout = ScriptureLinkPlacement.layout([opening], drawing: drawn, hiddenShortDefinition: "See John 3:16")
+        #expect(layout.unplaced.map(\.startReference) == [43_003_016])
+        #expect(layout.drawn(.definition)?.placed.isEmpty == true)
     }
 
     @Test func linksPrintedApartAreOneEntryForEachAnnotation() {
