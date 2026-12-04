@@ -621,6 +621,40 @@ struct LampSyncLocalWorkTests {
         #expect(marks(library) == marks(library))
     }
 
+    /// A module that fails to install is no work to publish. Core unpacks
+    /// and checks a module in a hidden folder of its own at the library's
+    /// root (`LampLibrary.importStagingFolderName`), never in `Modules` or
+    /// `Databases`, and removes its copy whether the install works or not.
+    /// Were that folder, or the root it is made in, read here, a module on
+    /// the server that kept failing to install would start a pass on every
+    /// pass. Refused for the pictures it carries, a book and a commentary.
+    @Test func amoduleThatFailsToInstallLeavesNoWorkBehind() async throws {
+        let root = try makeLibrary()
+        defer { try? fileManager.removeItem(at: root) }
+        let fixtures = fileManager.temporaryDirectory
+            .appendingPathComponent("lamp-local-work-fixtures-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: fixtures) }
+        // Each carries a picture its module does not name.
+        let book = try ModuleMediaFixture.carrying(
+            ModuleMediaFixture.book(id: "B", pictures: ["one.png"], in: fixtures),
+            files: [("stray.png", ModuleMediaFixture.one)], in: fixtures
+        )
+        let commentary = try ModuleMediaFixture.carrying(
+            CommentaryFixture.lamp(id: "R", pictures: ["one.png"], in: fixtures),
+            files: [("stray.png", ModuleMediaFixture.one)], in: fixtures
+        )
+        let library = LampLibrary(rootURL: root)
+        let before = marks(root)
+
+        for module in [book, commentary] {
+            await #expect(throws: LampLibraryError.self) { try await library.installReporting(from: module) }
+        }
+
+        #expect(marks(root) == before)
+        #expect(fileManager.fileExists(atPath: root.appendingPathComponent(".lamp-import-staging").path),
+                "the install did stage, so the check above is of something")
+    }
+
     /// A library that holds none of this answers with nothing rather than
     /// failing: sync may be switched on before anything has been put in it.
     @Test func anEmptyLibraryHasNoWork() throws {

@@ -1,6 +1,7 @@
 import Foundation
 import LampCore
 import LampModuleKit
+import os
 
 /// The Mac's side of a Design B pass: installing one file, merging the ones
 /// both sides changed, and removing one deleted elsewhere.
@@ -62,6 +63,29 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 "\(path) was not installed: a different picture is already where it goes on this Mac, so it was left alone."
             }
         }
+    }
+
+    private static let log = Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "sync")
+
+    /// Says in the log what a module arriving with its own pictures left
+    /// alone: a picture kept because another of its name was here (owner,
+    /// D6), one with no place here, and those a kind of module carries that
+    /// this version places none for. The pass goes on either way: the text
+    /// is in, and what is here is what the next pass publishes. Counts and
+    /// the layout folder are public; the module's path is private, since an
+    /// ID can carry words from a title.
+    static func logMedia(_ report: LampModuleMediaReport, of path: String) {
+        let leftAlone = report.files.filter {
+            if case .leftAlone = $0.outcome { return true }
+            return false
+        }.count
+        guard leftAlone > 0 || report.skippedForKind > 0 else { return }
+        let folder = path.split(separator: "/").first.map(String.init) ?? ""
+        log.warning("""
+            A module in \(folder, privacy: .public) arrived with pictures inside it: \
+            \(leftAlone, privacy: .public) left alone here, \(report.skippedForKind, privacy: .public) \
+            skipped for its kind (\(path, privacy: .private))
+            """)
     }
 
     /// Where this pass puts each commentary's pictures, built by the gather
@@ -232,7 +256,16 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             // A commentary's pictures are not fetched here by the names its
             // volumes give: each arrives as a manifest member, as a book's
             // do, so each is fetched once.
-            let installed = try await library.install(from: try named(url, as: path))
+            //
+            // A module carrying its own pictures in a `module_media`
+            // table, put on the server by hand, has them placed by core,
+            // never over anything, and is stored without them. Nil still: the digest
+            // recorded is the one downloaded, so the next pass sees the
+            // stored module differ and publishes it stripped, and the
+            // pictures beside it as members of their own (plan D7).
+            let installation = try await library.installReporting(from: try named(url, as: path))
+            let installed = installation.module
+            Self.logMedia(installation.media, of: path)
             // And counts for the folders its pictures, and others', go in,
             // before any picture is placed: the pass installs modules first,
             // and may install one the gather never saw, from the listing.
