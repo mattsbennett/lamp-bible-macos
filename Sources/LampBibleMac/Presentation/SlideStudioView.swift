@@ -1351,8 +1351,10 @@ struct SlideStudioView: View {
                                     typefaceMenu: { AnyView(typefaceMenu($0, unset: $1)) }
                                 )
                             }
-                            if let designer, let page = slideBinding.wrappedValue.design?.page,
-                               LampDesignRenderer.isKitPage(page) {
+                            // A kit design, or one whose page is in its
+                            // writing's workspace: drawn here where that
+                            // workspace is on this Mac, else said why not.
+                            if let designer, slideBinding.wrappedValue.design?.page != nil {
                                 Divider().padding(.vertical, 18)
                                 StudioInspectorSection("Design") {
                                     StudioDesignSettings(
@@ -5158,12 +5160,16 @@ private struct StudioClipTimeField: View {
 /// a control for each the page offers but a picture, each change asking
 /// for a drawing, which is written into the deck when it lands (core record
 /// 0133). Shown as asked while a drawing is in flight, else as the deck
-/// holds them.
+/// holds them. A design whose page is in a writing's workspace not on this
+/// Mac gets one sentence saying so, and nothing to change or draw.
 private struct StudioDesignSettings: View {
     let slide: LampPresentationSlide
     let deck: LampPresentationDeck
     let designer: LampStudioDesigner
     @State private var drag = UUID().uuidString
+    /// Where the page is drawn from, looked for as the slide's page or
+    /// writing changes, not on every redraw of the view.
+    @State private var source: LampStudioPage?
 
     private var page: String { slide.design?.page ?? "" }
 
@@ -5190,51 +5196,65 @@ private struct StudioDesignSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let schema = designer.schema(for: page, writingID: deck.writingID) {
-                let shown = schema.filter { $0.kind != .picture }
-                if shown.isEmpty {
-                    Text("This design has no settings to change.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(shown, id: \.name) { setting in
-                    // The control shows the value asked; beside it, that its
-                    // drawing is on the way.
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        control(setting)
-                        if let pending = designer.pendingSettings(for: slide),
-                           pending[setting.name] != slide.design?.settings?[setting.name] {
-                            ProgressView().controlSize(.mini).help("Drawing the design")
-                        }
-                    }
-                }
+            if case .notHere(let absence)? = source {
+                Text(absence.sentence)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Reading the design’s settings…").font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            if designer.isDrawing(slide.id) {
-                Text("Drawing the design…").font(.caption).foregroundStyle(.secondary)
-            } else if designer.stillIsMissing(slide) {
-                // Gone from the library, as another Mac's prune may take it
-                // (core record 0137): the slide draws its ground meanwhile.
-                HStack(spacing: 8) {
-                    Text("This design’s picture is missing.").font(.caption).foregroundStyle(.secondary)
-                    Button("Draw Again") { designer.drawAgain(slide, in: deck) }
-                        .controlSize(.small)
-                }
-            }
-            if let failure = designer.failures[slide.id] {
-                Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                settingsControls
             }
         }
         // The page's controls, from a drawing that writes nothing: a page's
-        // own in each writing's workspace.
+        // own in each writing's workspace, and only where it is here.
         .task(id: LampStudioDesigner.schemaKey(page: page, writingID: deck.writingID)) {
-            if designer.schema(for: page, writingID: deck.writingID) == nil {
+            let found = designer.source(of: page, writingID: deck.writingID)
+            source = found
+            if found.isDrawable, designer.schema(for: page, writingID: deck.writingID) == nil {
                 designer.ask(request(slide.design?.settings ?? [:], writes: false))
             }
+        }
+    }
+
+    @ViewBuilder
+    private var settingsControls: some View {
+        if let schema = designer.schema(for: page, writingID: deck.writingID) {
+            let shown = schema.filter { $0.kind != .picture }
+            if shown.isEmpty {
+                Text("This design has no settings to change.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(shown, id: \.name) { setting in
+                // The control shows the value asked; beside it, that its
+                // drawing is on the way.
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    control(setting)
+                    if let pending = designer.pendingSettings(for: slide),
+                       pending[setting.name] != slide.design?.settings?[setting.name] {
+                        ProgressView().controlSize(.mini).help("Drawing the design")
+                    }
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Reading the design’s settings…").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        if designer.isDrawing(slide.id) {
+            Text("Drawing the design…").font(.caption).foregroundStyle(.secondary)
+        } else if designer.offersDrawAgain(slide, in: deck) {
+            // Gone from the library, as another Mac's prune may take it
+            // (core record 0137): the slide draws its ground meanwhile.
+            HStack(spacing: 8) {
+                Text("This design’s picture is missing.").font(.caption).foregroundStyle(.secondary)
+                Button("Draw Again") { designer.drawAgain(slide, in: deck) }
+                    .controlSize(.small)
+            }
+        }
+        if let failure = designer.failures[slide.id] {
+            Text(failure).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
         }
     }
 

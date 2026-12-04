@@ -924,10 +924,21 @@ public final class LampStudioDesigner {
         return !FileManager.default.fileExists(atPath: assets.appendingPathComponent(String(still.dropFirst(folder.count))).path)
     }
 
+    /// Whether Studio offers Draw Again for `slide` of `deck`: its still is
+    /// gone, and its page can be drawn on this Mac. A design whose page isn't
+    /// here is drawn as stored, and the Design section says why instead.
+    public func offersDrawAgain(_ slide: LampPresentationSlide, in deck: LampPresentationDeck) -> Bool {
+        guard let page = slide.design?.page, stillIsMissing(slide) else { return false }
+        return source(of: page, writingID: deck.writingID).isDrawable
+    }
+
     /// Draws `slide`'s design again, as the deck holds it, writing its still
-    /// back into the library: Studio's Draw Again.
+    /// back into the library: Studio's Draw Again. Nothing is asked where its
+    /// page can't be drawn on this Mac.
     public func drawAgain(_ slide: LampPresentationSlide, in deck: LampPresentationDeck) {
-        guard let design = slide.design, let page = design.page else { return }
+        guard let design = slide.design, let page = design.page,
+              source(of: page, writingID: deck.writingID).isDrawable
+        else { return }
         let (theme, size) = LampDesignTool.theme(of: slide, in: deck)
         ask(Request(
             deckID: deck.id, slideID: slide.id, page: page, settings: design.settings ?? [:], theme: theme, size: size,

@@ -231,4 +231,38 @@ struct StudioWorkspacePageTests {
         #expect(landed.drawings.isEmpty && Self.stills(library).isEmpty)
         #expect(try library.workspaceFiles() == before)
     }
+
+    // MARK: - The Design section
+
+    /// Deck "d" from `writingID`, its one slide "s" holding the word study's
+    /// design, drawn some time ago, its still `still`.
+    static func deck(writingID: String?, still: String = "Assets/word-0123456789abcdef.jpg") -> LampPresentationDeck {
+        var slide = LampPresentationSlide(id: "s", layout: .titleAndBody, blocks: [.init(kind: .title, text: "T")])
+        slide.design = LampPresentationSlideDesign(page: page, settings: ["passage": .bool(true)], still: still, drawn: .init(with: "old"))
+        var deck = LampPresentationDeck(title: "D", theme: .vespers, slides: [slide])
+        deck.id = "d"
+        deck.source = writingID.map { LampPresentationSource(kind: .writing, id: $0) }
+        return deck
+    }
+
+    /// A deck whose writing's workspace isn't on this Mac, its design's still
+    /// gone: Draw Again isn't offered, and asked anyway, asks nothing. Where
+    /// the workspace is here, it is offered.
+    @Test func aDesignWhoseWorkspaceIsAbsentIsDrawnAsStored() async throws {
+        let library = try Library()
+        defer { library.remove() }
+        let (designer, session) = Self.designer(library, StudioDesignerTests.Landed())
+        defer { session.close() }
+        for absent in [Self.deck(writingID: "elsewhere"), Self.deck(writingID: nil)] {
+            let slide = try #require(absent.slides.first)
+            #expect(designer.stillIsMissing(slide) && !designer.offersDrawAgain(slide, in: absent))
+            designer.drawAgain(slide, in: absent)
+            #expect(!designer.isDrawing("s"))
+            await designer.settled()
+            #expect(designer.drawn == 0 && designer.failures.isEmpty)
+        }
+        #expect(LampStudioPage.Absence.noWorkspace.sentence.contains("isn’t on this Mac"))
+        let here = Self.deck(writingID: Self.writingID)
+        #expect(designer.offersDrawAgain(try #require(here.slides.first), in: here))
+    }
 }
