@@ -168,8 +168,26 @@ enum LampMeasure {
     /// Called as the app starts: a measuring launch keeps every window it
     /// opens see-through, so nothing appears on the Mac's display while it
     /// runs.
+    ///
+    /// It checks the home first, before the library is read or any window
+    /// made: a launch outside a scratch home quits before it touches anything.
     static func prepare() {
-        guard launch != nil else { return }
+        guard let launch else { return }
+        do {
+            recorder = try Recorder(launch)
+        } catch {
+            NSLog("LampMeasure: can't write %@: %@", launch.output.path, error.localizedDescription)
+            exit(1)
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        guard isScratchLibrary(
+            home.appendingPathComponent("Library"),
+            fixedHome: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], realHome: realHome()
+        ) else {
+            recorder?.write(["kind": "failed", "reason": "the home \(home.path) isn't the one CFFIXED_USER_HOME names, "
+                + "away from the user's own: measures run only on a clone"])
+            exit(1)
+        }
         LampMeasureWindows.keepOffScreen()
     }
 
@@ -200,15 +218,9 @@ enum LampMeasure {
     private static let limit: Duration = .seconds(120)
 
     private static func run(_ launch: Launch, root: URL, openWindow: OpenWindowAction) async {
-        let recorder: Recorder
-        do {
-            recorder = try Recorder(launch)
-        } catch {
-            NSLog("LampMeasure: can't write %@: %@", launch.output.path, error.localizedDescription)
-            NSApp.terminate(nil)
-            return
-        }
-        self.recorder = recorder
+        // None once the run has finished: a window showed before the library
+        // was read.
+        guard let recorder else { return }
         // Measured as an app in use: with every window see-through and the
         // app in the background, App Nap would otherwise slow it.
         let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Measuring")
@@ -376,6 +388,12 @@ extension LampMeasure {
                 recorder.write(["kind": "sample", "sample": number, "stage": stage, "ms": ms])
             }
 
+            /// Stages reached at a moment that can't be told: noted, not
+            /// sampled, so the table counts only stages timed.
+            func unknown(_ stages: [String]) {
+                recorder.note(["sample": number, "stages untimed": stages])
+            }
+
             func end() {
                 guard let state else { return }
                 self.state = nil
@@ -451,15 +469,20 @@ extension LampMeasure {
         }
 
         /// Records each of `stages` as it first holds, ending the sample
-        /// once all have.
+        /// once all have. A wake is timed to the change that woke it, so
+        /// where several stages are first seen at one wake, only the first
+        /// listed is known to hold from then: the others came about at some
+        /// moment before this task ran again (a still written, the deck
+        /// given the drawing), and are noted as unknown rather than timed.
         func reach(_ stages: [(String, @MainActor () -> Bool)], in sample: Recorder.Sample) async throws {
             var left = stages
             var woken = ContinuousClock.now
             while true {
-                left.removeAll { stage in
-                    guard stage.1() else { return false }
-                    sample.reach(stage.0, at: woken)
-                    return true
+                let holding = left.filter { $0.1() }.map(\.0)
+                if let first = holding.first {
+                    sample.reach(first, at: woken)
+                    if holding.count > 1 { sample.unknown(Array(holding.dropFirst())) }
+                    left.removeAll { holding.contains($0.0) }
                 }
                 if left.isEmpty { break }
                 woken = try await nextChange()

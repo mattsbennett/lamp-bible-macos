@@ -4,6 +4,9 @@ import Testing
 @testable import LampBibleMac
 import LampBibleMacSupport
 
+// The harness compiles only where it can run: Debug, or LAMP_MEASURE.
+#if DEBUG || LAMP_MEASURE
+
 /// The measurement harness's parts that don't need the app running: what
 /// starts it, what it refuses, the deck it measures on, and that the script
 /// launching it names the same measures.
@@ -65,3 +68,4 @@ struct LampMeasureTests {
         #expect(named == names)
     }
 }
+#endif

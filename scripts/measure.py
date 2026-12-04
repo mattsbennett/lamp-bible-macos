@@ -20,8 +20,9 @@ n, median, p90, min and max, in milliseconds.
   library outside CFFIXED_USER_HOME, and the script checks the files the
   copy has open.
 - No window of the copy may show on the display. The app makes each window
-  see-through and click-through as it is ordered in, and stops the run,
-  naming the window, if one shows anyway. This script also watches the
+  see-through and click-through as it is ordered in, and if one shows anyway
+  it quits at once with "a window showed on screen: <window>" as its failed
+  line, which stops this script's run there. This script also watches the
   window server: a helper it compiles into --work kills any process running
   the copy's executable that has a window on screen that isn't see-through,
   and the run stops there, naming it.
@@ -139,7 +140,13 @@ def wait_until_quiet(max_load, minutes):
         time.sleep(15)
 
 
+def revisions():
+    return f"Mac {git_head(REPO)}, core {git_head(REPO.parent / 'lamp-bible-core')}"
+
+
 def build(work, lock_name):
+    """The built app, under the build lock; its commits taken as it starts."""
+    revisions_built = revisions()
     derived = work / "dd"
     command = [
         "xcodebuild", "-project", str(REPO / "Lamp Bible.xcodeproj"), "-scheme", "Lamp Bible",
@@ -161,7 +168,17 @@ def build(work, lock_name):
         die("the build lock wasn't free in time (exit 75): wait and run again", 75)
     if code != 0:
         die(f"the build failed (exit {code}): see {log}")
-    return derived / "Build" / "Products" / "Release" / "Lamp Bible.app"
+    built = derived / "Build" / "Products" / "Release" / "Lamp Bible.app"
+    (derived / "measure-built-from.txt").write_text(revisions_built + "\n")
+    return built
+
+
+def built_from(work):
+    """The commits the copy in --work was built from, as its build wrote them."""
+    try:
+        return (work / "dd" / "measure-built-from.txt").read_text().strip()
+    except FileNotFoundError:
+        die("the copy built last time doesn't say what it was built from: drop --skip-build")
 
 
 def window_guard(work, copy):
@@ -203,16 +220,24 @@ def make_copy(built, work):
 
 
 def clone_library(source, work):
-    """A scratch home holding a clone of the library, less its decks, so
-    Studio lists only the harness's own."""
+    """A scratch home holding a clone of the library, where the app looks for
+    it, less its decks, so Studio lists only the harness's own. Nothing is
+    deleted through a link: a folder that leads out of the clone stops it."""
     home = work / "home"
     shutil.rmtree(home, ignore_errors=True)
     support = home / "Library" / "Application Support"
     support.mkdir(parents=True)
-    run(["cp", "-cR", str(source), str(support)])
-    clone = support / source.name
+    clone = support / "Lamp Bible"
+    run(["cp", "-cR", str(source), str(clone)])
+    inside = clone.resolve()
+    for folder in (clone / "Library", clone / "Library" / "Presentations", clone / "SlideStudioDrafts"):
+        if folder.is_symlink() or (folder.exists() and inside not in folder.resolve().parents):
+            die(f"{folder} leads out of the clone: clone a library without links")
     for deck in (clone / "Library" / "Presentations").glob("*.lampdeck"):
-        deck.unlink()
+        if deck.is_symlink():
+            deck.unlink()
+        else:
+            shutil.rmtree(deck) if deck.is_dir() else deck.unlink()
     shutil.rmtree(clone / "SlideStudioDrafts", ignore_errors=True)
     return home
 
@@ -260,20 +285,32 @@ def is_our_copy(pid, copy):
     return command.startswith(str(copy / "Contents" / "MacOS" / "Lamp Bible"))
 
 
+def copy_pids(copy):
+    """The processes running the copy's executable: its path is the script's own."""
+    executable = str(copy / "Contents" / "MacOS" / "Lamp Bible")
+    found = subprocess.run(["pgrep", "-f", executable], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL).stdout.split()
+    return [int(pid) for pid in found if is_our_copy(int(pid), copy)]
+
+
 def stop(pid, copy):
-    """Quits the copy by its own bundle id, and only if it still runs; ends
-    the pid only once it is known to be the copy's."""
+    """Quits the copy by its own bundle id, and only if it still runs; ends a
+    pid only once it is known to be the copy's. With no pid from the app, the
+    copy's are found by its executable's path."""
     script = f'if application id "{BUNDLE_ID}" is running then tell application id "{BUNDLE_ID}" to quit'
-    subprocess.run(["osascript", "-e", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, timeout=30)
-    if pid is None:
-        return
+    try:
+        subprocess.run(["osascript", "-e", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+    pids = [pid] if pid is not None else copy_pids(copy)
     for _ in range(50):
-        if not alive(pid):
+        if not any(alive(each) for each in pids):
             return
         time.sleep(0.2)
-    if is_our_copy(pid, copy):
-        os.kill(pid, signal.SIGKILL)
+    for each in pids:
+        if alive(each) and is_our_copy(each, copy):
+            os.kill(each, signal.SIGKILL)
 
 
 def check_open_files(pid, home):
@@ -283,12 +320,17 @@ def check_open_files(pid, home):
                             stdin=subprocess.DEVNULL).stdout.splitlines()
     paths = [line[1:] for line in listed if line.startswith("n/")]
     real = [path for path in paths if path.startswith(str(REAL_SUPPORT) + "/")]
-    clone = [path for path in paths if path.startswith(str(home) + "/")]
+    library = home / "Library" / "Application Support" / "Lamp Bible"
+    clone = [path for path in paths if path.startswith(str(library) + "/")]
     if real:
         return f"it has the real library open: {real[0]}"
     if not clone:
         return "it has nothing of the clone open"
     return None
+
+
+# How the app names a window that showed, as it stops the run.
+WINDOW_SHOWED = "a window showed on screen"
 
 
 class WindowShowed(Exception):
@@ -329,7 +371,13 @@ def launch(copy, home, measure, output, log, guard):
             stop(pid, copy)
             break
         time.sleep(0.2)
-    process.wait()
+    try:
+        process.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        stop(None, copy)
+        process.kill()
+        process.wait()
+        problem = problem or "it didn't end once stopped"
     RUNNING.pop("pid", None)
     shown = guard_tripped(guard)
     if shown:
@@ -338,6 +386,8 @@ def launch(copy, home, measure, output, log, guard):
         return problem
     lines = read_lines(output)
     failed = next((line["reason"] for line in lines if line.get("kind") == "failed"), None)
+    if failed and failed.startswith(WINDOW_SHOWED):
+        raise WindowShowed(failed[len(WINDOW_SHOWED):].lstrip(": "))
     if failed:
         return failed
     if not any(line.get("kind") == "done" for line in lines):
@@ -418,6 +468,7 @@ def main():
     built = work / "dd" / "Build" / "Products" / "Release" / "Lamp Bible.app"
     if not arguments.skip_build:
         built = build(work, arguments.lock_name)
+    commits = built_from(work)
     copy = make_copy(built, work)
     guard = window_guard(work, copy)
     home = clone_library(library, work)
@@ -447,9 +498,11 @@ def main():
                     stopped = True
                     break
                 if problem:
+                    # A launch that failed partway counts for nothing.
                     failures.append(f"{measure} {number}: {problem}")
                     print(f"  failed: {problem}", flush=True)
-                samples += [line for line in read_lines(output) if line.get("kind") == "sample"]
+                else:
+                    samples += [line for line in read_lines(output) if line.get("kind") == "sample"]
                 for root in (Path.home(), home):
                     shutil.rmtree(root / "Library" / "Saved Application State" / f"{BUNDLE_ID}.savedState",
                                   ignore_errors=True)
@@ -464,8 +517,7 @@ def main():
 
     if descriptor_stamp() != descriptor:
         failures.append(f"{REAL_SUPPORT / 'agent-descriptor.json'} changed while measuring: check it")
-    mac, core = git_head(REPO), git_head(REPO.parent / "lamp-bible-core")
-    header = (f"Lamp measures, {time.strftime('%Y-%m-%d %H:%M')}, Mac {mac}, core {core}, Release arm64, "
+    header = (f"Lamp measures, {time.strftime('%Y-%m-%d %H:%M')}, {commits}, Release arm64, "
               f"load {min(loads, default=0):.2f}–{max(loads, default=0):.2f}, ms")
     report = header + "\n\n" + (table(samples) if samples else "no samples")
     report += "\n\n" + FOOTNOTE
