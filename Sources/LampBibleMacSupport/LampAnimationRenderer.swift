@@ -161,6 +161,11 @@ public enum LampAnimationRenderer {
     /// decided by the test and not by how loaded the machine is.
     @TaskLocal static var ceilingClock: (@Sendable (_ step: String, _ frame: Double?) async -> Void)?
 
+    /// Told, for tests, the path of each address the page asks Lamp's
+    /// server for: a page can say where it has got to, as a test's
+    /// `ceilingClock` may wait on.
+    @TaskLocal static var served: (@Sendable (_ path: String) -> Void)?
+
     nonisolated public static let longestDuration = 20.0
     nonisolated public static let frameTimeout = 10.0
     nonisolated public static let readyTimeout = 15.0
@@ -295,7 +300,7 @@ public enum LampAnimationRenderer {
         }
         guard folderHandle >= 0 else { throw RenderError.outputMoved }
         defer { close(folderHandle) }
-        let server = SceneFiles(folder: folderHandle, three: three)
+        let server = SceneFiles(folder: folderHandle, three: three, told: served)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(server, forURLScheme: scheme)
@@ -986,10 +991,13 @@ public enum LampAnimationRenderer {
         /// served from it.
         let threeFiles: Set<String>
         private(set) var pageErrors: [String] = []
+        /// Told each path asked for (`LampAnimationRenderer.served`).
+        let told: (@Sendable (String) -> Void)?
 
-        init(folder: Int32, three: URL) {
+        init(folder: Int32, three: URL, told: (@Sendable (String) -> Void)? = nil) {
             self.folder = dup(folder)
             self.three = three
+            self.told = told
             threeFiles = LampAnimationRuntime.manifest(in: three).map { Set($0.files.keys) } ?? []
         }
 
@@ -1117,6 +1125,7 @@ public enum LampAnimationRenderer {
         func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
             guard let url = task.request.url else { return task.didFailWithError(URLError(.badURL)) }
             let path = url.path
+            told?(path)
             let file: URL
             if path == LampAnimationRenderer.threePath {
                 // A page written before the addons came: the same three, by

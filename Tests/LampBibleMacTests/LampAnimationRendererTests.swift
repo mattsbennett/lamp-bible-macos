@@ -268,8 +268,11 @@ struct LampAnimationRendererTests {
 
     /// A frame the page never finishes is given up on, and nothing is left.
     /// Which wait gives up is the test's to say (`ceilingClock`): its clock
-    /// runs out only for the frame the page holds, and never for one that
-    /// finishes, however long a loaded machine takes over it. On the
+    /// runs out only for a frame the page has said it holds, by asking for
+    /// `stalled.txt`, and never for one that finishes, however long a loaded
+    /// machine takes over it. Run out as soon as the frame was asked, it
+    /// could beat the answer of a page wrongly given another time (Codex,
+    /// round 1). On the
     /// system's clock, at half a second, a frame that did finish was once
     /// given up on in a full run (0.083, not 0.25). Each ceiling is still
     /// the one the option set.
@@ -282,9 +285,16 @@ struct LampAnimationRendererTests {
         <!doctype html><html><body><script>
         // Held, so WebKit cannot see that it will never settle.
         window.pending = new Promise(() => {});
-        window.lamp = { duration: 1, render(t) { return t > 0.2 ? window.pending : null; } };
+        window.lamp = { duration: 1, render(t) {
+          if (t <= 0.2) return null;
+          // Held, and said so.
+          fetch("stalled.txt").catch(() => {});
+          return window.pending;
+        } };
         </script></body></html>
         """.write(to: page, atomically: true, encoding: .utf8)
+        try Data("held".utf8).write(to: root.appendingPathComponent("Assets/stalled.txt"))
+        let stalled = Stalled()
         let timeout = 0.5
         let waits = Waits()
         // The frames whose ceiling ran out, by their time.
@@ -292,17 +302,21 @@ struct LampAnimationRendererTests {
         // At 12 frames a second, 0.25 s is the first frame past 0.2.
         await #expect(throws: LampAnimationRenderer.RenderError.frameTimedOut(0.25)) {
             try await LampAnimationRenderer.$waiting.withValue({ waits.add($0, $1) }) {
-                try await LampAnimationRenderer.$ceilingClock.withValue({ step, frame in
-                    // The page holds every frame past 0.2 and no other wait.
-                    guard step == "to draw a frame", let frame, frame > 0.2 else { return await Self.untilCancelled() }
-                    ranOut.add(step, frame)
-                }) {
-                    try await LampAnimationRenderer.render(
-                        page: page, three: three,
-                        videoURL: root.appendingPathComponent("Assets/stuck.mp4"),
-                        stillURL: root.appendingPathComponent("Assets/stuck.jpg"),
-                        options: .init(width: 128, height: 128, framesPerSecond: 12, frameTimeout: timeout, readyTimeout: .infinity)
-                    )
+                try await LampAnimationRenderer.$served.withValue({ if $0.hasSuffix("/stalled.txt") { stalled.say() } }) {
+                    try await LampAnimationRenderer.$ceilingClock.withValue({ step, frame in
+                        // Only a frame the page has said it holds runs out.
+                        guard step == "to draw a frame", let frame else { return await Self.untilCancelled() }
+                        // Cancelled, the frame was answered: nothing ran out.
+                        guard await stalled.heard() else { return }
+                        ranOut.add(step, frame)
+                    }) {
+                        try await LampAnimationRenderer.render(
+                            page: page, three: three,
+                            videoURL: root.appendingPathComponent("Assets/stuck.mp4"),
+                            stillURL: root.appendingPathComponent("Assets/stuck.jpg"),
+                            options: .init(width: 128, height: 128, framesPerSecond: 12, frameTimeout: timeout, readyTimeout: .infinity)
+                        )
+                    }
                 }
             }
         }
@@ -311,6 +325,21 @@ struct LampAnimationRendererTests {
         #expect(frames.count == 4 && frames.allSatisfy { $0.ceiling == timeout }, "\(waits.value)")
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.mp4").path))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.jpg").path))
+    }
+
+    /// Whether the page has said it holds a frame.
+    private final class Stalled: @unchecked Sendable {
+        private let lock = NSLock()
+        private var said = false
+        func say() { lock.withLock { said = true } }
+        /// True once the page has said so; false if the wait is cancelled
+        /// first, as one whose work answered is.
+        func heard() async -> Bool {
+            while !lock.withLock({ said }) {
+                do { try await Task.sleep(for: .milliseconds(5)) } catch { return false }
+            }
+            return true
+        }
     }
 
     /// Returns once the task is cancelled, as a wait whose work answered
