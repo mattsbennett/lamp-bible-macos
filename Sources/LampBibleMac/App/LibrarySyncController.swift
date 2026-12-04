@@ -493,6 +493,9 @@ final class LibrarySyncController: ObservableObject {
     /// Held from the start of a pass until its offloads are done. While it
     /// is, no other pass or move starts.
     private var passGate = false
+    /// The last move's look for offloads waiting, and the pass it runs for
+    /// them (`move`): a test waits on it, not on a clock.
+    private(set) var passAfterMove: Task<Void, Never>?
     /// The account the running pass's store was built with.
     private var accountOfThisPass = ""
     /// The workspace setting as the running pass started: switched part way
@@ -1504,7 +1507,7 @@ extension LibrarySyncController {
         // whose own error it would replace, three review rounds running, for
         // a one-time move (`decisions/0024`).
         defer {
-            Task { [weak self] in
+            passAfterMove = Task { [weak self] in
                 guard let self,
                       await !LampWorkspaceSync.requestedOffloads(inLibraryAt: library.rootURL).isEmpty
                 else { return }

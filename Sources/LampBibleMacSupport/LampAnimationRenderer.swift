@@ -154,6 +154,13 @@ public enum LampAnimationRenderer {
     /// its ceiling in seconds, nil for none.
     @TaskLocal static var waiting: (@Sendable (_ step: String, _ ceiling: Double?) -> Void)?
 
+    /// For tests, the clock a wait's ceiling runs on: returns when the wait
+    /// is to give up, told the step and, drawing a frame, the frame's time.
+    /// Nil, as Lamp runs, it is the ceiling's seconds of the system's clock.
+    /// A test whose verdict hangs on which wait gives up sets it, so that is
+    /// decided by the test and not by how loaded the machine is.
+    @TaskLocal static var ceilingClock: (@Sendable (_ step: String, _ frame: Double?) async -> Void)?
+
     nonisolated public static let longestDuration = 20.0
     nonisolated public static let frameTimeout = 10.0
     nonisolated public static let readyTimeout = 15.0
@@ -468,7 +475,7 @@ public enum LampAnimationRenderer {
             }) ?? false
             for time in (warmsUp == true ? [stillAt, stillAt] : [stillAt]) {
                 do {
-                    _ = try await within(drawTimeout, "to draw a frame") {
+                    _ = try await within(drawTimeout, "to draw a frame", frame: time) {
                         try await script(view, "await window.lamp.render(t); return true;", arguments: ["t": time], server: server)
                     }
                 } catch RenderError.timedOut {
@@ -565,7 +572,7 @@ public enum LampAnimationRenderer {
         }) ?? false
         if drawsWithWebGPU == true {
             do {
-                _ = try await within(drawTimeout, "to draw a frame") {
+                _ = try await within(drawTimeout, "to draw a frame", frame: 0) {
                     try await script(view, "await window.lamp.render(0); return true;", server: server)
                 }
             } catch RenderError.timedOut {
@@ -581,7 +588,7 @@ public enum LampAnimationRenderer {
                 // loop would hold it twice.
                 let seconds = Double(index) / Double(framesPerSecond)
                 do {
-                    _ = try await within(drawTimeout, "to draw a frame") {
+                    _ = try await within(drawTimeout, "to draw a frame", frame: seconds) {
                         try await script(view, "await window.lamp.render(t); return true;", arguments: ["t": seconds], server: server)
                     }
                 } catch RenderError.timedOut {
@@ -847,13 +854,16 @@ public enum LampAnimationRenderer {
 
     /// `work`'s answer, or `RenderError.timedOut` after `seconds` without
     /// waiting on it further: a promise the page never settles leaves its
-    /// call pending for good, and a task group would wait for it.
+    /// call pending for good, and a task group would wait for it. `frame` is
+    /// the time of the frame being drawn, for a test's `ceilingClock`.
     static func within<Value: Sendable>(
         _ seconds: Double?,
         _ step: String,
+        frame: Double? = nil,
         _ work: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
         waiting?(step, seconds)
+        let clock = ceilingClock
         var tasks: [Task<Void, Never>] = []
         defer { tasks.forEach { $0.cancel() } }
         let box = ResumeOnceBox<Value>()
@@ -874,7 +884,7 @@ public enum LampAnimationRenderer {
                 // answers or the caller gives up.
                 guard let seconds else { return }
                 tasks.append(Task {
-                    try? await Task.sleep(for: .seconds(seconds))
+                    if let clock { await clock(step, frame) } else { try? await Task.sleep(for: .seconds(seconds)) }
                     once.finish(.failure(RenderError.timedOut(step)))
                 })
             }

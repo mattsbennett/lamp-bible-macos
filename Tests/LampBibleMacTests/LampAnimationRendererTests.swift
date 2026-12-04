@@ -266,12 +266,13 @@ struct LampAnimationRendererTests {
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/empty.mp4").path))
     }
 
-    /// Given a short timeout, so the test proves the giving up without
-    /// waiting out the real one; and judged by what was thrown and left, not
-    /// by how long the machine took, which load stretched past any bound:
-    /// under the suite's limit, not a minute of its own, which the full
-    /// suite on a loaded machine took 57 seconds of before the design gates
-    /// came, and more after.
+    /// A frame the page never finishes is given up on, and nothing is left.
+    /// Which wait gives up is the test's to say (`ceilingClock`): its clock
+    /// runs out only for the frame the page holds, and never for one that
+    /// finishes, however long a loaded machine takes over it. On the
+    /// system's clock, at half a second, a frame that did finish was once
+    /// given up on in a full run (0.083, not 0.25). Each ceiling is still
+    /// the one the option set.
     @Test
     func aFrameThatNeverFinishesIsGivenUpOnAndLeavesNothing() async throws {
         let root = try folder()
@@ -285,21 +286,37 @@ struct LampAnimationRendererTests {
         </script></body></html>
         """.write(to: page, atomically: true, encoding: .utf8)
         let timeout = 0.5
-        let started = ContinuousClock.now
+        let waits = Waits()
+        // The frames whose ceiling ran out, by their time.
+        let ranOut = Waits()
         // At 12 frames a second, 0.25 s is the first frame past 0.2.
         await #expect(throws: LampAnimationRenderer.RenderError.frameTimedOut(0.25)) {
-            try await LampAnimationRenderer.render(
-                page: page, three: three,
-                videoURL: root.appendingPathComponent("Assets/stuck.mp4"),
-                stillURL: root.appendingPathComponent("Assets/stuck.jpg"),
-                options: .init(width: 128, height: 128, framesPerSecond: 12, frameTimeout: timeout, readyTimeout: .infinity)
-            )
+            try await LampAnimationRenderer.$waiting.withValue({ waits.add($0, $1) }) {
+                try await LampAnimationRenderer.$ceilingClock.withValue({ step, frame in
+                    // The page holds every frame past 0.2 and no other wait.
+                    guard step == "to draw a frame", let frame, frame > 0.2 else { return await Self.untilCancelled() }
+                    ranOut.add(step, frame)
+                }) {
+                    try await LampAnimationRenderer.render(
+                        page: page, three: three,
+                        videoURL: root.appendingPathComponent("Assets/stuck.mp4"),
+                        stillURL: root.appendingPathComponent("Assets/stuck.jpg"),
+                        options: .init(width: 128, height: 128, framesPerSecond: 12, frameTimeout: timeout, readyTimeout: .infinity)
+                    )
+                }
+            }
         }
-        // It waited the frame out, and didn't give up early; however long
-        // the machine took past that is not this test's to judge.
-        #expect(ContinuousClock.now - started >= .seconds(timeout))
+        #expect(ranOut.value.map(\.ceiling) == [0.25], "\(ranOut.value)")
+        let frames = waits.value.filter { $0.step == "to draw a frame" }
+        #expect(frames.count == 4 && frames.allSatisfy { $0.ceiling == timeout }, "\(waits.value)")
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.mp4").path))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Assets/stuck.jpg").path))
+    }
+
+    /// Returns once the task is cancelled, as a wait whose work answered
+    /// is: a ceiling that never runs out.
+    nonisolated private static func untilCancelled() async {
+        try? await Task.sleep(nanoseconds: .max)
     }
 
     /// A test may lift a wait's ceiling with `.infinity`, set one a

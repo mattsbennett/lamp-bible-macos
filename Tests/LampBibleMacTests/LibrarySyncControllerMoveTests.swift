@@ -282,9 +282,12 @@ extension LibrarySyncControllerPassTests {
 
         #expect(await harness.controller.move(library: harness.library))
         let passes = harness.server.passes
-        #expect(await settle(harness) { harness.server.passes > passes })
+        // Waited on to its end, the pass and its offloads included, however
+        // long that takes: two seconds of clock, once, was not long enough.
+        await harness.controller.passAfterMove?.value
 
         #expect(harness.server.passes == passes + 1)
+        #expect(!harness.controller.isPassRunning)
     }
 
     /// With nothing waiting, none follows.
@@ -295,8 +298,10 @@ extension LibrarySyncControllerPassTests {
 
         #expect(await harness.controller.move(library: harness.library))
         let passes = harness.server.passes
-        // The twin above shows a follow-up arrives well inside this.
-        #expect(await !settle(harness) { harness.server.passes > passes })
+        // Its look for offloads waiting, done: no pass came of it.
+        let after = try #require(harness.controller.passAfterMove)
+        await after.value
+        #expect(harness.server.passes == passes)
     }
 
     /// What a phone leaves on WebDAV before it moves: a settings-only
@@ -397,15 +402,5 @@ extension LibrarySyncControllerPassTests {
         #expect(try await LampSyncSettingsStore.read(from: store) != nil, "the bundle claims it")
         #expect(try await harness.library.verseNotes(reference: 43_003_016).map(\.content) == ["So loved"],
                 "and the pass after it brought the phone's note in")
-    }
-
-    /// Waits for `condition` and for no pass to be running, or two seconds.
-    private func settle(_ harness: SyncHarness, until condition: @MainActor () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline {
-            if condition(), !harness.controller.isPassRunning { return true }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return false
     }
 }
