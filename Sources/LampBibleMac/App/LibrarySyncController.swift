@@ -2111,36 +2111,48 @@ extension LibrarySyncController {
         // file to publish: one whose file has gone is still read from its
         // database, and still keeps pictures under its ID.
         let modulesHere = try await library.installedModules()
-        let pictures = LampSyncLocalFiles.bookMedia(
-            books: Set(modules.filter { $0.module.kind == .book }.map(\.module.id)),
-            otherModules: Set(modulesHere.filter { $0.kind != .book }.map(\.id)),
-            remotePaths: manifest.members.map(\.path),
-            inLibraryAt: library.rootURL,
-            fileManager: fileManager
-        )
+        // These two walk the media folders, and are worked out away from the
+        // main thread: there they held it 30 to 60 ms in a pass, measured,
+        // and a pass follows each autosave while the writer is typing.
+        let books = Set(modules.filter { $0.module.kind == .book }.map(\.module.id))
+        let otherModules = Set(modulesHere.filter { $0.kind != .book }.map(\.id))
+        let commentariesHere = modulesHere.filter { $0.kind == .commentary }.map(\.id)
+        let commentariesWithFiles = Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id))
+        let remotePaths = manifest.members.map(\.path)
+        let mediaRoot = library.rootURL
+        let mediaFiles = self.fileManager
+        let (pictures, placement, commentaryPictures) = await Task.detached {
+            let pictures = LampSyncLocalFiles.bookMedia(
+                books: books,
+                otherModules: otherModules,
+                remotePaths: remotePaths,
+                inLibraryAt: mediaRoot,
+                fileManager: mediaFiles
+            )
+
+            // A commentary's pictures, by the same gate: the commentaries with a
+            // file to publish, and any the manifest already names. This Mac
+            // publishes the first copies, from `Media/Commentaries/<module>`.
+            // Where each commentary's pictures go, decided once for the pass
+            // from what is read here, so installing a picture asks the library
+            // nothing (`CommentaryMediaPlacement`).
+            let placement = CommentaryMediaPlacement(
+                libraryRoot: mediaRoot,
+                commentariesHere: commentariesHere,
+                remotePaths: remotePaths,
+                fileManager: mediaFiles
+            )
+            let commentaryPictures = LampSyncLocalFiles.commentaryMedia(
+                commentaries: commentariesWithFiles,
+                remotePaths: remotePaths,
+                placement: placement,
+                fileManager: mediaFiles
+            )
+            return (pictures, placement, commentaryPictures)
+        }.value
         candidates += pictures.candidates
         result.gaps += pictures.unplaceable
-
-        // A commentary's pictures, by the same gate: the commentaries with a
-        // file to publish, and any the manifest already names. This Mac
-        // publishes the first copies, from `Media/Commentaries/<module>`.
-        // Where each commentary's pictures go, decided once for the pass
-        // from what is read here, so installing a picture asks the library
-        // nothing (`CommentaryMediaPlacement`).
-        let placement = CommentaryMediaPlacement(
-            libraryRoot: library.rootURL,
-            commentariesHere: modulesHere.filter { $0.kind == .commentary }.map(\.id),
-            remotePaths: manifest.members.map(\.path),
-            fileManager: fileManager
-        )
         passLibrary.placement.set(placement)
-        let commentariesWithFiles = Set(modules.filter { $0.module.kind == .commentary }.map(\.module.id))
-        let commentaryPictures = LampSyncLocalFiles.commentaryMedia(
-            commentaries: commentariesWithFiles,
-            remotePaths: manifest.members.map(\.path),
-            placement: placement,
-            fileManager: fileManager
-        )
         // A picture's first copy goes up only in a pass that installs no
         // commentary new to this Mac, and whose listing of `Commentaries/`
         // was read. A commentary installed in the pass can share the folder
