@@ -8,8 +8,11 @@ import Testing
 /// its sound only where it is to be heard.
 struct LampVisuallyLosslessVideoTests {
     /// A phone's portrait clip: filmed sideways at 640 × 360, marked to be
-    /// turned, with a second of silence for its sound.
+    /// turned, with a second of silence for its sound. Written in turn with
+    /// every other encode in Lamp (`LampVideoEncodeGate`), as Lamp's own are.
     private func portraitClipWithSound() async throws -> URL {
+        let turn = await LampVideoEncodeGate.acquire()
+        defer { turn.release() }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let pictures = AVAssetWriterInput(mediaType: .video, outputSettings: [

@@ -24,13 +24,18 @@ struct LampVideoPreparationTests {
     /// Writes a small H.264 video (ProRes 4444, part see-through, where
     /// `seeThrough`) of `frames` frames, each filled with `colour(i)` but for
     /// a white square at `whiteSpot`, or with a checkerboard moving a square
-    /// a frame where `pattern`.
+    /// a frame where `pattern`. In turn with every other encode in Lamp
+    /// (`LampVideoEncodeGate`), as Lamp's own are: written beside another
+    /// suite's encodes, the see-through tests failed now and then (-11800,
+    /// under -12815), and a full run encoded several videos at once.
     private func makeVideo(
         at url: URL, width: Int = 160, height: Int = 90, fps: Int = 12, frames: Int = 12,
         pattern: Bool = false, seeThrough: Bool = false, times: [CMTime]? = nil, end: CMTime? = nil,
         whiteSpot: (x: Int, y: Int, size: Int)? = nil,
         colour: (Int) -> (UInt8, UInt8, UInt8) = { _ in (255, 0, 0) }
     ) async throws {
+        let turn = await LampVideoEncodeGate.acquire()
+        defer { turn.release() }
         let writer = try AVAssetWriter(outputURL: url, fileType: seeThrough ? .mov : .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: seeThrough ? [
             AVVideoCodecKey: AVVideoCodecType.proRes4444, AVVideoWidthKey: width, AVVideoHeightKey: height,
@@ -713,6 +718,30 @@ struct LampVideoPreparationTests {
                 #expect(FileManager.default.fileExists(atPath: first.appendingPathComponent("Assets/\(file)").path))
             }
         }
+    }
+
+    /// A test's own video waits for its turn at the encoder, as Lamp's
+    /// encodes do. Whether it waited or was written without a turn is told
+    /// by the gate, never by a clock: the writing can't finish while the
+    /// turn is held here, and without one never queues for it.
+    @Test func aTestVideoWaitsItsTurnAtTheEncoder() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("waiting.mp4")
+        @MainActor final class Seen { var queued = false; var written = false }
+        let seen = Seen()
+        let turn = await LampVideoEncodeGate.acquire()
+        let writing = LampVideoEncodeGate.$queued.withValue({ Task { @MainActor in seen.queued = true } }) {
+            Task { @MainActor in
+                defer { seen.written = true }
+                try await makeVideo(at: url, frames: 3)
+            }
+        }
+        while !seen.queued, !seen.written { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(seen.queued && !seen.written)
+        turn.release()
+        try await writing.value
+        #expect(FileManager.default.fileExists(atPath: url.path))
     }
 
     @Test func twoPreparesTakeTurnsAtTheEncoder() async throws {

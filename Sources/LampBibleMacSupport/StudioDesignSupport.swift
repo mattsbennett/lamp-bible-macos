@@ -255,10 +255,14 @@ public enum LampStudioStill {
     /// commit's ruling); a cancellation reaches the writing. `hold` holds
     /// the still from the asset prune from before it is written (core
     /// record 0137), for its owner to let go once a deck on screen names it.
+    /// A write asked for by a task already cancelled never starts: its
+    /// work, detached, could otherwise run to the end before the
+    /// cancellation reached it, and place the still.
     public static func write(
         _ image: CGImage, page: String, size: LampDesignRenderer.Size, assets: URL,
         holding hold: LampPresentationAssetHolds.Hold? = nil
     ) async throws -> String {
+        try Task.checkCancellation()
         let told = writing
         let work = Task.detached(priority: .userInitiated) { () throws -> String in
             told?(pthread_main_np() != 0)
@@ -290,7 +294,10 @@ public enum LampStudioStill {
     public static func write(
         bytes: Data, page: String, assets: URL, holding hold: LampPresentationAssetHolds.Hold? = nil
     ) async throws -> String {
+        try Task.checkCancellation()
+        let told = writing
         let work = Task.detached(priority: .userInitiated) { () throws -> String in
+            told?(pthread_main_np() != 0)
             try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
             let folder = open(assets.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard folder >= 0 else {

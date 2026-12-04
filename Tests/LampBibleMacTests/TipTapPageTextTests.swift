@@ -35,13 +35,21 @@ extension TipTapReviewMarksPageTests {
     /// on a later turn. The order of a give-up and an answer is then fixed,
     /// not a race against a timer.
     func givingUpAtOnce(_ body: () -> Void) {
+        for giveUp in holdingGiveUps(body) { giveUp() }
+    }
+
+    /// Runs `body`, holding every give-up of a wait it begins, and returns
+    /// them for the test to run when it chooses: a read it begins is then
+    /// answered however long a loaded machine takes, not given up on after
+    /// `PageReleaseReads.patience` (2 s), which a full run can reach.
+    func holdingGiveUps(_ body: () -> Void) -> [() -> Void] {
         let reads = PageReleaseReads.shared
         let schedule = reads.schedule
-        var pending: [() -> Void] = []
-        reads.schedule = { _, action in pending.append(action) }
+        var held: [() -> Void] = []
+        reads.schedule = { _, action in held.append(action) }
         body()
         reads.schedule = schedule
-        for action in pending { action() }
+        return held
     }
 
     /// Returns once the page has answered every script sent before it: a
@@ -248,11 +256,22 @@ extension TipTapReviewMarksPageTests {
     @Test func textNotYetReportedIsDeliveredAsThePageIsLetGo() async throws {
         let key = "doc-\(UUID().uuidString)"
         let (coordinator, webView, box) = try await keyedEditor(key)
+        // The typing's own report held, so only the let-go's read can bring
+        // it, however long a loaded machine takes to get to the let-go.
+        await holdTimers(webView)
         await typeInPage(webView)
-        coordinator.detach()
+        // And the read waited for until it answers: given up on after the
+        // usual two seconds, which a full run once reached, it brought
+        // nothing, rightly, and the test waited out its time limit.
+        let giveUps = holdingGiveUps { coordinator.detach() }
         #expect(PageReleaseReads.shared.isOwed(key), "the read is owed until answered")
-        try await waitUntil("the typing reaches the document") { box.held.contains("---") }
-        #expect(!PageReleaseReads.shared.isOwed(key))
+        try await waitUntil("the read is answered") { !PageReleaseReads.shared.isOwed(key) }
+        #expect(box.held.contains("---"), "the typing reached the document")
+        // Late, the give-ups settle nothing, and the page's timers are its
+        // own again.
+        for giveUp in giveUps { giveUp() }
+        await runHeldTimers(webView)
+        #expect(box.held.contains("---") && box.deliveries == 1, "\(box.delivered)")
     }
 
     /// The same for a page the pool won't keep, torn down once it answered.

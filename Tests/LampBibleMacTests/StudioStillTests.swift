@@ -96,21 +96,33 @@ struct StudioStillTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [name])
     }
 
-    /// A write cancelled before its still is placed places nothing, and
-    /// leaves nothing staged.
-    @Test func aCancelledWritePublishesNothing() async throws {
+    /// A write asked for by a task already cancelled never starts, so it
+    /// places nothing and leaves nothing staged. Its work, detached, ran
+    /// whatever the cancellation, and in a full run once got to the end
+    /// before the cancellation reached it, placing the still.
+    @Test(arguments: [false, true])
+    func aCancelledWritePublishesNothing(encodedFirst: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-studio-still-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let assets = root.appendingPathComponent("Assets", isDirectory: true)
         let image = try Self.picture()
+        let size = LampDesignRenderer.Size(width: 320, height: 180)
+        let bytes = try LampDesignTool.stillJPEG(image, size: size)
+        final class Began: @unchecked Sendable { var count = 0 }
+        let began = Began()
         let task = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await LampStudioStill.write(
-                image, page: "lamp/kit/templates/cards.html", size: .init(width: 320, height: 180), assets: assets
-            )
+            return try await LampStudioStill.$writing.withValue({ _ in began.count += 1 }) {
+                encodedFirst
+                    ? try await LampStudioStill.write(bytes: bytes, page: "lamp/kit/templates/cards.html", assets: assets)
+                    : try await LampStudioStill.write(image, page: "lamp/kit/templates/cards.html", size: size, assets: assets)
+            }
         }
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }
-        #expect(((try? FileManager.default.contentsOfDirectory(atPath: assets.path)) ?? []).isEmpty)
+        // Its work never began: whether it would have reached the publisher
+        // before the cancellation is not left to the machine's load.
+        #expect(began.count == 0)
+        #expect(!FileManager.default.fileExists(atPath: assets.path))
     }
 }

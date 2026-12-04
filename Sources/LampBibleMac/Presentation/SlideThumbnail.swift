@@ -159,7 +159,7 @@ enum SlideThumbnailPictures {
         }
     }
 
-    private final class Entry {
+    fileprivate final class Entry {
         let request: Request
         let image: CGImage
         /// The files the slide names, as drawn.
@@ -172,17 +172,41 @@ enum SlideThumbnailPictures {
         }
     }
 
-    private static let cache: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>()
-        // About five decks of ninety slides at the strip's size, at two
-        // pixels a point: some 30 MB for each.
-        cache.totalCostLimit = 160 * 1_024 * 1_024
-        return cache
-    }()
+    /// Where pictures are kept, and how many have been drawn into it. The
+    /// strip's is an NSCache shared by every Studio window, which may let a
+    /// picture go whenever the system wants memory back. A test makes its
+    /// own, which keeps every picture: what it checks is then this rule,
+    /// not the machine's memory or another test's drawing.
+    @MainActor
+    final class Shelf {
+        static let strip: Shelf = {
+            let cache = NSCache<NSString, Entry>()
+            // About five decks of ninety slides at the strip's size, at two
+            // pixels a point: some 30 MB for each.
+            cache.totalCostLimit = 160 * 1_024 * 1_024
+            return Shelf(cache: cache)
+        }()
 
-    /// How many slides have been drawn, for a test to tell a kept picture
-    /// from one drawn again.
-    private(set) static var drawn = 0
+        private let cache: NSCache<NSString, Entry>?
+        private var all: [NSString: Entry] = [:]
+        /// How many slides have been drawn here, for a test to tell a kept
+        /// picture from one drawn again.
+        fileprivate(set) var drawn = 0
+
+        /// A shelf that keeps every picture, for a test.
+        init() { cache = nil }
+
+        private init(cache: NSCache<NSString, Entry>) { self.cache = cache }
+
+        fileprivate func entry(_ key: NSString) -> Entry? {
+            if let cache { return cache.object(forKey: key) }
+            return all[key]
+        }
+
+        fileprivate func keep(_ entry: Entry, _ key: NSString, cost: Int) {
+            if let cache { cache.setObject(entry, forKey: key, cost: cost) } else { all[key] = entry }
+        }
+    }
 
     private static func key(_ request: Request) -> NSString {
         "\(request.slide.id)|\(Int(request.size.width * request.scale))x\(Int(request.size.height * request.scale))|\(request.direction)" as NSString
@@ -190,37 +214,45 @@ enum SlideThumbnailPictures {
 
     /// The picture kept for `request`, if it is kept and still what the slide
     /// and its files would draw.
-    static func kept(_ request: Request, store: LampPresentationDeckStore) -> CGImage? {
-        guard let entry = cache.object(forKey: key(request)), entry.request == request,
+    static func kept(_ request: Request, store: LampPresentationDeckStore, on shelf: Shelf = .strip) -> CGImage? {
+        guard let entry = shelf.entry(key(request)), entry.request == request,
               Files(of: request.slide, store: store) == entry.files else { return nil }
         return entry.image
     }
 
     /// Draws `request` again whenever the files its slide draws from differ
     /// from `drawn`, as they were when it was last drawn, handing each new
-    /// picture to `redrawn`, until cancelled. Asked every `interval`: a stat
-    /// of each picture the slide draws.
+    /// picture to `redrawn`, until cancelled. Looks every second (`look`):
+    /// a stat of each file the slide draws from.
     static func watch(
         _ request: Request,
         store: LampPresentationDeckStore,
         drawnFrom drawn: Files,
-        every interval: Duration = .seconds(1),
         redrawn: (CGImage) -> Void
     ) async {
         var drawn = drawn
         while !Task.isCancelled {
-            try? await Task.sleep(for: interval)
+            try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
-            let now = Files(of: request.slide, store: store)
-            guard now != drawn else { continue }
-            drawn = now
-            if let image = picture(request, store: store) { redrawn(image) }
+            if let image = look(request, store: store, since: &drawn) { redrawn(image) }
         }
     }
 
+    /// One look of `watch`: where the files the slide draws from differ from
+    /// `drawn`, it becomes what they are now and the slide's picture is
+    /// returned, drawn again; otherwise nil, and nothing is drawn.
+    static func look(
+        _ request: Request, store: LampPresentationDeckStore, since drawn: inout Files, on shelf: Shelf = .strip
+    ) -> CGImage? {
+        let now = Files(of: request.slide, store: store)
+        guard now != drawn else { return nil }
+        drawn = now
+        return picture(request, store: store, on: shelf)
+    }
+
     /// The picture for `request`: the one kept, else drawn now and kept.
-    static func picture(_ request: Request, store: LampPresentationDeckStore) -> CGImage? {
-        if let kept = kept(request, store: store) { return kept }
+    static func picture(_ request: Request, store: LampPresentationDeckStore, on shelf: Shelf = .strip) -> CGImage? {
+        if let kept = kept(request, store: store, on: shelf) { return kept }
         // Read before drawing: a file that changes while the slide is drawn
         // leaves this picture kept under what it was, and drawn again.
         let files = Files(of: request.slide, store: store)
@@ -235,13 +267,10 @@ enum SlideThumbnailPictures {
         let renderer = ImageRenderer(content: canvas)
         renderer.scale = request.scale
         guard let image = renderer.cgImage else { return nil }
-        drawn += 1
+        shelf.drawn += 1
         // Kept whatever its files' state, missing ones included: the state
         // is what it is kept under, so a file arriving draws it again.
-        cache.setObject(
-            Entry(request: request, image: image, files: files),
-            forKey: key(request), cost: image.bytesPerRow * image.height
-        )
+        shelf.keep(Entry(request: request, image: image, files: files), key(request), cost: image.bytesPerRow * image.height)
         return image
     }
 }

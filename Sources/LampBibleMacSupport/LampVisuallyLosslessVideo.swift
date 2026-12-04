@@ -569,13 +569,19 @@ public enum LampVideoEncodeGate {
         }
     }
 
+    /// Told, for tests, that a caller found the turn taken in this process
+    /// and is waiting for it.
+    @TaskLocal static var queued: (@Sendable () -> Void)?
+
     /// Waits for this process's turn, then for every other process's.
     public static func acquire() async -> Ticket {
+        let queued = queued
         await withCheckedContinuation { (turn: CheckedContinuation<Void, Never>) in
             lock.lock()
             if busy {
                 waiting.append(turn)
                 lock.unlock()
+                queued?()
             } else {
                 busy = true
                 lock.unlock()

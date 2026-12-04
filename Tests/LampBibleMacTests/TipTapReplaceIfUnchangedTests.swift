@@ -96,12 +96,18 @@ extension TipTapReviewMarksPageTests {
     /// answer's.
     @Test func aRefusalFromAPageLetGoDeliversNothing() async throws {
         let (coordinator, webView, box) = try await readEditor()
+        // The typing's own report held until the editor has let go: sent
+        // 300 ms after the typing, it reached a loaded machine's editor
+        // before the let-go, once, and was rightly delivered.
+        await holdTimers(webView)
         _ = await evaluate(webView, "window.editorAPI.insertHorizontalRule(); true")
         box.held = Self.fromDisk
         var answer: Bool?
         coordinator.replaceIfUnchanged(Self.fromDisk) { answer = $0 }
         coordinator.detach()
         try await waitUntil("the replace is answered") { answer != nil }
+        // The report goes out now, to a page no editor holds.
+        await runHeldTimers(webView)
         #expect(answer == false)
         #expect(box.deliveries.isEmpty, "\(box.deliveries)")
         #expect(box.held == Self.fromDisk)

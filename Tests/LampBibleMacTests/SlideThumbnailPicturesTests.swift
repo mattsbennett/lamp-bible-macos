@@ -9,9 +9,14 @@ import Testing
 /// Slide Studio's strip shows each slide as a picture drawn once and kept
 /// while the slide, its files and the strip's size are unchanged, so a slide
 /// scrolled back into view isn't laid out again.
+///
+/// Each test keeps its pictures on a shelf of its own, which lets none go:
+/// on the strip's, shared and an NSCache, the system or another test could
+/// take a picture between drawing and looking.
 @MainActor
-@Suite(.serialized)
 struct SlideThumbnailPicturesTests {
+    private let shelf = SlideThumbnailPictures.Shelf()
+
     private func library() throws -> (store: LampPresentationDeckStore, root: URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-thumbs-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
@@ -31,20 +36,20 @@ struct SlideThumbnailPicturesTests {
         let (store, root) = try library()
         defer { try? FileManager.default.removeItem(at: root) }
         var slide = LampPresentationSlide(layout: .title, blocks: [.init(kind: .title, text: "Kept")])
-        let before = SlideThumbnailPictures.drawn
-        let first = try #require(SlideThumbnailPictures.picture(request(slide), store: store))
+        let before = shelf.drawn
+        let first = try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf))
         #expect(first.width == 448 && first.height == 252)
-        #expect(SlideThumbnailPictures.drawn == before + 1)
+        #expect(shelf.drawn == before + 1)
         // Asked again, as a row scrolled back into view asks: kept.
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) === first)
-        #expect(SlideThumbnailPictures.picture(request(slide), store: store) === first)
-        #expect(SlideThumbnailPictures.drawn == before + 1)
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) === first)
+        #expect(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf) === first)
+        #expect(shelf.drawn == before + 1)
         // Changed, or at another size: drawn again.
         slide.blocks[0].text = "Changed"
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) == nil)
-        _ = SlideThumbnailPictures.picture(request(slide), store: store)
-        _ = SlideThumbnailPictures.picture(request(slide, width: 260), store: store)
-        #expect(SlideThumbnailPictures.drawn == before + 3)
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) == nil)
+        _ = SlideThumbnailPictures.picture(request(slide), store: store, on: shelf)
+        _ = SlideThumbnailPictures.picture(request(slide, width: 260), store: store, on: shelf)
+        #expect(shelf.drawn == before + 3)
     }
 
     /// A design's still is among the files a thumbnail watches (core
@@ -61,8 +66,10 @@ struct SlideThumbnailPicturesTests {
 
     /// A slide in view is drawn again when its picture arrives, and again
     /// when the picture is replaced, with no edit to the slide; with no
-    /// change it isn't drawn again (Codex, round 1).
-    @Test func aSlideInViewIsDrawnAgainWhenItsPictureArrivesOrIsReplaced() async throws {
+    /// change it isn't drawn again (Codex, round 1). Look by look, as the
+    /// watch takes them (`watch` looks once a second): a watch run on its
+    /// clock was waited on with sleeps and a deadline.
+    @Test func aSlideInViewIsDrawnAgainWhenItsPictureArrivesOrIsReplaced() throws {
         let (store, root) = try library()
         defer { try? FileManager.default.removeItem(at: root) }
         let slide = LampPresentationSlide(layout: .title, blocks: [
@@ -70,35 +77,23 @@ struct SlideThumbnailPicturesTests {
             .init(kind: .title, text: "Watched"),
         ])
         let request = request(slide)
-        let drawnFrom = SlideThumbnailPictures.Files(of: slide, store: store)
+        var drawnFrom = SlideThumbnailPictures.Files(of: slide, store: store)
         #expect(drawnFrom.states["Assets/watched.png"]?.modified == nil, "drawn while the picture is missing")
-        var redrawn: [CGImage] = []
-        let watching = Task { @MainActor in
-            await SlideThumbnailPictures.watch(request, store: store, drawnFrom: drawnFrom, every: .milliseconds(10)) {
-                redrawn.append($0)
-            }
-        }
-        defer { watching.cancel() }
-        func waitFor(_ count: Int) async {
-            let deadline = Date().addingTimeInterval(20)
-            while redrawn.count < count, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
-        }
+        func look() -> CGImage? { SlideThumbnailPictures.look(request, store: store, since: &drawnFrom, on: shelf) }
         // Nothing changed: nothing drawn.
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(redrawn.isEmpty)
+        #expect(look() == nil && shelf.drawn == 0)
 
         let file = root.appendingPathComponent("Presentations/Assets/watched.png")
         try Self.png(.systemTeal).write(to: file)
-        await waitFor(1)
-        #expect(redrawn.count == 1, "drawn again as the picture arrived")
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(redrawn.count == 1)
+        let arrived = try #require(look(), "drawn again as the picture arrived")
+        #expect(shelf.drawn == 1)
+        #expect(look() == nil && shelf.drawn == 1)
 
         try Self.png(.systemOrange).write(to: file)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(120)], ofItemAtPath: file.path)
-        await waitFor(2)
-        #expect(redrawn.count == 2, "drawn again as the picture was replaced")
-        #expect(SlideThumbnailPictures.kept(request, store: store) === redrawn.last)
+        let replaced = try #require(look(), "drawn again as the picture was replaced")
+        #expect(shelf.drawn == 2 && replaced !== arrived)
+        #expect(SlideThumbnailPictures.kept(request, store: store, on: shelf) === replaced)
     }
 
     private static func png(_ colour: NSColor) throws -> Data {
@@ -121,22 +116,22 @@ struct SlideThumbnailPicturesTests {
             .init(kind: .image, assetPath: "Assets/arriving.png", altText: "A", placement: .background),
             .init(kind: .title, text: "Over a picture"),
         ])
-        let before = SlideThumbnailPictures.drawn
-        let missing = try #require(SlideThumbnailPictures.picture(request(slide), store: store))
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) === missing)
-        #expect(SlideThumbnailPictures.drawn == before + 1)
+        let before = shelf.drawn
+        let missing = try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf))
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) === missing)
+        #expect(shelf.drawn == before + 1)
 
         let file = root.appendingPathComponent("Presentations/Assets/arriving.png")
         try Self.png(.systemTeal).write(to: file)
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) == nil, "the file arrived")
-        let arrived = try #require(SlideThumbnailPictures.picture(request(slide), store: store))
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) === arrived)
-        #expect(SlideThumbnailPictures.drawn == before + 2)
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) == nil, "the file arrived")
+        let arrived = try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf))
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) === arrived)
+        #expect(shelf.drawn == before + 2)
 
         try FileManager.default.setAttributes(
             [.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: file.path
         )
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) == nil)
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) == nil)
     }
 
     /// With one of its files still missing, a slide is drawn again when
@@ -152,11 +147,11 @@ struct SlideThumbnailPicturesTests {
             .init(kind: .title, text: "Words"),
             .init(kind: .image, assetPath: "Assets/side.png", altText: "S"),
         ])
-        let drawn = try #require(SlideThumbnailPictures.picture(request(slide), store: store))
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) === drawn)
+        let drawn = try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf))
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) === drawn)
         try Self.png(.systemOrange).write(to: side)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(90)], ofItemAtPath: side.path)
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) == nil, "the side picture was replaced")
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) == nil, "the side picture was replaced")
     }
 
     /// The file the picture behind plays is watched too, and by its size
@@ -174,22 +169,22 @@ struct SlideThumbnailPicturesTests {
             .init(kind: .title, text: "Over a loop"),
         ])
         #expect(slide.blocks[0].movingFile.map { slide.blocks[0].assetPaths.contains($0) } == true)
-        let drawn = try #require(SlideThumbnailPictures.picture(request(slide), store: store))
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) === drawn)
+        let drawn = try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf))
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) === drawn)
 
         // The video arrives later.
         let video = root.appendingPathComponent("Presentations/Assets/loop.mp4")
         try Data(repeating: 1, count: 100).write(to: video)
         let date = Date().addingTimeInterval(-600)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: video.path)
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) == nil, "the video arrived")
-        let arrived = try #require(SlideThumbnailPictures.picture(request(slide), store: store))
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) === arrived)
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) == nil, "the video arrived")
+        let arrived = try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf))
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) === arrived)
 
         // Another size, the same date.
         try Data(repeating: 1, count: 200).write(to: video)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: video.path)
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) == nil, "the video's size changed")
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) == nil, "the video's size changed")
     }
 
     /// A picture replaced by a file of another size that kept the old one's
@@ -220,12 +215,12 @@ struct SlideThumbnailPicturesTests {
         #expect(red.count != blue.count)
         try red.write(to: file)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
-        let before = try centre(try #require(SlideThumbnailPictures.picture(request(slide), store: store)))
+        let before = try centre(try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf)))
         #expect(before.r > 180 && before.b < 120, "drawn red: \(before)")
         try blue.write(to: file)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
-        #expect(SlideThumbnailPictures.kept(request(slide), store: store) == nil)
-        let after = try centre(try #require(SlideThumbnailPictures.picture(request(slide), store: store)))
+        #expect(SlideThumbnailPictures.kept(request(slide), store: store, on: shelf) == nil)
+        let after = try centre(try #require(SlideThumbnailPictures.picture(request(slide), store: store, on: shelf)))
         #expect(after.b > 180 && after.r < 120, "drawn blue: \(after)")
     }
 
