@@ -255,6 +255,38 @@ struct AgentDeclaredWritesTests {
         #expect(AgentDeclaredWrites.take([file.standardizedFileURL.path], in: root).isEmpty)
     }
 
+    /// A declaration for a file no mark is ever made on goes as soon as a
+    /// look reads the declarations: the draft, the files Lamp writes for
+    /// the assistant, a file in a folder or outside the workspace, one that
+    /// is not Markdown or text. No look asks about those, and they were
+    /// left behind for ever. One for a document no look has asked about
+    /// yet stays for the look that does.
+    @Test func adeclarationNoLookCanUseGoes() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unusable = [
+            "draft.md", "CLAUDE.md", "AGENTS.md", "devotional_context.md", "sources/notes.md", "picture.png",
+        ].map { root.appendingPathComponent($0).path } + ["/elsewhere/outline.md"]
+        for path in unusable {
+            try leave(["tool_name": "Edit", "tool_input": ["file_path": path]], in: root)
+        }
+        let waiting = root.appendingPathComponent("notes.txt")
+        try leave(["tool_name": "Edit", "tool_input": ["file_path": waiting.path]], in: root)
+        let outline = root.appendingPathComponent("outline.md")
+        try leave(["tool_name": "Edit", "tool_input": ["file_path": outline.path]], in: root)
+        let directory = AgentTerminalLaunchPlanner.wroteDirectory(in: root)
+
+        #expect(AgentDeclaredWrites.take([outline.standardizedFileURL.path], in: root).keys.sorted()
+            == [outline.standardizedFileURL.path])
+        let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(left.count == 1, "\(left.count - 1) declarations no look can use were kept")
+        #expect(AgentDeclaredWrites.take([waiting.standardizedFileURL.path], in: root).keys.sorted()
+            == [waiting.standardizedFileURL.path])
+        for path in unusable {
+            #expect(!AgentDeclaredWrites.canBeMarked(URL(fileURLWithPath: path).standardizedFileURL.path, in: root))
+        }
+    }
+
     /// Asked about no file, nothing is read: the editor's look asks every
     /// 700 ms, mostly having seen nothing change, and read every payload
     /// each time. Told by one it cannot use, which a read would remove.

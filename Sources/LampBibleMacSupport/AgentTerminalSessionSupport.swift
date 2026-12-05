@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LampModuleKit
 
 // Terminal mode runs a provider's own interactive CLI, so Lamp never sees the
 // conversation directly. It is captured instead through the hook each provider
@@ -1225,6 +1226,12 @@ public enum AgentDeclaredWrites {
             // Standardised, since a hook reports whatever path its tool
             // was given and the editor knows the file by its own.
             let standard = URL(fileURLWithPath: path).standardizedFileURL.path
+            // One no look will ever ask about goes too, or it would be read
+            // again on every look for ever (`canBeMarked`).
+            guard canBeMarked(standard, in: workspace) else {
+                try? fileManager.removeItem(at: url)
+                continue
+            }
             guard paths.contains(standard) else { continue }
             // The last one wins, read in name order, which is the order
             // they were left: a file written twice in a turn is as the
@@ -1233,6 +1240,20 @@ public enum AgentDeclaredWrites {
             try? fileManager.removeItem(at: url)
         }
         return written
+    }
+
+    /// Whether a declared write to `path` is one a mark can be made for: a
+    /// file at the top of the workspace, named as one of the writer's
+    /// documents (`LampWritingWorkspaceLayout.isDocumentName`), as the
+    /// editor keeps marks only for those. The draft and the files Lamp
+    /// writes for the assistant are not, nor is a file in a folder of the
+    /// workspace or outside it, nor one that is not Markdown or text: the
+    /// assistant edits all of those, and their declarations were left
+    /// behind, since no look asks about them.
+    public static func canBeMarked(_ path: String, in workspace: URL) -> Bool {
+        guard let relative = WorkspaceTextFileStore.relativePath(of: URL(fileURLWithPath: path), in: workspace)
+        else { return false }
+        return !relative.contains("/") && LampWritingWorkspaceLayout.isDocumentName(relative)
     }
 }
 
