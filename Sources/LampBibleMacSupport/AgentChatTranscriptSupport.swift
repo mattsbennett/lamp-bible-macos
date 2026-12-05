@@ -79,6 +79,10 @@ public struct AgentChatTranscript: Codable, Equatable, Sendable {
         /// commands and changed files without asking. Kept by a Lamp that
         /// has no name for it, as any kind is, and drawn by none that hasn't.
         public static let fullAccess = "fullAccess"
+        /// After the turn, Lamp put back files of its own in the writing
+        /// that the turn had changed; `text` says which, in one line. Kept
+        /// by a Lamp that has no name for it, and drawn by none that hasn't.
+        public static let lampRestored = "lampRestored"
     }
 
     /// Replaced whenever the conversation is cleared, so a clear on one Mac can be

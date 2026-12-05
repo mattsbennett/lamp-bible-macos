@@ -963,6 +963,124 @@ enum DevotionalAgentWorkspaceStore {
         )
     }
 
+    // MARK: Lamp's own files after a turn
+
+    /// The files of Lamp's own in a writing's workspace that each turn's end
+    /// compares, beside the copies of its skills: the instructions and every
+    /// provider's launch file. Not the draft, the writing's brief and its
+    /// identifier, nor `.lamp/`, whose files are the writing's own state
+    /// rather than what an agent starts from.
+    static let lampFilePaths = ["AGENTS.md", "CLAUDE.md"] + LampAgentMCPConfiguration.writingProviderPaths
+
+    /// What a turn's check of Lamp's files found (`restoreLampFiles`).
+    struct LampFilesCheck: Equatable, Sendable {
+        /// Put back, by path in the workspace.
+        var restored: [String] = []
+        /// Of those, the ones the turn changed: the only ones said.
+        var changedByTurn: [String] = []
+        /// Why some could not be put back.
+        var failures: [String] = []
+
+        /// The one line the chat shows for it; nil where there is nothing to
+        /// say.
+        var line: String? {
+            var said: [String] = []
+            if !changedByTurn.isEmpty {
+                let settings = changedByTurn.filter(LampAgentMCPConfiguration.writingProviderPaths.contains)
+                let noun = settings.isEmpty ? "instructions"
+                    : settings.count == changedByTurn.count ? "settings" : "instructions and settings"
+                let named = changedByTurn.prefix(3).joined(separator: ", ")
+                    + (changedByTurn.count > 3 ? " and \(changedByTurn.count - 3) more" : "")
+                said.append("Lamp restored this writing’s \(noun) (\(named)), which the assistant had changed.")
+            }
+            if !failures.isEmpty {
+                said.append("Lamp couldn’t restore all of this writing’s instructions and settings: \(failures.joined(separator: " "))")
+            }
+            return said.isEmpty ? nil : said.joined(separator: " ")
+        }
+    }
+
+    /// The library a writing's workspace sits in
+    /// (`<library>/AgentWorkspaces/Writing/<folder>`); nil for a folder that
+    /// is not a writing's.
+    static func libraryRoot(ofWorkspace workspace: URL) -> URL? {
+        guard AgentChatAccessRule.isWritingWorkspace(workspace) else { return nil }
+        return workspace.standardizedFileURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    /// Lamp's own files in a workspace as they stand, each by its path in the
+    /// workspace: the digest of what is there (`LampWorkspaceFile.digest`),
+    /// and none for what isn't. Taken as a turn begins, so its end can tell
+    /// what the turn changed.
+    @WritingWorkspaceFiles
+    static func lampFileDigests(in workspace: URL) -> [String: String] {
+        var digests: [String: String] = [:]
+        for path in lampFilePaths {
+            digests[path] = LampWorkspaceFile.digest(of: workspace.appendingPathComponent(path))
+        }
+        guard let library = libraryRoot(ofWorkspace: workspace) else { return digests }
+        let names = WorkspaceSkillStore.bundledSkillNames
+            .union(WorkspaceSkillStore.tickedSkillNames(in: workspace, libraryRootURL: library))
+        digests.merge(WorkspaceSkillStore.skillCopyDigests(named: names, in: workspace)) { $1 }
+        return digests
+    }
+
+    /// Puts Lamp's own files in a writing back as Lamp would write them now,
+    /// after a turn, whatever the provider and however the turn ended: the
+    /// instructions, made from the workspace and the settings as they are
+    /// (so a skill turned off, or a source added, since they were last
+    /// written is kept, never undone); each provider's launch file from
+    /// `lampServer`, which Lamp makes, where there is one; and the copies of
+    /// the writing's skills from their catalogues. Each is compared byte for
+    /// byte, and only one that differs, or is missing, is written. Nothing
+    /// else is touched, a file the agent made included.
+    ///
+    /// Everything that differs is put back, as preparing the workspace puts
+    /// it back when the pane opens; only what differs from `digestsAtStart`
+    /// (`lampFileDigests` as the turn began) is said to be the assistant's.
+    /// What was already so as the turn began, a writer's own edit to
+    /// `AGENTS.md` included, is put back without a word, as the pane's
+    /// preparation does.
+    @WritingWorkspaceFiles
+    static func restoreLampFiles(
+        in workspace: URL, lampServer: LampAgentMCPConfiguration?, digestsAtStart: [String: String]
+    ) -> LampFilesCheck {
+        var check = LampFilesCheck()
+        // A workspace that isn't there has nothing of Lamp's to keep.
+        var info = stat()
+        guard lstat(workspace.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return check }
+        // As the turn left them, before anything is put back.
+        let digestsNow = lampFileDigests(in: workspace)
+        func restored(_ path: String) {
+            check.restored.append(path)
+            if digestsNow[path] != digestsAtStart[path] { check.changedByTurn.append(path) }
+        }
+        let instructions = Data(currentInstructions(in: workspace).utf8)
+        var files = [("AGENTS.md", instructions), ("CLAUDE.md", instructions)]
+        if let lampServer {
+            files += lampServer.writingProviderFiles.map { ($0.path, Data($0.content.utf8)) }
+        }
+        for (path, bytes) in files where !LampWorkspaceFile.holds(bytes, at: workspace.appendingPathComponent(path)) {
+            do {
+                try LampWorkspaceFile.writeConfined([(path, bytes)], in: workspace)
+                restored(path)
+            } catch {
+                check.failures.append(error.localizedDescription)
+            }
+        }
+        if let library = libraryRoot(ofWorkspace: workspace) {
+            do {
+                try WorkspaceSkillStore.restoreSkillCopies(
+                    in: workspace, libraryRootURL: library,
+                    bundled: writingSkills(in: workspace), from: LampBundledSkills.catalogURL
+                ).forEach(restored)
+            } catch {
+                check.failures.append("Its skills: \(error.localizedDescription)")
+            }
+        }
+        return check
+    }
+
     /// What `AGENTS.md` and `CLAUDE.md` say. With review marks on, the agent
     /// is told how they work, and that clearing them is the writer's alone:
     /// a mark is there so nothing the agent wrote is presented unread, and

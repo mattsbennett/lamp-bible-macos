@@ -203,10 +203,12 @@ public enum AgentChatEffortChoice {
 /// ("Approve edits and safe commands", which also edits files outside the
 /// workspace inside a version-controlled folder). What Lamp does after a
 /// turn still holds: the draft is compared with the writing and the
-/// assistant's changes marked for review. What only a permission request
-/// guarded does not: the writing's launch files (`startsAProvider`), and
-/// its instructions, which nothing checks or writes again after an
-/// Antigravity turn, and commands, which go unasked in `auto`.
+/// assistant's changes marked for review, and Lamp's own files in the
+/// writing, its instructions and launch files, are put back where the turn
+/// changed them (`DevotionalAgentWorkspaceStore.restoreLampFiles`). What
+/// only a permission request guarded does not: an edit to those files is
+/// not refused as it is made (`startsAProvider`), so the turn itself may
+/// read what it wrote there, and commands go unasked in `auto`.
 ///
 /// In a reader chat they are held back (`heldBack`): it is read-only by
 /// design, and its rule sees only what is asked. A mode Lamp has not met is
@@ -233,8 +235,8 @@ public enum AgentChatModeChoice {
     /// lets it do: offered in a writing with this as its warning, held back
     /// in a reader chat.
     static let actsWithoutAsking: [(mode: String, warning: String)] = [
-        ("accept-edits", "Lets the assistant change this writing’s files, its instructions included, without asking Lamp."),
-        ("auto", "Lets the assistant change files, this writing’s instructions included, and run terminal commands without asking Lamp."),
+        ("accept-edits", "Lets the assistant change this writing’s files without asking Lamp; Lamp restores its instructions after each turn."),
+        ("auto", "Lets the assistant change files and run terminal commands without asking Lamp; Lamp restores this writing’s instructions after each turn."),
     ]
 
     /// The modes Lamp sends on `surface`, in the order its menu shows them.

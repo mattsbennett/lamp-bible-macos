@@ -53,6 +53,7 @@ struct WorkspaceFileOwnershipTests {
                 "presentationImportMarkerURL": "builds a path",
                 "instructions": "builds the instructions' text, touching nothing",
                 "shownName": "writes a file's name for the instructions, touching nothing",
+                "libraryRoot": "builds a path, touching nothing",
             ]
         ),
         Surface(

@@ -125,6 +125,123 @@ public enum WorkspaceSkillStore {
         return installed
     }
 
+    /// A writing's copies of its skills put back as Lamp makes them, after a
+    /// turn: each of Lamp's own in `bundled`, from `bundledCatalog`, and each
+    /// of the writer's own the writing has ticked, from the library's
+    /// catalog, in both provider folders. A copy that differs from its source
+    /// at all (`copyDigest`), or is missing, is made again whole; one that
+    /// matches is left alone. Nothing else in those folders is touched: a
+    /// skill the writing isn't given, or a folder the agent made, stays.
+    /// Returns the copies made again, by path in the workspace.
+    @discardableResult
+    @WritingWorkspaceFiles
+    public static func restoreSkillCopies(
+        in workspaceURL: URL,
+        libraryRootURL: URL,
+        bundled: Set<String>,
+        from bundledCatalog: URL?,
+        fileManager: FileManager = .default
+    ) throws -> [String] {
+        let workspace = try validatedWorkspace(
+            workspaceURL, libraryRootURL: libraryRootURL, fileManager: fileManager, createIfNeeded: false
+        )
+        var sources: [(name: String, url: URL)] = []
+        if let bundledCatalog {
+            for name in bundled.intersection(builtInSkillNames).sorted() {
+                let source = bundledCatalog.appendingPathComponent(name, isDirectory: true)
+                if isSafeDirectory(source, fileManager: fileManager) { sources.append((name, source)) }
+            }
+        }
+        let catalog = catalogDirectory(in: libraryRootURL)
+        for name in try enabledSkillNames(in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager).sorted()
+        where !builtInSkillNames.contains(name) {
+            let source = catalog.appendingPathComponent(name, isDirectory: true)
+            if try definition(in: source) != nil { sources.append((name, source)) }
+        }
+        guard !sources.isEmpty else { return [] }
+        var restored: [String] = []
+        for (folder, root) in skillFolders(in: workspace) {
+            // `.agents` or `.claude` made a link leads everything below out
+            // of the writing: judged before anything is made under it.
+            var info = stat()
+            if lstat(root.deletingLastPathComponent().path, &info) == 0,
+               !isConfined(root.deletingLastPathComponent(), in: workspace, fileManager: fileManager) {
+                throw unsafeSkillStorageError()
+            }
+            try ensureSafeDirectory(root, fileManager: fileManager)
+            guard isConfined(root, in: workspace, fileManager: fileManager) else { throw unsafeSkillStorageError() }
+            for source in sources {
+                guard let wanted = copyDigest(of: source.url, fileManager: fileManager) else { continue }
+                let destination = root.appendingPathComponent(source.name, isDirectory: true)
+                if copyDigest(of: destination, fileManager: fileManager) == wanted { continue }
+                // Copied beside it first, so a failed copy leaves the old one.
+                let temporary = root.appendingPathComponent(".lamp-skill-\(UUID().uuidString)", isDirectory: true)
+                try safeCopyDirectory(from: source.url, to: temporary, fileManager: fileManager)
+                do {
+                    // Judged by the entry itself: a link, dangling or not,
+                    // is taken away, never followed.
+                    if lstat(destination.path, &info) == 0 { try fileManager.removeItem(at: destination) }
+                    try fileManager.moveItem(at: temporary, to: destination)
+                } catch {
+                    try? fileManager.removeItem(at: temporary)
+                    throw error
+                }
+                restored.append("\(folder)/\(source.name)")
+            }
+        }
+        return restored
+    }
+
+    /// The copies of the skills `names` in both provider folders, by path in
+    /// the workspace, as `copyDigest` reads them; a copy that isn't there, or
+    /// is a link, is left out. What a turn's end is compared with.
+    @WritingWorkspaceFiles
+    public static func skillCopyDigests(
+        named names: Set<String>, in workspace: URL, fileManager: FileManager = .default
+    ) -> [String: String] {
+        var digests: [String: String] = [:]
+        for (folder, root) in skillFolders(in: workspace) where isConfined(root, in: workspace, fileManager: fileManager) {
+            for name in names where isValidSkillName(name) {
+                digests["\(folder)/\(name)"] = copyDigest(of: root.appendingPathComponent(name, isDirectory: true), fileManager: fileManager)
+            }
+        }
+        return digests
+    }
+
+    /// The writer's own skills a writing has ticked, as its selection names
+    /// them; none where there is no selection or it can't be read.
+    @WritingWorkspaceFiles
+    public static func tickedSkillNames(in workspace: URL, libraryRootURL: URL) -> Set<String> {
+        (try? enabledSkillNames(in: workspace, libraryRootURL: libraryRootURL)) ?? []
+    }
+
+    private static func skillFolders(in workspace: URL) -> [(String, URL)] {
+        [(".agents/skills", codexSkillsDirectory(in: workspace)), (".claude/skills", claudeSkillsDirectory(in: workspace))]
+    }
+
+    /// A skill folder past this many entries is no copy Lamp made.
+    static let copyEntryLimit = 4096
+
+    /// A skill folder's whole contents as one digest: every entry by its
+    /// path, hidden ones too, a file by its bytes (read in pieces), a link by
+    /// where it points, anything else by its kind. Nil for a folder that
+    /// isn't there or is a link; past `copyEntryLimit` entries, a value no
+    /// copy of a source has.
+    static func copyDigest(of directory: URL, fileManager: FileManager = .default) -> String? {
+        guard isSafeDirectory(directory, fileManager: fileManager) else { return nil }
+        let prefix = directory.standardizedFileURL.path + "/"
+        var entries: [String] = []
+        // Links are listed, never followed.
+        let enumerator = fileManager.enumerator(at: directory, includingPropertiesForKeys: nil, options: [])
+        while let url = enumerator?.nextObject() as? URL {
+            guard entries.count < copyEntryLimit else { return "too many entries" }
+            let path = url.standardizedFileURL.path
+            let relative = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+            entries.append("\(relative)\t\(LampWorkspaceFile.digest(of: url) ?? "gone")")
+        }
+        return hexDigest(of: Data(entries.sorted().joined(separator: "\n").utf8))
+    }
+
     /// Identifies a skill folder by its relative paths and the contents of each
     /// file, so a changed reference file counts as a change even though
     /// `SKILL.md` did not move. Modification dates are no use here: copying

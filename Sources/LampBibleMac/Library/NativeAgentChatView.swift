@@ -1874,6 +1874,11 @@ struct CopiedConversationContent {
 /// A turn that ran with full access (`AgentChatTranscript.Event.fullAccess`).
 struct FullAccessTurnContent {}
 
+/// What Lamp put back after a turn (`AgentChatTranscript.Event.lampRestored`).
+struct LampRestoredContent {
+    let text: String
+}
+
 /// One thing the chat's header says that isn't an error.
 struct ChatHeaderNotice: Identifiable, Equatable {
     let id: String
@@ -2866,6 +2871,21 @@ struct FullAccessTurnRow: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .help("This message was sent with full access on: \(providerName) could run commands and change files without asking.")
+    }
+}
+
+/// The line under a turn after which Lamp put back files of its own in the
+/// writing: Lamp's words, not the agent's.
+struct LampRestoredRow: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "arrow.uturn.backward.circle")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -4051,6 +4071,11 @@ final class NativeAgentChatModel: ObservableObject {
         let firstPrompt = sessionID == nil
             ? AgentChatContinuation.prompt(continuing: earlier, with: contextualPrompt)
             : contextualPrompt
+        // Lamp's own files in a writing as the turn begins, so its end can
+        // tell what the turn changed (`restoreLampFiles`).
+        let checksLampFiles = !mode.isReadOnly && AgentChatAccessRule.isWritingWorkspace(workspace)
+        let lampFilesAtStart = checksLampFiles
+            ? await DevotionalAgentWorkspaceStore.lampFileDigests(in: workspace) : [:]
         var outcome = await run(prompt: firstPrompt, resuming: sessionID, access: access)
 
         if outcome.resumedSessionID != nil,
@@ -4071,20 +4096,36 @@ final class NativeAgentChatModel: ObservableObject {
                 access: access
             )
         }
-        finish(outcome)
+        // Every turn of a writing's, whatever its provider and however it
+        // ended (replied, failed, stopped, or silent): the run and whatever
+        // it left running have ended by now, and nothing else of this chat
+        // starts until `finish`.
+        runHasEnded = true
+        defer { runHasEnded = false }
+        let lampFiles = checksLampFiles
+            ? await DevotionalAgentWorkspaceStore.restoreLampFiles(
+                in: workspace, lampServer: lampServerForLampFiles, digestsAtStart: lampFilesAtStart
+            )
+            : nil
+        finish(outcome, lampFiles: lampFiles)
         return true
     }
 
     func cancel() {
-        guard isRunning else { return }
+        guard isRunning, !runHasEnded else { return }
         cancelRequested = true
         runner.cancel()
     }
 
+    /// Whether the turn's run has ended and only Lamp's own work after it is
+    /// left (`restoreLampFiles`): a Stop then has nothing to stop, and would
+    /// only mark a finished turn as stopped.
+    private var runHasEnded = false
+
     /// Stops the reply the way Stop does, so a writing turn still ends
     /// through the same collection of what it wrote, and says why.
     private func stopForLamp(because reason: String) {
-        guard isRunning, stoppedByLamp == nil else { return }
+        guard isRunning, !runHasEnded, stoppedByLamp == nil else { return }
         stoppedByLamp = reason
         cancel()
     }
@@ -4313,8 +4354,17 @@ final class NativeAgentChatModel: ObservableObject {
     /// The program a test runs in the provider's place.
     var executableForTesting: String?
     private var executable: String { executableForTesting ?? provider.executable }
+    /// Lamp's server a test's writing is checked against after a turn, where
+    /// the app's helper isn't there to make one.
+    var lampServerForTesting: LampAgentMCPConfiguration?
+    private var lampServerForLampFiles: LampAgentMCPConfiguration? {
+        lampServerForTesting ?? WritingChatTurns.mcpConfiguration(forWorkspace: workspace)
+    }
     #else
     private var executable: String { provider.executable }
+    private var lampServerForLampFiles: LampAgentMCPConfiguration? {
+        WritingChatTurns.mcpConfiguration(forWorkspace: workspace)
+    }
     #endif
 
     private func run(prompt: String, resuming resumedSessionID: String?, access: AgentChatAccess) async -> RunOutcome {
@@ -4808,7 +4858,7 @@ final class NativeAgentChatModel: ObservableObject {
         return taken
     }
 
-    private func finish(_ outcome: RunOutcome) {
+    private func finish(_ outcome: RunOutcome, lampFiles: DevotionalAgentWorkspaceStore.LampFilesCheck? = nil) {
         let result = outcome.result
         isRunning = false
         runningTurnAccess = .standard
@@ -4921,6 +4971,10 @@ final class NativeAgentChatModel: ObservableObject {
             errorMessage = notice
             appendAgentMarkdown(notice)
         }
+        // Under the turn, after what it said, and in the same save.
+        if let line = lampFiles?.line {
+            record(AgentChatTranscript.Event.lampRestored, text: line)
+        }
         // The one save at the turn's end, merged with what is on disk; the
         // session goes with it unless the conversation is still the one it
         // was launched with, plus what this turn added.
@@ -5020,6 +5074,16 @@ final class NativeAgentChatModel: ObservableObject {
                         id: event.id,
                         user: agentUser,
                         messageKind: .custom(FullAccessTurnContent()),
+                        isSender: false,
+                        date: event.date
+                    ))
+                    continue
+                }
+                if event.kind == AgentChatTranscript.Event.lampRestored, let text = event.text {
+                    rows.append(NativeAgentChatMessage(
+                        id: event.id,
+                        user: agentUser,
+                        messageKind: .custom(LampRestoredContent(text: text)),
                         isSender: false,
                         date: event.date
                     ))
@@ -6125,6 +6189,8 @@ struct NativeAgentChatView: View {
                         CopiedConversationRow(copiedAt: content.copiedAt)
                     } else if payload is FullAccessTurnContent {
                         FullAccessTurnRow(providerName: provider.shortName)
+                    } else if let content = payload as? LampRestoredContent {
+                        LampRestoredRow(text: content.text)
                     }
                 }
                 .environment(\.chatStyle, chatStyle)

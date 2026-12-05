@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct LampAgentMCPConfiguration: Equatable, Sendable {
@@ -98,55 +99,25 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
     /// provider's is wanted (an OpenCode turn writes OpenCode's alone, so
     /// another's file it can't write doesn't stop it).
     public func restoreProviderConfigurations(in workspace: URL, only: Set<AgentChatWireProvider>? = nil) throws {
-        let files: [(String, String)] = [
-            (AgentChatWireProvider.codex, ".codex/config.toml", answering(provider: AgentChatWireProvider.codex.rawValue).codexTOML),
-            (AgentChatWireProvider.claude, ".mcp.json", answering(provider: AgentChatWireProvider.claude.rawValue).claudeJSON),
-            (AgentChatWireProvider.openCode, "opencode.json", answering(provider: AgentChatWireProvider.openCode.rawValue).openCodeJSON),
-        ].filter { only?.contains($0.0) ?? true }.map { ($0.1, $0.2) }
-        func refuse(_ words: String) -> Error {
-            CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: words])
-        }
-        // The writing's own folder too, never a link to somewhere else.
-        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard root >= 0 else { throw refuse("Lamp couldn’t open this writing’s folder, or it is a link, so Lamp wrote nothing.") }
-        defer { close(root) }
-        for (relative, content) in files {
-            // Each folder opened from the one before it, following no link,
-            // and the file written and renamed within the opened folder: a
-            // folder swapped for a link meanwhile can't lead the write out.
-            var parts = relative.split(separator: "/").map(String.init)
-            let name = parts.removeLast()
-            var folder = dup(root)
-            guard folder >= 0 else { throw refuse("Lamp couldn’t open this writing’s folder.") }
-            defer { close(folder) }
-            for part in parts {
-                var next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                if next < 0, errno == ENOENT {
-                    guard mkdirat(folder, part, 0o755) == 0 || errno == EEXIST else { throw refuse("Lamp couldn’t make \(part) in this writing.") }
-                    next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                }
-                guard next >= 0 else {
-                    throw refuse("\(part) in this writing is not a plain folder, so Lamp did not write into it.")
-                }
-                close(folder)
-                folder = next
-            }
-            var info = stat()
-            if fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT != S_IFREG {
-                throw refuse("\(relative) in this writing is not a plain file, so Lamp did not replace it.")
-            }
-            let draft = ".\(name).lamp-\(UUID().uuidString)"
-            let out = openat(folder, draft, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
-            guard out >= 0 else { throw refuse("Lamp couldn’t write \(relative) in this writing.") }
-            let bytes = Array(content.utf8)
-            let wrote = bytes.withUnsafeBytes { write(out, $0.baseAddress, $0.count) }
-            close(out)
-            guard wrote == bytes.count, renameat(folder, draft, folder, name) == 0 else {
-                unlinkat(folder, draft, 0)
-                throw refuse("Lamp couldn’t write \(relative) in this writing.")
-            }
-        }
+        try LampWorkspaceFile.writeConfined(
+            writingProviderFiles.filter { only?.contains($0.provider) ?? true }.map { ($0.path, Data($0.content.utf8)) },
+            in: workspace
+        )
     }
+
+    /// The provider files a writing's workspace is given, each as its
+    /// provider's helper is started: the files `restoreProviderConfigurations`
+    /// writes, by their paths in the workspace.
+    public var writingProviderFiles: [(provider: AgentChatWireProvider, path: String, content: String)] {
+        [
+            (.codex, ".codex/config.toml", answering(provider: AgentChatWireProvider.codex.rawValue).codexTOML),
+            (.claude, ".mcp.json", answering(provider: AgentChatWireProvider.claude.rawValue).claudeJSON),
+            (.openCode, "opencode.json", answering(provider: AgentChatWireProvider.openCode.rawValue).openCodeJSON),
+        ]
+    }
+
+    /// The paths of `writingProviderFiles`, which need no configuration to name.
+    public static let writingProviderPaths = [".codex/config.toml", ".mcp.json", "opencode.json"]
 
     /// `readerInstructions` makes the set a reader chat's: read-only, with
     /// OpenCode's agent told what the chat's own instruction files say, in
@@ -339,5 +310,115 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         ) else { return "{}\n" }
         return String(decoding: data, as: UTF8.self) + "\n"
+    }
+}
+
+/// One of Lamp's own files in a workspace, read and written without following
+/// a link: what a writing's files are compared with after a turn, and how
+/// they are put back.
+public enum LampWorkspaceFile {
+    /// Whether the file at `url` is a plain file holding exactly `bytes`. A
+    /// link, a folder or a missing file holds nothing; a file of another size
+    /// is not read.
+    public static func holds(_ bytes: Data, at url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size == bytes.count else {
+            return false
+        }
+        let file = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard file >= 0 else { return false }
+        defer { close(file) }
+        var read = Data(count: bytes.count)
+        let count = read.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, bytes.count) }
+        guard count == bytes.count else { return false }
+        // One more byte read is a file that grew meanwhile.
+        var extra: UInt8 = 0
+        return Darwin.read(file, &extra, 1) == 0 && read == bytes
+    }
+
+    /// Past this size a file is told by its size, identity and date rather
+    /// than read: none of Lamp's comes near it, so it is never one Lamp
+    /// wrote, and reading it whole at each turn's start and end would cost
+    /// what the agent chose.
+    public static let digestByteLimit: Int64 = 16 << 20
+
+    /// What is at `url`, as a digest: of the bytes of a plain file, read in
+    /// pieces; of where a link points; or of the kind of anything else. Nil
+    /// where nothing is there.
+    public static func digest(of url: URL) -> String? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        switch info.st_mode & S_IFMT {
+        case S_IFREG where Int64(info.st_size) > digestByteLimit:
+            return "large:\(info.st_size):\(info.st_ino):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+        case S_IFREG:
+            let file = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard file >= 0 else { return "unreadable" }
+            defer { close(file) }
+            var hasher = SHA256()
+            var buffer = [UInt8](repeating: 0, count: 1 << 16)
+            while true {
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
+                if count < 0 { return "unreadable" }
+                if count == 0 { break }
+                hasher.update(data: buffer[0..<count])
+            }
+            return "file:" + hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        case S_IFLNK:
+            let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? ""
+            return "link:" + SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined()
+        default:
+            return "kind:\(info.st_mode & S_IFMT)"
+        }
+    }
+
+    /// Writes each file whole, confined to the workspace: each folder on the
+    /// way must be a real folder, not a link, and each file is written to a
+    /// new name and renamed into place. Throws at the first that can't be,
+    /// having written those before it; a file that is a link or anything
+    /// other than a plain file is not replaced.
+    public static func writeConfined(_ files: [(path: String, bytes: Data)], in workspace: URL) throws {
+        func refuse(_ words: String) -> Error {
+            CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: words])
+        }
+        // The writing's own folder too, never a link to somewhere else.
+        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard root >= 0 else { throw refuse("Lamp couldn’t open this writing’s folder, or it is a link, so Lamp wrote nothing.") }
+        defer { close(root) }
+        for (relative, content) in files {
+            // Each folder opened from the one before it, following no link,
+            // and the file written and renamed within the opened folder: a
+            // folder swapped for a link meanwhile can't lead the write out.
+            var parts = relative.split(separator: "/").map(String.init)
+            let name = parts.removeLast()
+            var folder = dup(root)
+            guard folder >= 0 else { throw refuse("Lamp couldn’t open this writing’s folder.") }
+            defer { close(folder) }
+            for part in parts {
+                var next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                if next < 0, errno == ENOENT {
+                    guard mkdirat(folder, part, 0o755) == 0 || errno == EEXIST else { throw refuse("Lamp couldn’t make \(part) in this writing.") }
+                    next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                }
+                guard next >= 0 else {
+                    throw refuse("\(part) in this writing is not a plain folder, so Lamp did not write into it.")
+                }
+                close(folder)
+                folder = next
+            }
+            var info = stat()
+            if fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT != S_IFREG {
+                throw refuse("\(relative) in this writing is not a plain file, so Lamp did not replace it.")
+            }
+            let draft = ".\(name).lamp-\(UUID().uuidString)"
+            let out = openat(folder, draft, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+            guard out >= 0 else { throw refuse("Lamp couldn’t write \(relative) in this writing.") }
+            let wrote = content.withUnsafeBytes { write(out, $0.baseAddress, $0.count) }
+            close(out)
+            guard wrote == content.count, renameat(folder, draft, folder, name) == 0 else {
+                unlinkat(folder, draft, 0)
+                throw refuse("Lamp couldn’t write \(relative) in this writing.")
+            }
+        }
     }
 }
