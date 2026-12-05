@@ -25,12 +25,16 @@ struct SyncOffTheTypingPathTests {
         for before in reads.dropLast() {
             #expect(before.suffix(120).contains("Task.detached {"), "a read of the records is on the main thread")
         }
-        let writes = controller.components(separatedBy: ".save(toLibraryAt: recordsRoot")
-        #expect(writes.count == 3, "the records are written \(writes.count - 1) times")
-        for before in writes.dropLast() {
-            #expect(before.suffix(120).contains("Task.detached {"), "a write of the records is on the main thread")
-        }
-        #expect(!controller.contains("records.save(toLibraryAt: library.rootURL"))
+        // Every write goes through one function, which writes away from the
+        // main thread and holds quitting until the write is done.
+        #expect(controller.components(separatedBy: ".save(toLibraryAt:").count == 2, "the records are written elsewhere")
+        #expect(controller.components(separatedBy: "await saveRecords(records,").count == 3)
+        let save = try #require(controller.range(of: "private func saveRecords("))
+        let body = controller[save.upperBound...].prefix(500)
+        #expect(body.contains("LampPendingWrites.shared.begin()"), "a quit can land in the middle of a write")
+        #expect(body.contains("defer { LampPendingWrites.shared.end() }"))
+        let detached = try #require(body.range(of: "Task.detached {"))
+        #expect(body[detached.upperBound...].prefix(120).contains(".save(toLibraryAt:"), "the records are written on the main thread")
     }
 
     @Test func theLibraryWindowLeavesWatchingSyncToItsSchedule() throws {

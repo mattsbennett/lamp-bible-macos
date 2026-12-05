@@ -1742,6 +1742,20 @@ extension LibrarySyncController {
         throw LibrarySyncError.notMovedYet
     }
 
+    /// Writes the pass's records away from the main thread, as they are
+    /// read, with quitting held until they are written: written on the main
+    /// thread, a quit could not land in the middle, and a record of an
+    /// upload lost to one reads, next pass, as someone else's copy.
+    private func saveRecords(
+        _ records: LampSyncFileRecords, inLibraryAt root: URL, fileManager: FileManager
+    ) async throws {
+        LampPendingWrites.shared.begin()
+        defer { LampPendingWrites.shared.end() }
+        try await Task.detached {
+            try records.save(toLibraryAt: root, fileManager: fileManager)
+        }.value
+    }
+
     /// One pass over a library that has moved to the per-file layout.
     func runBundlePass(
         library: LampLibrary,
@@ -1760,7 +1774,8 @@ extension LibrarySyncController {
         // (each path brought to the current layout as it is read) held the
         // main thread 20 ms and more, at the start of every pass, and writing
         // them again at its end: a pass follows each autosave, while the
-        // writer is typing. Only the pass writes them, one pass at a time.
+        // writer is typing. Only the pass writes them, one pass at a time
+        // (`saveRecords`).
         let recordsRoot = library.rootURL
         let recordsFiles = fileManager
         var records = await Task.detached {
@@ -1915,10 +1930,7 @@ extension LibrarySyncController {
             // their revisions in `records`, unrecorded in the manifest, and
             // the next pass records them. Lost, a copy this Mac sent and then
             // deleted reads as one someone else put back, and comes back.
-            let kept = records
-            try? await Task.detached {
-                try kept.save(toLibraryAt: recordsRoot, fileManager: recordsFiles)
-            }.value
+            try? await saveRecords(records, inLibraryAt: recordsRoot, fileManager: recordsFiles)
             throw error
         }
 
@@ -1927,10 +1939,7 @@ extension LibrarySyncController {
         for (setID, moduleID) in learned.highlightModuleIDsBySet {
             records.setHighlightModuleID(moduleID, forSet: setID, in: source)
         }
-        let finished = records
-        try await Task.detached {
-            try finished.save(toLibraryAt: recordsRoot, fileManager: recordsFiles)
-        }.value
+        try await saveRecords(records, inLibraryAt: recordsRoot, fileManager: recordsFiles)
         // The manifest carries these now, so this Mac need not. `tombstoned`
         // is what the manifest took, not what the plan asked for, which
         // matters here more than anywhere: this Mac's deletions come from the

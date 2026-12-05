@@ -40,6 +40,7 @@ struct WorkspacePollReadTests {
         #expect(try read.companions.get().map { $0.url.lastPathComponent } == ["outline.md"])
         #expect(read.reopened.map(\.contents) == ["A source."], "an open file the listing reaches is not read twice")
         #expect(read.askedAbout == ["sources/notes.md", "outline.md"])
+        #expect(read.declared.isEmpty)
     }
 
     @Test func aMissingWorkspaceReadsAsNotThere() {
@@ -54,20 +55,37 @@ struct WorkspacePollReadTests {
     @Test func aReadIsLookedAtOnlyIfNothingOvertookIt() throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
+        let declarations = AgentTerminalLaunchPlanner.wroteDirectory(in: root)
+        try FileManager.default.createDirectory(at: declarations, withIntermediateDirectories: true)
+        try "{}".write(to: declarations.appendingPathComponent("one.json"), atomically: true, encoding: .utf8)
         let looks = WorkspaceLooks()
         let began = looks.changes
         let read = WorkspaceRead.of(root, handOpened: [
             ("sources/notes.md", root.appendingPathComponent("sources/notes.md")),
         ])
-        #expect(looks.mayLookAt(read, begunAt: began, handOpenedNow: ["sources/notes.md"]))
-        #expect(looks.mayLookAt(read, begunAt: began, handOpenedNow: []), "a file closed since is no matter")
+        #expect(read.declared == ["one.json"])
+        #expect(WorkspaceRead.declarations(in: root) == ["one.json"])
+        let declared: Set<String> = ["one.json"]
+        #expect(looks.mayLookAt(read, begunAt: began, handOpenedNow: ["sources/notes.md"], declaredNow: declared))
         #expect(
-            !looks.mayLookAt(read, begunAt: began, handOpenedNow: ["sources/notes.md", "sources/more.md"]),
+            !looks.mayLookAt(read, begunAt: began, handOpenedNow: [], declaredNow: declared),
+            "a file closed since would be opened again"
+        )
+        #expect(
+            !looks.mayLookAt(
+                read, begunAt: began, handOpenedNow: ["sources/notes.md", "sources/more.md"], declaredNow: declared
+            ),
             "a file opened by hand since the read began would be taken for deleted"
+        )
+        #expect(
+            !looks.mayLookAt(
+                read, begunAt: began, handOpenedNow: ["sources/notes.md"], declaredNow: ["one.json", "two.json"]
+            ),
+            "a write declared since may be newer than the file read"
         )
         looks.changes += 1
         #expect(
-            !looks.mayLookAt(read, begunAt: began, handOpenedNow: ["sources/notes.md"]),
+            !looks.mayLookAt(read, begunAt: began, handOpenedNow: ["sources/notes.md"], declaredNow: declared),
             "a write, a trashing or a look since the read began"
         )
     }
@@ -82,11 +100,23 @@ struct WorkspacePollReadTests {
             .appendingPathComponent("Sources/LampBibleMac/Library/DevotionalEditorView.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
         for write in ["WorkspaceTextFileStore.writeOpened(", "WorkspaceTextFileStore.createMarkdownDocument("] {
-            let parts = source.components(separatedBy: write)
-            #expect(parts.count == 2, "\(write) is made \(parts.count - 1) times")
-            let after = parts.dropFirst().first.map { String($0.prefix(300)) } ?? ""
-            #expect(after.contains("workspaceLooks.changes += 1"), "\(write) is not counted")
+            #expect(source.components(separatedBy: write).count == 2, "\(write) is made elsewhere")
         }
+        let create = try #require(source.range(of: "WorkspaceTextFileStore.createMarkdownDocument("))
+        #expect(source[create.upperBound...].prefix(300).contains("workspaceLooks.changes += 1"), "a new file is not counted")
+        // A save is counted before it reads the file, so what it finds
+        // there is counted as well as what it writes.
+        let save = try #require(source.range(of: "private func saveWorkspaceDocument("))
+        let saving = source[save.upperBound...]
+        let counted = try #require(saving.range(of: "workspaceLooks.changes += 1"))
+        let read = try #require(saving.range(of: "try String(contentsOf: fileURL"))
+        #expect(counted.lowerBound < read.lowerBound, "a save's own read of the file is not counted")
+        let accept = try #require(source.range(of: "private func acceptExternalWorkspaceDocument("))
+        #expect(source[accept.upperBound...].prefix(300).contains("workspaceLooks.changes += 1"), "taking in a file's text is not counted")
+        let refused = try #require(source.range(of: "private func giveTakenTextToThePage("))
+        let held = source[refused.upperBound...].prefix(1200)
+        let flagged = try #require(held.range(of: ".externalText = text"))
+        #expect(held[..<flagged.lowerBound].suffix(80).contains("workspaceLooks.changes += 1"), "a conflict the page makes is not counted")
         let trash = try #require(source.range(of: "WorkspaceTextFileStore.moveToTrash(document.url"))
         let before = source[source.index(trash.lowerBound, offsetBy: -600)..<trash.lowerBound]
         #expect(before.contains("looks.changes += 1"), "a file going to the Trash is not counted")

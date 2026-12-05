@@ -131,6 +131,10 @@ struct WritingEditorRedrawTests {
             request: DevotionalEditorRequest(devotionalID: "lent"), model: model
         ))
         #expect(DevotionalEditorView(request: request, model: model) != DevotionalEditorView(request: request, model: other))
+        // One id spelled composed and decomposed: two writings to the library.
+        #expect(DevotionalEditorView(
+            request: DevotionalEditorRequest(devotionalID: "caf\u{E9}"), model: model
+        ) != DevotionalEditorView(request: DevotionalEditorRequest(devotionalID: "cafe\u{301}"), model: model))
     }
 
     private func source(_ file: String) throws -> String {

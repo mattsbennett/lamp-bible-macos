@@ -862,8 +862,15 @@ struct DevotionalEditorView: View, Equatable {
     /// differed from the last, since each copy makes new starting values for
     /// its state (a new `WritingEditorStatus`, find controller and so on)
     /// that are then thrown away for the ones already held.
+    ///
+    /// The writing's id by its bytes (`LampExactID`): two spellings of one
+    /// id are two writings to the library, and an editor shown the other
+    /// must be drawn for it.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.request == rhs.request && lhs.model === rhs.model
+        LampExactID.same(lhs.request.devotionalID, rhs.request.devotionalID)
+            && lhs.request.draftID == rhs.request.draftID
+            && lhs.request.opensAgentPane == rhs.request.opensAgentPane
+            && lhs.model === rhs.model
     }
 
     @Environment(\.openWindow) private var openWindow
@@ -4982,6 +4989,10 @@ struct DevotionalEditorView: View, Equatable {
         guard let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }) else {
             return
         }
+        // Counted before it reads the file: what it finds there (a conflict,
+        // the file gone) and what it writes are each a change a poll's read
+        // begun before it could miss.
+        workspaceLooks.changes += 1
         let submittedText = workspaceDocuments[index].text
         let fileURL = workspaceDocuments[index].url
         let persistedText = workspaceDocuments[index].persistedText
@@ -5009,7 +5020,6 @@ struct DevotionalEditorView: View, Equatable {
                 to: fileURL,
                 in: workspaceURL
             )
-            workspaceLooks.changes += 1
             guard let savedIndex = workspaceDocuments.firstIndex(where: {
                 $0.id == documentID
             }) else { return }
@@ -5054,6 +5064,9 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func acceptExternalWorkspaceDocument(_ documentID: String) {
+        // Takes in the file's text a look held: a change to what the
+        // editor knows of the disk.
+        workspaceLooks.changes += 1
         guard let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }) else {
             return
         }
@@ -5162,9 +5175,9 @@ struct DevotionalEditorView: View, Equatable {
     /// before the editor wrote a file, or before another look took in what
     /// the disk held, may hold a file as it was before either, and taken for
     /// the disk's word it would put a save back, or record the assistant's
-    /// change again. It is read again instead. So is one that was not asked
-    /// about a file opened by hand since it began, which it would otherwise
-    /// take for deleted.
+    /// change again. It is read again instead. So is one asked about other
+    /// files open by hand than are open now, or begun before the assistant
+    /// declared a write (`WorkspaceLooks.mayLookAt`).
     private func pollWorkspace() {
         let looks = workspaceLooks
         guard !diskLookWaitsOnPage, !looks.isReading else { return }
@@ -5180,7 +5193,10 @@ struct DevotionalEditorView: View, Equatable {
             looks.isReading = false
             guard !editorIsGone, !diskLookWaitsOnPage, workspace == workspaceURL else { return }
             let handOpenedNow = Set(workspaceDocuments.filter(\.isHandOpened).map(\.relativePath))
-            guard looks.mayLookAt(read, begunAt: began, handOpenedNow: handOpenedNow) else {
+            guard looks.mayLookAt(
+                read, begunAt: began, handOpenedNow: handOpenedNow,
+                declaredNow: WorkspaceRead.declarations(in: workspace)
+            ) else {
                 pollWorkspace()
                 return
             }
@@ -5246,6 +5262,7 @@ struct DevotionalEditorView: View, Equatable {
                   let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
                   workspaceDocuments[index].persistedText == text
             else { return }
+            workspaceLooks.changes += 1
             workspaceDocuments[index].externalText = text
         }
     }
@@ -6716,17 +6733,27 @@ struct OwnObservationScope<Content: View>: View {
 @MainActor
 final class WorkspaceLooks {
     /// Counted at every change a read begun before it could miss: each of
-    /// the editor's own writes to the workspace's files, a file going to
-    /// the Trash, and each look taken in.
+    /// the editor's own writes to the workspace's files and each conflict or
+    /// removal a save finds, a file going to the Trash, a file's text taken
+    /// in or held as a conflict, and each look taken in.
     var changes = 0
     /// The poll is reading the disk now.
     var isReading = false
 
     /// Whether a poll's read, begun when `changes` stood at `began`, can be
-    /// looked at with these files open by hand: nothing it could miss has
-    /// happened since, and it read every one of them.
-    func mayLookAt(_ read: WorkspaceRead, begunAt began: Int, handOpenedNow: Set<String>) -> Bool {
-        changes == began && handOpenedNow.isSubset(of: read.askedAbout)
+    /// looked at now, with these files open by hand and these declarations
+    /// of the assistant's waiting: nothing it could miss has happened since,
+    /// it was asked about exactly the files open by hand, and the assistant
+    /// has declared nothing since it began.
+    ///
+    /// A file opened since would be taken for deleted, and one closed since
+    /// opened again. A declaration since may be for a write newer than the
+    /// file the read holds: taken with that file, it marks the newer write's
+    /// text, and the next look marks it again.
+    func mayLookAt(
+        _ read: WorkspaceRead, begunAt began: Int, handOpenedNow: Set<String>, declaredNow: Set<String>
+    ) -> Bool {
+        changes == began && handOpenedNow == read.askedAbout && declaredNow == read.declared
     }
 }
 
@@ -6739,8 +6766,14 @@ struct WorkspaceRead: Sendable {
     let reopened: [WorkspaceTextFileSnapshot]
     /// The hand-opened files this read was asked about, by relative path.
     let askedAbout: Set<String>
+    /// The assistant's declarations of what it wrote, waiting as the read
+    /// began (`declarations(in:)`).
+    let declared: Set<String>
 
     nonisolated static func of(_ workspace: URL, handOpened: [(relativePath: String, url: URL)]) -> WorkspaceRead {
+        // Before the files: a declaration is left after the write it names,
+        // so every write one of these names is in what is read below.
+        let declared = declarations(in: workspace)
         let available = FileManager.default.fileExists(atPath: workspace.path)
         let companions = Result { try DevotionalAgentWorkspaceFiles.companions(in: workspace) }
         let listed = Set(((try? companions.get()) ?? []).compactMap {
@@ -6751,8 +6784,15 @@ struct WorkspaceRead: Sendable {
             .compactMap { try? WorkspaceTextFileStore.openableSnapshot(at: $0.url, in: workspace) }
         return WorkspaceRead(
             available: available, companions: companions, reopened: reopened,
-            askedAbout: Set(handOpened.map(\.relativePath))
+            askedAbout: Set(handOpened.map(\.relativePath)), declared: declared
         )
+    }
+
+    /// The names of the assistant's declarations waiting in `workspace`
+    /// (`AgentDeclaredWrites`): a listing of a folder of a few files.
+    nonisolated static func declarations(in workspace: URL) -> Set<String> {
+        let folder = AgentTerminalLaunchPlanner.wroteDirectory(in: workspace)
+        return Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
     }
 }
 
