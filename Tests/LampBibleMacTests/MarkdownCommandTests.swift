@@ -38,11 +38,37 @@ struct MarkdownCommandTests {
         #expect(view.string == "One <u>two</u> three")
         #expect(view.selectedRange() == NSRange(location: 4, length: 10))
         #expect(view.applyMarkdownKey(try #require(press("X", [.command, .shift]))))
-        #expect(view.string == "One ~~<u>two</u>~~ three")
+        #expect(view.string == "One <u>~~two~~</u> three")
         #expect(!view.applyMarkdownKey(try #require(press("x", .command))))
-        #expect(view.string == "One ~~<u>two</u>~~ three")
+        #expect(view.string == "One <u>~~two~~</u> three")
         view.isEditable = false
         #expect(!view.applyMarkdownKey(try #require(press("b", .command))))
+    }
+
+    /// The keys reach the text through the window's key handling, and only
+    /// in the view with the keyboard, and only in a writing's text: in a
+    /// skill's they are left to the menu.
+    @Test @MainActor func theKeysAreAWritingsAndTheTypedInViews() throws {
+        let view = MeasuredTextView(usingTextLayoutManager: false)
+        view.string = "One two"
+        view.setSelectedRange(NSRange(location: 4, length: 3))
+        var focused = false
+        view.hasKeyboard = { _ in focused }
+        let bold = try #require(press("b", .command))
+        #expect(!view.performKeyEquivalent(with: bold))
+        #expect(view.string == "One two")
+        focused = true
+        #expect(view.performKeyEquivalent(with: bold))
+        #expect(view.string == "One **two**")
+        let skill = MeasuredTextView(usingTextLayoutManager: false)
+        skill.string = "One two"
+        skill.setSelectedRange(NSRange(location: 4, length: 3))
+        skill.hasKeyboard = { _ in true }
+        skill.takesFormattingKeys = false
+        #expect(!skill.performKeyEquivalent(with: bold))
+        #expect(skill.string == "One two")
+        let editor = MarkdownTextEditor(text: .constant(""), selection: .constant(NSRange()), takesFormattingKeys: false)
+        #expect(!editor.takesFormattingKeys)
     }
 
     /// Only the exact keys: ⌘X is Cut, ⇧⌘U and ⌥⌘B are someone else's, and

@@ -50,6 +50,10 @@ struct MarkdownTextEditor: NSViewRepresentable {
     /// one is made later by a view built fresh, against text that has come
     /// back round to matching.
     var onEditsConsidered: ((Int, Bool) -> Void)?
+    /// ⌘B, ⌘I, ⌘U and ⇧⌘X write their marks, as in the visual editor: a
+    /// writing's text. Off for a text that is not a writing (a skill's
+    /// instructions), where the keys are the menu's.
+    var takesFormattingKeys = true
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -63,6 +67,7 @@ struct MarkdownTextEditor: NSViewRepresentable {
         // screen as they were before a match moved.
         let textView = MeasuredTextView(usingTextLayoutManager: false)
         textView.measure = measureWidth
+        textView.takesFormattingKeys = takesFormattingKeys
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -93,6 +98,7 @@ struct MarkdownTextEditor: NSViewRepresentable {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         context.coordinator.parent = self
         finder?.attach(textView)
+        (textView as? MeasuredTextView)?.takesFormattingKeys = takesFormattingKeys
 
         // Each of these relays out the whole document, so only touch them when they
         // actually changed — reapplying them every update keeps the window in a
@@ -593,15 +599,22 @@ final class MeasuredTextView: LampTextView {
     /// view's own, so the writer's ⌘Z takes it back.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Every view in the window is asked, not only the one typed in.
-        guard window?.firstResponder === self, applyMarkdownKey(event) else {
+        guard hasKeyboard(self), applyMarkdownKey(event) else {
             return super.performKeyEquivalent(with: event)
         }
         return true
     }
 
+    /// Whether the formatting keys are this view's at all: a writing's
+    /// text, not a skill's.
+    var takesFormattingKeys = true
+
+    /// Whether this view has the keyboard. A test, with no window, says so.
+    var hasKeyboard: (NSTextView) -> Bool = { $0.window?.firstResponder === $0 }
+
     /// The edit a formatting key asks for, made; false for any other key.
     func applyMarkdownKey(_ event: NSEvent) -> Bool {
-        guard isEditable, let command = MarkdownCommand(keyEquivalent: event) else { return false }
+        guard takesFormattingKeys, isEditable, let command = MarkdownCommand(keyEquivalent: event) else { return false }
         let result = command.apply(to: string, selection: selectedRange())
         let old = string as NSString
         let new = result.text as NSString

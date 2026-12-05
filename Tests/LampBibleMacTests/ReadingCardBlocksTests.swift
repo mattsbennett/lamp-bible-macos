@@ -45,6 +45,20 @@ struct ReadingCardBlocksTests {
         #expect(style(of: "three") == "underlined")
         #expect(style(of: "two") == "struck")
         #expect(style(of: " four.") == "")
+        // The tags the editor writes where Markdown's marks would not read back.
+        guard case .paragraph(let tagged)? = blocks("See <u>note<s>(old)</s></u><s>copy</s>, <em><s>word</s></em>s.").first,
+              let drawn = tagged.attributed
+        else { return #expect(Bool(false), "no tagged paragraph") }
+        #expect(tagged.searchable == "See note(old)copy, words.")
+        func runStyle(of word: String) -> String {
+            let run = drawn.runs.first { String(drawn[$0.range].characters) == word }
+            let underlined = run?[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil
+            let intent = run?.inlinePresentationIntent ?? []
+            return (underlined ? "u" : "") + (intent.contains(.strikethrough) ? "s" : "") + (intent.contains(.emphasized) ? "i" : "")
+        }
+        #expect(runStyle(of: "(old)") == "us")
+        #expect(runStyle(of: "copy") == "s")
+        #expect(runStyle(of: "word") == "si")
     }
 
     /// A footnote's underline is drawn too: its text was read by
@@ -55,6 +69,11 @@ struct ReadingCardBlocksTests {
         let run = item.attributed?.runs.first { $0[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil }
         #expect(run.map { String(item.attributed![$0.range].characters) } == "note")
         #expect(RenderedProseItem.note("1. A list", id: -3).plain == "1. A list")
+        // A note that begins like a list is words, and its underline drawn.
+        let listLike = RenderedProseItem.note("1. A <u>listed</u> note", id: -4)
+        #expect(listLike.searchable == "1. A listed note")
+        let listed = listLike.attributed?.runs.first { $0[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil }
+        #expect(listed.map { String(listLike.attributed![$0.range].characters) } == "listed")
     }
 
     /// A wrapped item is one item, where reading it here cut the list into

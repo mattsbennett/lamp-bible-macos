@@ -255,8 +255,9 @@ public struct WritingStatistics: Equatable, Sendable {
     /// image targets, keeping the label a
     /// reader actually reads. Image captions are dropped along with their URL:
     /// a picture is not part of the spoken length.
-    /// The most characters an underline tag is looked for in: room for
-    /// `<u>` with an attribute or two, as a browser would still read it.
+    /// The most characters a style tag is looked for in: room for `<u>`
+    /// or `<strong>` with an attribute or two, as a browser would still
+    /// read it.
     static let longestTag = 64
 
     private static func stripInlineSyntax(_ line: String) -> String {
@@ -275,11 +276,13 @@ public struct WritingStatistics: Equatable, Sendable {
                 // reads it: "~5 minutes".
                 index += 2
             case "<":
-                // Underline, which a writing stores as `<u>` and `</u>`.
-                // Looked for only a tag's length on, so a text of many `<`
-                // and no `>` is not read to its end from each one.
+                // A style's tag: underline's `<u>`, and the `<s>`, `<em>`
+                // and `<strong>` the editor writes where Markdown's marks
+                // would not read back. Looked for only a tag's length on,
+                // so a text of many `<` and no `>` is not read to its end
+                // from each one.
                 if let close = characters[index..<min(index + Self.longestTag, characters.count)].firstIndex(of: ">"),
-                   LampProse.underlineTag(String(characters[index...close])) != nil {
+                   LampProse.styleTag(String(characters[index...close])) != nil {
                     index = close + 1
                 } else {
                     result.append(character)
@@ -305,7 +308,8 @@ public struct WritingStatistics: Equatable, Sendable {
             case "[":
                 if let closing = linkRange(in: characters, startingAt: index),
                    let labelEnd = characters[index...closing].firstIndex(of: "]") {
-                    result.append(contentsOf: characters[(index + 1)..<labelEnd])
+                    // The label as it reads: its own marks and tags taken off.
+                    result += stripInlineSyntax(String(characters[(index + 1)..<labelEnd]))
                     index = closing + 1
                 } else {
                     result.append(character)

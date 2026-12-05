@@ -496,16 +496,11 @@ struct RenderedProseItem: Sendable {
         attributed = Self.drawingUnderline(text.text)
     }
 
-    /// A footnote's text, read by core as the writing's prose is, so its
-    /// underline is drawn rather than shown as `<u>`. Text that core reads
-    /// as more than one paragraph (a note that begins `1. `) is read inline
-    /// as before.
+    /// A footnote's text, read by core as the editor reads a note: each
+    /// line inline, so its underline is drawn rather than shown as `<u>`,
+    /// also in a note that begins like a list (`1. `).
     static func note(_ source: String, id: Int) -> RenderedProseItem {
-        let blocks = LampProse.blocks(source)
-        if blocks.count == 1, case .paragraph(let text) = blocks[0] {
-            return RenderedProseItem(text, id: id)
-        }
-        return RenderedProseItem(source, id: id)
+        RenderedProseItem(LampProse.footnoteText(source), id: id)
     }
 
     /// Core marks underlined words with an attribute of its own, since

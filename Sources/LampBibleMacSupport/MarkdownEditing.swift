@@ -41,21 +41,27 @@ public enum MarkdownEditor {
         guard !opening.isEmpty, !closing.isEmpty, var range = Range(selection, in: text) else {
             return MarkdownEditResult(text: text, selection: selection)
         }
+        let marks = Marks(opening: opening, closing: closing)
         // Spaces and line ends at the edges stay outside the marks: `~~two ~~`
         // is not a strikethrough, and is shown as its tildes.
         let edges = trimmed(range, in: text)
         if !edges.isEmpty { range = edges }
         if text[range].contains(where: \.isNewline) {
-            return toggleWrapLines(opening: opening, closing: closing, in: text, range: range)
+            return toggleWrapLines(marks, in: text, range: range)
         }
-        let selected = String(text[range])
+        let line = text.lineRange(for: range)
+        // A table's row is left alone: marks around its bars break the table.
+        if isTableRow(text[line]), text[range].contains("|") {
+            return MarkdownEditResult(text: text, selection: selection)
+        }
+        // A heading's, list's or quotation's marker stays before the marks.
+        if let prefix = text[line].prefixMatch(of: linePrefix), prefix.range.upperBound > range.lowerBound {
+            range = min(prefix.range.upperBound, range.upperBound)..<range.upperBound
+        }
+        let selected = text[range]
 
-        // Markers inside the selection: "**word**" selected.
-        if selected.count >= opening.count + closing.count,
-           selected.hasPrefix(opening),
-           selected.hasSuffix(closing) {
-            let stripped = String(selected.dropFirst(opening.count).dropLast(closing.count))
-            return replacing(range, in: text, with: stripped, selectingReplacement: true)
+        if marks.isWrapped(selected) {
+            return replacing(range, in: text, with: marks.toggled(selected, off: true), selectingReplacement: true)
         }
 
         // Markers around the selection: "word" selected inside "**word**".
@@ -64,17 +70,16 @@ public enum MarkdownEditor {
         if before.hasSuffix(opening), after.hasPrefix(closing) {
             let outerStart = text.index(range.lowerBound, offsetBy: -opening.count)
             let outerEnd = text.index(range.upperBound, offsetBy: closing.count)
-            return replacing(outerStart..<outerEnd, in: text, with: selected, selectingReplacement: true)
+            return replacing(outerStart..<outerEnd, in: text, with: String(selected), selectingReplacement: true)
         }
 
-        let wrapped = opening + selected + closing
         if selected.isEmpty {
             var updated = text
-            updated.replaceSubrange(range, with: wrapped)
-            let caret = selection.location + (opening as NSString).length
+            updated.replaceSubrange(range, with: opening + closing)
+            let caret = NSRange(range, in: text).location + (opening as NSString).length
             return MarkdownEditResult(text: updated, selection: NSRange(location: caret, length: 0))
         }
-        return replacing(range, in: text, with: wrapped, selectingReplacement: true)
+        return replacing(range, in: text, with: marks.toggled(selected, off: false), selectingReplacement: true)
     }
 
     /// `range` without the whitespace at either end; empty if it is all
@@ -91,52 +96,164 @@ public enum MarkdownEditor {
     /// its task box, a heading's, a quotation's.
     private static let linePrefix = #/^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|#{1,6}[ \t]+)?/#
 
+    /// A line of a table: one that begins, after any indent or quotation,
+    /// with a bar.
+    private static func isTableRow(_ line: Substring) -> Bool {
+        line.drop { $0 == " " || $0 == "\t" || $0 == ">" }.first == "|"
+    }
+
+    /// A pair of marks, and what they do to the words they are put around.
+    private struct Marks {
+        let opening: String
+        let closing: String
+
+        /// Underline's tags. Another mark goes inside them: the visual
+        /// editor writes `<u>~~word~~</u>`, and reads `~~<u>word</u>~~s` as
+        /// no strikethrough at all.
+        static let underline = (opening: "<u>", closing: "</u>")
+
+        /// The words inside underline's tags, where these marks go, if the
+        /// words are one underlined run and these marks are not underline's.
+        private func insideUnderline(_ words: Substring) -> Substring? {
+            guard opening != Self.underline.opening else { return nil }
+            let tags = Marks(opening: Self.underline.opening, closing: Self.underline.closing)
+            guard let found = tags.marks(in: words), found.count == 2,
+                  found[0].lowerBound == words.startIndex, found[1].upperBound == words.endIndex else { return nil }
+            return words[found[0].upperBound..<found[1].lowerBound]
+        }
+
+        /// Whether the words are one run in these marks, with none inside.
+        func isWrapped(_ words: Substring) -> Bool {
+            if let inner = insideUnderline(words) { return isWrapped(inner) }
+            guard let found = marks(in: words), found.count == 2 else { return false }
+            return found[0].lowerBound == words.startIndex && found[1].upperBound == words.endIndex
+        }
+
+        /// The words with the marks taken off (`off`, for words that are
+        /// wrapped) or put on, around the whole: any pairs already inside
+        /// are taken out first, so a selection over two marked spans is
+        /// marked as one, and no span's mark pairs with another's.
+        func toggled(_ words: Substring, off: Bool) -> String {
+            if let inner = insideUnderline(words) {
+                return Self.underline.opening + toggled(inner, off: off) + Self.underline.closing
+            }
+            let found = marks(in: words) ?? []
+            if off {
+                guard found.count == 2 else { return String(words) }
+                return String(words[found[0].upperBound..<found[1].lowerBound])
+            }
+            if isWrapped(words) { return String(words) }
+            var bare = ""
+            bare.reserveCapacity(words.utf8.count)
+            var from = words.startIndex
+            for mark in found {
+                bare += words[from..<mark.lowerBound]
+                from = mark.upperBound
+            }
+            bare += words[from...]
+            return opening + bare + closing
+        }
+
+        private func isWordCharacter(_ character: Character) -> Bool {
+            character.isLetter || character.isNumber
+        }
+
+        /// Where these marks stand in the words, in order, if they pair up
+        /// as opening then closing; nil where they don't. A mark of one
+        /// repeated character (`**`, `~~`, `_`) is a run of exactly its
+        /// length, and `_` between two letters is no mark, as CommonMark
+        /// reads it.
+        func marks(in words: Substring) -> [Range<String.Index>]? {
+            var found: [Range<String.Index>] = []
+            if opening == closing, let repeated = opening.first, opening.allSatisfy({ $0 == repeated }) {
+                var index = words.startIndex
+                while index < words.endIndex {
+                    guard words[index] == repeated else {
+                        index = words.index(after: index)
+                        continue
+                    }
+                    var end = index
+                    var length = 0
+                    while end < words.endIndex, words[end] == repeated {
+                        end = words.index(after: end)
+                        length += 1
+                    }
+                    let inWord = repeated == "_"
+                        && index > words.startIndex && isWordCharacter(words[words.index(before: index)])
+                        && end < words.endIndex && isWordCharacter(words[end])
+                    if length == opening.count, !inWord { found.append(index..<end) }
+                    index = end
+                }
+                return found.count.isMultiple(of: 2) ? found : nil
+            }
+            var index = words.startIndex
+            var expectingOpening = true
+            while index < words.endIndex {
+                let rest = words[index...]
+                if rest.hasPrefix(opening) || rest.hasPrefix(closing) {
+                    let isOpening = rest.hasPrefix(opening)
+                    guard isOpening == expectingOpening else { return nil }
+                    let end = words.index(index, offsetBy: isOpening ? opening.count : closing.count)
+                    found.append(index..<end)
+                    expectingOpening.toggle()
+                    index = end
+                } else {
+                    index = words.index(after: index)
+                }
+            }
+            return expectingOpening ? found : nil
+        }
+    }
+
     /// A selection across lines, each line wrapped on its own: a pair of
     /// marks can't reach across a paragraph, so one pair around the lot
     /// marked the first line and showed its marks on the last. Unwrapped
-    /// instead when every line with words in it is already wrapped.
+    /// instead when every line with words in it is already wrapped. A
+    /// table's rows are left as they are.
     private static func toggleWrapLines(
-        opening: String,
-        closing: String,
+        _ marks: Marks,
         in text: String,
         range: Range<String.Index>
     ) -> MarkdownEditResult {
         var pieces: [Range<String.Index>] = []
+        // Where the first line begins, which the selection may begin after.
+        var firstLineStart = range.lowerBound
+        while firstLineStart > text.startIndex, !text[text.index(before: firstLineStart)].isNewline {
+            firstLineStart = text.index(before: firstLineStart)
+        }
         var lineStart = range.lowerBound
         while lineStart < range.upperBound {
             let lineEnd = text[lineStart..<range.upperBound].firstIndex(where: \.isNewline) ?? range.upperBound
             var start = lineStart
             // Only at a line's start: a line the selection begins partway
             // through is wrapped from where it begins.
-            if lineStart == text.startIndex || text[text.index(before: lineStart)].isNewline,
-               let prefix = text[lineStart..<lineEnd].prefixMatch(of: linePrefix) {
+            let atLineStart = lineStart == text.startIndex || text[text.index(before: lineStart)].isNewline
+            if atLineStart, let prefix = text[lineStart..<lineEnd].prefixMatch(of: linePrefix) {
                 start = prefix.range.upperBound
             }
             let piece = trimmed(start..<lineEnd, in: text)
-            if !piece.isEmpty { pieces.append(piece) }
+            if !piece.isEmpty, !isTableRow(text[(lineStart == range.lowerBound ? firstLineStart : lineStart)..<lineEnd]) {
+                pieces.append(piece)
+            }
             lineStart = lineEnd < range.upperBound ? text.index(after: lineEnd) : range.upperBound
         }
-        let unwrapping = !pieces.isEmpty && pieces.allSatisfy { piece in
-            text[piece].count >= opening.count + closing.count
-                && text[piece].hasPrefix(opening) && text[piece].hasSuffix(closing)
+        let unwrapping = !pieces.isEmpty && pieces.allSatisfy { marks.isWrapped(text[$0]) }
+        // Built forward, once: each piece's replacement, with what lies
+        // between the pieces as it was.
+        var updated = ""
+        updated.reserveCapacity(text.utf8.count + pieces.count * (marks.opening.utf8.count + marks.closing.utf8.count))
+        var from = text.startIndex
+        for piece in pieces {
+            updated += text[from..<piece.lowerBound]
+            updated += marks.toggled(text[piece], off: unwrapping)
+            from = piece.upperBound
         }
-        // From the last line back, so each range is still where it was.
-        let updated = NSMutableString(string: text)
-        for piece in pieces.reversed() {
-            let words = String(text[piece])
-            if unwrapping {
-                updated.replaceCharacters(
-                    in: NSRange(piece, in: text),
-                    with: String(words.dropFirst(opening.count).dropLast(closing.count))
-                )
-            } else if !(words.hasPrefix(opening) && words.hasSuffix(closing)) {
-                updated.replaceCharacters(in: NSRange(piece, in: text), with: opening + words + closing)
-            }
-        }
+        updated += text[from...]
         let whole = NSRange(range, in: text)
+        let grown = (updated as NSString).length - (text as NSString).length
         return MarkdownEditResult(
-            text: updated as String,
-            selection: NSRange(location: whole.location, length: whole.length + updated.length - (text as NSString).length)
+            text: updated,
+            selection: NSRange(location: whole.location, length: whole.length + grown)
         )
     }
 

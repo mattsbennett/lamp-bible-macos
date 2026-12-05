@@ -159,7 +159,8 @@ struct SkillEditorWindow: View {
                 Text("Instructions").font(.caption).foregroundStyle(.secondary)
                 // Held still while a save runs, so what is saved is what shows.
                 MarkdownTextEditor(
-                    text: $instructions, selection: $selection, fontSize: 13, isEditable: !isReadOnly && !isSaving
+                    text: $instructions, selection: $selection, fontSize: 13, isEditable: !isReadOnly && !isSaving,
+                    takesFormattingKeys: false
                 )
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator))
             }
@@ -171,7 +172,8 @@ struct SkillEditorWindow: View {
                         get: { references[selectedFile] ?? "" },
                         set: { references[selectedFile] = $0 }
                     ),
-                    selection: $selection, fontSize: 13, isEditable: !isReadOnly && !isSaving
+                    selection: $selection, fontSize: 13, isEditable: !isReadOnly && !isSaving,
+                    takesFormattingKeys: false
                 )
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator))
             }

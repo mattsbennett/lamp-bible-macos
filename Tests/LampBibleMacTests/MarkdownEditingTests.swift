@@ -99,6 +99,77 @@ struct MarkdownEditingTests {
         #expect(partway.text == "- one **two**\n- **three**")
     }
 
+    /// After ⌘U the underlined word is selected with its tags; ⇧⌘X then
+    /// strikes inside them, as the visual editor writes it and reads it
+    /// (`~~<u>word</u>~~s` it reads as no strikethrough), and takes the
+    /// strike off again from there.
+    @Test func aMarkPutOnAnUnderlinedSelectionGoesInsideItsTags() {
+        let text = "One words."
+        let underlined = MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: text, selection: NSRange(location: 4, length: 4))
+        #expect(underlined.text == "One <u>word</u>s.")
+        let struck = MarkdownEditor.toggleWrap("~~", in: underlined.text, selection: underlined.selection)
+        #expect(struck.text == "One <u>~~word~~</u>s.")
+        #expect(struck.selection == NSRange(location: 4, length: 15))
+        let unstruck = MarkdownEditor.toggleWrap("~~", in: struck.text, selection: struck.selection)
+        #expect(unstruck.text == "One <u>word</u>s.")
+        // Underline itself still comes off around the strike.
+        let plain = MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: struck.text, selection: struck.selection)
+        #expect(plain.text == "One ~~word~~s.")
+        // On each line of a selection across lines too.
+        let lines = "<u>one</u>\n<u>two</u>"
+        let both = MarkdownEditor.toggleWrap("**", in: lines, selection: NSRange(location: 0, length: (lines as NSString).length))
+        #expect(both.text == "<u>**one**</u>\n<u>**two**</u>")
+    }
+
+    /// A heading's marker stays before the marks when the whole line is
+    /// selected, and a table's rows are left alone: marks around the bars
+    /// break the table. A cell's words are still marked.
+    @Test func aHeadingsMarkerAndATablesRowsAreSkipped() {
+        let heading = MarkdownEditor.toggleWrap("**", in: "## Title", selection: NSRange(location: 0, length: 8))
+        #expect(heading.text == "## **Title**")
+        #expect(heading.selection == NSRange(location: 3, length: 9))
+        let table = "Before\n| a | b |\n|---|---|\n| c | d |\nAfter"
+        let all = MarkdownEditor.toggleWrap("~~", in: table, selection: NSRange(location: 0, length: (table as NSString).length))
+        #expect(all.text == "~~Before~~\n| a | b |\n|---|---|\n| c | d |\n~~After~~")
+        let row = MarkdownEditor.toggleWrap("~~", in: table, selection: NSRange(location: 7, length: 9))
+        #expect(row.text == table)
+        let cell = MarkdownEditor.toggleWrap("~~", in: table, selection: NSRange(location: 9, length: 1))
+        #expect(cell.text == "Before\n| ~~a~~ | b |\n|---|---|\n| c | d |\nAfter")
+    }
+
+    /// A selection over two marked spans is marked as one, each span's own
+    /// marks taken out, so neither pairs with the other's; a second press
+    /// takes the one pair off.
+    @Test func aSelectionOverTwoSpansTouchesOnlyTheirOwnMarks() {
+        let bold = "**a** and **b**"
+        let once = MarkdownEditor.toggleWrap("**", in: bold, selection: NSRange(location: 0, length: 15))
+        #expect(once.text == "**a and b**")
+        let twice = MarkdownEditor.toggleWrap("**", in: once.text, selection: once.selection)
+        #expect(twice.text == "a and b")
+        let under = "<u>a</u> and <u>b</u>"
+        let joined = MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: under, selection: NSRange(location: 0, length: 21))
+        #expect(joined.text == "<u>a and b</u>")
+        let inner = MarkdownEditor.toggleWrap("~~", in: "x ~~a~~ y", selection: NSRange(location: 0, length: 9))
+        #expect(inner.text == "~~x a y~~")
+        // Only marks of exactly the mark's length: `**` in a bold isn't
+        // italic's, and `_` inside a word is no mark.
+        let slant = MarkdownEditor.toggleWrap("_", in: "a snake_case_name", selection: NSRange(location: 0, length: 17))
+        #expect(slant.text == "_a snake_case_name_")
+        let strongly = MarkdownEditor.toggleWrap("_", in: "__a__ and __b__", selection: NSRange(location: 0, length: 15))
+        #expect(strongly.text == "___a__ and __b___")
+    }
+
+    /// Many lines are wrapped, and unwrapped, each as one line is.
+    @Test func manyLinesAreEachWrapped() {
+        let lines = (1...2_000).map { "- line \($0)" }.joined(separator: "\n")
+        let whole = NSRange(location: 0, length: (lines as NSString).length)
+        let once = MarkdownEditor.toggleWrap("~~", in: lines, selection: whole)
+        #expect(once.text == (1...2_000).map { "- ~~line \($0)~~" }.joined(separator: "\n"))
+        #expect(once.selection == NSRange(location: 0, length: (once.text as NSString).length))
+        let twice = MarkdownEditor.toggleWrap("~~", in: once.text, selection: once.selection)
+        #expect(twice.text == lines)
+    }
+
     @Test func prefixingAppliesToEveryLineTheSelectionTouches() {
         let text = "First line\nSecond line\nThird line"
         // Selection starts inside line one and ends inside line two.

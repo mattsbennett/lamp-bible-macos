@@ -202,8 +202,14 @@ struct WritingStatisticsTests {
     /// Strikethrough and underline as a writing stores them, `~~` and
     /// `<u>`, which a row showed as written. A lone tilde is a tilde.
     @Test func snippetsStripStrikethroughAndUnderline() {
-        let snippet = WritingStatistics.snippet(from: "One ~~two~~ <u>three</u>, <U>four</U>, about ~5 <b>.")
-        #expect(snippet == "One two three, four, about ~5 <b>.")
+        let snippet = WritingStatistics.snippet(from: "One ~~two~~ <u>three</u>, <U>four</U>, about ~5 <x>.")
+        #expect(snippet == "One two three, four, about ~5 <x>.")
+        // The tags the editor writes where Markdown's marks would not read back.
+        let fallback = WritingStatistics.snippet(from: "See <u>note<s>(old)</s></u><s>copy</s>, <em><s>word</s></em>s and <strong>(x)</strong>y.")
+        #expect(fallback == "See note(old)copy, words and (x)y.")
+        // A link's label as it reads, with no marks or tags.
+        let link = WritingStatistics.snippet(from: "Read [the <u>**new**</u> ~~old~~ page](https://example.com) now.")
+        #expect(link == "Read the new old page now.")
         let statistics = WritingStatistics.measuring(markdown: "<u>One</u> ~~two~~ three")
         #expect(statistics.wordCount == 3)
         #expect(statistics.characterCount == "One two three".count)
