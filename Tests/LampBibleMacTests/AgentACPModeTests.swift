@@ -45,6 +45,79 @@ struct AgentACPModeTests {
         #expect(onlyHeld.offeredModes.map(\.value) == ["default"])
     }
 
+    /// The probe reads the modes from a reply that names no models.
+    @Test func aReplyWithModesAndNoModelOptionOffersThoseModes() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agy-probe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // The recorded reply, its mode option left out with the models.
+        var reply = try opened()
+        reply["configOptions"] = nil
+        let line = String(decoding: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 2, "result": reply]), as: UTF8.self)
+        let script = folder.appendingPathComponent("agy")
+        try [
+            "#!/bin/sh",
+            #"read -r l; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'"#,
+            "read -r l; echo '\(line)'",
+            #"read -r l; echo '{"jsonrpc":"2.0","id":3,"result":{}}'"#,
+            "while read -r l; do :; done",
+        ].joined(separator: "\n").write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let probed = AIProviderCommandRunner.probeAntigravity(at: script, readingCatalogue: true)
+        #expect(probed.state == .connected)
+        let catalogue = try #require(probed.catalogue)
+        #expect(catalogue.models.isEmpty)
+        #expect(catalogue.modes.map(\.value) == ["default", "accept-edits", "auto", "plan"])
+        #expect(catalogue.offeredModes.map(\.value) == ["default", "plan"])
+    }
+
+    /// Held back in one place, each with its reason, and never sent.
+    @Test func theHeldBackModesAreListedWithTheirReasons() {
+        #expect(Set(AgentChatModeChoice.heldBack.keys) == ["accept-edits", "auto"])
+        for mode in AgentChatModeChoice.heldBack.keys {
+            #expect(!AgentChatModeChoice.isOffered(mode))
+            #expect(AgentChatModeChoice.sessionMode(for: mode) == "default")
+            #expect(AgentChatModeChoice.heldBackReason(mode).contains("without asking"))
+        }
+    }
+
+    /// Every pick a pane makes, its provider included, is set on what the
+    /// file holds: two panes on one chat, each picking something else, and
+    /// both picks survive.
+    @Test func twoPanesPickingDifferentChoicesKeepBoth() throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent("choices-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        var opened = AgentChatChoices()
+        opened.set("antigravity", for: AgentChatChoices.providerKey)
+        try AgentChatChoicesStore.save(opened, in: workspace)
+        // Both panes hold the copy they opened with.
+        let first = AgentChatChoicesStore.load(in: workspace)
+        let second = AgentChatChoicesStore.load(in: workspace)
+        try AgentChatChoicesStore.setting("plan", for: AgentChatModeChoice.defaultsKey(.antigravity), over: first, in: workspace)
+        try AgentChatChoicesStore.setting("claude", for: AgentChatChoices.providerKey, over: second, in: workspace)
+        let saved = AgentChatChoicesStore.load(in: workspace)
+        #expect(saved.value(for: AgentChatModeChoice.defaultsKey(.antigravity)) == "plan")
+        #expect(saved.value(for: AgentChatChoices.providerKey) == "claude")
+    }
+
+    /// No pane saves its whole copy: its provider, model, effort and mode
+    /// pickers all set their own key through the store.
+    @Test func noPaneSavesItsWholeCopyOfTheChoices() throws {
+        let library = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac/Library")
+        for (file, allowed) in [
+            ("DevotionalAgentWorkspaceView.swift", 0),
+            ("ReaderChatSidebarView.swift", 0),
+            // Only the pin, which works on what it has just read.
+            ("AgentChatProviderChoice.swift", 1),
+        ] {
+            let source = try String(contentsOf: library.appendingPathComponent(file), encoding: .utf8)
+            let saves = source.components(separatedBy: "AgentChatChoicesStore.save(").count - 1
+            #expect(saves == allowed, "\(file) saves the choices \(saves) times")
+        }
+    }
+
     /// A pick in one pane is set on what the file holds, so it leaves
     /// another pane's pick of something else where it was.
     @Test func aChoiceIsSetOnWhatTheFileHolds() throws {

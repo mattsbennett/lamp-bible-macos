@@ -68,10 +68,13 @@ struct ReaderChatSidebarView: View {
         Binding(
             get: { provider.rawValue },
             set: { chosen in
-                var updated = chatChoices
-                updated.set(chosen, for: AgentChatChoices.providerKey)
-                try? AgentChatChoicesStore.save(updated, in: workspace)
-                chatChoices = updated
+                // Set on what the file holds, not this pane's copy; see
+                // `AgentChatChoicesStore.setting`.
+                if let saved = try? AgentChatChoicesStore.setting(chosen, for: AgentChatChoices.providerKey, over: chatChoices, in: workspace) {
+                    chatChoices = saved
+                } else {
+                    chatChoices.set(chosen, for: AgentChatChoices.providerKey)
+                }
                 providerID = chosen
             }
         )

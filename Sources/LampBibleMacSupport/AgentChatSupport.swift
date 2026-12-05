@@ -196,11 +196,13 @@ public enum AgentChatEffortChoice {
 /// person. `default` asks "before edits and commands"; `plan` is the one
 /// Antigravity counts as strict, and plans before it acts.
 ///
-/// Held back, as Antigravity describes them: `accept-edits` ("Approve file
-/// edits in the workspace without asking") would write a writing's launch
-/// files, and change a reader chat's workspace, without Lamp seeing it;
-/// `auto` ("Approve edits and safe commands") would also run commands
-/// nobody was asked about. A mode Lamp has not met is held back too.
+/// Held back (`heldBack`), as Antigravity describes them: `accept-edits`
+/// ("Approve file edits in the workspace without asking") would write a
+/// writing's launch files, and change a reader chat's workspace, without
+/// Lamp seeing it; `auto` ("Approve edits and safe commands") would also
+/// run commands nobody was asked about. A mode Lamp has not met is held
+/// back too: only those in `offered` are ever sent. Offering a held-back
+/// mode is moving it from one list to the other.
 public enum AgentChatModeChoice {
     public static func defaultsKey(_ provider: AgentChatWireProvider) -> String {
         "chat.mode.\(provider.rawValue)"
@@ -209,6 +211,14 @@ public enum AgentChatModeChoice {
     /// The mode a turn asks for when the chat has chosen none, or one Lamp
     /// does not offer.
     public static let asking = "default"
+
+    /// The modes Antigravity reports that Lamp holds back, with why: in
+    /// each, Antigravity acts without asking, so Lamp's rules never see it.
+    /// Kept as a list so that offering one later is a change here.
+    public static let heldBack: [String: String] = [
+        "accept-edits": "approves file edits in the workspace without asking",
+        "auto": "approves edits and runs sandboxed commands without asking",
+    ]
 
     /// The modes in which every edit and command still reaches Lamp.
     public static let offered = [asking, "plan"]
@@ -227,8 +237,10 @@ public enum AgentChatModeChoice {
     }
 
     /// Why a mode Antigravity reports is not offered, for its menu.
-    public static let heldBackReason =
-        "Lamp doesn’t offer this mode: in it Antigravity would act without asking first, so Lamp couldn’t answer for what it does."
+    public static func heldBackReason(_ mode: String) -> String {
+        let what = heldBack[mode].map { "Antigravity \($0)" } ?? "Antigravity would act without asking first"
+        return "Lamp doesn’t offer this mode: in it \(what), so Lamp couldn’t answer for what it does."
+    }
 
     public static func hint(_ provider: AgentChatWireProvider) -> String {
         "How Antigravity works through a message. Lamp offers the modes that ask before every edit and command."
@@ -433,7 +445,10 @@ public enum AgentChatChoicesStore {
     /// Sets one choice and saves, on what the file holds now where there is
     /// one rather than on `copy`, a pane's: another pane on the same chat
     /// may have chosen something since, which saving the copy would put
-    /// back. Returns what was saved.
+    /// back. Returns what was saved. Every pick a pane makes comes here.
+    ///
+    /// A damaged file reads as no choices, so a pick made over one keeps
+    /// only itself; the pane's other choices are not carried over.
     @discardableResult
     public static func setting(
         _ value: String, for key: String, over copy: AgentChatChoices, in workspace: URL

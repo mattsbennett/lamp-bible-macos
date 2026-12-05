@@ -193,7 +193,8 @@ enum AIProviderCommandRunner {
         }
     }
 
-    nonisolated private static func probeAntigravity(
+    /// Internal so a test can run it against a fake `agy`.
+    nonisolated static func probeAntigravity(
         at url: URL, readingCatalogue: Bool
     ) -> (state: AIProviderConnectionState, catalogue: AgentACPCatalogue?) {
         let process = AgentSpawnedProcess()
@@ -245,6 +246,12 @@ enum AIProviderCommandRunner {
         if let result = opened["result"] as? [String: Any], let sessionID = result["sessionId"] as? String {
             var nextID = 3
             var catalogue: AgentACPCatalogue?
+            // The modes are read whatever else the reply carries: a reply
+            // with no model option still says which modes there are.
+            let modes = AgentACPCatalogue.modes(in: result)
+            if readingCatalogue, AgentACPCatalogue.option("model", in: result)?.choices.isEmpty ?? true, !modes.isEmpty {
+                catalogue = AgentACPCatalogue(models: [], defaultModel: nil, levels: [:], modes: modes)
+            }
             if readingCatalogue, let models = AgentACPCatalogue.option("model", in: result), !models.choices.isEmpty {
                 var levels: [String: [AgentACPCatalogue.Choice]] = [:]
                 var interrupted = false
@@ -272,7 +279,7 @@ enum AIProviderCommandRunner {
                 if !interrupted {
                     catalogue = AgentACPCatalogue(
                         models: models.choices, defaultModel: models.current, levels: levels,
-                        modes: AgentACPCatalogue.modes(in: result)
+                        modes: modes
                     )
                 }
             }
@@ -1628,10 +1635,14 @@ struct DevotionalAgentWorkspaceView: View {
         Binding(
             get: { selectedProvider.rawValue },
             set: { chosen in
-                var updated = chatChoices
-                updated.set(chosen, for: AgentChatChoices.providerKey)
-                if let workspaceURL { try? AgentChatChoicesStore.save(updated, in: workspaceURL) }
-                chatChoices = updated
+                // Set on what the file holds, not this pane's copy; see
+                // `AgentChatChoicesStore.setting`.
+                if let workspaceURL,
+                   let saved = try? AgentChatChoicesStore.setting(chosen, for: AgentChatChoices.providerKey, over: chatChoices, in: workspaceURL) {
+                    chatChoices = saved
+                } else {
+                    chatChoices.set(chosen, for: AgentChatChoices.providerKey)
+                }
                 providerID = chosen
             }
         )

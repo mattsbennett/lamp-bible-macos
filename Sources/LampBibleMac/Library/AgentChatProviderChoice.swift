@@ -257,7 +257,7 @@ struct AgentChatProviderChoice: View {
                     ForEach(heldBack, id: \.self) { option in
                         Button(title(option)) {}
                             .disabled(true)
-                            .help(AgentChatModeChoice.heldBackReason)
+                            .help(AgentChatModeChoice.heldBackReason(option))
                     }
                 }
                 // A mode is one Antigravity reports, never one typed: a
@@ -374,9 +374,9 @@ struct AgentChatProviderChoice: View {
         let written = editsTheModelsVariant
             ? AgentChatOpenCodeVariants.applying(variant: trimmed, to: chatModel)
             : trimmed
-        if let workspace {
-            chatChoices = (try? AgentChatChoicesStore.setting(written, for: writtenKey, over: chatChoices, in: workspace))
-                ?? { var updated = chatChoices; updated.set(written, for: writtenKey); return updated }()
+        if let workspace,
+           let saved = try? AgentChatChoicesStore.setting(written, for: writtenKey, over: chatChoices, in: workspace) {
+            chatChoices = saved
         } else {
             chatChoices.set(written, for: writtenKey)
         }
