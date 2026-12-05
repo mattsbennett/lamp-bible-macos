@@ -315,19 +315,67 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
 
 /// One of Lamp's own files in a workspace, read and written without following
 /// a link: what a writing's files are compared with after a turn, and how
-/// they are put back.
+/// they are put back. A file is named by its path in the workspace, and each
+/// folder on the way is opened from the one before it, never through a link,
+/// so a folder made a link can't lead a read or a write out of the writing.
 public enum LampWorkspaceFile {
-    /// Whether the file at `url` is a plain file holding exactly `bytes`. A
-    /// link, a folder or a missing file holds nothing; a file of another size
-    /// is not read.
-    public static func holds(_ bytes: Data, at url: URL) -> Bool {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size == bytes.count else {
-            return false
+    /// Past this size a file is told by its size, identity and date rather
+    /// than read: none of Lamp's comes near it, so it is never one Lamp
+    /// wrote, and reading it whole at each turn's start and end would cost
+    /// what the agent chose.
+    public static let digestByteLimit: Int64 = 16 << 20
+
+    /// Why a file's folder couldn't be opened.
+    public enum FolderRefusal: Error, Equatable {
+        /// A folder on the way isn't there (and wasn't to be made).
+        case missing
+        /// A folder on the way is a link, or not a folder.
+        case notAPlainFolder(String)
+        /// Anything else, with the part it happened at.
+        case failed(String)
+    }
+
+    /// The folder `relative` is in, opened from the workspace one part at a
+    /// time with no link followed, and the file's name in it. With
+    /// `creating`, a missing folder on the way is made. The caller closes
+    /// the descriptor.
+    public static func openFolder(
+        of relative: String, in workspace: URL, creating: Bool
+    ) -> Result<(folder: Int32, name: String), FolderRefusal> {
+        var parts = relative.split(separator: "/").map(String.init)
+        guard let name = parts.popLast(), !parts.contains(".."), name != ".." else { return .failure(.failed(relative)) }
+        var folder = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else {
+            return .failure(errno == ENOENT ? .missing : .notAPlainFolder(workspace.lastPathComponent))
         }
-        let file = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        for part in parts {
+            var next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if next < 0, errno == ENOENT {
+                guard creating else { close(folder); return .failure(.missing) }
+                guard mkdirat(folder, part, 0o755) == 0 || errno == EEXIST else { close(folder); return .failure(.failed(part)) }
+                next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            }
+            close(folder)
+            guard next >= 0 else { return .failure(.notAPlainFolder(part)) }
+            folder = next
+        }
+        return .success((folder, name))
+    }
+
+    /// Whether the file at `relative` in `workspace` is a plain file holding
+    /// exactly `bytes`. A link, a folder, a missing file, or one behind a
+    /// linked folder holds nothing; a file of another size is not read.
+    public static func holds(_ bytes: Data, at relative: String, in workspace: URL) -> Bool {
+        guard case .success(let (folder, name)) = openFolder(of: relative, in: workspace, creating: false) else { return false }
+        defer { close(folder) }
+        var info = stat()
+        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size == bytes.count else { return false }
+        // Not blocking: what is there may have been swapped for a pipe.
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { return false }
         defer { close(file) }
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
         var read = Data(count: bytes.count)
         let count = read.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, bytes.count) }
         guard count == bytes.count else { return false }
@@ -336,76 +384,91 @@ public enum LampWorkspaceFile {
         return Darwin.read(file, &extra, 1) == 0 && read == bytes
     }
 
-    /// Past this size a file is told by its size, identity and date rather
-    /// than read: none of Lamp's comes near it, so it is never one Lamp
-    /// wrote, and reading it whole at each turn's start and end would cost
-    /// what the agent chose.
-    public static let digestByteLimit: Int64 = 16 << 20
+    /// What is at `relative` in `workspace`, as a digest (`digest(in:named:)`);
+    /// behind a folder that is a link, a value saying so. Nil where nothing
+    /// is there.
+    public static func digest(at relative: String, in workspace: URL) -> String? {
+        switch openFolder(of: relative, in: workspace, creating: false) {
+        case .success(let (folder, name)):
+            defer { close(folder) }
+            return digest(in: folder, named: name)
+        case .failure(.missing): return nil
+        case .failure(let refusal): return "unreachable:\(refusal)"
+        }
+    }
 
-    /// What is at `url`, as a digest: of the bytes of a plain file, read in
-    /// pieces; of where a link points; or of the kind of anything else. Nil
-    /// where nothing is there.
+    /// What is at `url`, as `digest(in:named:)` reads it, its folders taken
+    /// as they are: for entries inside a folder already found plain.
     public static func digest(of url: URL) -> String? {
+        let folder = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { return nil }
+        defer { close(folder) }
+        return digest(in: folder, named: url.lastPathComponent)
+    }
+
+    /// What is at `name` in `folder`, as a digest: of the bytes of a plain
+    /// file, read in pieces, up to `digestByteLimit`; of where a link
+    /// points; or of the kind of anything else. Nil where nothing is there.
+    static func digest(in folder: Int32, named name: String) -> String? {
         var info = stat()
-        guard lstat(url.path, &info) == 0 else { return nil }
+        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
         switch info.st_mode & S_IFMT {
         case S_IFREG where Int64(info.st_size) > digestByteLimit:
-            return "large:\(info.st_size):\(info.st_ino):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+            return large(info)
         case S_IFREG:
-            let file = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            // Not blocking: what is there may have been swapped for a pipe.
+            let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard file >= 0 else { return "unreadable" }
             defer { close(file) }
+            guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return "kind:\(info.st_mode & S_IFMT)" }
             var hasher = SHA256()
             var buffer = [UInt8](repeating: 0, count: 1 << 16)
+            var total: Int64 = 0
             while true {
                 let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
                 if count < 0 { return "unreadable" }
                 if count == 0 { break }
+                total += Int64(count)
+                // Grown past the limit as it is read: told as a large one.
+                if total > digestByteLimit { return fstat(file, &info) == 0 ? large(info) : "unreadable" }
                 hasher.update(data: buffer[0..<count])
             }
             return "file:" + hasher.finalize().map { String(format: "%02x", $0) }.joined()
         case S_IFLNK:
-            let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) ?? ""
-            return "link:" + SHA256.hash(data: Data(target.utf8)).map { String(format: "%02x", $0) }.joined()
+            var target = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+            let count = readlinkat(folder, name, &target, Int(PATH_MAX))
+            let bytes = count > 0 ? Data(bytes: target, count: count) : Data()
+            return "link:" + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         default:
             return "kind:\(info.st_mode & S_IFMT)"
         }
     }
 
-    /// Writes each file whole, confined to the workspace: each folder on the
-    /// way must be a real folder, not a link, and each file is written to a
-    /// new name and renamed into place. Throws at the first that can't be,
-    /// having written those before it; a file that is a link or anything
-    /// other than a plain file is not replaced.
+    private static func large(_ info: stat) -> String {
+        "large:\(info.st_size):\(info.st_ino):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+    }
+
+    /// Writes each file whole, confined to the workspace (`openFolder`,
+    /// making missing folders), to a new name and renamed into place.
+    /// Throws at the first that can't be, having written those before it; a
+    /// file that is a link or anything other than a plain file is not
+    /// replaced.
     public static func writeConfined(_ files: [(path: String, bytes: Data)], in workspace: URL) throws {
         func refuse(_ words: String) -> Error {
             CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: words])
         }
-        // The writing's own folder too, never a link to somewhere else.
-        let root = open(workspace.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard root >= 0 else { throw refuse("Lamp couldn’t open this writing’s folder, or it is a link, so Lamp wrote nothing.") }
-        defer { close(root) }
         for (relative, content) in files {
-            // Each folder opened from the one before it, following no link,
-            // and the file written and renamed within the opened folder: a
-            // folder swapped for a link meanwhile can't lead the write out.
-            var parts = relative.split(separator: "/").map(String.init)
-            let name = parts.removeLast()
-            var folder = dup(root)
-            guard folder >= 0 else { throw refuse("Lamp couldn’t open this writing’s folder.") }
-            defer { close(folder) }
-            for part in parts {
-                var next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                if next < 0, errno == ENOENT {
-                    guard mkdirat(folder, part, 0o755) == 0 || errno == EEXIST else { throw refuse("Lamp couldn’t make \(part) in this writing.") }
-                    next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                }
-                guard next >= 0 else {
-                    throw refuse("\(part) in this writing is not a plain folder, so Lamp did not write into it.")
-                }
-                close(folder)
-                folder = next
+            let folder: Int32, name: String
+            switch openFolder(of: relative, in: workspace, creating: true) {
+            case .success(let opened): (folder, name) = opened
+            case .failure(.missing):
+                throw refuse("Lamp couldn’t open this writing’s folder, so Lamp wrote nothing.")
+            case .failure(.notAPlainFolder(let part)):
+                throw refuse("\(part) in this writing is not a plain folder, so Lamp did not write into it.")
+            case .failure(.failed(let part)):
+                throw refuse("Lamp couldn’t make \(part) in this writing.")
             }
+            defer { close(folder) }
             var info = stat()
             if fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT != S_IFREG {
                 throw refuse("\(relative) in this writing is not a plain file, so Lamp did not replace it.")

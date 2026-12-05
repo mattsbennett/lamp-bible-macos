@@ -1009,14 +1009,14 @@ enum DevotionalAgentWorkspaceStore {
     }
 
     /// Lamp's own files in a workspace as they stand, each by its path in the
-    /// workspace: the digest of what is there (`LampWorkspaceFile.digest`),
+    /// workspace: the digest of what is there (`LampWorkspaceFile.digest(at:in:)`),
     /// and none for what isn't. Taken as a turn begins, so its end can tell
     /// what the turn changed.
     @WritingWorkspaceFiles
     static func lampFileDigests(in workspace: URL) -> [String: String] {
         var digests: [String: String] = [:]
         for path in lampFilePaths {
-            digests[path] = LampWorkspaceFile.digest(of: workspace.appendingPathComponent(path))
+            digests[path] = LampWorkspaceFile.digest(at: path, in: workspace)
         }
         guard let library = libraryRoot(ofWorkspace: workspace) else { return digests }
         let names = WorkspaceSkillStore.bundledSkillNames
@@ -1060,7 +1060,7 @@ enum DevotionalAgentWorkspaceStore {
         if let lampServer {
             files += lampServer.writingProviderFiles.map { ($0.path, Data($0.content.utf8)) }
         }
-        for (path, bytes) in files where !LampWorkspaceFile.holds(bytes, at: workspace.appendingPathComponent(path)) {
+        for (path, bytes) in files where !LampWorkspaceFile.holds(bytes, at: path, in: workspace) {
             do {
                 try LampWorkspaceFile.writeConfined([(path, bytes)], in: workspace)
                 restored(path)
@@ -1069,14 +1069,12 @@ enum DevotionalAgentWorkspaceStore {
             }
         }
         if let library = libraryRoot(ofWorkspace: workspace) {
-            do {
-                try WorkspaceSkillStore.restoreSkillCopies(
-                    in: workspace, libraryRootURL: library,
-                    bundled: writingSkills(in: workspace), from: LampBundledSkills.catalogURL
-                ).forEach(restored)
-            } catch {
-                check.failures.append("Its skills: \(error.localizedDescription)")
-            }
+            let skills = WorkspaceSkillStore.restoreSkillCopies(
+                in: workspace, libraryRootURL: library,
+                bundled: writingSkills(in: workspace), from: LampBundledSkills.catalogURL
+            )
+            skills.restored.forEach(restored)
+            check.failures += skills.failures.map { "Its skills: \($0)" }
         }
         return check
     }

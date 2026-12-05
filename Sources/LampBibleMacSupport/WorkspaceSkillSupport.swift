@@ -125,15 +125,29 @@ public enum WorkspaceSkillStore {
         return installed
     }
 
+    /// What `restoreSkillCopies` did.
+    public struct SkillRestoration: Equatable, Sendable {
+        /// The copies made again, by path in the workspace.
+        public var restored: [String] = []
+        /// Why some couldn't be, each in a sentence.
+        public var failures: [String] = []
+    }
+
     /// A writing's copies of its skills put back as Lamp makes them, after a
     /// turn: each of Lamp's own in `bundled`, from `bundledCatalog`, and each
     /// of the writer's own the writing has ticked, from the library's
     /// catalog, in both provider folders. A copy that differs from its source
-    /// at all (`copyDigest`), or is missing, is made again whole; one that
-    /// matches is left alone. Nothing else in those folders is touched: a
-    /// skill the writing isn't given, or a folder the agent made, stays.
-    /// Returns the copies made again, by path in the workspace.
-    @discardableResult
+    /// at all (`copyDigest`), or is missing, is made again whole, as
+    /// preparing the workspace replaces one; one that matches is left alone.
+    /// Nothing else in those folders is touched: a skill the writing isn't
+    /// given, or a folder the agent made, stays. One that can't be put back
+    /// is said and the rest are still tried.
+    ///
+    /// The new copy is made in a folder of Lamp's own on the same volume,
+    /// then the old one is moved out and the new one in, each by a rename
+    /// within the provider folder opened without following a link
+    /// (`LampWorkspaceFile.openFolder`): `.agents` or `.claude` made a link
+    /// meanwhile can't lead a removal or a copy out of the writing.
     @WritingWorkspaceFiles
     public static func restoreSkillCopies(
         in workspaceURL: URL,
@@ -141,55 +155,72 @@ public enum WorkspaceSkillStore {
         bundled: Set<String>,
         from bundledCatalog: URL?,
         fileManager: FileManager = .default
-    ) throws -> [String] {
-        let workspace = try validatedWorkspace(
-            workspaceURL, libraryRootURL: libraryRootURL, fileManager: fileManager, createIfNeeded: false
-        )
+    ) -> SkillRestoration {
+        var result = SkillRestoration()
+        let workspace: URL
+        let ticked: Set<String>
+        do {
+            workspace = try validatedWorkspace(
+                workspaceURL, libraryRootURL: libraryRootURL, fileManager: fileManager, createIfNeeded: false
+            )
+            ticked = try enabledSkillNames(in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager)
+        } catch {
+            result.failures.append(error.localizedDescription)
+            return result
+        }
         var sources: [(name: String, url: URL)] = []
         if let bundledCatalog {
             for name in bundled.intersection(builtInSkillNames).sorted() {
-                let source = bundledCatalog.appendingPathComponent(name, isDirectory: true)
-                if isSafeDirectory(source, fileManager: fileManager) { sources.append((name, source)) }
+                sources.append((name, bundledCatalog.appendingPathComponent(name, isDirectory: true)))
             }
         }
         let catalog = catalogDirectory(in: libraryRootURL)
-        for name in try enabledSkillNames(in: workspace, libraryRootURL: libraryRootURL, fileManager: fileManager).sorted()
-        where !builtInSkillNames.contains(name) {
+        for name in ticked.subtracting(builtInSkillNames).sorted() {
             let source = catalog.appendingPathComponent(name, isDirectory: true)
-            if try definition(in: source) != nil { sources.append((name, source)) }
+            if (try? definition(in: source)) != nil { sources.append((name, source)) }
         }
-        guard !sources.isEmpty else { return [] }
-        var restored: [String] = []
         for (folder, root) in skillFolders(in: workspace) {
-            // `.agents` or `.claude` made a link leads everything below out
-            // of the writing: judged before anything is made under it.
-            var info = stat()
-            if lstat(root.deletingLastPathComponent().path, &info) == 0,
-               !isConfined(root.deletingLastPathComponent(), in: workspace, fileManager: fileManager) {
-                throw unsafeSkillStorageError()
-            }
-            try ensureSafeDirectory(root, fileManager: fileManager)
-            guard isConfined(root, in: workspace, fileManager: fileManager) else { throw unsafeSkillStorageError() }
             for source in sources {
-                guard let wanted = copyDigest(of: source.url, fileManager: fileManager) else { continue }
-                let destination = root.appendingPathComponent(source.name, isDirectory: true)
-                if copyDigest(of: destination, fileManager: fileManager) == wanted { continue }
-                // Copied beside it first, so a failed copy leaves the old one.
-                let temporary = root.appendingPathComponent(".lamp-skill-\(UUID().uuidString)", isDirectory: true)
-                try safeCopyDirectory(from: source.url, to: temporary, fileManager: fileManager)
-                do {
-                    // Judged by the entry itself: a link, dangling or not,
-                    // is taken away, never followed.
-                    if lstat(destination.path, &info) == 0 { try fileManager.removeItem(at: destination) }
-                    try fileManager.moveItem(at: temporary, to: destination)
-                } catch {
-                    try? fileManager.removeItem(at: temporary)
-                    throw error
+                // A source Lamp can't read whole is one it can't vouch for.
+                guard let wanted = copyDigest(of: source.url, fileManager: fileManager), wanted != copyTooLarge else { continue }
+                let path = "\(folder)/\(source.name)"
+                guard case .success(let opened) = LampWorkspaceFile.openFolder(of: path, in: workspace, creating: true) else {
+                    result.failures.append("\(folder) in this writing is not a plain folder, so Lamp did not write into it.")
+                    break
                 }
-                restored.append("\(folder)/\(source.name)")
+                let rootFolder = opened.folder
+                defer { close(rootFolder) }
+                if copyDigest(of: root.appendingPathComponent(source.name, isDirectory: true), fileManager: fileManager) == wanted { continue }
+                do {
+                    try replaceCopy(named: source.name, in: rootFolder, with: source.url, near: workspace, fileManager: fileManager)
+                    result.restored.append(path)
+                } catch {
+                    result.failures.append("\(path): \(error.localizedDescription)")
+                }
             }
         }
-        return restored
+        return result
+    }
+
+    /// Puts a copy of `source` at `name` in the opened folder, by renames
+    /// alone (`restoreSkillCopies`).
+    private static func replaceCopy(
+        named name: String, in folder: Int32, with source: URL, near workspace: URL, fileManager: FileManager
+    ) throws {
+        let staging = try fileManager.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: workspace, create: true
+        )
+        defer { try? fileManager.removeItem(at: staging) }
+        try safeCopyDirectory(from: source, to: staging.appendingPathComponent("new", isDirectory: true), fileManager: fileManager)
+        let stage = open(staging.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard stage >= 0 else { throw unsafeSkillStorageError() }
+        defer { close(stage) }
+        // The old copy, whatever it is, a link included, moved out whole.
+        var info = stat()
+        if fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+            guard renameat(folder, name, stage, "old") == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        guard renameat(stage, "new", folder, name) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     /// The copies of the skills `names` in both provider folders, by path in
@@ -222,11 +253,16 @@ public enum WorkspaceSkillStore {
     /// A skill folder past this many entries is no copy Lamp made.
     static let copyEntryLimit = 4096
 
+    /// What `copyDigest` gives a folder past `copyEntryLimit` entries: a
+    /// copy that large is never a source's, and a source that large is not
+    /// put back.
+    static let copyTooLarge = "too many entries"
+
     /// A skill folder's whole contents as one digest: every entry by its
     /// path, hidden ones too, a file by its bytes (read in pieces), a link by
-    /// where it points, anything else by its kind. Nil for a folder that
-    /// isn't there or is a link; past `copyEntryLimit` entries, a value no
-    /// copy of a source has.
+    /// where it points, anything else by its kind. Each entry is its path's
+    /// length, the path and its digest, so no two folders read the same. Nil
+    /// for a folder that isn't there or is a link.
     static func copyDigest(of directory: URL, fileManager: FileManager = .default) -> String? {
         guard isSafeDirectory(directory, fileManager: fileManager) else { return nil }
         let prefix = directory.standardizedFileURL.path + "/"
@@ -234,10 +270,10 @@ public enum WorkspaceSkillStore {
         // Links are listed, never followed.
         let enumerator = fileManager.enumerator(at: directory, includingPropertiesForKeys: nil, options: [])
         while let url = enumerator?.nextObject() as? URL {
-            guard entries.count < copyEntryLimit else { return "too many entries" }
+            guard entries.count < copyEntryLimit else { return copyTooLarge }
             let path = url.standardizedFileURL.path
             let relative = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
-            entries.append("\(relative)\t\(LampWorkspaceFile.digest(of: url) ?? "gone")")
+            entries.append("\(relative.utf8.count):\(relative)\(LampWorkspaceFile.digest(of: url) ?? "gone")")
         }
         return hexDigest(of: Data(entries.sorted().joined(separator: "\n").utf8))
     }

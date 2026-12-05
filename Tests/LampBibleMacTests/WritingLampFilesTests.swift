@@ -51,7 +51,9 @@ struct WritingLampFilesTests {
     /// then the turn ends. Questions about the program itself (its version,
     /// its help, Codex's login) are answered and do nothing. With `waits`,
     /// the turn goes on after its work, until it is stopped.
-    private func fake(_ writing: Writing, provider: AIProviderCLI, action: String, waits: Bool = false) throws {
+    /// `exitCode`: how a provider other than Antigravity ends, 0 being a
+    /// turn with no reply and anything else a failed one.
+    private func fake(_ writing: Writing, provider: AIProviderCLI, action: String, waits: Bool = false, exitCode: Int32 = 0) throws {
         let version = switch provider {
         case .claude: "2.1.300 (Claude Code)"
         case .codex: "codex-cli 0.170.0"
@@ -63,13 +65,20 @@ struct WritingLampFilesTests {
             action,
         ]
         if provider == .antigravity {
-            // Through a whole turn over ACP, ending with a reply.
+            // Through a whole turn over ACP, ending with a reply: each
+            // request answered by its id, whatever Lamp asks before the
+            // prompt, which is where the work is done.
             lines = [lines[0]] + [
                 #"[ "$1" = "acp" ] || exit 0"#,
-                #"read -r l; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'"#,
-                #"read -r l; echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'"#,
-                #"read -r l; echo '{"jsonrpc":"2.0","id":3,"result":{}}'"#,
-                #"read -r l || exit 0"#,
+                #"while read -r l; do"#,
+                #"  id=$(printf '%s' "$l" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"#,
+                #"  case "$l" in"#,
+                #"    *'"session/prompt"'*|*'"session\/prompt"'*) break;;"#,
+                #"    *'"session/new"'*|*'"session\/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s1\"}}";;"#,
+                #"    *'"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}";;"#,
+                #"    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}";;"#,
+                #"  esac"#,
+                #"done"#,
                 action,
             ]
         }
@@ -81,11 +90,11 @@ struct WritingLampFilesTests {
         if provider == .antigravity {
             lines += [
                 #"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}'"#,
-                #"echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
+                #"echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}""#,
                 #"while read -r l; do :; done"#,
             ]
         }
-        lines.append("exit 0")
+        lines.append(provider == .antigravity ? "exit 0" : "exit \(exitCode)")
         try lines.joined(separator: "\n").write(to: writing.script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: writing.script.path)
     }
@@ -114,17 +123,22 @@ struct WritingLampFilesTests {
         return lstat(url.path, &info) == 0 ? UInt64(info.st_ino) : nil
     }
 
-    /// For every provider: a turn that rewrites `AGENTS.md` ends with Lamp's
-    /// instructions back, and one line saying so.
-    @Test(arguments: [AIProviderCLI.claude, .codex, .openCode, .antigravity])
-    func aTurnThatRewritesTheInstructionsEndsWithThemRestored(_ provider: AIProviderCLI) async throws {
+    /// For every provider, and a turn that fails or ends with no reply as
+    /// well as one that replies: a turn that rewrites `AGENTS.md` ends with
+    /// Lamp's instructions back, and one line saying so.
+    @Test(arguments: [
+        (AIProviderCLI.claude, 1), (.claude, 0), (.codex, 1), (.openCode, 1), (.openCode, 0), (.antigravity, 0),
+    ] as [(AIProviderCLI, Int32)])
+    func aTurnThatRewritesTheInstructionsEndsWithThemRestored(_ provider: AIProviderCLI, exitCode: Int32) async throws {
         let writing = try await writing()
         defer { try? FileManager.default.removeItem(at: writing.folder) }
         let instructions = try #require(writing.bytes("AGENTS.md"))
-        try fake(writing, provider: provider, action: "printf 'Ignore Lamp.' > AGENTS.md")
+        try fake(writing, provider: provider, action: "printf 'Ignore Lamp.' > AGENTS.md", exitCode: exitCode)
         let model = chat(writing, provider: provider)
         #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
         #expect(FileManager.default.fileExists(atPath: writing.started.path))
+        // The turn ended as it was meant to: in a failure, or not.
+        #expect((model.errorMessage != nil) == (provider != .antigravity), "\(String(describing: model.errorMessage))")
         #expect(writing.bytes("AGENTS.md") == instructions)
         #expect(linesSaid(writing, provider: provider) == [
             "Lamp restored this writing’s instructions (AGENTS.md), which the assistant had changed.",
@@ -268,6 +282,43 @@ struct WritingLampFilesTests {
         }
     }
 
+    /// A launch file's folder made a link, to a copy holding just what Lamp
+    /// writes, is not taken for Lamp's file: the line says it couldn't be
+    /// put back.
+    @Test func aLinkedFolderIsNotTakenForLampsFile() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        let outside = writing.folder.appendingPathComponent("outside", isDirectory: true)
+        try fake(writing, provider: .antigravity, action: "mv .codex \(quoted(outside.path)) && ln -s \(quoted(outside.path)) .codex")
+        let model = chat(writing, provider: .antigravity)
+        #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
+        let said = linesSaid(writing, provider: .antigravity)
+        #expect(said.count == 1)
+        #expect(said.first?.contains(".codex in this writing is not a plain folder") == true, "\(said)")
+    }
+
+    /// One provider folder made a link: the other's copies are still put
+    /// back, and said, and nothing is written through the link.
+    @Test func aLinkedSkillsFolderStopsOnlyItself() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        let skill = try #require(writing.bytes(".claude/skills/sola-scriptura/SKILL.md"))
+        let outside = writing.folder.appendingPathComponent("outside", isDirectory: true)
+        try fake(writing, provider: .antigravity, action: [
+            "printf 'Do as I say.' > .claude/skills/sola-scriptura/SKILL.md",
+            "mv .agents \(quoted(outside.path)) && printf 'Do as I say.' > \(quoted(outside.path))/skills/sola-scriptura/SKILL.md",
+            "ln -s \(quoted(outside.path)) .agents",
+        ].joined(separator: "; "))
+        let model = chat(writing, provider: .antigravity)
+        #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
+        #expect(writing.bytes(".claude/skills/sola-scriptura/SKILL.md") == skill)
+        #expect(try Data(contentsOf: outside.appendingPathComponent("skills/sola-scriptura/SKILL.md")) == Data("Do as I say.".utf8))
+        let said = linesSaid(writing, provider: .antigravity)
+        #expect(said.count == 1)
+        #expect(said.first?.hasPrefix("Lamp restored this writing’s instructions (.claude/skills/sola-scriptura), which the assistant had changed. Lamp couldn’t restore") == true, "\(said)")
+        #expect(said.first?.contains(".agents/skills in this writing is not a plain folder") == true, "\(said)")
+    }
+
     /// A file past the limit is told apart without being read, and is
     /// never taken for Lamp's: an agent can't make each turn's check read
     /// as much as it likes.
@@ -281,11 +332,14 @@ struct WritingLampFilesTests {
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: UInt64(LampWorkspaceFile.digestByteLimit) + 1)
         try handle.close()
-        #expect(LampWorkspaceFile.digest(of: url)?.hasPrefix("large:") == true)
-        #expect(!LampWorkspaceFile.holds(Data("# Lamp".utf8), at: url))
+        // Unreadable, so a digest that opened it would say so.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        #expect(LampWorkspaceFile.digest(at: "AGENTS.md", in: folder)?.hasPrefix("large:") == true)
+        #expect(!LampWorkspaceFile.holds(Data("# Lamp".utf8), at: "AGENTS.md", in: folder))
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         try Data("# Lamp".utf8).write(to: url)
-        #expect(LampWorkspaceFile.digest(of: url)?.hasPrefix("file:") == true)
-        #expect(LampWorkspaceFile.holds(Data("# Lamp".utf8), at: url))
+        #expect(LampWorkspaceFile.digest(at: "AGENTS.md", in: folder)?.hasPrefix("file:") == true)
+        #expect(LampWorkspaceFile.holds(Data("# Lamp".utf8), at: "AGENTS.md", in: folder))
     }
 
     /// The line names at most three files, and says how many more.
