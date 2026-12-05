@@ -159,6 +159,20 @@ struct MarkdownEditingTests {
         #expect(strongly.text == "___a__ and __b___")
     }
 
+    /// Marks in a code span, or escaped, are the writer's text: a selection
+    /// over them is marked around them, and none of them is taken out.
+    @Test func marksInCodeOrEscapedAreText() {
+        let code = "Show `<u>sample</u>` here"
+        let under = MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: code, selection: NSRange(location: 0, length: 25))
+        #expect(under.text == "<u>Show `<u>sample</u>` here</u>")
+        let escaped = #"a \~~b\~~ c"#
+        let struck = MarkdownEditor.toggleWrap("~~", in: escaped, selection: NSRange(location: 0, length: (escaped as NSString).length))
+        #expect(struck.text == #"~~a \~~b\~~ c~~"#)
+        let fenced = "x ``a `**` b`` y **z**"
+        let bold = MarkdownEditor.toggleWrap("**", in: fenced, selection: NSRange(location: 0, length: (fenced as NSString).length))
+        #expect(bold.text == "**x ``a `**` b`` y z**")
+    }
+
     /// Many lines are wrapped, and unwrapped, each as one line is.
     @Test func manyLinesAreEachWrapped() {
         let lines = (1...2_000).map { "- line \($0)" }.joined(separator: "\n")

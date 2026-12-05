@@ -154,6 +154,39 @@ public enum MarkdownEditor {
             return opening + bare + closing
         }
 
+        /// Where a code span or a backslash's escape that begins at `index`
+        /// ends, or nil if none begins there. A run of backticks with no
+        /// run of the same length after it is text, and opens no span.
+        private func pastLiteral(at index: String.Index, in words: Substring) -> String.Index? {
+            if words[index] == "\\" {
+                let next = words.index(after: index)
+                return next < words.endIndex ? words.index(after: next) : next
+            }
+            guard words[index] == "`" else { return nil }
+            var end = index
+            var length = 0
+            while end < words.endIndex, words[end] == "`" {
+                end = words.index(after: end)
+                length += 1
+            }
+            var search = end
+            while search < words.endIndex {
+                guard words[search] == "`" else {
+                    search = words.index(after: search)
+                    continue
+                }
+                var close = search
+                var run = 0
+                while close < words.endIndex, words[close] == "`" {
+                    close = words.index(after: close)
+                    run += 1
+                }
+                if run == length { return close }
+                search = close
+            }
+            return end
+        }
+
         private func isWordCharacter(_ character: Character) -> Bool {
             character.isLetter || character.isNumber
         }
@@ -162,12 +195,17 @@ public enum MarkdownEditor {
         /// as opening then closing; nil where they don't. A mark of one
         /// repeated character (`**`, `~~`, `_`) is a run of exactly its
         /// length, and `_` between two letters is no mark, as CommonMark
-        /// reads it.
+        /// reads it. Marks in a code span or escaped by a backslash are
+        /// text, and are passed over.
         func marks(in words: Substring) -> [Range<String.Index>]? {
             var found: [Range<String.Index>] = []
             if opening == closing, let repeated = opening.first, opening.allSatisfy({ $0 == repeated }) {
                 var index = words.startIndex
                 while index < words.endIndex {
+                    if let past = pastLiteral(at: index, in: words) {
+                        index = past
+                        continue
+                    }
                     guard words[index] == repeated else {
                         index = words.index(after: index)
                         continue
@@ -189,6 +227,10 @@ public enum MarkdownEditor {
             var index = words.startIndex
             var expectingOpening = true
             while index < words.endIndex {
+                if let past = pastLiteral(at: index, in: words) {
+                    index = past
+                    continue
+                }
                 let rest = words[index...]
                 if rest.hasPrefix(opening) || rest.hasPrefix(closing) {
                     let isOpening = rest.hasPrefix(opening)
