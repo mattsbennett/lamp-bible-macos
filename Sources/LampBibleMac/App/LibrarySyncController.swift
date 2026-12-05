@@ -1743,14 +1743,15 @@ extension LibrarySyncController {
     }
 
     /// Writes the pass's records away from the main thread, as they are
-    /// read, with quitting held until they are written: written on the main
+    /// read, with quitting held until they are written, however long that
+    /// takes (`LampPendingWrites.beginLasting`): written on the main
     /// thread, a quit could not land in the middle, and a record of an
     /// upload lost to one reads, next pass, as someone else's copy.
     private func saveRecords(
         _ records: LampSyncFileRecords, inLibraryAt root: URL, fileManager: FileManager
     ) async throws {
-        LampPendingWrites.shared.begin()
-        defer { LampPendingWrites.shared.end() }
+        LampPendingWrites.shared.beginLasting()
+        defer { LampPendingWrites.shared.endLasting() }
         try await Task.detached {
             try records.save(toLibraryAt: root, fileManager: fileManager)
         }.value

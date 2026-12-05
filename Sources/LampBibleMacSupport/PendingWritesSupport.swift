@@ -19,6 +19,8 @@ public final class LampPendingWrites {
     private var flushes: [UUID: () -> Void] = [:]
     private var inFlight = 0
     private var quietHandler: (() -> Void)?
+    private var lasting = 0
+    private var lastingHandler: (() -> Void)?
 
     public init() {}
 
@@ -50,6 +52,39 @@ public final class LampPendingWrites {
     }
 
     public var isQuiet: Bool { inFlight == 0 }
+
+    /// A write quitting waits for however long it takes (`giveUp`): one
+    /// that, lost, is not an edit lost but a wrong answer later, such as the
+    /// sync records, where an upload missing from them reads, next pass, as
+    /// another device's copy. It ends by finishing or by failing, as a write
+    /// to the Mac's own disk does, so the wait is bounded by the write.
+    public func beginLasting() {
+        lasting += 1
+        begin()
+    }
+
+    /// A lasting write has finished or failed.
+    public func endLasting() {
+        guard lasting > 0 else { return }
+        lasting -= 1
+        end()
+        guard lasting == 0, let waiting = lastingHandler else { return }
+        lastingHandler = nil
+        waiting()
+    }
+
+    /// The wait given up on, as quitting does when it has waited long
+    /// enough, except for the lasting writes. Returns `true` when none is in
+    /// flight, and the caller may go; nothing is called back then. Otherwise
+    /// `onLastingDone` runs once the last of them is over, and the handler
+    /// `flushAll` was given never runs.
+    @discardableResult
+    public func giveUp(butWaitForLasting onLastingDone: @escaping () -> Void) -> Bool {
+        quietHandler = nil
+        guard lasting > 0 else { return true }
+        lastingHandler = onLastingDone
+        return false
+    }
 
     /// Asks everything registered to write what it is holding.
     ///

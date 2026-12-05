@@ -31,10 +31,20 @@ struct SyncOffTheTypingPathTests {
         #expect(controller.components(separatedBy: "await saveRecords(records,").count == 3)
         let save = try #require(controller.range(of: "private func saveRecords("))
         let body = controller[save.upperBound...].prefix(500)
-        #expect(body.contains("LampPendingWrites.shared.begin()"), "a quit can land in the middle of a write")
-        #expect(body.contains("defer { LampPendingWrites.shared.end() }"))
+        #expect(body.contains("LampPendingWrites.shared.beginLasting()"), "a quit can land in the middle of a write")
+        #expect(body.contains("defer { LampPendingWrites.shared.endLasting() }"))
         let detached = try #require(body.range(of: "Task.detached {"))
         #expect(body[detached.upperBound...].prefix(120).contains(".save(toLibraryAt:"), "the records are written on the main thread")
+    }
+
+    /// Quitting gives up on a write after five seconds, but not on a
+    /// lasting one such as the records.
+    @Test func quittingWaitsOutAlastingWrite() throws {
+        let app = try source("App/LampBibleMacApp.swift")
+        let deadline = try #require(app.range(of: "DispatchQueue.main.asyncAfter(deadline: .now() + 5)"))
+        let given = app[deadline.upperBound...].prefix(300)
+        #expect(given.contains("LampPendingWrites.shared.giveUp(butWaitForLasting:"))
+        #expect(!given.contains("cancelQuietHandler"))
     }
 
     @Test func theLibraryWindowLeavesWatchingSyncToItsSchedule() throws {

@@ -104,9 +104,12 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
         // Never trap someone in an app that will not quit. A write still
         // outstanding after five seconds is not going to land, and a person
         // holding a laptop lid open is a worse outcome than a lost edit.
+        // Except a lasting write (`LampPendingWrites.beginLasting`), which
+        // ends by landing or failing, and whose loss is worse than the wait.
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            LampPendingWrites.shared.cancelQuietHandler()
-            self?.reply(to: sender)
+            if LampPendingWrites.shared.giveUp(butWaitForLasting: { self?.reply(to: sender) }) {
+                self?.reply(to: sender)
+            }
         }
         return false
     }

@@ -82,6 +82,45 @@ struct PendingWritesTests {
         #expect(finished == false, "the deadline already let the app go")
     }
 
+    /// The deadline gives up on an ordinary write but not on a lasting one:
+    /// the app goes when that write lands, or fails, and not before.
+    @Test func theDeadlineWaitsOutAlastingWrite() {
+        let writes = LampPendingWrites()
+        writes.register(UUID()) { writes.begin() }
+        writes.beginLasting()
+        var answered = 0
+        #expect(writes.flushAll { answered += 1 } == false)
+
+        #expect(writes.giveUp(butWaitForLasting: { answered += 1 }) == false, "a lasting write is in flight")
+        writes.end()
+        #expect(answered == 0, "the ordinary write was given up on, and the lasting one is still going")
+        writes.endLasting()
+        #expect(answered == 1, "the lasting write is over, so the app may go")
+        #expect(writes.isQuiet)
+    }
+
+    /// With no lasting write in flight the deadline lets the app go at
+    /// once, and a write landing later answers nothing.
+    @Test func theDeadlineWithNoLastingWriteGoesAtOnce() {
+        let writes = LampPendingWrites()
+        writes.register(UUID()) { writes.begin() }
+        var answered = 0
+        #expect(writes.flushAll { answered += 1 } == false)
+        #expect(writes.giveUp(butWaitForLasting: { answered += 1 }))
+        writes.end()
+        #expect(answered == 0)
+    }
+
+    /// Before the deadline, a lasting write is waited for like any other.
+    @Test func alastingWriteLandingInTimeLetsTheAppGo() {
+        let writes = LampPendingWrites()
+        writes.beginLasting()
+        var answered = 0
+        #expect(writes.flushAll { answered += 1 } == false)
+        writes.endLasting()
+        #expect(answered == 1)
+    }
+
     @Test func aneditorThatHasGoneAwayIsNotAsked() {
         let writes = LampPendingWrites()
         let id = UUID()
