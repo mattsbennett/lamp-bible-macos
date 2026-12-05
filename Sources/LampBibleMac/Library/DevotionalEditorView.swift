@@ -1353,10 +1353,11 @@ struct DevotionalEditorView: View, Equatable {
 
     /// The open document's text as the visual page is given it. The
     /// writing's own takes the page's reports without drawing the editor
-    /// again (`WritingProse.pageBinding`); a companion document's is
-    /// `activeTextBinding`, as before.
+    /// again while the page is shown (`WritingProse.pageBinding`); a
+    /// companion document's is `activeTextBinding`, as before.
     private var pageTextBinding: Binding<String> {
-        selectedWorkspaceDocumentID == nil ? prose.pageBinding : activeTextBinding
+        guard selectedWorkspaceDocumentID == nil else { return activeTextBinding }
+        return prose.pageBinding { editorMode == .visual }
     }
 
     private var activeSelectionBinding: Binding<NSRange> {
@@ -6737,8 +6738,8 @@ private final class WritingEditorStatus {
 /// Prose's tab, and the view the autosave, the count and the review marks
 /// follow it in (`WritingTextFollower`).
 ///
-/// The page is the only writer that does not draw the editor: it holds the
-/// text it reports already. Anything else that sets the text (loading, the
+/// The page, while it is shown, is the only writer that does not draw the
+/// editor: it holds the text it reports already. Anything else that sets the text (loading, the
 /// Markdown view, a draft, a restore) raises `hostRevision`, which the
 /// editor reads in its `body`, so the editor draws again and hands the text
 /// to the page and the Markdown view as it always did.
@@ -6769,9 +6770,18 @@ final class WritingProse {
         store(newText)
     }
 
-    /// The binding the visual page is given.
-    var pageBinding: Binding<String> {
-        Binding(get: { self.unwatchedText }, set: { self.takeFromPage($0) })
+    /// The binding the visual page is given. `isShown` is asked as each
+    /// report arrives: a report from a page out of sight (one late from
+    /// before a switch to the Markdown view, whose read gave up waiting) is
+    /// text that what is shown has not got, so it is taken as any other
+    /// write, and the editor draws again to hand it on. Taken quietly, the
+    /// Markdown view kept the older text, and its next edit wrote that back
+    /// over the report.
+    func pageBinding(isShown: @escaping () -> Bool) -> Binding<String> {
+        Binding(
+            get: { self.unwatchedText },
+            set: { if isShown() { self.takeFromPage($0) } else { self.set($0) } }
+        )
     }
 
     /// The binding everything else is given: the Markdown view, and the
