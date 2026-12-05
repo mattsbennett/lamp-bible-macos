@@ -357,19 +357,35 @@ extension TipTapReviewMarksPageTests {
 /// the page drew it and its ✓ again after every press.
 extension TipTapReviewMarksPageTests {
     @Test func aChecksPressTakesThePlaceDrawnBesideIt() async throws {
+        // Each: the turn, the ✓s before, and the passages left once the
+        // second item's ✓ is pressed. The last two from Codex's review of
+        // the fix: a place inside a bold run's closing marks, and a loose
+        // list, whose place above is drawn on the item above and stays.
+        let turns: [(name: String, old: String, new: String, checks: Int, left: Int)] = [
+            ("a tight list", "- First item. DeleteMe\n- Original item.", "- First item.\n- Replaced item.", 1, 0),
+            ("a bold item", "- **First. DeleteMe**\n- Second.", "- **First.**\n- Second.", 1, 0),
+            ("a loose list", "- First item. DeleteMe\n\n- Original item.", "- First item.\n\n- Replaced item.", 2, 1),
+        ]
+        for turn in turns {
+            try await press(turn)
+        }
+    }
+
+    private func press(_ turn: (name: String, old: String, new: String, checks: Int, left: Int)) async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-check-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = LampWritingReviewStore(rootURL: root)
         let id = "check-\(UUID().uuidString)"
-        let old = "- First item. DeleteMe\n- Original item."
-        let new = "- First item.\n- Replaced item."
-        try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: old, to: new))
+        let new = turn.new
+        let before = LampWritingReview(writingID: id).markingAssistantChange(from: turn.old, to: new)
+        try store.save(before)
+        let counted = before.passageCount(in: new)
         let session = WritingReviewSession()
         let following = Task { await session.follow(writingID: id, text: new, libraryRootURL: root, isShown: true) }
         defer { following.cancel() }
-        try await waitUntil("the marks are counted") { session.count == 1 }
+        try await waitUntil("\(turn.name): the marks are counted") { session.count == counted }
 
         let (coordinator, webView) = try await editor(new)
         defer { coordinator.detach() }
@@ -378,36 +394,36 @@ extension TipTapReviewMarksPageTests {
             var drawn = false
             coordinator.onReviewMarksDrawn = { _ in drawn = true }
             coordinator.setReviewMarks(drawing.markedMarkdown.map { LampWritingReviewMarkdown.drawable($0) }, changes: drawing.changes)
-            if drawing.markedMarkdown != nil { try await waitUntil("the marks are drawn") { drawn } }
+            if drawing.markedMarkdown != nil { try await waitUntil("\(turn.name): the marks are drawn") { drawn } }
             await pageHasAnswered(webView)
         }
         func checks() async -> Int? {
             await evaluate(webView, "document.querySelectorAll('.review-clear').length") as? Int
         }
         try await show()
-        // One ✓, beside the second item, where the place is drawn too.
-        #expect(await checks() == 1)
-        #expect(await evaluate(webView, "!!document.querySelectorAll('li')[1].querySelector('.review-clear')") as? Bool == true)
+        #expect(await checks() == turn.checks, "\(turn.name): ✓s before")
+        #expect(counted == turn.checks, "\(turn.name): the count is the ✓s")
+        #expect(await evaluate(webView, "!!document.querySelectorAll('li')[1].querySelector('.review-clear')") as? Bool == true,
+                "\(turn.name): a ✓ beside the second item")
 
         var asked: TipTapReviewClear?
         coordinator.onReviewClear = { clear in
             asked = clear
             session.clear(markedMarkdown: clear.marked, pageText: clear.pageText, wholeBlock: true)
         }
-        _ = await evaluate(webView, "document.querySelector('.review-clear button').click(), true")
-        try await waitUntil("the page asks") { asked != nil }
+        _ = await evaluate(webView, "document.querySelectorAll('li')[1].querySelector('.review-clear button').click(), true")
+        try await waitUntil("\(turn.name): the page asks") { asked != nil }
         // The page takes it off at once, as the press lands.
-        #expect(await checks() == 0)
-        // And the clear made of what it asked leaves nothing to draw again.
-        try await waitUntil("the clear is written") {
-            (try? store.review(writingID: id))?.highlightedRanges(in: new)
-                .contains { (new as NSString).substring(with: $0).contains("Replaced") } == false
+        #expect(await checks() == turn.left, "\(turn.name): ✓s as pressed")
+        // And the clear made of what it asked leaves only that to draw.
+        try await waitUntil("\(turn.name): the clear is written") {
+            (try? store.review(writingID: id)) != before
         }
         let left = try store.review(writingID: id).passageCount(in: new)
-        #expect(left == 0)
+        #expect(left == turn.left, "\(turn.name): passages left")
         // Waited for only once it is so: otherwise until the suite's limit.
-        if left == 0 { try await waitUntil("the count drops") { session.count == 0 } }
+        if left == turn.left { try await waitUntil("\(turn.name): the count drops") { session.count == turn.left } }
         try await show()
-        #expect(await checks() == 0)
+        #expect(await checks() == turn.left, "\(turn.name): ✓s drawn again")
     }
 }
