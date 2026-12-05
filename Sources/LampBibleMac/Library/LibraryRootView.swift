@@ -404,13 +404,17 @@ struct LibraryRootView: View {
                     Color.lampPanelScrim
                         .ignoresSafeArea()
                         .onTapGesture { showingCommandPalette = false }
-                    CommandPaletteView(
-                        typedItems: paletteTypedItems,
-                        namedItems: paletteNamedItems(decks: paletteDecks),
-                        recentItems: paletteRecentItems(),
-                        searchLibrary: { await paletteLibraryResults($0, level: $1) },
-                        close: { showingCommandPalette = false }
-                    )
+                    // It names writings, which the library does not publish
+                    // (`LibraryWritings`): made again as they change.
+                    LibraryWritingsReading(model.writings) {
+                        CommandPaletteView(
+                            typedItems: paletteTypedItems,
+                            namedItems: paletteNamedItems(decks: paletteDecks),
+                            recentItems: paletteRecentItems(),
+                            searchLibrary: { await paletteLibraryResults($0, level: $1) },
+                            close: { showingCommandPalette = false }
+                        )
+                    }
                     .padding(.top, 72)
                 }
                 .transition(.opacity)
@@ -1924,8 +1928,9 @@ typealias ReaderSidebar = ReaderTabSidebar.Pane
 
 /// Content that takes no updates while it is out of sight, and is brought up to
 /// date as it comes back into view. Without it the reader's tab bar and frame
-/// were rebuilt, unseen, on every library change made from another section.
-private struct OutOfSightUpdates<Content: View>: View, Equatable {
+/// were rebuilt, unseen, on every library change made from another section,
+/// and the writing window's hidden list drew every row on every save.
+struct OutOfSightUpdates<Content: View>: View, Equatable {
     let isShown: Bool
     @ViewBuilder let content: () -> Content
 

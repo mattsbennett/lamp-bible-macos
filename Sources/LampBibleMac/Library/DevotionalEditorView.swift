@@ -634,7 +634,7 @@ struct WritingEditorWindow: View {
             // By width, so the editor beside it moves with it rather than
             // jumping once the list has gone (see `LampPaneWidth`).
             HStack(spacing: 0) {
-                WritingEditorLibrary(request: $request, shown: shown)
+                WritingEditorLibrary(request: $request, shown: shown, isShown: showsLibrary)
                     .frame(width: 304)
                     // A side pane, so it recedes one step from the writing,
                     // as the in-place writing list does.
@@ -678,11 +678,16 @@ struct WritingEditorWindow: View {
 
 /// The writing window's list of writing: the Writing section's list as it is
 /// there. Its own view, as the only part of the window that watches the
-/// library: the window around it, and the editor beside it, are not drawn
+/// writings: the window around it, and the editor beside it, are not drawn
 /// again each time a save changes the list.
 private struct WritingEditorLibrary: View {
     @Binding var request: DevotionalEditorRequest?
     let shown: DevotionalEditorRequest
+    /// Whether the list is in view. Hidden, it is still there, at no width,
+    /// so that it slides back; it takes no updates then, and is brought up
+    /// to date as it comes back. Drawn while hidden, every save of the
+    /// writing drew every row of a list nobody could see.
+    let isShown: Bool
 
     @EnvironmentObject private var model: LibraryModel
     @State private var query = ""
@@ -705,7 +710,10 @@ private struct WritingEditorLibrary: View {
     }
 
     var body: some View {
-        library
+        LibraryWritingsReading(model.writings) {
+            OutOfSightUpdates(isShown: isShown) { library }
+                .equatable()
+        }
     }
 
     /// The Writing section's list as it is there: the same search over it,
@@ -747,7 +755,15 @@ private struct WritingEditorLibrary: View {
             )) {
                 Section {
                     ForEach(writings) { writing in
-                        row(writing)
+                        // A view of its own, drawn again only when what it
+                        // shows has changed: a save changes one writing,
+                        // and every row was drawn again for it.
+                        WritingEditorLibraryRow(writing: writing, readingMode: readingMode, wordsPerMinute: wordsPerMinute)
+                            .equatable()
+                            .padding(.vertical, 5)
+                            .listRowSeparator(.visible)
+                            .tag(Optional(writing.id))
+                            .lampListRow(isSelected: shown.devotionalID == writing.id)
                     }
                 }
             }
@@ -795,37 +811,20 @@ private struct WritingEditorLibrary: View {
         .buttonStyle(.plain)
     }
 
-    private func rowMetadata(_ writing: LampDevotional) -> String {
-        let mode = LampReadingMode(storedValue: readingModeRawValue)
-        let pace = mode == .aloud ? aloudWordsPerMinute : silentWordsPerMinute
-        var parts = [displayDate(writing.date)].compactMap { $0 }
-        let statistics = WritingRowSummaries.shared.statistics(for: writing)
-        if statistics.wordCount > 0 {
-            parts.append(statistics.readingTimeDescription(mode: mode, wordsPerMinute: pace))
-        }
-        return parts.isEmpty ? "Empty draft" : parts.joined(separator: " · ")
-    }
+    private var readingMode: LampReadingMode { LampReadingMode(storedValue: readingModeRawValue) }
 
-    /// A stored date as the library shows it, or as stored if unreadable.
-    private func displayDate(_ stored: String?) -> String? {
-        guard let stored, !stored.isEmpty else { return nil }
-        guard let date = Self.storedDates.date(from: String(stored.prefix(10))) else { return stored }
-        return date.formatted(date: .abbreviated, time: .omitted)
-    }
+    private var wordsPerMinute: Int { readingMode == .aloud ? aloudWordsPerMinute : silentWordsPerMinute }
+}
 
-    /// One parser for every row: the list draws them all again each time
-    /// the writings change, and making a formatter is the dear part.
-    private static let storedDates: DateFormatter = {
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.dateFormat = "yyyy-MM-dd"
-        // Kept for the app's life, so it follows the Mac's time zone as it
-        // changes, as the date shown from what it reads does.
-        parser.timeZone = .autoupdatingCurrent
-        return parser
-    }()
+/// One row of the writing window's list: its title, opening words, date and
+/// how long it takes to read. Compared by what it shows, so a save draws only
+/// the saved writing's row.
+private struct WritingEditorLibraryRow: View, Equatable {
+    let writing: LampDevotional
+    let readingMode: LampReadingMode
+    let wordsPerMinute: Int
 
-    private func row(_ writing: LampDevotional) -> some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(writing.title)
                 .font(.system(size: LampMetrics.listTitleSize, weight: .medium))
@@ -838,15 +837,38 @@ private struct WritingEditorLibrary: View {
                     .lineSpacing(1)
             }
             // The library row's line: its date and how long it takes to read.
-            Text(rowMetadata(writing))
+            Text(metadata)
                 .font(.system(size: LampMetrics.listCaptionSize))
                 .foregroundStyle(Color.lampSecondaryText)
         }
-        .padding(.vertical, 5)
-        .listRowSeparator(.visible)
-        .tag(Optional(writing.id))
-        .lampListRow(isSelected: shown.devotionalID == writing.id)
     }
+
+    private var metadata: String {
+        var parts = [displayDate(writing.date)].compactMap { $0 }
+        let statistics = WritingRowSummaries.shared.statistics(for: writing)
+        if statistics.wordCount > 0 {
+            parts.append(statistics.readingTimeDescription(mode: readingMode, wordsPerMinute: wordsPerMinute))
+        }
+        return parts.isEmpty ? "Empty draft" : parts.joined(separator: " · ")
+    }
+
+    /// A stored date as the library shows it, or as stored if unreadable.
+    private func displayDate(_ stored: String?) -> String? {
+        guard let stored, !stored.isEmpty else { return nil }
+        guard let date = Self.storedDates.date(from: String(stored.prefix(10))) else { return stored }
+        return date.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    /// One parser for every row: making a formatter is the dear part.
+    private static let storedDates: DateFormatter = {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        // Kept for the app's life, so it follows the Mac's time zone as it
+        // changes, as the date shown from what it reads does.
+        parser.timeZone = .autoupdatingCurrent
+        return parser
+    }()
 }
 
 struct DevotionalEditorView: View, Equatable {
@@ -1676,7 +1698,7 @@ struct DevotionalEditorView: View, Equatable {
         // Published only when the writings change, so this is not asked on
         // every keystroke. The new value is passed in: read off the model
         // here, it would still be the old one.
-        .onReceive(model.$devotionals) { devotionals in lookForNewerCopy(in: devotionals) }
+        .onReceive(model.writings.$list) { devotionals in lookForNewerCopy(in: devotionals) }
         // A turn's notification clicked: the assistant, where its reply or
         // what it waits on is.
         .onReceive(Self.assistantAsked, perform: showAssistant(asked:))
@@ -2767,11 +2789,11 @@ struct DevotionalEditorView: View, Equatable {
                             WritingDateField(storedValue: $date)
                         }
                         inspectorField("Category") {
-                            LibraryReading(\.devotionals) { devotionals in
+                            LibraryWritingsReading(model.writings) {
                                 WritingCategoryField(
                                     title: "Category",
                                     storedValue: $category,
-                                    held: devotionals.map(\.category)
+                                    held: model.devotionals.map(\.category)
                                 )
                             }
                             .labelsHidden()
@@ -6875,6 +6897,24 @@ struct LibraryReading<Value, Content: View>: View {
 
     var body: some View {
         content(model[keyPath: value])
+    }
+}
+
+/// Draws `content` again whenever the library's writings change: for a view
+/// that shows writings, which the library model does not publish
+/// (`LibraryWritings`). What `content` reads of the library otherwise is the
+/// view's own to watch, as before.
+struct LibraryWritingsReading<Content: View>: View {
+    @ObservedObject var writings: LibraryWritings
+    @ViewBuilder let content: () -> Content
+
+    init(_ writings: LibraryWritings, @ViewBuilder content: @escaping () -> Content) {
+        self.writings = writings
+        self.content = content
+    }
+
+    var body: some View {
+        content()
     }
 }
 

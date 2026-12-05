@@ -306,7 +306,13 @@ struct DevotionalsView: View {
         bodyMatches = BodyMatches(query: needle, revision: revision, ids: found)
     }
 
+    // The library does not publish its writings (`LibraryWritings`), and this
+    // shows the list, its chips and the writing shown: drawn again as they change.
     var body: some View {
+        LibraryWritingsReading(model.writings) { writingsBody }
+    }
+
+    private var writingsBody: some View {
         let visibleDevotionals = filteredDevotionals
         // Strictly what the list says is selected. Falling back to the first entry
         // put a document in the preview that no row was highlighting, and pointed
@@ -1664,7 +1670,13 @@ struct DevotionalPresentationView: View {
         model.devotionals.first { $0.id == request.devotionalID }
     }
 
+    // The library does not publish its writings (`LibraryWritings`), and this
+    // shows the writing it presents: drawn again as they change.
     var body: some View {
+        LibraryWritingsReading(model.writings) { writingsBody }
+    }
+
+    private var writingsBody: some View {
         Group {
             if let devotional {
                 VStack(spacing: 0) {

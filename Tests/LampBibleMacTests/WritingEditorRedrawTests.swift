@@ -189,4 +189,166 @@ struct WritingEditorRedrawTests {
         let window = try declaration(of: "WritingEditorWindow", in: try source("DevotionalEditorView.swift"))
         #expect(window.contains("WritingEditorDone("))
     }
+
+    // MARK: The writings, published apart from the library
+
+    private func writing(_ id: String, _ title: String, _ content: String) -> LampDevotional {
+        LampDevotional(
+            id: id, moduleID: LampPersonalModule.writing.id, moduleName: LampPersonalModule.writing.name,
+            title: title, content: content, isEditable: true
+        )
+    }
+
+    struct LibraryAndWritings: View {
+        let drawings: Drawings
+        @EnvironmentObject private var model: LibraryModel
+
+        var body: some View {
+            let _ = drawings.note("library")
+            LibraryWritingsReading(model.writings) {
+                let shown = model.devotionals.map { "\($0.title): \($0.content)" }.joined(separator: ", ")
+                let _ = drawings.note("writings \(shown)")
+                Text(shown)
+            }
+        }
+    }
+
+    /// A save of a writing draws what shows the writings, and nothing that
+    /// only watches the library. Every autosave puts the saved copy in the
+    /// list, and published by the library itself it drew the main window's
+    /// root, its reader and its tab bar, though none of them shows a writing.
+    @Test func aSaveDrawsWhatShowsTheWritingsAndNotWhatWatchesTheLibrary() async throws {
+        let (model, root) = try await model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drawings = Drawings()
+        let window = window(showing: LibraryAndWritings(drawings: drawings).environmentObject(model))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("writings ") == 1 }
+        // The first save makes the library's own module for writing, which
+        // the library does publish; the ones after it are a writer's.
+        _ = try await model.savePersonalDevotional(writing("advent", "Advent", "One."))
+        try await waitUntil(window) { drawings.of("writings Advent: One.") == 1 }
+        let library = drawings.of("library")
+        for words in ["Two.", "Three."] {
+            _ = try await model.savePersonalDevotional(writing("advent", "Advent", words))
+            try await waitUntil(window) { drawings.of("writings Advent: \(words)") == 1 }
+        }
+        #expect(drawings.of("library") == library, "the library's watcher was drawn \(drawings.of("library") - library) times")
+    }
+
+    struct GatedRow: View, Equatable {
+        let writing: LampDevotional
+        let drawings: Drawings
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.writing == rhs.writing }
+
+        var body: some View {
+            let _ = drawings.note("row \(writing.id) \(writing.content)")
+            Text(writing.title)
+        }
+    }
+
+    /// The writing window's list as it is built: watching the writings,
+    /// taking no updates while hidden, and a row compared by its writing.
+    /// Beside it, outside the gate, a reading that says when a save has
+    /// reached the views.
+    struct GatedList: View {
+        let shown: Box
+        let drawings: Drawings
+        @EnvironmentObject private var model: LibraryModel
+
+        var body: some View {
+            VStack {
+                LibraryWritingsReading(model.writings) {
+                    OutOfSightUpdates(isShown: shown.value != 0) {
+                        ForEach(model.devotionals) { GatedRow(writing: $0, drawings: drawings).equatable() }
+                    }
+                    .equatable()
+                }
+                LibraryWritingsReading(model.writings) {
+                    let _ = drawings.note("seen \(model.devotionals.map(\.content).joined(separator: " "))")
+                    Color.clear
+                }
+            }
+        }
+    }
+
+    /// A save draws only the saved writing's row; while the list is hidden
+    /// it draws none, and the list is up to date once shown again. Hidden,
+    /// the writing window's list drew every row on every save.
+    @Test func aSaveDrawsOnlyItsRowAndNoneWhileTheListIsHidden() async throws {
+        let (model, root) = try await model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await model.savePersonalDevotional(writing("a", "Altar", "A1"))
+        _ = try await model.savePersonalDevotional(writing("b", "Bread", "B1"))
+        let drawings = Drawings()
+        let shown = Box()
+        shown.value = 1
+        let window = window(showing: GatedList(shown: shown, drawings: drawings).environmentObject(model))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("row a A1") == 1 && drawings.of("row b B1") == 1 }
+
+        _ = try await model.savePersonalDevotional(writing("b", "Bread", "B2"))
+        try await waitUntil(window) { drawings.of("row b B2") == 1 }
+        #expect(drawings.of("row a A1") == 1, "the row of a writing not saved was drawn again")
+
+        shown.value = 0
+        _ = try await model.savePersonalDevotional(writing("a", "Altar", "A2"))
+        try await waitUntil(window) { drawings.of("seen A2 B2") == 1 }
+        #expect(drawings.of("row a A2") == 0, "a hidden list drew the saved row")
+
+        shown.value = 1
+        try await waitUntil(window) { drawings.of("row a A2") == 1 }
+        #expect(drawings.of("row b B2") == 1, "showing the list drew a row that had not changed")
+    }
+
+    /// The writing window's list is the one above: watching the writings,
+    /// gated on whether it shows, its rows each a view compared by what they
+    /// show. Read, as hosting it brings up the whole window.
+    @Test func theWritingWindowsListIsGatedAndDrawnByTheRow() throws {
+        let source = try source("DevotionalEditorView.swift")
+        let list = try declaration(of: "WritingEditorLibrary:", in: source)
+        #expect(list.contains("LibraryWritingsReading(model.writings) {\n            OutOfSightUpdates(isShown: isShown) { library }\n                .equatable()"))
+        #expect(list.contains("WritingEditorLibraryRow(") && list.contains("                            .equatable()"))
+        #expect(try declaration(of: "WritingEditorWindow", in: source).contains("isShown: showsLibrary"))
+        #expect(try declaration(of: "WritingEditorLibraryRow: View, Equatable", in: source).contains("let writing: LampDevotional"))
+    }
+
+    /// Every view that reads the writings watches them. The library does not
+    /// publish them, so a view that read them and watched only the library
+    /// would show a list as it was when something else last drew it.
+    @Test func everyViewThatReadsTheWritingsWatchesThem() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac")
+        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
+        #expect(files.count > 50)
+        let reads = try NSRegularExpression(pattern: #"\b(model|libraryModel)\??\.(devotionals|devotionalsRevision)\b"#)
+        let declarations = try NSRegularExpression(
+            pattern: #"\n(?:private |fileprivate )?(?:struct|extension) (\w+)[^\n{]*\{"#
+        )
+        var readers: [String: (reads: Bool, watches: Bool)] = [:]
+        var views: Set<String> = []
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let whole = NSRange(text.startIndex..., in: text)
+            for match in declarations.matches(in: text, range: whole) {
+                guard let start = Range(match.range, in: text),
+                      let name = Range(match.range(at: 1), in: text).map({ String(text[$0]) }) else { continue }
+                let end = text.range(of: "\n}\n", range: start.upperBound..<text.endIndex)?.lowerBound ?? text.endIndex
+                let block = String(text[start.lowerBound..<end])
+                if block.hasPrefix("\nstruct") || block.hasPrefix("\nprivate struct") || block.hasPrefix("\nfileprivate struct"),
+                   block.prefix(while: { $0 != "{" }).contains("View") {
+                    views.insert(name)
+                }
+                let found = reads.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)) != nil
+                let entry = readers[name] ?? (false, false)
+                readers[name] = (entry.reads || found, entry.watches || block.contains("LibraryWritingsReading("))
+            }
+        }
+        let unwatched = readers.filter { views.contains($0.key) && $0.value.reads && !$0.value.watches }.keys.sorted()
+        #expect(unwatched.isEmpty, "views that read the writings without watching them: \(unwatched)")
+        #expect(readers["DevotionalsView"]?.reads == true && readers["WritingEditorLibrary"]?.reads == true)
+    }
 }

@@ -224,7 +224,13 @@ struct ReaderChatSidebarView: View {
         )
     }
 
+    // The library does not publish its writings (`LibraryWritings`), and this
+    // shows the writings started from the chat: drawn again as they change.
     var body: some View {
+        LibraryWritingsReading(libraryModel.writings) { writingsBody }
+    }
+
+    private var writingsBody: some View {
         VStack(spacing: 0) {
             HStack(spacing: 2) {
                 setupToggle

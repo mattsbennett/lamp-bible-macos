@@ -104,6 +104,28 @@ actor LexiconMappingStore {
     }
 }
 
+/// The library's writings, published apart from the rest of the library.
+///
+/// Every autosave of a writing puts the saved copy in this list. Published by
+/// the library model itself, each save drew everything that watches the
+/// library: the main window's root, its reader and tab bar, and every other
+/// window's views of the library, though none of them shows a writing. What
+/// does show one watches this instead (`LibraryWritingsReading`).
+@MainActor
+final class LibraryWritings: ObservableObject {
+    @Published fileprivate(set) var list: [LampDevotional] = []
+    /// Bumped whenever `list` changes, so a view that works something out
+    /// from the list off the main actor can tell whether its answer is still
+    /// about the list in hand. A count and a newest date would nearly do;
+    /// nearly is how a stale list gets shown.
+    @Published fileprivate(set) var revision = 0
+
+    fileprivate func publish(_ updated: [LampDevotional]) {
+        list = updated
+        revision += 1
+    }
+}
+
 @MainActor
 final class LibraryModel: ObservableObject {
     @Published private(set) var modules: [LampInstalledModule] = []
@@ -171,12 +193,14 @@ final class LibraryModel: ObservableObject {
     private var lastAbsorbedContents = ReaderChapterContents.empty
     @Published private(set) var installedNotesByReference: [Int: [LampVerseNote]] = [:]
     @Published private(set) var plans: [LampReadingPlan] = []
-    @Published private(set) var devotionals: [LampDevotional] = []
-    /// Bumped whenever `devotionals` changes, so a view that works something
-    /// out from the list off the main actor can tell whether its answer is
-    /// still about the list in hand. A count and a newest date would nearly
-    /// do; nearly is how a stale list gets shown.
-    @Published private(set) var devotionalsRevision = 0
+    /// The writings, published on their own (`LibraryWritings`): a view that
+    /// shows them watches `writings`, since a change to them is not a change
+    /// to the library this model publishes.
+    let writings = LibraryWritings()
+    /// The writings as they stand, for code that reads them when it acts.
+    var devotionals: [LampDevotional] { writings.list }
+    /// See `LibraryWritings.revision`.
+    var devotionalsRevision: Int { writings.revision }
     @Published private(set) var quizModules: [LampQuizModule] = []
     @Published private(set) var selectedPlanIDs: Set<String> = []
     @Published private(set) var completedReadingIDs: Set<String> = []
@@ -1929,8 +1953,7 @@ final class LibraryModel: ObservableObject {
     /// The one place the list of writings is set, so the revision beside it
     /// cannot be forgotten.
     private func publishDevotionals(_ updated: [LampDevotional]) {
-        devotionals = updated
-        devotionalsRevision += 1
+        writings.publish(updated)
     }
 
     /// What a save needs to carry the writing's review marks across its
