@@ -39,12 +39,18 @@ private enum WritingGroupBy: String, CaseIterable, Identifiable {
 final class WritingRowSummaries {
     static let shared = WritingRowSummaries()
 
-    private struct Entry {
+    private struct Entry: Sendable {
         let content: String
         let contentJSON: String?
         let summary: String?
         let snippet: String?
         let statistics: WritingStatistics
+
+        func isMade(from devotional: LampDevotional) -> Bool {
+            content == devotional.content
+                && contentJSON == devotional.contentJSON
+                && summary == devotional.summary
+        }
     }
 
     private var entries: [String: Entry] = [:]
@@ -57,11 +63,28 @@ final class WritingRowSummaries {
         entry(for: devotional).statistics
     }
 
+    /// Whether the entry for `devotional`, as it stands, is made already.
+    func holds(_ devotional: LampDevotional) -> Bool {
+        entries[devotional.id]?.isMade(from: devotional) == true
+    }
+
+    /// Works `devotional`'s entry out away from the main thread and keeps
+    /// it, so the rows drawn once it is put in the list find it ready.
+    ///
+    /// For a save, which puts the writing just typed into the list a second
+    /// and a half after the last keystroke: worked out as the rows were
+    /// drawn, a long writing's statistics held the main thread for about
+    /// 35 ms, measured, just as the writer took up typing again.
+    func prepare(_ devotional: LampDevotional) async {
+        if let entry = entries[devotional.id], entry.isMade(from: devotional) { return }
+        let entry = await Task.detached(priority: .userInitiated) {
+            Self.entry(made: devotional)
+        }.value
+        entries[devotional.id] = entry
+    }
+
     private func entry(for devotional: LampDevotional) -> Entry {
-        if let entry = entries[devotional.id],
-           entry.content == devotional.content,
-           entry.contentJSON == devotional.contentJSON,
-           entry.summary == devotional.summary {
+        if let entry = entries[devotional.id], entry.isMade(from: devotional) {
             // Equal but freshly loaded text is a second copy of it: keep the
             // library's instead, so the cache never holds text of its own and
             // the next comparison is the quick one between identical strings.
@@ -75,17 +98,21 @@ final class WritingRowSummaries {
             entries[devotional.id] = current
             return current
         }
+        let entry = Self.entry(made: devotional)
+        entries[devotional.id] = entry
+        return entry
+    }
+
+    private nonisolated static func entry(made devotional: LampDevotional) -> Entry {
         let source = devotional.summary?.isEmpty == false ? devotional.summary! : devotional.content
         let snippet = WritingStatistics.snippet(from: source, limit: 120)
-        let entry = Entry(
+        return Entry(
             content: devotional.content,
             contentJSON: devotional.contentJSON,
             summary: devotional.summary,
             snippet: snippet.isEmpty ? nil : snippet,
             statistics: WritingStatistics.measuring(markdown: devotional.displayMarkdown)
         )
-        entries[devotional.id] = entry
-        return entry
     }
 }
 

@@ -147,12 +147,19 @@ struct LampBibleMacApp: App {
     }
 
     @NSApplicationDelegateAdaptor(LampAppDelegate.self) private var appDelegate
-    @StateObject private var libraryModel = LibraryModel()
-    @StateObject private var syncController = LibrarySyncController(passwords: .keychain)
-    @StateObject private var scrollLink = ReaderScrollLink()
-    @StateObject private var presentationRemoteHost = LampPresentationRemoteHost()
-    @StateObject private var agentRemoteHost = AgentRemoteHost()
-    @StateObject private var softwareUpdater = SoftwareUpdater()
+    /// Held, not watched: the scenes are built from these objects, not from
+    /// anything they publish, and the views inside watch what they show.
+    /// Watched here, every change any of them published — each autosave
+    /// among them — built every scene again: every window's toolbar, the
+    /// menus and the menu bar item: the main thread held about 40 ms longer
+    /// at each autosave, measured, as the writer took up typing again.
+    @StateObject private var objects = LampAppObjects()
+    private var libraryModel: LibraryModel { objects.libraryModel }
+    private var syncController: LibrarySyncController { objects.syncController }
+    private var scrollLink: ReaderScrollLink { objects.scrollLink }
+    private var presentationRemoteHost: LampPresentationRemoteHost { objects.presentationRemoteHost }
+    private var agentRemoteHost: AgentRemoteHost { objects.agentRemoteHost }
+    private var softwareUpdater: SoftwareUpdater { objects.softwareUpdater }
 
     init() {
         Self.raiseTheOpenFileLimit()
@@ -324,6 +331,19 @@ struct LampBibleMacApp: App {
         }
         .menuBarExtraStyle(.window)
     }
+}
+
+/// The app's long-lived objects, made once, as the app's state objects were,
+/// in this order. Publishes nothing itself, so the app that holds it is never
+/// told to build its scenes again by a change inside one of them.
+@MainActor
+final class LampAppObjects: ObservableObject {
+    let libraryModel = LibraryModel()
+    let syncController = LibrarySyncController(passwords: .keychain)
+    let scrollLink = ReaderScrollLink()
+    let presentationRemoteHost = LampPresentationRemoteHost()
+    let agentRemoteHost = AgentRemoteHost()
+    let softwareUpdater = SoftwareUpdater()
 }
 
 private struct StandaloneBookReaderView: View {

@@ -796,12 +796,18 @@ struct WritingEditorWindow: View {
     /// A stored date as the library shows it, or as stored if unreadable.
     private func displayDate(_ stored: String?) -> String? {
         guard let stored, !stored.isEmpty else { return nil }
+        guard let date = Self.storedDates.date(from: String(stored.prefix(10))) else { return stored }
+        return date.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    /// One parser for every row: the list draws them all again each time
+    /// the writings change, and making a formatter is the dear part.
+    private static let storedDates: DateFormatter = {
         let parser = DateFormatter()
         parser.locale = Locale(identifier: "en_US_POSIX")
         parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: String(stored.prefix(10))) else { return stored }
-        return date.formatted(date: .abbreviated, time: .omitted)
-    }
+        return parser
+    }()
 
     private func row(_ writing: LampDevotional) -> some View {
         VStack(alignment: .leading, spacing: 3) {

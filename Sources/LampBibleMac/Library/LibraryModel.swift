@@ -1889,6 +1889,11 @@ final class LibraryModel: ObservableObject {
     /// `orElse` is used only where the library cannot be read at all: a list
     /// that will not read is not a writing that was not saved.
     private func absorbDevotional(id: String, orElse fallback: LampDevotional?) async {
+        // The row's summary of the copy just written, worked out away from
+        // the main thread, where drawing the list would otherwise work it
+        // out. Before the read, not between it and the list being set: two
+        // saves' reads are put in the list in the order they were made.
+        if let fallback { await WritingRowSummaries.shared.prepare(fallback) }
         let current: LampDevotional?
         do {
             current = try await library.personalDevotional(id: id)
