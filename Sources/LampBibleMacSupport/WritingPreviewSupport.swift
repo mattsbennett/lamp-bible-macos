@@ -251,9 +251,14 @@ public struct WritingStatistics: Equatable, Sendable {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Drops emphasis markers and link and image targets, keeping the label a
+    /// Drops emphasis, strikethrough and underline markers, and link and
+    /// image targets, keeping the label a
     /// reader actually reads. Image captions are dropped along with their URL:
     /// a picture is not part of the spoken length.
+    /// The most characters an underline tag is looked for in: room for
+    /// `<u>` with an attribute or two, as a browser would still read it.
+    static let longestTag = 64
+
     private static func stripInlineSyntax(_ line: String) -> String {
         var result = ""
         let characters = Array(line)
@@ -265,6 +270,21 @@ public struct WritingStatistics: Equatable, Sendable {
             switch character {
             case "*", "_", "`":
                 index += 1
+            case "~" where index + 1 < characters.count && characters[index + 1] == "~":
+                // Strikethrough's `~~`. A lone `~` is a tilde, as the editor
+                // reads it: "~5 minutes".
+                index += 2
+            case "<":
+                // Underline, which a writing stores as `<u>` and `</u>`.
+                // Looked for only a tag's length on, so a text of many `<`
+                // and no `>` is not read to its end from each one.
+                if let close = characters[index..<min(index + Self.longestTag, characters.count)].firstIndex(of: ">"),
+                   LampProse.underlineTag(String(characters[index...close])) != nil {
+                    index = close + 1
+                } else {
+                    result.append(character)
+                    index += 1
+                }
             case "[" where index + 1 < characters.count && characters[index + 1] == "^":
                 // A footnote's marker: `[^label]`, which reads as no word.
                 if let close = characters[index...].firstIndex(of: "]"), close > index + 2,

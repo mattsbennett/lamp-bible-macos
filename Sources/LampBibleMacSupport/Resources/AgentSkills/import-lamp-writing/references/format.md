@@ -86,6 +86,7 @@ Any other key is left out, with a warning.
 Write it as Markdown, as Lamp's editors do:
 
 - Headings (`##` and below for sections; the title is not repeated as `#`), paragraphs, **bold**, *italic*, ~~strikethrough~~, lists, task lists, block quotations, horizontal rules, fenced code, and pipe tables.
+- Underline, which Markdown has no syntax for, as `<u>underlined words</u>`: the one HTML tag Lamp's writing uses, and the only one Lamp does not warn about.
 - Footnotes: a marker `[^label]` in the text, and its definition `[^label]: …` at the end, under a `---` line. A label is any word without spaces; Lamp numbers them 1, 2, 3 in reading order. Every marker needs a definition.
 - Scripture links: `[Matthew 24:36](lampbible://verse/40024036)`, and for a range `lampbible://verse/40024036/40024044`. The number is book, chapter and verse: book as in the 66-book order (Genesis 01, Matthew 40), then three digits of chapter and three of verse. Plain references in the prose are fine left as they are; add links only where they help, and only to the verses the prose names.
 - Ordinary web links: `[text](https://example.org/page)`.
@@ -93,7 +94,7 @@ Write it as Markdown, as Lamp's editors do:
 
 What does not come through:
 
-- **HTML** (`<details>`, `<summary>`, `<a>`, `<div>`): Lamp's writing is Markdown. Turn a collapsible section into a heading with its content beneath, a link into a Markdown link, and so on. Lamp warns about any left in.
+- **HTML** (`<details>`, `<summary>`, `<a>`, `<div>`), other than `<u>`: Lamp's writing is Markdown. Turn a collapsible section into a heading with its content beneath, a link into a Markdown link, and so on. Lamp warns about any left in.
 - **Links to files not in the import**, such as one to `../audits/2PE.md` when the audits are left out, will not open in Lamp. Keep the link text, or say in words where it pointed. Lamp warns about each.
 - **Pictures in `documents`**: a document passed in, rather than a folder, carries text only, so its pictures, recordings and deck need the folder's path instead.
 
@@ -107,4 +108,4 @@ A file is **rejected** (not imported) when:
 
 A deck is rejected when it is not a valid Lamp deck, when a picture it names is not in the `Assets` beside it, or when its writing is rejected.
 
-A file is imported with a **warning** when it has HTML, links to files not in the import, a footnote marker without a definition, a front matter key Lamp does not know, a date not in `YYYY-MM-DD`, a key scripture Lamp cannot read, or no title.
+A file is imported with a **warning** when it has HTML other than `<u>`, links to files not in the import, a footnote marker without a definition, a front matter key Lamp does not know, a date not in `YYYY-MM-DD`, a key scripture Lamp cannot read, or no title.

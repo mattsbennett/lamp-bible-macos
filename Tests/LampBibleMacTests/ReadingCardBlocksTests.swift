@@ -1,4 +1,5 @@
 import LampCore
+import SwiftUI
 import Testing
 @testable import LampBibleMac
 
@@ -25,6 +26,25 @@ struct ReadingCardBlocksTests {
         #expect(item.plain == "Jesus draws two lessons.")
         let bold = item.attributed?.runs.first { $0.inlinePresentationIntent == .stronglyEmphasized }
         #expect(bold != nil, "the emphasis core read did not reach the card")
+    }
+
+    /// Underline, stored as `<u>`, reaches the card as `Text`'s own
+    /// underline, and strikethrough as core read it; neither is drawn as
+    /// its marks.
+    @Test func underlineAndStrikethroughAreDrawnAsStyles() {
+        guard case .paragraph(let item)? = blocks("One ~~two~~ <u>three</u> four.").first,
+              let attributed = item.attributed
+        else { return #expect(Bool(false), "no paragraph") }
+        #expect(item.searchable == "One two three four.")
+        func style(of word: String) -> String {
+            let run = attributed.runs.first { String(attributed[$0.range].characters) == word }
+            let underlined = run?[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil
+            let struck = run?.inlinePresentationIntent?.contains(.strikethrough) == true
+            return (underlined ? "underlined" : "") + (struck ? "struck" : "")
+        }
+        #expect(style(of: "three") == "underlined")
+        #expect(style(of: "two") == "struck")
+        #expect(style(of: " four.") == "")
     }
 
     /// A wrapped item is one item, where reading it here cut the list into

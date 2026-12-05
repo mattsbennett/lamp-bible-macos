@@ -173,7 +173,8 @@ public enum AgentProseText {
         return result
     }
 
-    /// Emphasis, inline code, strikethrough and links, as core read them.
+    /// Emphasis, inline code, strikethrough, underline and links, as core
+    /// read them.
     ///
     /// Nothing is parsed here any more: core hands the text over with
     /// Foundation's inline attributes already on it, where this built them
@@ -219,6 +220,11 @@ public enum AgentProseText {
                 if intent.contains(.strikethrough) {
                     attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 }
+            }
+            // Underline, which a writing stores as `<u>`: core marks the
+            // words and leaves the tags out.
+            if run.lampUnderline == true {
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
             if let link = run.link { attributes[.link] = link }
             attributes[.font] = runFont

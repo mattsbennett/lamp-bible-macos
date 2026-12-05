@@ -26,6 +26,8 @@ enum TipTapFootnoteClicks: String {
 struct TipTapSelectionState: Equatable {
     var bold = false
     var italic = false
+    var underline = false
+    var strikethrough = false
     var heading = 0
     var blockquote = false
     var bulletList = false
@@ -41,6 +43,8 @@ enum TipTapTextStyle {
     case heading3
     case bold
     case italic
+    case underline
+    case strikethrough
     case quote
     case bullet
     case numberedList
@@ -789,6 +793,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
             let selection = TipTapSelectionState(
                 bold: body["bold"] as? Bool ?? false,
                 italic: body["italic"] as? Bool ?? false,
+                underline: body["underline"] as? Bool ?? false,
+                strikethrough: body["strike"] as? Bool ?? false,
                 heading: body["heading"] as? Int ?? 0,
                 blockquote: body["blockquote"] as? Bool ?? false,
                 bulletList: body["bulletList"] as? Bool ?? false,
@@ -1146,6 +1152,8 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         case .heading3: "setHeading(3)"
         case .bold: "toggleBold()"
         case .italic: "toggleItalic()"
+        case .underline: "toggleUnderline()"
+        case .strikethrough: "toggleStrike()"
         case .quote: "toggleBlockquote()"
         case .bullet: "toggleBulletList()"
         case .numberedList: "toggleOrderedList()"

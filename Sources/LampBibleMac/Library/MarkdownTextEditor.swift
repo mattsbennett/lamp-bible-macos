@@ -501,6 +501,8 @@ extension MarkdownTextEditor {
 enum MarkdownCommand: String, CaseIterable, Identifiable {
     case bold
     case italic
+    case underline
+    case strikethrough
     case heading
     case quote
     case bulletList
@@ -512,6 +514,8 @@ enum MarkdownCommand: String, CaseIterable, Identifiable {
         switch self {
         case .bold: "Bold"
         case .italic: "Italic"
+        case .underline: "Underline"
+        case .strikethrough: "Strikethrough"
         case .heading: "Heading"
         case .quote: "Quote"
         case .bulletList: "Bulleted List"
@@ -523,6 +527,8 @@ enum MarkdownCommand: String, CaseIterable, Identifiable {
         switch self {
         case .bold: "bold"
         case .italic: "italic"
+        case .underline: "underline"
+        case .strikethrough: "strikethrough"
         case .heading: "textformat.size"
         case .quote: "text.quote"
         case .bulletList: "list.bullet"
@@ -530,18 +536,39 @@ enum MarkdownCommand: String, CaseIterable, Identifiable {
         }
     }
 
-    var keyboardShortcut: KeyEquivalent? {
+    /// The key that applies it while the Markdown text has the keyboard:
+    /// the keys the visual editor's page takes for the same marks.
+    var keyEquivalent: (key: String, modifiers: NSEvent.ModifierFlags)? {
         switch self {
-        case .bold: "b"
-        case .italic: "i"
+        case .bold: ("b", .command)
+        case .italic: ("i", .command)
+        case .underline: ("u", .command)
+        case .strikethrough: ("x", [.command, .shift])
         default: nil
         }
+    }
+
+    /// The command a key press asks for, if any. Only the exact keys:
+    /// ⌘X without the Shift is Cut.
+    init?(keyEquivalent event: NSEvent) {
+        guard event.type == .keyDown,
+              let key = event.charactersIgnoringModifiers?.lowercased() else { return nil }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard let command = Self.allCases.first(where: {
+            $0.keyEquivalent.map { $0.key == key && $0.modifiers == modifiers } ?? false
+        }) else { return nil }
+        self = command
     }
 
     func apply(to text: String, selection: NSRange) -> MarkdownEditResult {
         switch self {
         case .bold: MarkdownEditor.toggleWrap("**", in: text, selection: selection)
         case .italic: MarkdownEditor.toggleWrap("_", in: text, selection: selection)
+        // Markdown has no underline: a writing stores it as inline HTML,
+        // which every reader of it draws.
+        case .underline:
+            MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: text, selection: selection)
+        case .strikethrough: MarkdownEditor.toggleWrap("~~", in: text, selection: selection)
         case .heading: MarkdownEditor.togglePrefix("## ", in: text, selection: selection)
         case .quote: MarkdownEditor.togglePrefix("> ", in: text, selection: selection)
         case .bulletList: MarkdownEditor.togglePrefix("- ", in: text, selection: selection)
@@ -557,6 +584,35 @@ final class MeasuredTextView: LampTextView {
     /// The widest the text runs, in points; nil for the full width.
     var measure: CGFloat? {
         didSet { if measure != oldValue { updateInset(for: frame.width) } }
+    }
+
+    /// ⌘B, ⌘I, ⌘U and ⇧⌘X while this text has the keyboard, as the visual
+    /// editor takes them: the marks written into the Markdown around the
+    /// selection, or taken off it. A text view that isn't rich text has no
+    /// use for these keys and beeps at them. Made as an edit of the text
+    /// view's own, so the writer's ⌘Z takes it back.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isEditable, window?.firstResponder === self,
+              let command = MarkdownCommand(keyEquivalent: event)
+        else { return super.performKeyEquivalent(with: event) }
+        let result = command.apply(to: string, selection: selectedRange())
+        let old = string as NSString
+        let new = result.text as NSString
+        // Only what changed is replaced: the marks, at either end.
+        let shorter = min(old.length, new.length)
+        var head = 0
+        while head < shorter, old.character(at: head) == new.character(at: head) { head += 1 }
+        var tail = 0
+        while tail < shorter - head,
+              old.character(at: old.length - 1 - tail) == new.character(at: new.length - 1 - tail) { tail += 1 }
+        let range = NSRange(location: head, length: old.length - head - tail)
+        let replacement = new.substring(with: NSRange(location: head, length: new.length - head - tail))
+        if shouldChangeText(in: range, replacementString: replacement) {
+            textStorage?.replaceCharacters(in: range, with: replacement)
+            didChangeText()
+            setSelectedRange(result.selection)
+        }
+        return true
     }
 
     private static let minimumInset: CGFloat = 12

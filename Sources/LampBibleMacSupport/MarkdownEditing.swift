@@ -27,33 +27,44 @@ public enum MarkdownEditor {
         in text: String,
         selection: NSRange
     ) -> MarkdownEditResult {
-        guard !marker.isEmpty, let range = Range(selection, in: text) else {
+        toggleWrap(opening: marker, closing: marker, in: text, selection: selection)
+    }
+
+    /// The same with a different mark at each end, as underline's `<u>` and
+    /// `</u>`, the inline HTML a writing stores it as.
+    public static func toggleWrap(
+        opening: String,
+        closing: String,
+        in text: String,
+        selection: NSRange
+    ) -> MarkdownEditResult {
+        guard !opening.isEmpty, !closing.isEmpty, let range = Range(selection, in: text) else {
             return MarkdownEditResult(text: text, selection: selection)
         }
         let selected = String(text[range])
 
         // Markers inside the selection: "**word**" selected.
-        if selected.count >= marker.count * 2,
-           selected.hasPrefix(marker),
-           selected.hasSuffix(marker) {
-            let stripped = String(selected.dropFirst(marker.count).dropLast(marker.count))
+        if selected.count >= opening.count + closing.count,
+           selected.hasPrefix(opening),
+           selected.hasSuffix(closing) {
+            let stripped = String(selected.dropFirst(opening.count).dropLast(closing.count))
             return replacing(range, in: text, with: stripped, selectingReplacement: true)
         }
 
         // Markers around the selection: "word" selected inside "**word**".
         let before = text[text.startIndex..<range.lowerBound]
         let after = text[range.upperBound...]
-        if before.hasSuffix(marker), after.hasPrefix(marker) {
-            let outerStart = text.index(range.lowerBound, offsetBy: -marker.count)
-            let outerEnd = text.index(range.upperBound, offsetBy: marker.count)
+        if before.hasSuffix(opening), after.hasPrefix(closing) {
+            let outerStart = text.index(range.lowerBound, offsetBy: -opening.count)
+            let outerEnd = text.index(range.upperBound, offsetBy: closing.count)
             return replacing(outerStart..<outerEnd, in: text, with: selected, selectingReplacement: true)
         }
 
-        let wrapped = marker + selected + marker
+        let wrapped = opening + selected + closing
         if selected.isEmpty {
             var updated = text
             updated.replaceSubrange(range, with: wrapped)
-            let caret = selection.location + (marker as NSString).length
+            let caret = selection.location + (opening as NSString).length
             return MarkdownEditResult(text: updated, selection: NSRange(location: caret, length: 0))
         }
         return replacing(range, in: text, with: wrapped, selectingReplacement: true)

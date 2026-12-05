@@ -2622,6 +2622,16 @@ struct DevotionalEditorView: View, Equatable {
                         systemImage: "italic",
                         isActive: tipTapSelection.state.italic
                     ) { tipTapCoordinator?.applyStyle(.italic) }
+                    visualCommandButton(
+                        "Underline",
+                        systemImage: "underline",
+                        isActive: tipTapSelection.state.underline
+                    ) { tipTapCoordinator?.applyStyle(.underline) }
+                    visualCommandButton(
+                        "Strikethrough",
+                        systemImage: "strikethrough",
+                        isActive: tipTapSelection.state.strikethrough
+                    ) { tipTapCoordinator?.applyStyle(.strikethrough) }
                     if tipTapSelection.state.link {
                         visualCommandButton(
                             "Remove Link",
@@ -2750,7 +2760,7 @@ struct DevotionalEditorView: View, Equatable {
             DevotionalEditorToolbarScrollView {
                 HStack(alignment: .center, spacing: 10) {
                     editorControlGroup("Text") {
-                        ForEach([MarkdownCommand.bold, .italic]) { command in
+                        ForEach([MarkdownCommand.bold, .italic, .underline, .strikethrough]) { command in
                             markdownCommandButton(command)
                         }
                     }

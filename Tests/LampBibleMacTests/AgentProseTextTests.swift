@@ -72,6 +72,23 @@ struct AgentProseTextTests {
         #expect(link?.absoluteString == "lamp://read/43003016")
     }
 
+    /// Struck and underlined words as a writing stores them, `~~` and
+    /// `<u>`: drawn as strikethrough and underline, the tags left out.
+    @Test func strikethroughAndUnderlineAreDrawnNotWritten() throws {
+        let line = AgentProseText.attributedString(
+            for: LampProse.blocks("One ~~two~~ <u>three</u> four.")
+        )
+        let text = line.string as NSString
+        #expect(line.string == "One two three four.")
+        func value(_ key: NSAttributedString.Key, at word: String) -> Int? {
+            line.attribute(key, at: text.range(of: word).location, effectiveRange: nil) as? Int
+        }
+        #expect(value(.strikethroughStyle, at: "two") == NSUnderlineStyle.single.rawValue)
+        #expect(value(.underlineStyle, at: "three") == NSUnderlineStyle.single.rawValue)
+        #expect(value(.underlineStyle, at: "four") == nil)
+        #expect(value(.underlineStyle, at: "two") == nil)
+    }
+
     /// A reply is remembered by its text, because the panel asks for it on
     /// every redraw. The risk of that is a reply drawn as another one, so
     /// what is checked here is that the reading always matches the text —

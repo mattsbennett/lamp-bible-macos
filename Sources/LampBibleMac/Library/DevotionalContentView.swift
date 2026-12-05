@@ -493,7 +493,17 @@ struct RenderedProseItem: Sendable {
     init(_ text: LampProseText, id: Int) {
         self.id = id
         plain = text.plain
-        attributed = text.text
+        attributed = Self.drawingUnderline(text.text)
+    }
+
+    /// Core marks underlined words with an attribute of its own, since
+    /// Foundation's inline intents have no underline; `Text` draws its own.
+    static func drawingUnderline(_ text: AttributedString) -> AttributedString {
+        var drawn = text
+        for run in text.runs where run.lampUnderline == true {
+            drawn[run.range][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
+        }
+        return drawn
     }
 
     /// The text as it is drawn, which is what find searches: the inline

@@ -199,6 +199,25 @@ struct WritingStatisticsTests {
         #expect(snippet == "The Weight of Small Obedience · Faithfulness is rarely dramatic.")
     }
 
+    /// Strikethrough and underline as a writing stores them, `~~` and
+    /// `<u>`, which a row showed as written. A lone tilde is a tilde.
+    @Test func snippetsStripStrikethroughAndUnderline() {
+        let snippet = WritingStatistics.snippet(from: "One ~~two~~ <u>three</u>, <U>four</U>, about ~5 <b>.")
+        #expect(snippet == "One two three, four, about ~5 <b>.")
+        let statistics = WritingStatistics.measuring(markdown: "<u>One</u> ~~two~~ three")
+        #expect(statistics.wordCount == 3)
+        #expect(statistics.characterCount == "One two three".count)
+    }
+
+    /// A tag is looked for a tag's length on, so a line of many `<` and
+    /// no `>` is kept as written, and a tag closed beyond that is left.
+    @Test func anUnderlineTagIsLookedForOnlyATagsLengthOn() {
+        let open = "<u " + String(repeating: "x", count: WritingStatistics.longestTag) + ">"
+        #expect(WritingStatistics.snippet(from: "\(open)a</u>", limit: 1000) == "\(open)a")
+        let many = String(repeating: "< ", count: 2000)
+        #expect(WritingStatistics.snippet(from: many, limit: 10_000) == many.trimmingCharacters(in: .whitespaces))
+    }
+
     @Test func snippetsCollapseBlankLinesRatherThanShowingGaps() {
         let snippet = WritingStatistics.snippet(from: "one.\n\n\ntwo")
 

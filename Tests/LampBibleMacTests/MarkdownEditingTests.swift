@@ -49,6 +49,32 @@ struct MarkdownEditingTests {
         #expect(result.selection == NSRange(location: 7, length: 0))
     }
 
+    /// Underline's marks differ at each end, `<u>` and `</u>`, and still
+    /// undo themselves on a second press, from the selection or around it.
+    @Test func wrappingInTwoDifferentMarksUndoesItself() {
+        let once = MarkdownEditor.toggleWrap(
+            opening: "<u>", closing: "</u>",
+            in: "In the beginning",
+            selection: NSRange(location: 7, length: 9)
+        )
+        #expect(once.text == "In the <u>beginning</u>")
+        #expect(once.selection == NSRange(location: 7, length: 16))
+        let twice = MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: once.text, selection: once.selection)
+        #expect(twice.text == "In the beginning")
+        #expect(twice.selection == NSRange(location: 7, length: 9))
+        let inside = MarkdownEditor.toggleWrap(
+            opening: "<u>", closing: "</u>",
+            in: "In the <u>beginning</u>",
+            selection: NSRange(location: 10, length: 9)
+        )
+        #expect(inside.text == "In the beginning")
+        let empty = MarkdownEditor.toggleWrap(
+            opening: "<u>", closing: "</u>", in: "Write here", selection: NSRange(location: 6, length: 0)
+        )
+        #expect(empty.text == "Write <u></u>here")
+        #expect(empty.selection == NSRange(location: 9, length: 0))
+    }
+
     @Test func prefixingAppliesToEveryLineTheSelectionTouches() {
         let text = "First line\nSecond line\nThird line"
         // Selection starts inside line one and ends inside line two.
