@@ -283,13 +283,21 @@ public struct LampSyncBundleSettings {
     /// Only after: the base is what the next merge judges "who changed it"
     /// against, so recording it for a publish that never happened would make
     /// this Mac's own unsent change look like the other device's.
+    ///
+    /// Each is written only where it differs from what is remembered. Most
+    /// passes change no setting, and any write to the standard defaults wakes
+    /// every view in the app that reads a setting: a pass follows each
+    /// autosave, and the writing editor and the library window were drawn
+    /// again at the end of every one, while the writer typed.
     public func remember(_ received: Received) throws {
-        try LampSyncPreferenceState.remember(
-            received.merge.baseline,
-            for: source,
-            in: defaults,
-            key: Self.preferenceLedgerStateKey
-        )
+        if cachedLedger() != received.merge.baseline {
+            try LampSyncPreferenceState.remember(
+                received.merge.baseline,
+                for: source,
+                in: defaults,
+                key: Self.preferenceLedgerStateKey
+            )
+        }
         // Only what `contribute` actually put in the bundle: as with the
         // ledger's base, remembering a publish that never happened would make
         // this Mac's own unsent change look like the other device's.
@@ -316,6 +324,14 @@ public struct LampSyncBundleSettings {
             fromPropertyList: settings, format: .binary, options: 0
         )
         var states = defaults.dictionary(forKey: Self.macSettingsStateKey) ?? [:]
+        // Compared as settings, not as bytes: a plist's keys are not written
+        // in any fixed order.
+        if let remembered = states[source] as? Data,
+           let plist = try? PropertyListSerialization.propertyList(from: remembered, format: nil),
+           let earlier = plist as? [String: Any],
+           NSDictionary(dictionary: earlier).isEqual(to: settings) {
+            return
+        }
         states[source] = data
         defaults.set(states, forKey: Self.macSettingsStateKey)
     }

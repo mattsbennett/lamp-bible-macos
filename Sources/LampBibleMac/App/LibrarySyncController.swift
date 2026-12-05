@@ -1984,7 +1984,13 @@ extension LibrarySyncController {
             // that is open now; a position is read when a book next opens.
             NotificationCenter.default.post(name: .lampBookReadingStateChanged, object: nil)
         }
-        defaults.set(Date(), forKey: "sync.lastCompleted")
+        // Read only to ask whether a pass has ever finished, so it is written
+        // once: written at every pass, it woke every view in the app that
+        // reads a setting, the writing editor among them, as each pass
+        // following an autosave ended (see `LampSyncBundleSettings.remember`).
+        if defaults.object(forKey: "sync.lastCompleted") == nil {
+            defaults.set(Date(), forKey: "sync.lastCompleted")
+        }
         missingFiles = outcome.missing
         reachedLibrary = true
         report(outcome, gaps: gaps, skippedHighlightSets: skippedHighlightSets, manifest: manifest)

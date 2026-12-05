@@ -564,6 +564,35 @@ struct LibrarySyncControllerPassTests {
         #expect(try Data(contentsOf: picture("one.png", of: second)) == Data("a map".utf8))
         #expect(moduleFetches(second.server) == 1, "the commentary was fetched again")
     }
+
+    // MARK: The settings, left alone
+
+    /// A pass that sends a writing and changes no setting writes nothing to
+    /// the defaults. Any write there wakes every view in the app that reads a
+    /// setting, and a pass follows each autosave: the writing editor and the
+    /// library window were drawn again at the end of every one, while the
+    /// writer typed.
+    @Test func aPassThatChangesNoSettingWritesNoDefaults() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        #expect(await harness.controller.sync(library: harness.library))
+        #expect(harness.defaults.object(forKey: "sync.lastCompleted") != nil, "a pass has finished")
+        for round in 1...2 {
+            _ = try await harness.library.savePersonalDevotional(LampDevotional(
+                id: "advent", moduleID: "personal-devotionals", moduleName: "My Writing",
+                title: "Advent", content: "Typed in round \(round).", isEditable: true
+            ))
+            let writes = harness.server.writes.count
+            let changes = Counter()
+            let observer = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification, object: harness.defaults, queue: nil
+            ) { _ in _ = changes.next() }
+            #expect(await harness.controller.sync(library: harness.library))
+            NotificationCenter.default.removeObserver(observer)
+            #expect(harness.server.writes.count > writes, "round \(round)'s writing went up")
+            #expect(changes.next() - 1 == 0, "round \(round)'s pass wrote to the defaults")
+        }
+    }
 }
 
 /// No test reaches the owner's stored WebDAV password: the controller goes
