@@ -286,11 +286,18 @@ struct WritingEditorRedrawTests {
         #expect(drawings.of("deck of Lenten") >= 1, "the row kept the old title")
     }
 
+    /// A row compared by its writing alone. `pass` is the list's, so that
+    /// the row's bytes differ each time the list is drawn for that alone,
+    /// and SwiftUI has to ask `==` once it compares rows that way.
     struct GatedRow: View, Equatable {
         let writing: LampDevotional
+        let pass: Int
         let drawings: Drawings
 
-        static func == (lhs: Self, rhs: Self) -> Bool { lhs.writing == rhs.writing }
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.drawings.note("row compared")
+            return lhs.writing == rhs.writing
+        }
 
         var body: some View {
             let _ = drawings.note("row \(writing.id) \(writing.content)")
@@ -298,21 +305,41 @@ struct WritingEditorRedrawTests {
         }
     }
 
+    /// The gate as SwiftUI is given it, compared by the gate's own `==`, with
+    /// each comparison noted.
+    struct NotedGate<Content: View>: View, Equatable {
+        let gate: OutOfSightUpdates<Content>
+        let drawings: Drawings
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.drawings.note("gate compared")
+            return lhs.gate == rhs.gate
+        }
+
+        var body: some View { gate }
+    }
+
     /// The writing window's list as it is built: the writings read outside
     /// the gate and handed in, no updates while hidden, and a row compared
-    /// by its writing. Beside it, a reading that says when a save has
-    /// reached the views.
+    /// by its writing. The gate's content notes each drawing of it, so a
+    /// test can tell when the gate has taken a hide or a show; `pass` draws
+    /// the list again with nothing changed. Beside it, a reading that says
+    /// when a save has reached the views.
     struct GatedList: View {
         let shown: Box
+        let pass: Box
         let drawings: Drawings
         @EnvironmentObject private var model: LibraryModel
 
         var body: some View {
             let all = model.devotionals
+            let isShown = shown.value != 0
+            let pass = pass.value
             VStack {
-                OutOfSightUpdates(isShown: shown.value != 0) {
-                    ForEach(all) { GatedRow(writing: $0, drawings: drawings).equatable() }
-                }
+                NotedGate(gate: OutOfSightUpdates(isShown: isShown) {
+                    let _ = drawings.note(isShown ? "list shown" : "list hidden")
+                    ForEach(all) { GatedRow(writing: $0, pass: pass, drawings: drawings).equatable() }
+                }, drawings: drawings)
                 .equatable()
                 OwnObservationScope {
                     let _ = drawings.note("seen \(model.devotionals.map(\.content).joined(separator: " "))")
@@ -325,6 +352,21 @@ struct WritingEditorRedrawTests {
     /// A save draws only the saved writing's row; while the list is hidden
     /// it draws none, and the list is up to date once shown again. Hidden,
     /// the writing window's list drew every row on every save.
+    ///
+    /// SwiftUI compares a view by its `==` only once it has worked out how
+    /// to compare the view's type, which it does away from the main thread
+    /// after it first meets the type. Until then it compares the bytes, and
+    /// a gate holding a new closure differs, so a hidden gate drew its
+    /// content: on a busy machine for long enough to fail a full run. So
+    /// the list is drawn again with nothing changed until SwiftUI has asked
+    /// both the gate and a row, and only what follows is counted.
+    ///
+    /// Each step after that waits until the views have taken the one before
+    /// it. The hide reaches the gate before the save starts, or the two can
+    /// arrive in one update, where the gate draws its content as it is told
+    /// to hide, with the saved list. The waits ask for at least one drawing
+    /// and the counts are checked after, so a drawing too many fails the
+    /// test rather than holding it up until the time limit.
     @Test func aSaveDrawsOnlyItsRowAndNoneWhileTheListIsHidden() async throws {
         let (model, root) = try await model()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -333,21 +375,34 @@ struct WritingEditorRedrawTests {
         let drawings = Drawings()
         let shown = Box()
         shown.value = 1
-        let window = window(showing: GatedList(shown: shown, drawings: drawings).environmentObject(model))
+        let pass = Box()
+        let window = window(
+            showing: GatedList(shown: shown, pass: pass, drawings: drawings).environmentObject(model)
+        )
         defer { window.close() }
-        try await waitUntil(window) { drawings.of("row a A1") == 1 && drawings.of("row b B1") == 1 }
+        try await waitUntil(window) { drawings.of("row a A1") >= 1 && drawings.of("row b B1") >= 1 }
+        try await waitUntil(window) {
+            if drawings.of("gate compared") > 0 && drawings.of("row compared") > 0 { return true }
+            pass.value += 1
+            return false
+        }
+        drawings.counts = [:]
 
         _ = try await model.savePersonalDevotional(writing("b", "Bread", "B2"))
-        try await waitUntil(window) { drawings.of("row b B2") == 1 }
-        #expect(drawings.of("row a A1") == 1, "the row of a writing not saved was drawn again")
+        try await waitUntil(window) { drawings.of("row b B2") >= 1 }
+        #expect(drawings.of("row b B2") == 1, "the saved row was drawn \(drawings.of("row b B2")) times")
+        #expect(drawings.of("row a A1") == 0, "the row of a writing not saved was drawn again")
 
         shown.value = 0
+        try await waitUntil(window) { drawings.of("list hidden") >= 1 }
         _ = try await model.savePersonalDevotional(writing("a", "Altar", "A2"))
-        try await waitUntil(window) { drawings.of("seen A2 B2") == 1 }
+        try await waitUntil(window) { drawings.of("seen A2 B2") >= 1 }
         #expect(drawings.of("row a A2") == 0, "a hidden list drew the saved row")
+        #expect(drawings.of("list hidden") == 1, "a hidden list was drawn again for a save")
 
         shown.value = 1
-        try await waitUntil(window) { drawings.of("row a A2") == 1 }
+        try await waitUntil(window) { drawings.of("row a A2") >= 1 }
+        #expect(drawings.of("row a A2") == 1, "the saved row was drawn \(drawings.of("row a A2")) times")
         #expect(drawings.of("row b B2") == 1, "showing the list drew a row that had not changed")
     }
 
