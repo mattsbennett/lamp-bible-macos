@@ -86,7 +86,6 @@ struct LibraryRootView: View {
     /// reader is the current tab's.
     @StateObject private var readerPool = ReaderTabPool()
     private var workspace: ReaderWorkspace { readerPool.current }
-    @EnvironmentObject private var syncController: LibrarySyncController
     /// The window's own: its reader and its study pane scroll together,
     /// and another window's must not move them.
     @StateObject private var scrollLink = ReaderScrollLink()
@@ -283,13 +282,9 @@ struct LibraryRootView: View {
         }
         .environmentObject(workspace)
         .environmentObject(scrollLink)
-        .task {
-            // Read again only when a pass ran, since only then can anything
-            // have changed underneath.
-            if await syncController.syncAutomaticallyIfNeeded(library: model.library) {
-                model.refresh(quiet: true)
-            }
-        }
+        // Sync's own schedule, which watches sync for this window: this view
+        // shows nothing of it (`LibrarySyncSchedule`).
+        .modifier(LibrarySyncSchedule())
         // The library chooses a translation when it has read itself and this
         // window has nowhere of its own — the first translation installed
         // into an empty library. A window already reading something ignores
@@ -309,29 +304,6 @@ struct LibraryRootView: View {
             // pointing at a window that has gone.
             guard state == .key, hasRestoredReaderTabs else { return }
             workspace.becomeActive(in: model)
-        }
-        // Publishing what is done here, without being asked for it. Checking
-        // costs a couple of aggregates and a small blob, and only a change
-        // since the last pass starts one — so this is quiet while nothing is
-        // happening, and a few seconds behind a tick when something is.
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(6))
-                guard !Task.isCancelled else { return }
-                await syncController.syncLocalWorkIfAppeared(library: model.library)
-            }
-        }
-        // And taking in what another device has done. Less often than the
-        // local check, because this one asks the server rather than this
-        // Mac's own database.
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled else { return }
-                if await syncController.syncRemoteChangesIfAny(library: model.library) {
-                    model.refresh(quiet: true)
-                }
-            }
         }
     }
 
@@ -2679,6 +2651,52 @@ private struct ShowPresentationsReceiver: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: .lampShowPresentations)) { note in
                 if let target = note.object as? NSWindow, target === host.window { show() }
+            }
+    }
+}
+
+/// When a library window syncs: as it opens, every six seconds if this Mac
+/// has done something to publish, and every thirty if another device has.
+///
+/// Its own modifier, the one place in the window that watches sync. Watched
+/// by the window itself, each word a pass reports (preparing, syncing,
+/// done, and what it found) drew the whole window again, the reader
+/// rebuilding each paragraph's text, though the window shows none of them.
+private struct LibrarySyncSchedule: ViewModifier {
+    @EnvironmentObject private var model: LibraryModel
+    @EnvironmentObject private var syncController: LibrarySyncController
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                // Read again only when a pass ran, since only then can anything
+                // have changed underneath.
+                if await syncController.syncAutomaticallyIfNeeded(library: model.library) {
+                    model.refresh(quiet: true)
+                }
+            }
+            // Publishing what is done here, without being asked for it. Checking
+            // costs a couple of aggregates and a small blob, and only a change
+            // since the last pass starts one — so this is quiet while nothing is
+            // happening, and a few seconds behind a tick when something is.
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(6))
+                    guard !Task.isCancelled else { return }
+                    await syncController.syncLocalWorkIfAppeared(library: model.library)
+                }
+            }
+            // And taking in what another device has done. Less often than the
+            // local check, because this one asks the server rather than this
+            // Mac's own database.
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    guard !Task.isCancelled else { return }
+                    if await syncController.syncRemoteChangesIfAny(library: model.library) {
+                        model.refresh(quiet: true)
+                    }
+                }
             }
     }
 }

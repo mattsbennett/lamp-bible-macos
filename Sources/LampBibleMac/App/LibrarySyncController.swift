@@ -1204,7 +1204,10 @@ final class LibrarySyncController: ObservableObject {
         // worth a pass would both arrive as nil, and the first must say the
         // library was not reached while the second must not.
         let probe = try? await withRemoteStore { store, source -> FolderProbe in
-            let recorded = LampSyncFileRecords.load(fromLibraryAt: root).listedRevisions(in: source)
+            // Read away from the main thread, as the pass reads them.
+            let recorded = await Task.detached {
+                LampSyncFileRecords.load(fromLibraryAt: root).listedRevisions(in: source)
+            }.value
             let listing = try await LampSyncFilePlan.listing(in: store, recorded: recorded)
             // A marked file has to be looked at again even where nothing else
             // moved. One that comes back can come back at exactly the
@@ -1752,9 +1755,17 @@ extension LibrarySyncController {
         // a Move would not reach the pass that followed it.
         syncsWorkspaceFilesThisPass = syncsWorkspaceFiles
         statusMessage = "Syncing…"
-        var records = LampSyncFileRecords.load(
-            fromLibraryAt: library.rootURL, fileManager: fileManager
-        )
+        // The records are read and written away from the main thread. A
+        // library's records name every file it has synced, and decoding them
+        // (each path brought to the current layout as it is read) held the
+        // main thread 20 ms and more, at the start of every pass, and writing
+        // them again at its end: a pass follows each autosave, while the
+        // writer is typing. Only the pass writes them, one pass at a time.
+        let recordsRoot = library.rootURL
+        let recordsFiles = fileManager
+        var records = await Task.detached {
+            LampSyncFileRecords.load(fromLibraryAt: recordsRoot, fileManager: recordsFiles)
+        }.value
         // The mapping used to live in UserDefaults alone. Seeded rather than
         // read, so a Mac that has synced before does not mint fresh module
         // IDs and publish a second module for every highlight set it has.
@@ -1904,7 +1915,10 @@ extension LibrarySyncController {
             // their revisions in `records`, unrecorded in the manifest, and
             // the next pass records them. Lost, a copy this Mac sent and then
             // deleted reads as one someone else put back, and comes back.
-            try? records.save(toLibraryAt: library.rootURL, fileManager: fileManager)
+            let kept = records
+            try? await Task.detached {
+                try kept.save(toLibraryAt: recordsRoot, fileManager: recordsFiles)
+            }.value
             throw error
         }
 
@@ -1913,7 +1927,10 @@ extension LibrarySyncController {
         for (setID, moduleID) in learned.highlightModuleIDsBySet {
             records.setHighlightModuleID(moduleID, forSet: setID, in: source)
         }
-        try records.save(toLibraryAt: library.rootURL, fileManager: fileManager)
+        let finished = records
+        try await Task.detached {
+            try finished.save(toLibraryAt: recordsRoot, fileManager: recordsFiles)
+        }.value
         // The manifest carries these now, so this Mac need not. `tombstoned`
         // is what the manifest took, not what the plan asked for, which
         // matters here more than anywhere: this Mac's deletions come from the
