@@ -60,6 +60,12 @@ struct AgentChatEndRowTests {
         // A short chat stands at the top.
         let short = chat(height: 1535, rowBottom: 100)
         #expect(ChatScrollEndKeeper.end(of: short.scroll, endingRow: short.row) == 0)
+        // A row not yet laid out, at the top with no size, says nothing:
+        // taken as the end, it put the view at the top.
+        let unplaced = chat(height: 1535, rowBottom: nil)
+        let fresh = NSView(frame: .zero)
+        unplaced.scroll.documentView?.addSubview(fresh)
+        #expect(ChatScrollEndKeeper.end(of: unplaced.scroll, endingRow: fresh) == 1535 - shown)
         // A row from another list says nothing of this one.
         #expect(ChatScrollEndKeeper.end(of: none.scroll, endingRow: guessed.row) == 1535 - shown)
     }
@@ -95,21 +101,55 @@ struct AgentChatEndRowTests {
         #expect(keeper.endingRow === lower)
         keeper.rowGone(lower)
         #expect(keeper.endingRow === upper)
+        // One standing past the list, not yet placed, is passed over rather
+        // than hiding the one that is.
+        let unplaced = NSView(frame: NSRect(x: 18, y: 1600, width: 60, height: 35))
+        guessed.scroll.documentView?.addSubview(unplaced)
+        keeper.addEndingRow(unplaced)
+        #expect(keeper.endingRow === upper)
     }
+}
+
+/// Whether any display is awake; see `AgentChatSendStaysInViewTests`.
+private func aDisplayIsAwake() -> Bool {
+    var count: UInt32 = 0
+    guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+    var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+    guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return false }
+    return displays.prefix(Int(count)).contains { CGDisplayIsAsleep($0) == 0 }
 }
 
 /// The real pane, with a long conversation, sending a message: the waiting
 /// dots are in view while the message is prepared. Before, the pane stood at
 /// the end of the new rows' guessed height and showed nothing until the
 /// reply began.
+///
+/// Run only where a display is awake. SwiftUI moves a scroll view on a
+/// screen's display link, which a sleeping display stops: on a build machine
+/// whose displays slept, the pane never left the top of the conversation it
+/// opened on, and the test could only time out.
+///
+/// It catches the blank only where the guess overshoots: on a MacBook's
+/// Retina display the old rule left the pane blank every time; on a 5K
+/// display at 30 Hz it passed. The rule itself is checked on plain views
+/// above, which need no display and fail with the old rule everywhere.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .enabled(if: aDisplayIsAwake(), "No display is awake to move the scroll view"))
 struct AgentChatSendStaysInViewTests {
     private func allViews(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(allViews) }
 
     private func chatScroll(in root: NSView) -> NSScrollView? {
         allViews(root).compactMap { $0 as? NSScrollView }
             .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+    }
+
+    /// Whether the chat stands at its list's own end, insets counted.
+    private func standsAtTheEnd(_ root: NSView) -> Bool {
+        guard let scroll = chatScroll(in: root), let document = scroll.documentView else { return false }
+        let clip = scroll.contentView
+        var far = clip.bounds
+        far.origin.y = document.frame.maxY
+        return abs(clip.bounds.origin.y - clip.constrainBoundsRect(far).origin.y) < 1
     }
 
     /// Whether a view of the kind named is drawn within what the chat shows,
@@ -132,27 +172,30 @@ struct AgentChatSendStaysInViewTests {
         let clip = scroll.contentView
         let pins = allViews(document).filter { String(describing: type(of: $0)).contains("PinView") }
             .map { "\($0.convert($0.bounds, to: clip))" }
-        return "view \(clip.bounds), list \(document.frame.height), inset \(scroll.contentInsets.bottom), dots \(pins)"
+        let drawn = allViews(document).filter { $0 is NSTextView || String(describing: type(of: $0)).contains("PinView") }
+            .map { "\(type(of: $0))@\(Int($0.convert($0.bounds, to: clip).minY))-\(Int($0.convert($0.bounds, to: clip).maxY))" }
+        return "view \(clip.bounds), list \(document.frame.height), inset \(scroll.contentInsets.bottom), dots \(pins), drawn \(drawn)"
     }
 
     /// Waits until `condition` holds, however long the machine takes; the
     /// time limit is the bound, against a pane that never shows it, and
     /// what the pane showed then is said.
-    private func waitUntil(_ window: NSWindow, _ condition: () -> Bool) async throws {
+    private func waitUntil(
+        _ window: NSWindow, _ stage: String, state: () -> String = { "" }, _ condition: () -> Bool
+    ) async throws {
         while !condition() {
             window.contentView?.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             do {
                 try await Task.sleep(for: .milliseconds(25))
             } catch {
-                Issue.record("Still waiting: \(geometry(window.contentView!))")
+                Issue.record("Still waiting for \(stage) (\(state())): \(geometry(window.contentView!))")
                 throw error
             }
         }
     }
 
-    /// Five minutes, as for the other hosted panes: a full run shares the
-    /// main thread with suites that take minutes.
+    /// Five minutes, as for the other hosted panes.
     @Test(.timeLimit(.minutes(5)))
     func theWaitingDotsAreInViewAsAMessageIsPrepared() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("chat-end-\(UUID().uuidString)", isDirectory: true)
@@ -187,8 +230,12 @@ struct AgentChatSendStaysInViewTests {
             .frame(width: 420, height: 640))
         window.orderBack(nil)
         defer { window.close() }
-        // The last reply's prose, in view.
-        try await waitUntil(window) { model.messages.count == 20 && shows("TextView", in: window.contentView!) }
+        // At the conversation's end, the last reply's prose in view: the
+        // first reply's is prose too, at the top.
+        let state = { "messages \(model.messages.count), sending \(model.sendingPlaceholder.count), running \(model.isRunning)" }
+        try await waitUntil(window, "the last reply", state: state) {
+            model.messages.count == 20 && standsAtTheEnd(window.contentView!) && shows("TextView", in: window.contentView!)
+        }
         let token = try #require(model.showSending("Tighten this paragraph"))
         defer { model.clearSending(token) }
         // The dots carry `ChatEndPin`, whose view is the whole bubble. Judged
@@ -196,7 +243,7 @@ struct AgentChatSendStaysInViewTests {
         // pin's second look, not as a scroll passes over the dots.
         var last: CGFloat = -1
         var still = 0
-        try await waitUntil(window) {
+        try await waitUntil(window, "the dots", state: state) {
             let y = chatScroll(in: window.contentView!)?.contentView.bounds.origin.y ?? -1
             still = y == last ? still + 1 : 0
             last = y

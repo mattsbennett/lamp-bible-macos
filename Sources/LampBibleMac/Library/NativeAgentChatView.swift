@@ -2296,14 +2296,25 @@ final class ChatScrollEndKeeper: NSObject {
         endingRows.remove(row)
     }
 
-    /// The lowest of the ending rows drawn in this list, which is the
-    /// chat's last row: the list ends with the waiting dots or a reply.
+    /// The lowest of the ending rows drawn and laid out in this list, which
+    /// is the chat's last row: the list ends with the waiting dots or a reply.
+    /// One not yet placed is passed over, so it never hides one that is.
     var endingRow: NSView? {
         guard let scrollView, let document = scrollView.documentView else { return nil }
-        let clip = scrollView.contentView
         return endingRows.allObjects
-            .filter { $0.window != nil && $0.isDescendant(of: document) }
-            .max { $0.convert($0.bounds, to: clip).maxY < $1.convert($1.bounds, to: clip).maxY }
+            .compactMap { row in Self.placed(row, in: document).map { (row, $0) } }
+            .max { $0.1.maxY < $1.1.maxY }?.0
+    }
+
+    /// Where `row` stands in `document`, once it is drawn there and laid
+    /// out: a row not yet given its frame says nothing of where it is, and
+    /// taken as the end, it would put the view at the top, where the keeper
+    /// never moves it forward from.
+    static func placed(_ row: NSView, in document: NSView) -> NSRect? {
+        guard row.window != nil, row.isDescendant(of: document) else { return nil }
+        let frame = row.convert(row.bounds, to: document)
+        guard !frame.isEmpty, document.bounds.contains(frame) else { return nil }
+        return frame
     }
 
     /// How much further down the list's own end may lie than the ending row
@@ -2326,7 +2337,7 @@ final class ChatScrollEndKeeper: NSObject {
         var far = clip.bounds
         far.origin.y = document.frame.maxY
         let listEnd = clip.constrainBoundsRect(far).origin.y
-        guard let row = endingRow, row.window != nil, row.isDescendant(of: document) else { return listEnd }
+        guard let row = endingRow, placed(row, in: document) != nil else { return listEnd }
         let rowBottom = row.convert(row.bounds, to: clip).maxY
         let shown = clip.bounds.height - scrollView.contentInsets.bottom
         let rowEnd = rowBottom + endingRowMargin - shown
