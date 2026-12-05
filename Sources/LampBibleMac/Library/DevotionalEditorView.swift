@@ -806,6 +806,9 @@ struct WritingEditorWindow: View {
         let parser = DateFormatter()
         parser.locale = Locale(identifier: "en_US_POSIX")
         parser.dateFormat = "yyyy-MM-dd"
+        // Kept for the app's life, so it follows the Mac's time zone as it
+        // changes, as the date shown from what it reads does.
+        parser.timeZone = .autoupdatingCurrent
         return parser
     }()
 

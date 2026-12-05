@@ -2113,7 +2113,11 @@ extension LibrarySyncController {
         let modulesHere = try await library.installedModules()
         // These two walk the media folders, and are worked out away from the
         // main thread: there they held it 30 to 60 ms in a pass, measured,
-        // and a pass follows each autosave while the writer is typing.
+        // and a pass follows each autosave while the writer is typing. A
+        // commentary installed while they run is not in this pass's
+        // placement, as it was not when they ran on the main thread: the
+        // library installs on its own actor either way, and the next pass's
+        // placement has it.
         let books = Set(modules.filter { $0.module.kind == .book }.map(\.module.id))
         let otherModules = Set(modulesHere.filter { $0.kind != .book }.map(\.id))
         let commentariesHere = modulesHere.filter { $0.kind == .commentary }.map(\.id)

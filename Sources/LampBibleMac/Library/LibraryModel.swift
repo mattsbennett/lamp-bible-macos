@@ -1645,8 +1645,8 @@ final class LibraryModel: ObservableObject {
         }
         // Saved, and put in its place in the list: a new writing is one row,
         // not a reason to read every writing there is.
-        await absorbDevotional(id: saved.id, orElse: saved)
-        await refreshManuscriptNotes(for: saved)
+        let listed = await absorbDevotional(id: saved.id, orElse: saved)
+        await refreshManuscriptNotes(for: listed ?? saved)
         if let chatID {
             // What the chat shows of it. A failure costs the chat its line
             // pointing to the writing, not the writing.
@@ -1862,8 +1862,12 @@ final class LibraryModel: ObservableObject {
         // while the editor was open is caught by the save itself refusing
         // (`ifNotNewerThan`), which reads the list again below, and a pass
         // that brings writings in calls `refresh()` when it finishes.
-        await absorbDevotional(id: saved.id, orElse: saved)
-        await refreshManuscriptNotes(for: saved)
+        // The notes follow the copy the list now holds, which is the latest
+        // save's if another landed while this one was being put in the list:
+        // the refresh keeps the last request it is given, and this one's own
+        // copy would have been the older.
+        let listed = await absorbDevotional(id: saved.id, orElse: saved)
+        await refreshManuscriptNotes(for: listed ?? saved)
         return saved
     }
 
@@ -1888,7 +1892,9 @@ final class LibraryModel: ObservableObject {
     ///
     /// `orElse` is used only where the library cannot be read at all: a list
     /// that will not read is not a writing that was not saved.
-    private func absorbDevotional(id: String, orElse fallback: LampDevotional?) async {
+    /// The copy put in the list, or nil where the writing is gone.
+    @discardableResult
+    private func absorbDevotional(id: String, orElse fallback: LampDevotional?) async -> LampDevotional? {
         // The row's summary of the copy just written, worked out away from
         // the main thread, where drawing the list would otherwise work it
         // out. Before the read, not between it and the list being set: two
@@ -1903,7 +1909,7 @@ final class LibraryModel: ObservableObject {
         var updated = devotionals
         guard let current else {
             publishDevotionals(updated.filter { $0.id != id })
-            return
+            return nil
         }
         if let at = updated.firstIndex(where: { $0.id == id }) {
             updated[at] = current
@@ -1917,6 +1923,7 @@ final class LibraryModel: ObservableObject {
             updated.insert(current, at: at ?? updated.endIndex)
         }
         publishDevotionals(updated)
+        return current
     }
 
     /// The one place the list of writings is set, so the revision beside it
