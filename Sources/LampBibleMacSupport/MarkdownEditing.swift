@@ -38,8 +38,15 @@ public enum MarkdownEditor {
         in text: String,
         selection: NSRange
     ) -> MarkdownEditResult {
-        guard !opening.isEmpty, !closing.isEmpty, let range = Range(selection, in: text) else {
+        guard !opening.isEmpty, !closing.isEmpty, var range = Range(selection, in: text) else {
             return MarkdownEditResult(text: text, selection: selection)
+        }
+        // Spaces and line ends at the edges stay outside the marks: `~~two ~~`
+        // is not a strikethrough, and is shown as its tildes.
+        let edges = trimmed(range, in: text)
+        if !edges.isEmpty { range = edges }
+        if text[range].contains(where: \.isNewline) {
+            return toggleWrapLines(opening: opening, closing: closing, in: text, range: range)
         }
         let selected = String(text[range])
 
@@ -68,6 +75,69 @@ public enum MarkdownEditor {
             return MarkdownEditResult(text: updated, selection: NSRange(location: caret, length: 0))
         }
         return replacing(range, in: text, with: wrapped, selectingReplacement: true)
+    }
+
+    /// `range` without the whitespace at either end; empty if it is all
+    /// whitespace.
+    private static func trimmed(_ range: Range<String.Index>, in text: String) -> Range<String.Index> {
+        var lower = range.lowerBound
+        var upper = range.upperBound
+        while lower < upper, text[lower].isWhitespace { lower = text.index(after: lower) }
+        while upper > lower, text[text.index(before: upper)].isWhitespace { upper = text.index(before: upper) }
+        return lower..<upper
+    }
+
+    /// What a line begins with that the marks go after: a list's marker and
+    /// its task box, a heading's, a quotation's.
+    private static let linePrefix = #/^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|#{1,6}[ \t]+)?/#
+
+    /// A selection across lines, each line wrapped on its own: a pair of
+    /// marks can't reach across a paragraph, so one pair around the lot
+    /// marked the first line and showed its marks on the last. Unwrapped
+    /// instead when every line with words in it is already wrapped.
+    private static func toggleWrapLines(
+        opening: String,
+        closing: String,
+        in text: String,
+        range: Range<String.Index>
+    ) -> MarkdownEditResult {
+        var pieces: [Range<String.Index>] = []
+        var lineStart = range.lowerBound
+        while lineStart < range.upperBound {
+            let lineEnd = text[lineStart..<range.upperBound].firstIndex(where: \.isNewline) ?? range.upperBound
+            var start = lineStart
+            // Only at a line's start: a line the selection begins partway
+            // through is wrapped from where it begins.
+            if lineStart == text.startIndex || text[text.index(before: lineStart)].isNewline,
+               let prefix = text[lineStart..<lineEnd].prefixMatch(of: linePrefix) {
+                start = prefix.range.upperBound
+            }
+            let piece = trimmed(start..<lineEnd, in: text)
+            if !piece.isEmpty { pieces.append(piece) }
+            lineStart = lineEnd < range.upperBound ? text.index(after: lineEnd) : range.upperBound
+        }
+        let unwrapping = !pieces.isEmpty && pieces.allSatisfy { piece in
+            text[piece].count >= opening.count + closing.count
+                && text[piece].hasPrefix(opening) && text[piece].hasSuffix(closing)
+        }
+        // From the last line back, so each range is still where it was.
+        let updated = NSMutableString(string: text)
+        for piece in pieces.reversed() {
+            let words = String(text[piece])
+            if unwrapping {
+                updated.replaceCharacters(
+                    in: NSRange(piece, in: text),
+                    with: String(words.dropFirst(opening.count).dropLast(closing.count))
+                )
+            } else if !(words.hasPrefix(opening) && words.hasSuffix(closing)) {
+                updated.replaceCharacters(in: NSRange(piece, in: text), with: opening + words + closing)
+            }
+        }
+        let whole = NSRange(range, in: text)
+        return MarkdownEditResult(
+            text: updated as String,
+            selection: NSRange(location: whole.location, length: whole.length + updated.length - (text as NSString).length)
+        )
     }
 
     /// Add `prefix` to every line the selection touches, or strip it when every one

@@ -75,6 +75,30 @@ struct MarkdownEditingTests {
         #expect(empty.selection == NSRange(location: 9, length: 0))
     }
 
+    /// A space selected at an edge stays outside: `~~two ~~` is not a
+    /// strikethrough, and is shown as its tildes.
+    @Test func spacesAtTheEdgesStayOutsideTheMarks() {
+        let result = MarkdownEditor.toggleWrap("~~", in: "One two three", selection: NSRange(location: 3, length: 5))
+        #expect(result.text == "One ~~two~~ three")
+        #expect(result.selection == NSRange(location: 4, length: 7))
+    }
+
+    /// Marks can't reach across a paragraph, so each line is wrapped on
+    /// its own, after its list or heading marker, and a second press takes
+    /// them all off.
+    @Test func aSelectionAcrossLinesWrapsEachLine() {
+        let text = "One two\n\n- three\n## four\n"
+        let whole = NSRange(location: 0, length: (text as NSString).length)
+        let once = MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: text, selection: whole)
+        #expect(once.text == "<u>One two</u>\n\n- <u>three</u>\n## <u>four</u>\n")
+        #expect(once.selection == NSRange(location: 0, length: (once.text as NSString).length - 1))
+        let twice = MarkdownEditor.toggleWrap(opening: "<u>", closing: "</u>", in: once.text, selection: once.selection)
+        #expect(twice.text == text)
+        // Begun partway through a line, it is wrapped from there.
+        let partway = MarkdownEditor.toggleWrap("**", in: "- one two\n- three", selection: NSRange(location: 6, length: 11))
+        #expect(partway.text == "- one **two**\n- **three**")
+    }
+
     @Test func prefixingAppliesToEveryLineTheSelectionTouches() {
         let text = "First line\nSecond line\nThird line"
         // Selection starts inside line one and ends inside line two.

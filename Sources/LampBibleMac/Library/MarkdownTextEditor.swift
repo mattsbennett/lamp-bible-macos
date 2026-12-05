@@ -592,9 +592,16 @@ final class MeasuredTextView: LampTextView {
     /// use for these keys and beeps at them. Made as an edit of the text
     /// view's own, so the writer's ⌘Z takes it back.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard isEditable, window?.firstResponder === self,
-              let command = MarkdownCommand(keyEquivalent: event)
-        else { return super.performKeyEquivalent(with: event) }
+        // Every view in the window is asked, not only the one typed in.
+        guard window?.firstResponder === self, applyMarkdownKey(event) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
+    /// The edit a formatting key asks for, made; false for any other key.
+    func applyMarkdownKey(_ event: NSEvent) -> Bool {
+        guard isEditable, let command = MarkdownCommand(keyEquivalent: event) else { return false }
         let result = command.apply(to: string, selection: selectedRange())
         let old = string as NSString
         let new = result.text as NSString

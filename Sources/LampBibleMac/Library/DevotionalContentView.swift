@@ -374,7 +374,7 @@ struct DevotionalFootnoteList: View {
             // numbered from zero upward. Numbering these below zero keeps the
             // two apart, so a find in the writing never marks a note that
             // happens to share a run number with it.
-            item = RenderedProseItem(
+            item = RenderedProseItem.note(
                 LampDevotionalFootnotes.displayText(of: footnote),
                 id: -footnote.number - 1
             )
@@ -494,6 +494,18 @@ struct RenderedProseItem: Sendable {
         self.id = id
         plain = text.plain
         attributed = Self.drawingUnderline(text.text)
+    }
+
+    /// A footnote's text, read by core as the writing's prose is, so its
+    /// underline is drawn rather than shown as `<u>`. Text that core reads
+    /// as more than one paragraph (a note that begins `1. `) is read inline
+    /// as before.
+    static func note(_ source: String, id: Int) -> RenderedProseItem {
+        let blocks = LampProse.blocks(source)
+        if blocks.count == 1, case .paragraph(let text) = blocks[0] {
+            return RenderedProseItem(text, id: id)
+        }
+        return RenderedProseItem(source, id: id)
     }
 
     /// Core marks underlined words with an attribute of its own, since

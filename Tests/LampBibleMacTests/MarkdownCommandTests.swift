@@ -28,6 +28,23 @@ struct MarkdownCommandTests {
         #expect(MarkdownCommand(keyEquivalent: try #require(press("X", [.command, .shift]))) == .strikethrough)
     }
 
+    /// The key reaches the text: the marks are written around the
+    /// selection, which then holds the marked words, and ⌘X is left to Cut.
+    @Test @MainActor func aKeyWritesItsMarksInTheText() throws {
+        let view = MeasuredTextView(usingTextLayoutManager: false)
+        view.string = "One two three"
+        view.setSelectedRange(NSRange(location: 4, length: 3))
+        #expect(view.applyMarkdownKey(try #require(press("u", .command))))
+        #expect(view.string == "One <u>two</u> three")
+        #expect(view.selectedRange() == NSRange(location: 4, length: 10))
+        #expect(view.applyMarkdownKey(try #require(press("X", [.command, .shift]))))
+        #expect(view.string == "One ~~<u>two</u>~~ three")
+        #expect(!view.applyMarkdownKey(try #require(press("x", .command))))
+        #expect(view.string == "One ~~<u>two</u>~~ three")
+        view.isEditable = false
+        #expect(!view.applyMarkdownKey(try #require(press("b", .command))))
+    }
+
     /// Only the exact keys: ⌘X is Cut, ⇧⌘U and ⌥⌘B are someone else's, and
     /// a key with no ⌘ is typing.
     @Test func noOtherKeyIsTaken() throws {

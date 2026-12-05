@@ -47,6 +47,16 @@ struct ReadingCardBlocksTests {
         #expect(style(of: " four.") == "")
     }
 
+    /// A footnote's underline is drawn too: its text was read by
+    /// Foundation, which shows `<u>` as the characters.
+    @Test func aFootnotesUnderlineIsDrawn() {
+        let item = RenderedProseItem.note("A <u>note</u> here.", id: -2)
+        #expect(item.searchable == "A note here.")
+        let run = item.attributed?.runs.first { $0[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil }
+        #expect(run.map { String(item.attributed![$0.range].characters) } == "note")
+        #expect(RenderedProseItem.note("1. A list", id: -3).plain == "1. A list")
+    }
+
     /// A wrapped item is one item, where reading it here cut the list into
     /// one list per item.
     @Test func awrappedItemStaysOneItem() {
