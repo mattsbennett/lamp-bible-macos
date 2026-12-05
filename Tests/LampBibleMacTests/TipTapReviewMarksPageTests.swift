@@ -298,3 +298,49 @@ extension TipTapReviewMarksPageTests {
         }
     }
 }
+
+/// The count in the review menu against the ✓s the bundled page puts in the
+/// margin. They are worked out apart, the count by core from the Markdown
+/// and the ✓s by the page from its own document, one beside each block with
+/// something to read; over a tight list they disagreed, "1 to Review" beside
+/// a ✓ on each of four bullets (owner, 2026-12-04).
+extension TipTapReviewMarksPageTests {
+    @Test func theCountIsTheChecksInTheMargin() async throws {
+        let bullets = [
+            "For those who mourn today, that they may know the nearness of the Lord who wept.",
+            "For the family gathered here, that grief may not cut them off from hope.",
+            "For all of us, that we may number our days and gain a heart of wisdom.",
+            "For the church, that she may hold the living and the dead in one communion.",
+        ]
+        let list = { (marker: String) in bullets.map { marker + $0 }.joined(separator: "\n") }
+        let numbered = bullets.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        // Each a turn's before and after, every block it touched touched in
+        // one stretch, so a block holds one passage and one ✓ each.
+        let turns: [(name: String, old: String, new: String, checks: Int)] = [
+            ("a list written in", "Let us pray.\n\nAmen.", "Let us pray.\n\n\(list("- "))\n\nAmen.", 4),
+            ("a numbered list written in", "Let us pray.\n\nAmen.", "Let us pray.\n\n\(numbered)\n\nAmen.", 4),
+            ("a heading over its paragraph", "Kept.", "## A new heading\nAnd a new paragraph under it.\n\nKept.", 2),
+            ("a table written in", "Before.\n\nAfter.",
+             "Before.\n\n| Name | Role |\n| --- | --- |\n| Ruth | Gleaner |\n\nAfter.", 4),
+            ("two paragraphs written in", "Kept.", "First new paragraph.\n\nSecond new paragraph.\n\nKept.", 2),
+        ]
+        for turn in turns {
+            let (coordinator, webView) = try await editor(turn.new)
+            defer { coordinator.detach() }
+            let drawing = LampWritingReview(writingID: "w")
+                .markingAssistantChange(from: turn.old, to: turn.new)
+                .drawing(in: turn.new)
+            let marked = try #require(drawing.markedMarkdown.map { LampWritingReviewMarkdown.drawable($0) }, "\(turn.name)")
+            var drawn: Bool?
+            coordinator.onReviewMarksDrawn = { _ in drawn = true }
+            coordinator.onReviewMarksRejected = { _ in drawn = false }
+            coordinator.onReviewMarksPartlyDrawn = { _, _ in drawn = false }
+            coordinator.setReviewMarks(marked, changes: drawing.changes)
+            try await waitUntil("\(turn.name) is drawn") { drawn != nil }
+            #expect(drawn == true, "\(turn.name): every mark drawn")
+            let checks = await evaluate(webView, "document.querySelectorAll('.review-clear').length") as? Int
+            #expect(checks == turn.checks, "\(turn.name): ✓s in the margin")
+            #expect(drawing.passageCount == checks, "\(turn.name): the count is the ✓s")
+        }
+    }
+}
