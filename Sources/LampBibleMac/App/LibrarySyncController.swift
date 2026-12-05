@@ -2490,15 +2490,13 @@ extension LibrarySyncController {
         let personal = personalLedger
         result.gathered.deletedLocally.merge(reviewDeletions) { max($0, $1) }
         result.gathered.deletedLocally.merge(documentDeletions) { max($0, $1) }
-        for (setID, entry) in personal.entries[.highlightSet] ?? [:] {
-            guard let deletedAt = entry.deletedAt,
-                  let moduleID = moduleIDs[setID],
-                  let path = try? LampSyncFolderLayout.modulePath(
-                      kind: .highlights, moduleID: moduleID
-                  )
-            else { continue }
-            result.gathered.deletedLocally[path] = deletedAt
-        }
+        let setDeletions = LampSyncHighlightModules.queuedDeletions(
+            in: personal, moduleIDs: moduleIDs, held: Set(result.gathered.local.map(\.path)),
+            lastModified: Dictionary(
+                sets.map { ($0.id, Int($0.lastModified.timeIntervalSince1970)) }
+            ) { a, _ in a }
+        )
+        result.gathered.deletedLocally.merge(setDeletions) { _, set in set }
 
         // When this Mac last saved each thing it publishes, so that content
         // edited here after another device deleted it survives rather than
@@ -2515,6 +2513,7 @@ extension LibrarySyncController {
             writingsLastSaved: writings.compactMap(\.lastModified).max(),
             highlightSets: sets.map { ($0.id, $0.lastModified) },
             highlightModuleIDs: moduleIDs,
+            highlightSetsPresentSince: { personal.entry(.highlightSet, $0)?.presentSince },
             decks: decks.candidates.compactMap { candidate in
                 guard let modified = LampFileModification.date(of: candidate.url) else { return nil }
                 return (candidate.path, modified)

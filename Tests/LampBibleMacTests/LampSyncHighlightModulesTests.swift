@@ -1,5 +1,6 @@
 import Foundation
 import LampBibleMacSupport
+import LampCore
 import LampModuleKit
 import Testing
 
@@ -9,6 +10,40 @@ import Testing
 /// for a set that already has one, and the person then has the same
 /// highlights twice.
 struct LampSyncHighlightModulesTests {
+    /// A set the ledger records as deleted queues its file's deletion, but
+    /// not while this Mac still publishes that file: it outlived the
+    /// deletion, and a queued deletion would keep it off the server for good.
+    @Test func aSetDeletionIsQueuedOnlyForASetNoLongerHeld() {
+        var ledger = LampPersonalDeletionLedger()
+        ledger.set(.init(presentSince: 100, deletedAt: 500), kind: .highlightSet, key: "gone")
+        ledger.set(.init(presentSince: 100, deletedAt: 600), kind: .highlightSet, key: "kept")
+        ledger.set(.init(presentSince: 900), kind: .highlightSet, key: "live")
+        let moduleIDs = ["gone": "gone-highlights", "kept": "kept-highlights", "live": "live-highlights"]
+
+        // "kept" was edited here after its deletion, in seconds only.
+        let queued = LampSyncHighlightModules.queuedDeletions(
+            in: ledger, moduleIDs: moduleIDs,
+            held: ["Highlights/kept-highlights.lamp", "Highlights/live-highlights.lamp"],
+            lastModified: ["kept": 1, "live": 0]
+        )
+
+        #expect(queued == ["Highlights/gone-highlights.lamp": 500])
+    }
+
+    /// A set deleted after its copy was gathered: the copy is stale, and the
+    /// deletion is still queued.
+    @Test func aStaleGatheredCopyDoesNotHideItsSetsDeletion() {
+        var ledger = LampPersonalDeletionLedger()
+        ledger.set(.init(presentSince: 100, deletedAt: 5_000), kind: .highlightSet, key: "set")
+
+        let queued = LampSyncHighlightModules.queuedDeletions(
+            in: ledger, moduleIDs: ["set": "set-highlights"],
+            held: ["Highlights/set-highlights.lamp"], lastModified: ["set": 2]
+        )
+
+        #expect(queued == ["Highlights/set-highlights.lamp": 5_000])
+    }
+
     @Test func aMintedIdentityIsDerivedFromTheSetAndSafeForAPath() {
         #expect(LampSyncHighlightModules.mintedModuleID(forSet: "ESVs") == "esvs-highlights")
         #expect(

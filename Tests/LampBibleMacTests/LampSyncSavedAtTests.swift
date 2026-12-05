@@ -29,6 +29,22 @@ struct LampSyncSavedAtTests {
         #expect(savedAt.count == 4)
     }
 
+    /// A set made again in the second it was deleted: its time in seconds
+    /// reads as before the deletion, its ledger save, after it.
+    @Test func aHighlightSetIsTimedByItsExactLastSaveWhenLater() {
+        let savedAt = LampSyncSavedAt.paths(
+            notesLastSaved: nil,
+            writingsLastSaved: nil,
+            highlightSets: [("set-1", moment), ("set-2", moment)],
+            highlightModuleIDs: ["set-1": "one-highlights", "set-2": "two-highlights"],
+            highlightSetsPresentSince: { $0 == "set-1" ? 1_800_000_000_600 : 1_700_000_000_000 },
+            decks: []
+        )
+
+        #expect(savedAt["Highlights/one-highlights.lamp"] == 1_800_000_000_600)
+        #expect(savedAt["Highlights/two-highlights.lamp"] == 1_800_000_000_000)
+    }
+
     @Test func nothingSavedMeansNothingClaimed() {
         let savedAt = LampSyncSavedAt.paths(
             notesLastSaved: nil,

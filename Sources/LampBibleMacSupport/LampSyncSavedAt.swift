@@ -31,6 +31,7 @@ public enum LampSyncSavedAt {
         writingsLastSaved: Date?,
         highlightSets: [(setID: String, lastModified: Date)],
         highlightModuleIDs: [String: String],
+        highlightSetsPresentSince: (_ setID: String) -> Int64? = { _ in nil },
         decks: [(path: String, modifiedAt: Date)]
     ) -> [String: Int64] {
         var savedAt: [String: Int64] = [:]
@@ -52,7 +53,13 @@ public enum LampSyncSavedAt {
                       kind: .highlights, moduleID: moduleID
                   )
             else { continue }
-            savedAt[path] = milliseconds(set.lastModified)
+            // A set's own time is in whole seconds; the ledger's record of
+            // its last save here is exact, and stamped after any deletion it
+            // undoes, so a set made again in the second it was deleted reads
+            // as after that deletion, not before it.
+            savedAt[path] = max(
+                milliseconds(set.lastModified), highlightSetsPresentSince(set.setID) ?? .min
+            )
         }
         for deck in decks {
             savedAt[deck.path] = milliseconds(deck.modifiedAt)

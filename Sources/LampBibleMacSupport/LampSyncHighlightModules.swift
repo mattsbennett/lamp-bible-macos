@@ -16,6 +16,38 @@ import LampModuleKit
 /// set in that state was skipped every pass, for ever, reported as waiting on
 /// a server that was never going to be asked.
 public enum LampSyncHighlightModules {
+    /// The file deletions a pass queues for highlight sets the ledger
+    /// records as deleted, by path, each at its deletion's time.
+    ///
+    /// Not for a set this Mac still publishes (`held`, the paths gathered)
+    /// that outlived its deletion by the ledger's own rule, as the sweep
+    /// before gathering judged it (`lastModified`, each set's time in
+    /// seconds): edited on this Mac since, or made again under the same ID.
+    /// A deletion queued for its path would win over the copy held, which
+    /// the plan never sends while one is queued, and the ledger keeps the
+    /// entry for good, so the set would never go up again. A set deleted
+    /// after its copy was gathered is still deleted by that rule, so its
+    /// stale copy doesn't hide the deletion.
+    public static func queuedDeletions(
+        in ledger: LampPersonalDeletionLedger,
+        moduleIDs: [String: String],
+        held: Set<String>,
+        lastModified: [String: Int]
+    ) -> [String: Int64] {
+        var deletions: [String: Int64] = [:]
+        for (setID, entry) in ledger.entries[.highlightSet] ?? [:] {
+            guard let deletedAt = entry.deletedAt,
+                  let moduleID = moduleIDs[setID],
+                  let path = try? LampSyncFolderLayout.modulePath(
+                      kind: .highlights, moduleID: moduleID
+                  ),
+                  !held.contains(path) || entry.isDeleted(itemModified: lastModified[setID])
+            else { continue }
+            deletions[path] = deletedAt
+        }
+        return deletions
+    }
+
     /// Every set ID the server's highlight modules claim, by the module ID
     /// each is published under.
     ///
