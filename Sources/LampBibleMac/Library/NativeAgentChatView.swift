@@ -4251,6 +4251,14 @@ final class NativeAgentChatModel: ObservableObject {
             endFullAccess(for: chatGrantKey)
         }
         unnamedConversation = UUID()
+        // And a mode that acts unasked: the new conversation starts in one
+        // that asks, and a pane showing the chat reads its choices again.
+        if provider.wireProvider == .antigravity,
+           (try? AgentChatChoicesStore.endingUnaskedMode(
+               of: .antigravity, on: mode.isReadOnly ? .reader : .writing, in: workspace
+           )) != nil {
+            AgentChatChoicesStore.announceChange(in: workspace)
+        }
         // A message still being prepared belongs to the conversation going.
         placeholderToken = nil
         sendingPlaceholder = []

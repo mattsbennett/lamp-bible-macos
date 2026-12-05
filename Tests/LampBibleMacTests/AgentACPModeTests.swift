@@ -48,6 +48,39 @@ struct AgentACPModeTests {
         #expect(none.offeredModes(on: .reader).map(\.value) == ["default"])
         let onlyHeld = AgentACPCatalogue(models: [], defaultModel: nil, levels: [:], modes: [.init(value: "auto", name: "Auto")])
         #expect(onlyHeld.offeredModes(on: .reader).map(\.value) == ["default"])
+        // A writing offered only modes that act unasked still has one that
+        // asks to go back to.
+        #expect(onlyHeld.offeredModes(on: .writing).map(\.value) == ["default", "auto"])
+        let unasked = AgentACPCatalogue(models: [], defaultModel: nil, levels: [:], modes: [
+            .init(value: "accept-edits", name: "Accept edits"), .init(value: "auto", name: "Auto"),
+        ])
+        #expect(unasked.offeredModes(on: .writing).map(\.value) == ["default", "accept-edits", "auto"])
+        let withPlan = AgentACPCatalogue(models: [], defaultModel: nil, levels: [:], modes: [
+            .init(value: "auto", name: "Auto"), .init(value: "plan", name: "Plan"),
+        ])
+        #expect(withPlan.offeredModes(on: .writing).map(\.value) == ["auto", "plan"])
+    }
+
+    /// A pick that could not be saved leaves the pane's copy as it was: a
+    /// turn reads the file, so a copy showing Default over a file holding
+    /// `auto` would hide what the next turn does.
+    @Test func aPickThatCannotBeSavedLeavesThePaneAsItWas() throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent("choices-\(UUID().uuidString)", isDirectory: true)
+        let key = AgentChatModeChoice.defaultsKey(.antigravity)
+        var choices = AgentChatChoices()
+        choices.set("auto", for: key)
+        try AgentChatChoicesStore.save(choices, in: workspace)
+        let folder = AgentChatChoicesStore.url(in: workspace).deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: workspace)
+        }
+        let shown = AgentChatChoicesStore.picking("default", for: key, over: choices, in: workspace)
+        #expect(AgentChatChoicesStore.load(in: workspace).value(for: key) == "auto", "the save failed")
+        #expect(shown.value(for: key) == "auto")
+        // With no workspace yet there is no file: the copy is what there is.
+        #expect(AgentChatChoicesStore.picking("plan", for: key, over: choices, in: nil).value(for: key) == "plan")
     }
 
     /// The probe reads the modes from a reply that names no models.
@@ -363,6 +396,43 @@ struct AgentACPModeRunTests {
         let marked = try store.review(writingID: "writing-1").highlightedRanges(in: text).map { (text as NSString).substring(with: $0) }
         #expect(marked == ["deux"])
         #expect(try store.review(writingID: "writing-1").marks.first?.turnID == turn)
+    }
+
+    /// A new chat in a writing starts in a mode that asks, as its grants and
+    /// full access end with the old one, and a pane showing it is told to
+    /// read its choices again. One that asks is kept.
+    @Test func aNewChatEndsTheModeThatActsUnasked() async throws {
+        let fake = try fake()
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let key = AgentChatModeChoice.defaultsKey(.antigravity)
+        var choices = AgentChatChoices()
+        choices.set("auto", for: key)
+        try AgentChatChoicesStore.save(choices, in: fake.workspace)
+        let model = NativeAgentChatModel(provider: .antigravity, workspace: fake.workspace, mode: .writing)
+        model.load()
+        model.executableForTesting = fake.script.path
+        #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
+        final class Count: @unchecked Sendable { var told = 0 }
+        let count = Count()
+        let workspace = fake.workspace
+        let observer = NotificationCenter.default.addObserver(
+            forName: AgentChatChoicesStore.changedElsewhere, object: nil, queue: nil
+        ) { note in
+            if AgentChatChoicesStore.isChange(note, in: workspace) { count.told += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        model.clearConversation()
+        #expect(AgentChatChoicesStore.load(in: fake.workspace).value(for: key) == "default")
+        #expect(count.told == 1)
+        try? FileManager.default.removeItem(at: fake.log)
+        #expect(await model.send("Again", contextualPrompt: "Again", inConversation: model.conversationID))
+        #expect(modesSent(fake) == ["default"])
+
+        choices.set("plan", for: key)
+        try AgentChatChoicesStore.save(choices, in: fake.workspace)
+        model.clearConversation()
+        #expect(AgentChatChoicesStore.load(in: fake.workspace).value(for: key) == "plan")
+        #expect(count.told == 1)
     }
 
     /// Refused the mode, a writing's turn goes no further: the session may

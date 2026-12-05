@@ -1636,13 +1636,10 @@ struct DevotionalAgentWorkspaceView: View {
             get: { selectedProvider.rawValue },
             set: { chosen in
                 // Set on what the file holds, not this pane's copy; see
-                // `AgentChatChoicesStore.setting`.
-                if let workspaceURL,
-                   let saved = try? AgentChatChoicesStore.setting(chosen, for: AgentChatChoices.providerKey, over: chatChoices, in: workspaceURL) {
-                    chatChoices = saved
-                } else {
-                    chatChoices.set(chosen, for: AgentChatChoices.providerKey)
-                }
+                // `AgentChatChoicesStore.picking`.
+                chatChoices = AgentChatChoicesStore.picking(
+                    chosen, for: AgentChatChoices.providerKey, over: chatChoices, in: workspaceURL
+                )
                 providerID = chosen
             }
         )

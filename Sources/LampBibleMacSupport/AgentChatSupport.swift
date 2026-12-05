@@ -502,6 +502,37 @@ public enum AgentChatChoicesStore {
         return updated
     }
 
+    /// What a pane's copy becomes when it picks `value` for `key`: what was
+    /// saved; where nothing could be saved, its copy as it was, since a turn
+    /// reads the file and a copy showing the pick would show what the turn
+    /// won't do; with no workspace yet, its copy with the pick.
+    public static func picking(
+        _ value: String, for key: String, over copy: AgentChatChoices, in workspace: URL?
+    ) -> AgentChatChoices {
+        guard let workspace else {
+            var picked = copy
+            picked.set(value, for: key)
+            return picked
+        }
+        return (try? setting(value, for: key, over: copy, in: workspace)) ?? copy
+    }
+
+    /// Ends a mode that acts unasked with the conversation it was chosen
+    /// for, as full access ends: where the chat's file holds one with a
+    /// warning on `surface`, it is set back to the asking mode. Returns the
+    /// choices as saved, nil where there was nothing to end.
+    @discardableResult
+    public static func endingUnaskedMode(
+        of provider: AgentChatWireProvider, on surface: AgentChatModeChoice.Surface, in workspace: URL
+    ) throws -> AgentChatChoices? {
+        let key = AgentChatModeChoice.defaultsKey(provider)
+        let choices = load(in: workspace)
+        guard let mode = AgentChatModelChoice.canonical(choices.value(for: key)),
+              AgentChatModeChoice.warning(mode, on: surface) != nil
+        else { return nil }
+        return try setting(AgentChatModeChoice.asking, for: key, over: choices, in: workspace)
+    }
+
     public static func save(_ choices: AgentChatChoices, in workspace: URL) throws {
         let url = url(in: workspace)
         try FileManager.default.createDirectory(
@@ -2279,9 +2310,13 @@ public struct AgentACPCatalogue: Equatable, Sendable {
     /// The reported modes a chat on `surface` may choose; where Antigravity
     /// reports none Lamp offers, the asking one, which every turn can ask
     /// for.
+    ///
+    /// One that asks is always among them, so a chat in a mode that acts
+    /// unasked can always go back.
     public func offeredModes(on surface: AgentChatModeChoice.Surface) -> [Choice] {
         let offered = modes.filter { AgentChatModeChoice.isOffered($0.value, on: surface) }
-        return offered.isEmpty ? [Choice(value: AgentChatModeChoice.asking, name: "Default")] : offered
+        let asks = offered.contains { AgentChatModeChoice.warning($0.value, on: surface) == nil }
+        return asks ? offered : [Choice(value: AgentChatModeChoice.asking, name: "Default")] + offered
     }
 
     /// The session modes a `session/new` result reports: its `modes`, or

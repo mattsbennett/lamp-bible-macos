@@ -392,12 +392,7 @@ struct AgentChatProviderChoice: View {
         let written = editsTheModelsVariant
             ? AgentChatOpenCodeVariants.applying(variant: trimmed, to: chatModel)
             : trimmed
-        if let workspace,
-           let saved = try? AgentChatChoicesStore.setting(written, for: writtenKey, over: chatChoices, in: workspace) {
-            chatChoices = saved
-        } else {
-            chatChoices.set(written, for: writtenKey)
-        }
+        chatChoices = AgentChatChoicesStore.picking(written, for: writtenKey, over: chatChoices, in: workspace)
         // A mode that acts without asking is chosen chat by chat, so no new
         // chat opens in one nobody chose for it.
         if kind == .mode, AgentChatModeChoice.warning(written, on: surface) != nil { return }
