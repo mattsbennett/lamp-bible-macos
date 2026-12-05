@@ -517,7 +517,8 @@ struct WritingEditorRedrawTests {
         let editor = String(try declaration(of: "DevotionalEditorView", in: try source("DevotionalEditorView.swift")))
         #expect(!editor.contains("@State private var content ="), "the text is the editor's own state again")
         #expect(editor.contains("markdownContent: pageTextBinding,"), "the page is not given the binding that leaves the editor alone")
-        #expect(editor.contains("prose.pageBinding { editorMode == .visual }"), "a report from a page out of sight would not reach the Markdown view")
+        #expect(editor.contains("let mode = $editorMode\n        return prose.pageBinding { mode.wrappedValue == .visual }"),
+                "a report from a page out of sight would not reach the Markdown view, or the page's binding keeps the editor")
         #expect(editor.contains("OwnObservationScope { agentWorkspacePane }"))
         #expect(editor.contains("        let _ = prose.hostRevision\n"), "text from the host would not reach the page")
         let code = editor

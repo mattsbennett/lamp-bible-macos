@@ -1357,7 +1357,11 @@ struct DevotionalEditorView: View, Equatable {
     /// companion document's is `activeTextBinding`, as before.
     private var pageTextBinding: Binding<String> {
         guard selectedWorkspaceDocumentID == nil else { return activeTextBinding }
-        return prose.pageBinding { editorMode == .visual }
+        // The mode alone, not the editor: the page's coordinator keeps this
+        // binding, and an editor kept with it would keep its own state,
+        // that coordinator among it, after the page is let go.
+        let mode = $editorMode
+        return prose.pageBinding { mode.wrappedValue == .visual }
     }
 
     private var activeSelectionBinding: Binding<NSRange> {
