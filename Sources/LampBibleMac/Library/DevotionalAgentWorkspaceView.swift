@@ -2033,7 +2033,7 @@ struct DevotionalAgentWorkspaceView: View {
         )
         if AgentChatProviderChoice.Kind.mode.isOffered(selectedProvider.wireProvider) {
             AgentChatProviderChoice(
-                kind: .mode, provider: selectedProvider, workspace: workspaceURL,
+                kind: .mode, provider: selectedProvider, workspace: workspaceURL, surface: .writing,
                 chatChoices: $chatChoices
             )
         }

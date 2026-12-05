@@ -308,7 +308,7 @@ struct ReaderChatSidebarView: View {
                         )
                         if AgentChatProviderChoice.Kind.mode.isOffered(provider.wireProvider) {
                             AgentChatProviderChoice(
-                                kind: .mode, provider: provider, workspace: workspace,
+                                kind: .mode, provider: provider, workspace: workspace, surface: .reader,
                                 chatChoices: $chatChoices
                             )
                         }

@@ -189,21 +189,35 @@ public enum AgentChatEffortChoice {
 /// Which of Antigravity's session modes a chat runs in.
 ///
 /// The modes are Antigravity's own, as its `session/new` reports them
-/// (`modes.availableModes`), with its names. Lamp offers those of them that
-/// still put every edit and command to Lamp as a permission request, where
-/// Lamp's rules answer it: a reader chat's read-only rule, a writing's
-/// confinement to its workspace and its launch files, a command put to the
-/// person. `default` asks "before edits and commands"; `plan` is the one
-/// Antigravity counts as strict, and plans before it acts.
+/// (`modes.availableModes`), with its names. What Lamp offers depends on
+/// the chat (`Surface`).
 ///
-/// Held back (`heldBack`), as Antigravity describes them: `accept-edits`
-/// ("Approve file edits in the workspace without asking") would write a
-/// writing's launch files, and change a reader chat's workspace, without
-/// Lamp seeing it; `auto` ("Approve edits and safe commands") would also
-/// run commands nobody was asked about. A mode Lamp has not met is held
-/// back too: only those in `offered` are ever sent. Offering a held-back
-/// mode is moving it from one list to the other.
+/// Everywhere: the modes that still put every edit and command to Lamp as a
+/// permission request, where Lamp's rules answer it. `default` asks "before
+/// edits and commands"; `plan` is the one Antigravity counts as strict, and
+/// plans before it acts.
+///
+/// In a writing, also the two in which Antigravity acts without asking
+/// (owner, 2026-12-04), each with a warning (`warning`): `accept-edits`
+/// ("Approve file edits in the workspace without asking") and `auto`
+/// ("Approve edits and safe commands", which also edits files outside the
+/// workspace inside a version-controlled folder). What Lamp does after a
+/// turn still holds: the draft is compared with the writing and the
+/// assistant's changes marked for review. What only a permission request
+/// guarded does not: the writing's launch files (`startsAProvider`), and
+/// its instructions, which nothing checks or writes again after an
+/// Antigravity turn, and commands, which go unasked in `auto`.
+///
+/// In a reader chat they are held back (`heldBack`): it is read-only by
+/// design, and its rule sees only what is asked. A mode Lamp has not met is
+/// held back everywhere: only those `offered` are ever sent.
 public enum AgentChatModeChoice {
+    /// The chat a mode is chosen for.
+    public enum Surface: Sendable {
+        case writing
+        case reader
+    }
+
     public static func defaultsKey(_ provider: AgentChatWireProvider) -> String {
         "chat.mode.\(provider.rawValue)"
     }
@@ -212,38 +226,67 @@ public enum AgentChatModeChoice {
     /// does not offer.
     public static let asking = "default"
 
-    /// The modes Antigravity reports that Lamp holds back, with why: in
-    /// each, Antigravity acts without asking, so Lamp's rules never see it.
-    /// Kept as a list so that offering one later is a change here.
-    public static let heldBack: [String: String] = [
-        "accept-edits": "approves file edits in the workspace without asking",
-        "auto": "approves edits and runs sandboxed commands without asking",
+    /// The modes in which every edit and command still reaches Lamp.
+    static let asks = [asking, "plan"]
+
+    /// The modes in which Antigravity acts without asking, with what each
+    /// lets it do: offered in a writing with this as its warning, held back
+    /// in a reader chat.
+    static let actsWithoutAsking: [(mode: String, warning: String)] = [
+        ("accept-edits", "Lets the assistant change this writing’s files, its instructions included, without asking Lamp."),
+        ("auto", "Lets the assistant change files, this writing’s instructions included, and run terminal commands without asking Lamp."),
     ]
 
-    /// The modes in which every edit and command still reaches Lamp.
-    public static let offered = [asking, "plan"]
+    /// The modes Lamp sends on `surface`, in the order its menu shows them.
+    public static func offered(on surface: Surface) -> [String] {
+        switch surface {
+        case .writing: asks + actsWithoutAsking.map(\.mode)
+        case .reader: asks
+        }
+    }
 
-    /// Whether Lamp lets a chat run in `mode`, byte for byte: what is sent
-    /// is one of Lamp's own spellings.
-    public static func isOffered(_ mode: String) -> Bool {
-        offered.contains { $0.utf8.elementsEqual(mode.utf8) }
+    /// The modes Antigravity reports that Lamp holds back on `surface`,
+    /// with why.
+    public static func heldBack(on surface: Surface) -> [String: String] {
+        switch surface {
+        case .writing: [:]
+        case .reader: [
+            "accept-edits": "approves file edits in the workspace without asking",
+            "auto": "approves edits and runs sandboxed commands without asking",
+        ]
+        }
+    }
+
+    /// Whether Lamp lets a chat on `surface` run in `mode`, byte for byte:
+    /// what is sent is one of Lamp's own spellings.
+    public static func isOffered(_ mode: String, on surface: Surface) -> Bool {
+        offered(on: surface).contains { $0.utf8.elementsEqual(mode.utf8) }
     }
 
     /// The mode a turn sets on its session: the chat's choice where Lamp
-    /// offers it, else the asking one.
-    public static func sessionMode(for chosen: String?) -> String {
+    /// offers it on `surface`, else the asking one.
+    public static func sessionMode(for chosen: String?, on surface: Surface) -> String {
         guard let chosen = AgentChatModelChoice.canonical(chosen) else { return asking }
-        return offered.first { $0.utf8.elementsEqual(chosen.utf8) } ?? asking
+        return offered(on: surface).first { $0.utf8.elementsEqual(chosen.utf8) } ?? asking
     }
 
-    /// Why a mode Antigravity reports is not offered, for its menu.
-    public static func heldBackReason(_ mode: String) -> String {
-        let what = heldBack[mode].map { "Antigravity \($0)" } ?? "Antigravity would act without asking first"
-        return "Lamp doesn’t offer this mode: in it \(what), so Lamp couldn’t answer for what it does."
+    /// What a mode offered on `surface` lets the assistant do unasked, said
+    /// where it is offered and where it is shown chosen; nil for one that
+    /// asks.
+    public static func warning(_ mode: String, on surface: Surface) -> String? {
+        guard isOffered(mode, on: surface) else { return nil }
+        return actsWithoutAsking.first { $0.mode.utf8.elementsEqual(mode.utf8) }?.warning
+    }
+
+    /// Why a mode Antigravity reports is not offered on `surface`, for its
+    /// menu.
+    public static func heldBackReason(_ mode: String, on surface: Surface) -> String {
+        let what = heldBack(on: surface)[mode].map { "Antigravity \($0)" } ?? "Antigravity would act without asking first"
+        return "Lamp doesn’t offer this mode here: in it \(what), so Lamp couldn’t answer for what it does."
     }
 
     public static func hint(_ provider: AgentChatWireProvider) -> String {
-        "How Antigravity works through a message. Lamp offers the modes that ask before every edit and command."
+        "How Antigravity works through a message."
     }
 }
 
@@ -2233,10 +2276,11 @@ public struct AgentACPCatalogue: Equatable, Sendable {
         self.modes = modes
     }
 
-    /// The reported modes a chat may choose; where Antigravity reports
-    /// none Lamp offers, the asking one, which every turn can ask for.
-    public var offeredModes: [Choice] {
-        let offered = modes.filter { AgentChatModeChoice.isOffered($0.value) }
+    /// The reported modes a chat on `surface` may choose; where Antigravity
+    /// reports none Lamp offers, the asking one, which every turn can ask
+    /// for.
+    public func offeredModes(on surface: AgentChatModeChoice.Surface) -> [Choice] {
+        let offered = modes.filter { AgentChatModeChoice.isOffered($0.value, on: surface) }
         return offered.isEmpty ? [Choice(value: AgentChatModeChoice.asking, name: "Default")] : offered
     }
 
@@ -2334,7 +2378,8 @@ public enum AgentACPRun {
     }
 
     /// What a turn sets on its session before the prompt, in order. First
-    /// the mode: the chat's choice where Lamp offers it, else `default` —
+    /// the mode: the chat's choice where Lamp offers it on `surface` (the
+    /// least, a reader chat's, unless said), else `default` —
     /// "Ask before edits and commands, per your permission settings" —
     /// whatever the reader's own `agentMode` says, because since 1.5.7 an
     /// unset one means `auto`, which approves edits and safe commands
@@ -2342,10 +2387,11 @@ public enum AgentACPRun {
     /// thinking level, as Antigravity names its config options. Set on every
     /// turn: a cold resume reports the defaults.
     public static func configuration(
-        sessionID: String, model: String?, effort: String?, mode: String? = nil
+        sessionID: String, model: String?, effort: String?, mode: String? = nil,
+        surface: AgentChatModeChoice.Surface = .reader
     ) -> [(method: String, params: [String: Any])] {
         var requests: [(method: String, params: [String: Any])] = [
-            ("session/set_mode", ["sessionId": sessionID, "modeId": AgentChatModeChoice.sessionMode(for: mode)]),
+            ("session/set_mode", ["sessionId": sessionID, "modeId": AgentChatModeChoice.sessionMode(for: mode, on: surface)]),
         ]
         if let model = AgentChatModelChoice.canonical(model) {
             requests.append(("session/set_config_option", ["sessionId": sessionID, "configId": "model", "value": model]))

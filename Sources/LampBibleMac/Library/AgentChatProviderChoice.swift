@@ -79,6 +79,9 @@ struct AgentChatProviderChoice: View {
     /// keeps its own choice beside its transcript, which is what lets one
     /// window run a model another window is not on.
     let workspace: URL?
+    /// Which chat a mode is chosen for, which decides the modes offered
+    /// (`AgentChatModeChoice`): a reader chat's unless said.
+    var surface: AgentChatModeChoice.Surface = .reader
 
     // One key per provider and kind, because a name means nothing to another
     // provider. Stored properties rather than one dynamic key: `@AppStorage`
@@ -172,7 +175,7 @@ struct AgentChatProviderChoice: View {
             case .model: return antigravity.models.map(\.value)
             case .effort:
                 if let levels = antigravity.levels(for: chatModel) { return levels.map(\.value) }
-            case .mode: return antigravity.offeredModes.map(\.value)
+            case .mode: return antigravity.offeredModes(on: surface).map(\.value)
             }
         }
         return kind.offered(wire)
@@ -182,7 +185,7 @@ struct AgentChatProviderChoice: View {
     /// menu but not chosen, so the reader knows they exist and why.
     private var heldBack: [String] {
         guard kind == .mode, let antigravity else { return [] }
-        return antigravity.modes.map(\.value).filter { !AgentChatModeChoice.isOffered($0) }
+        return antigravity.modes.map(\.value).filter { !AgentChatModeChoice.isOffered($0, on: surface) }
     }
 
     /// What a menu calls a value: the provider's own name where it gives one.
@@ -207,8 +210,15 @@ struct AgentChatProviderChoice: View {
     /// counts as none: the turn asks for the asking mode instead.
     private var chosen: String? {
         let chosen = AgentChatModelChoice.canonical(value)
-        if kind == .mode, let mode = chosen, !AgentChatModeChoice.isOffered(mode) { return nil }
+        if kind == .mode, let mode = chosen, !AgentChatModeChoice.isOffered(mode, on: surface) { return nil }
         return chosen
+    }
+
+    /// What the chosen mode lets the assistant do without asking, if it
+    /// acts unasked.
+    private var chosenWarning: String? {
+        guard kind == .mode, let chosen else { return nil }
+        return AgentChatModeChoice.warning(chosen, on: surface)
     }
 
     /// Whether this setting can reach the provider as things stand.
@@ -249,6 +259,11 @@ struct AgentChatProviderChoice: View {
                             choose(option)
                         } label: {
                             Label(title(option), systemImage: isChecked(option) ? "checkmark" : "")
+                            // A menu draws a second line of a label as its
+                            // subtitle, under the name.
+                            if kind == .mode, let warning = AgentChatModeChoice.warning(option, on: surface) {
+                                Text(warning)
+                            }
                         }
                     }
                 }
@@ -257,7 +272,7 @@ struct AgentChatProviderChoice: View {
                     ForEach(heldBack, id: \.self) { option in
                         Button(title(option)) {}
                             .disabled(true)
-                            .help(AgentChatModeChoice.heldBackReason(option))
+                            .help(AgentChatModeChoice.heldBackReason(option, on: surface))
                     }
                 }
                 // A mode is one Antigravity reports, never one typed: a
@@ -277,6 +292,7 @@ struct AgentChatProviderChoice: View {
         } label: {
             ChatControlMenuLabel(
                 title: chosen.map(title) ?? kind.defaultLabel,
+                systemImage: chosenWarning == nil ? nil : "exclamationmark.triangle",
                 isPlaceholder: chosen == nil,
                 // Capped rather than sized to its content: a qualified model
                 // name runs to forty characters, and in the reader's sidebar
@@ -295,6 +311,7 @@ struct AgentChatProviderChoice: View {
         .help(helpText)
         .accessibilityLabel(kind.title)
         .accessibilityValue(chosen.map(title) ?? (kind == .mode ? title(AgentChatModeChoice.asking) : defaultTitle))
+        .accessibilityHint(chosenWarning ?? "")
         .popover(isPresented: $isEditing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(kind.title).font(.headline)
@@ -340,7 +357,8 @@ struct AgentChatProviderChoice: View {
             return "\(kind.title): whatever \(provider.shortName) uses by default"
         }
         let named = title(chosen)
-        return named == chosen ? "\(kind.title): \(chosen)" : "\(kind.title): \(named) (\(chosen))"
+        let said = named == chosen ? "\(kind.title): \(chosen)" : "\(kind.title): \(named) (\(chosen))"
+        return chosenWarning.map { "\(said). \($0)" } ?? said
     }
 
     /// Why this control cannot be set. OpenCode has no effort setting of its
@@ -380,6 +398,9 @@ struct AgentChatProviderChoice: View {
         } else {
             chatChoices.set(written, for: writtenKey)
         }
+        // A mode that acts without asking is chosen chat by chat, so no new
+        // chat opens in one nobody chose for it.
+        if kind == .mode, AgentChatModeChoice.warning(written, on: surface) != nil { return }
         // And what the app remembers, so the next new chat opens on this one's
         // choice rather than on the provider's default. Chats already open keep
         // what was pinned into them.

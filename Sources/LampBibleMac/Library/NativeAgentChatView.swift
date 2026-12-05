@@ -879,13 +879,14 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                     // error is in the output) and the turn goes on without it;
                     // any other error ends the turn.
                     if message["error"] != nil, method == "session/set_mode" {
-                        // Without a mode that asks, actions the session's own
-                        // mode approves would never reach Lamp's rule: a
-                        // resumed session keeps the mode it last had, and a
-                        // new one may open on the reader's own.
+                        // Not in the mode the chat chose, the session acts as
+                        // its own mode says, which may approve what never
+                        // reaches Lamp's rule: a resumed session keeps the
+                        // mode it last had, and a new one may open on the
+                        // reader's own.
                         refusal = mode.isReadOnly
                             ? "Antigravity wouldn’t switch to asking before it acts, so Lamp didn’t send this reader question."
-                            : "Antigravity wouldn’t switch to a mode that asks before it acts, so Lamp didn’t send this message."
+                            : "Antigravity wouldn’t switch to the mode this chat is set to, so Lamp didn’t send this message."
                         failed = true
                         break reading
                     }
@@ -908,7 +909,8 @@ final class AgentCLIProcessRunner: @unchecked Sendable {
                         }
                         stateLock.lock(); session = sessionID; stateLock.unlock()
                         configurationQueue = AgentACPRun.configuration(
-                            sessionID: sessionID, model: model, effort: effort, mode: sessionMode
+                            sessionID: sessionID, model: model, effort: effort, mode: sessionMode,
+                            surface: mode.isReadOnly ? .reader : .writing
                         )
                         if isCancelled { break reading }
                         if !configurationQueue.isEmpty {

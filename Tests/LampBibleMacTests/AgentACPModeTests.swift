@@ -1,11 +1,12 @@
 import Foundation
+import LampCore
 import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
 
-/// Antigravity's session modes: those it reports, offered where every edit
-/// and command still reaches Lamp's rules, and the chosen one sent on every
-/// turn and kept with the chat.
+/// Antigravity's session modes: those it reports, offered by chat (all four
+/// in a writing, the two that ask in a reader chat), and the chosen one sent
+/// on every turn and kept with the chat.
 struct AgentACPModeTests {
     /// What `agy acp` 1.5.14 answered `session/new` on 2026-12-04, its
     /// models left out.
@@ -22,15 +23,18 @@ struct AgentACPModeTests {
         #expect(modes.map(\.value) == ["default", "accept-edits", "auto", "plan"])
         #expect(modes.map(\.name) == ["Default", "Accept edits", "Auto", "Plan"])
         let catalogue = AgentACPCatalogue(models: [], defaultModel: nil, levels: [:], modes: modes)
-        // Those that would act without asking are held back.
-        #expect(catalogue.offeredModes.map(\.value) == ["default", "plan"])
+        // A writing offers all four; a reader chat holds back those that
+        // would act without asking.
+        #expect(catalogue.offeredModes(on: .writing).map(\.value) == ["default", "accept-edits", "auto", "plan"])
+        #expect(catalogue.offeredModes(on: .reader).map(\.value) == ["default", "plan"])
         #expect(catalogue.modeName("plan") == "Plan")
         // Read from the mode option where `modes` is missing.
         var optionOnly = try opened()
         optionOnly["modes"] = nil
         #expect(AgentACPCatalogue.modes(in: optionOnly).map(\.value) == ["default", "accept-edits", "auto", "plan"])
-        // A mode Lamp hasn't met is held back too.
-        #expect(!AgentChatModeChoice.isOffered("yolo"))
+        // A mode Lamp hasn't met is held back everywhere.
+        #expect(!AgentChatModeChoice.isOffered("yolo", on: .writing))
+        #expect(!AgentChatModeChoice.isOffered("yolo", on: .reader))
     }
 
     /// An Antigravity that reports no mode Lamp offers, or none at all,
@@ -40,9 +44,10 @@ struct AgentACPModeTests {
         bare["modes"] = nil
         bare["configOptions"] = nil
         let none = AgentACPCatalogue(models: [], defaultModel: nil, levels: [:], modes: AgentACPCatalogue.modes(in: bare))
-        #expect(none.offeredModes.map(\.value) == ["default"])
+        #expect(none.offeredModes(on: .writing).map(\.value) == ["default"])
+        #expect(none.offeredModes(on: .reader).map(\.value) == ["default"])
         let onlyHeld = AgentACPCatalogue(models: [], defaultModel: nil, levels: [:], modes: [.init(value: "auto", name: "Auto")])
-        #expect(onlyHeld.offeredModes.map(\.value) == ["default"])
+        #expect(onlyHeld.offeredModes(on: .reader).map(\.value) == ["default"])
     }
 
     /// The probe reads the modes from a reply that names no models.
@@ -68,16 +73,32 @@ struct AgentACPModeTests {
         let catalogue = try #require(probed.catalogue)
         #expect(catalogue.models.isEmpty)
         #expect(catalogue.modes.map(\.value) == ["default", "accept-edits", "auto", "plan"])
-        #expect(catalogue.offeredModes.map(\.value) == ["default", "plan"])
+        #expect(catalogue.offeredModes(on: .reader).map(\.value) == ["default", "plan"])
+        #expect(catalogue.offeredModes(on: .writing).count == 4)
     }
 
-    /// Held back in one place, each with its reason, and never sent.
-    @Test func theHeldBackModesAreListedWithTheirReasons() {
-        #expect(Set(AgentChatModeChoice.heldBack.keys) == ["accept-edits", "auto"])
-        for mode in AgentChatModeChoice.heldBack.keys {
-            #expect(!AgentChatModeChoice.isOffered(mode))
-            #expect(AgentChatModeChoice.sessionMode(for: mode) == "default")
-            #expect(AgentChatModeChoice.heldBackReason(mode).contains("without asking"))
+    /// The two that act without asking: held back in a reader chat, each
+    /// with its reason, and never sent there; offered in a writing, each
+    /// with its warning.
+    @Test func theModesThatActUnaskedAreWarnedOfInAWritingAndHeldBackInTheReader() {
+        #expect(Set(AgentChatModeChoice.heldBack(on: .reader).keys) == ["accept-edits", "auto"])
+        #expect(AgentChatModeChoice.heldBack(on: .writing).isEmpty)
+        for mode in ["accept-edits", "auto"] {
+            #expect(!AgentChatModeChoice.isOffered(mode, on: .reader))
+            #expect(AgentChatModeChoice.sessionMode(for: mode, on: .reader) == "default")
+            #expect(AgentChatModeChoice.heldBackReason(mode, on: .reader).contains("without asking"))
+            #expect(AgentChatModeChoice.warning(mode, on: .reader) == nil)
+            #expect(AgentChatModeChoice.isOffered(mode, on: .writing))
+            #expect(AgentChatModeChoice.sessionMode(for: mode, on: .writing) == mode)
+            let warning = AgentChatModeChoice.warning(mode, on: .writing)
+            #expect(warning != nil)
+            #expect(warning?.contains("without asking Lamp") == true)
+            #expect(warning?.contains("instructions") == true)
+        }
+        #expect(AgentChatModeChoice.warning("auto", on: .writing)?.contains("terminal commands") == true)
+        #expect(AgentChatModeChoice.warning("accept-edits", on: .writing)?.contains("terminal") == false)
+        for asking in ["default", "plan"] {
+            #expect(AgentChatModeChoice.warning(asking, on: .writing) == nil)
         }
     }
 
@@ -142,14 +163,23 @@ struct AgentACPModeTests {
     }
 
     @Test func aTurnAsksForTheChosenModeOnlyWhereLampOffersIt() {
-        func mode(_ chosen: String?) -> String? {
-            AgentACPRun.configuration(sessionID: "s1", model: nil, effort: nil, mode: chosen).first?.params["modeId"] as? String
+        func mode(_ chosen: String?, on surface: AgentChatModeChoice.Surface) -> String? {
+            AgentACPRun.configuration(sessionID: "s1", model: nil, effort: nil, mode: chosen, surface: surface)
+                .first?.params["modeId"] as? String
         }
-        #expect(mode("plan") == "plan")
-        #expect(mode(" plan ") == "plan")
-        for held in [nil, "", " ", "accept-edits", "auto", "yolo", "default", "Plan"] as [String?] {
-            #expect(mode(held) == "default", "\(String(describing: held))")
+        for surface in [AgentChatModeChoice.Surface.reader, .writing] {
+            #expect(mode("plan", on: surface) == "plan")
+            #expect(mode(" plan ", on: surface) == "plan")
+            for held in [nil, "", " ", "yolo", "default", "Plan", "Auto"] as [String?] {
+                #expect(mode(held, on: surface) == "default", "\(String(describing: held))")
+            }
         }
+        for unasked in ["accept-edits", "auto"] {
+            #expect(mode(unasked, on: .reader) == "default")
+            #expect(mode(unasked, on: .writing) == unasked)
+        }
+        // Unsaid, the reader's.
+        #expect(AgentACPRun.configuration(sessionID: "s1", model: nil, effort: nil, mode: "auto").first?.params["modeId"] as? String == "default")
         #expect(AgentACPRun.configuration(sessionID: "s1", model: nil, effort: nil, mode: "plan").first?.method == "session/set_mode")
     }
 
@@ -186,8 +216,10 @@ struct AgentACPModeRunTests {
     }
 
     /// Answers each request in turn, the mode with an error where
-    /// `refusesMode`, and ends the turn with a reply.
-    private func fake(refusesMode: Bool = false) throws -> Fake {
+    /// `refusesMode`, and ends the turn with a reply. `writesDraft`: what the
+    /// turn writes to the writing's draft before replying, asking nobody, as
+    /// a mode that acts unasked does.
+    private func fake(refusesMode: Bool = false, writesDraft: String? = nil) throws -> Fake {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agy-mode-\(UUID().uuidString)", isDirectory: true)
         let fake = Fake(folder: folder)
         try FileManager.default.createDirectory(at: fake.workspace, withIntermediateDirectories: true)
@@ -203,6 +235,9 @@ struct AgentACPModeRunTests {
             #"read -r l; printf '%s\n' "$l" >> "$log"; echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'"#,
             #"read -r l; printf '%s\n' "$l" >> "$log"; "# + modeAnswer,
             #"read -r l || exit 0; printf '%s\n' "$l" >> "$log""#,
+            writesDraft.map {
+                "printf '%s' \(quoted($0)) > \(quoted(fake.workspace.appendingPathComponent(DevotionalAgentWorkspaceStore.draftFilename).path))"
+            } ?? ":",
             #"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}'"#,
             #"echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
             #"while read -r l; do printf '%s\n' "$l" >> "$log"; done; exit 0"#,
@@ -245,13 +280,89 @@ struct AgentACPModeRunTests {
         #expect(modesSent(fake) == ["plan"])
         #expect(methodsSent(fake).contains("session/prompt"))
         #expect(AgentChatChoicesStore.load(in: fake.workspace).value(for: AgentChatModeChoice.defaultsKey(.antigravity)) == "plan")
-        // A held-back mode written into the chat's choices by hand is not
-        // sent: the turn asks for the asking mode.
-        choices.set("auto", for: AgentChatModeChoice.defaultsKey(.antigravity))
+        // A mode Lamp has not met, written into the chat's choices by hand,
+        // is not sent: the turn asks for the asking mode.
+        choices.set("yolo", for: AgentChatModeChoice.defaultsKey(.antigravity))
         try AgentChatChoicesStore.save(choices, in: fake.workspace)
         try? FileManager.default.removeItem(at: fake.log)
         #expect(await model.send("Now write it", contextualPrompt: "Now write it", inConversation: model.conversationID))
         #expect(modesSent(fake) == ["default"])
+    }
+
+    /// A writing's chat chosen to act unasked asks its session for that mode.
+    @Test(arguments: ["accept-edits", "auto"])
+    func aWritingTurnIsSentTheModeThatActsUnasked(_ chosen: String) async throws {
+        let fake = try fake()
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        var choices = AgentChatChoices()
+        choices.set(chosen, for: AgentChatModeChoice.defaultsKey(.antigravity))
+        try AgentChatChoicesStore.save(choices, in: fake.workspace)
+        let model = NativeAgentChatModel(provider: .antigravity, workspace: fake.workspace, mode: .writing)
+        model.load()
+        model.executableForTesting = fake.script.path
+        #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
+        #expect(modesSent(fake) == [chosen])
+        #expect(methodsSent(fake).last == "session/prompt")
+    }
+
+    /// A reader chat's choices file edited by hand to ask for `auto` is sent
+    /// the asking mode: the reader never offers it, and never sends it.
+    @Test func aReaderAskedForAutoByHandIsSentDefault() async throws {
+        let fake = try fake()
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        let reader = fake.folder.appendingPathComponent("AgentWorkspaces/Reader/r1", isDirectory: true)
+        try FileManager.default.createDirectory(at: reader, withIntermediateDirectories: true)
+        var choices = AgentChatChoices()
+        choices.set("auto", for: AgentChatModeChoice.defaultsKey(.antigravity))
+        try AgentChatChoicesStore.save(choices, in: reader)
+        let configuration = LampAgentMCPConfiguration(
+            helperExecutableURL: fake.folder.appendingPathComponent("lamp-mcp"),
+            libraryRootURL: fake.folder.appendingPathComponent("Library", isDirectory: true),
+            policyURL: reader.appendingPathComponent(".lamp/module-policy.json")
+        )
+        let model = NativeAgentChatModel(provider: .antigravity, workspace: reader, mode: .reader(configuration))
+        model.load()
+        model.executableForTesting = fake.script.path
+        #expect(await model.send("Explain John 1", contextualPrompt: "Explain John 1", inConversation: model.conversationID))
+        #expect(modesSent(fake) == ["default"])
+        #expect(methodsSent(fake).last == "session/prompt")
+    }
+
+    /// What Lamp does after a turn holds in a mode that acts unasked: the
+    /// assistant writes the draft with no permission request, and the
+    /// draft, compared with the writing, is taken in and its change marked
+    /// for review under the turn.
+    @Test(arguments: ["accept-edits", "auto"])
+    func aDraftWrittenUnaskedIsStillMarkedForReview(_ chosen: String) async throws {
+        let fake = try fake(writesDraft: "One deux three.")
+        defer { try? FileManager.default.removeItem(at: fake.folder) }
+        try await DevotionalAgentWorkspaceStore.writeDraftContent("One two three.", to: fake.workspace)
+        let reconciler = DevotionalAgentDraftReconciler(workspace: fake.workspace, writingID: "writing-1", applicationSupportURL: nil)
+        _ = try await reconciler.synchronize(writing: "One two three.")
+        var choices = AgentChatChoices()
+        choices.set(chosen, for: AgentChatModeChoice.defaultsKey(.antigravity))
+        try AgentChatChoicesStore.save(choices, in: fake.workspace)
+        let model = NativeAgentChatModel(provider: .antigravity, workspace: fake.workspace, mode: .writing)
+        model.load()
+        model.executableForTesting = fake.script.path
+        #expect(await model.send("Translate one word", contextualPrompt: "Translate one word", inConversation: model.conversationID))
+        #expect(modesSent(fake) == [chosen])
+        // Nothing was asked of Lamp: no answer to a permission request went
+        // back.
+        #expect(!requests(fake).contains { $0["method"] == nil && $0["result"] != nil })
+
+        let store = LampWritingReviewStore(rootURL: fake.folder.appendingPathComponent("library", isDirectory: true))
+        let turn = UUID()
+        let taking = try await DevotionalAgentDraftReconciler(
+            workspace: fake.workspace, writingID: "writing-1", applicationSupportURL: nil
+        ).reconcile(writing: "One two three.", turnID: turn)
+        #expect(taking.outcome == .take("One deux three."))
+        WritingReviewChanges(writingID: "writing-1", store: store).make(taking.reviewChanges)
+        await WritingReviewWork.shared.drained()
+        let text = "One deux three."
+        let marked = try store.review(writingID: "writing-1").highlightedRanges(in: text).map { (text as NSString).substring(with: $0) }
+        #expect(marked == ["deux"])
+        #expect(try store.review(writingID: "writing-1").marks.first?.turnID == turn)
     }
 
     /// Refused the mode, a writing's turn goes no further: the session may
@@ -266,6 +377,6 @@ struct AgentACPModeRunTests {
         #expect(modesSent(fake) == ["plan"])
         #expect(methodsSent(fake) == ["initialize", "session/new", "session/set_mode"])
         #expect(result.exitCode != 0)
-        #expect(result.launchError?.contains("wouldn’t switch to a mode that asks") == true)
+        #expect(result.launchError?.contains("wouldn’t switch to the mode this chat is set to") == true)
     }
 }
