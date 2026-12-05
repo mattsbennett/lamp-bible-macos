@@ -4102,6 +4102,9 @@ final class NativeAgentChatModel: ObservableObject {
         // starts until `finish`.
         runHasEnded = true
         defer { runHasEnded = false }
+        #if DEBUG
+        await beforeLampFilesCheckForTesting?()
+        #endif
         let lampFiles = checksLampFiles
             ? await DevotionalAgentWorkspaceStore.restoreLampFiles(
                 in: workspace, lampServer: lampServerForLampFiles, digestsAtStart: lampFilesAtStart
@@ -4357,6 +4360,9 @@ final class NativeAgentChatModel: ObservableObject {
     /// Lamp's server a test's writing is checked against after a turn, where
     /// the app's helper isn't there to make one.
     var lampServerForTesting: LampAgentMCPConfiguration?
+    /// Run once a writing turn's run has ended, before Lamp's files are
+    /// checked: where a test looks at what the chat offers meanwhile.
+    var beforeLampFilesCheckForTesting: (@MainActor () async -> Void)?
     private var lampServerForLampFiles: LampAgentMCPConfiguration? {
         lampServerForTesting ?? WritingChatTurns.mcpConfiguration(forWorkspace: workspace)
     }
@@ -5307,7 +5313,9 @@ final class NativeAgentChatModel: ObservableObject {
     /// `reserved`: whether the message is the one being sent, asked again as
     /// its steer is written, when its own reservation is not another's.
     func offersStopAndSend(for message: AgentChatQueue.Message, paneCanSend: Bool = true, reserved: Bool = false) -> Bool {
-        AgentChatSteering.isOffered(provider: provider.wireProvider, AgentChatSteering.Conditions(
+        // Not once the run has ended: there is no reply left to stop, and
+        // the message is sent next in any case.
+        !runHasEnded && AgentChatSteering.isOffered(provider: provider.wireProvider, AgentChatSteering.Conditions(
             running: isRunning, stopping: cancelRequested, quitting: KeptAgentChats.isQuitting,
             aiFeaturesOn: isAIFeaturesOn(), heldByTerminal: AgentTerminalHolds.shared.isHeld(in: workspace),
             sameConversation: stillBelongs(message),

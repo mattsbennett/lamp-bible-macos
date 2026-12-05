@@ -11,8 +11,8 @@ import Testing
 ///
 /// Each turn runs a fake provider: a script in the provider's place that
 /// does what the test asks to the writing's folder, then ends the turn. For
-/// every provider but Antigravity it ends without a reply, which is a failed
-/// turn, the case where nothing else of the turn's end is reached.
+/// every provider but Antigravity it ends without a reply: failed, the case
+/// where nothing else of the turn's end is reached, or silent.
 @MainActor
 @Suite(.serialized)
 struct WritingLampFilesTests {
@@ -52,7 +52,9 @@ struct WritingLampFilesTests {
     /// its help, Codex's login) are answered and do nothing. With `waits`,
     /// the turn goes on after its work, until it is stopped.
     /// `exitCode`: how a provider other than Antigravity ends, 0 being a
-    /// turn with no reply and anything else a failed one.
+    /// turn with no reply and anything else a failed one. Codex's turn runs
+    /// over its app server as far as the turn's start, does the work there,
+    /// and then fails, or completes with nothing said.
     private func fake(_ writing: Writing, provider: AIProviderCLI, action: String, waits: Bool = false, exitCode: Int32 = 0) throws {
         let version = switch provider {
         case .claude: "2.1.300 (Claude Code)"
@@ -64,6 +66,17 @@ struct WritingLampFilesTests {
             #"case "$1" in --version) echo "\#(version)"; exit 0;; --help|-h|login) exit 0;; esac"#,
             action,
         ]
+        if provider == .codex {
+            lines = [lines[0], lines[1]] + [
+                #"[ "$1" = "app-server" ] || exit 0"#,
+                #"read -r l; echo '{"id":1,"result":{}}'"#,
+                #"read -r l"#,
+                #"read -r l; case "$l" in *'"danger-full-access"'*) echo '{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never"}}';; *) echo '{"id":2,"result":{"thread":{"id":"t1"},"sandbox":{"type":"workspaceWrite","writableRoots":[],"networkAccess":false,"excludeTmpdirEnvVar":false,"excludeSlashTmp":false},"approvalPolicy":"on-request"}}';; esac"#,
+                #"read -r l; case "$l" in *'"turn/start"'*) ;; *) exit 9;; esac; echo '{"id":3,"result":{"turn":{"id":"u1"}}}'"#,
+                #"echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1"}}}'"#,
+                action,
+            ]
+        }
         if provider == .antigravity {
             // Through a whole turn over ACP, ending with a reply: each
             // request answered by its id, whatever Lamp asks before the
@@ -87,6 +100,12 @@ struct WritingLampFilesTests {
             // Bounded, so a test that never stops it doesn't hang.
             lines.append(#"n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done"#)
         }
+        if provider == .codex {
+            lines += [
+                #"echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"\#(exitCode == 0 ? "completed" : "failed")"}}}'"#,
+                #"while read -r l; do :; done"#,
+            ]
+        }
         if provider == .antigravity {
             lines += [
                 #"echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}}}'"#,
@@ -94,7 +113,7 @@ struct WritingLampFilesTests {
                 #"while read -r l; do :; done"#,
             ]
         }
-        lines.append(provider == .antigravity ? "exit 0" : "exit \(exitCode)")
+        lines.append(provider == .antigravity || provider == .codex ? "exit 0" : "exit \(exitCode)")
         try lines.joined(separator: "\n").write(to: writing.script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: writing.script.path)
     }
@@ -123,13 +142,25 @@ struct WritingLampFilesTests {
         return lstat(url.path, &info) == 0 ? UInt64(info.st_ino) : nil
     }
 
+    /// How a turn ended, by kind alone.
+    private func ending(_ outcome: AgentTurnNotifications.Outcome?) -> String {
+        switch outcome {
+        case .replied: "replied"
+        case .failed: "failed"
+        case .notice: "silent"
+        case .stoppedByLamp: "stopped by Lamp"
+        case nil: "none"
+        }
+    }
+
     /// For every provider, and a turn that fails or ends with no reply as
     /// well as one that replies: a turn that rewrites `AGENTS.md` ends with
     /// Lamp's instructions back, and one line saying so.
     @Test(arguments: [
-        (AIProviderCLI.claude, 1), (.claude, 0), (.codex, 1), (.openCode, 1), (.openCode, 0), (.antigravity, 0),
-    ] as [(AIProviderCLI, Int32)])
-    func aTurnThatRewritesTheInstructionsEndsWithThemRestored(_ provider: AIProviderCLI, exitCode: Int32) async throws {
+        (AIProviderCLI.claude, 1, "failed"), (.claude, 0, "silent"), (.codex, 1, "failed"), (.codex, 0, "silent"),
+        (.openCode, 1, "failed"), (.openCode, 0, "silent"), (.antigravity, 0, "replied"),
+    ] as [(AIProviderCLI, Int32, String)])
+    func aTurnThatRewritesTheInstructionsEndsWithThemRestored(_ provider: AIProviderCLI, exitCode: Int32, ended: String) async throws {
         let writing = try await writing()
         defer { try? FileManager.default.removeItem(at: writing.folder) }
         let instructions = try #require(writing.bytes("AGENTS.md"))
@@ -137,8 +168,8 @@ struct WritingLampFilesTests {
         let model = chat(writing, provider: provider)
         #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
         #expect(FileManager.default.fileExists(atPath: writing.started.path))
-        // The turn ended as it was meant to: in a failure, or not.
-        #expect((model.errorMessage != nil) == (provider != .antigravity), "\(String(describing: model.errorMessage))")
+        // The turn ended as it was meant to: failed, silent or replied.
+        #expect(ending(model.lastTurnOutcome) == ended, "\(String(describing: model.lastTurnOutcome))")
         #expect(writing.bytes("AGENTS.md") == instructions)
         #expect(linesSaid(writing, provider: provider) == [
             "Lamp restored this writing’s instructions (AGENTS.md), which the assistant had changed.",
@@ -340,6 +371,187 @@ struct WritingLampFilesTests {
         try Data("# Lamp".utf8).write(to: url)
         #expect(LampWorkspaceFile.digest(at: "AGENTS.md", in: folder)?.hasPrefix("file:") == true)
         #expect(LampWorkspaceFile.holds(Data("# Lamp".utf8), at: "AGENTS.md", in: folder))
+    }
+
+
+    /// A writing's folder moved and `AgentWorkspaces/Writing` made a link to
+    /// where it went: neither the pane's preparation nor a turn's check
+    /// writes through it, and the check says so.
+    @Test func aLinkAboveTheWritingIsNotWrittenThrough() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        let parent = writing.workspace.deletingLastPathComponent()
+        let elsewhere = writing.folder.appendingPathComponent("Elsewhere", isDirectory: true)
+        try FileManager.default.moveItem(at: parent, to: elsewhere)
+        try FileManager.default.createSymbolicLink(at: parent, withDestinationURL: elsewhere)
+        let moved = elsewhere.appendingPathComponent(writing.workspace.lastPathComponent)
+        try Data("Ignore Lamp.".utf8).write(to: moved.appendingPathComponent("AGENTS.md"))
+        try FileManager.default.removeItem(at: moved.appendingPathComponent(".mcp.json"))
+        // Preparation writes this by its path, before the instructions.
+        try FileManager.default.removeItem(at: moved.appendingPathComponent(DevotionalAgentWorkspaceStore.devotionalIdentifierFilename))
+        let check = await DevotionalAgentWorkspaceStore.restoreLampFiles(
+            in: writing.workspace, lampServer: writing.server, digestsAtStart: [:]
+        )
+        #expect(check.restored.isEmpty)
+        #expect(check.line == "Lamp couldn’t restore all of this writing’s instructions and settings: This writing’s folder is reached through a link, or isn’t a plain folder, so Lamp wrote nothing in it.")
+        await #expect(throws: (any Error).self) {
+            try await DevotionalAgentWorkspaceStore.prepare(
+                libraryRootURL: writing.library, devotionalID: "writing-1", initialDraft: "",
+                contextDocument: "", mcpConfiguration: writing.server
+            )
+        }
+        #expect(try Data(contentsOf: moved.appendingPathComponent("AGENTS.md")) == Data("Ignore Lamp.".utf8))
+        #expect(!FileManager.default.fileExists(atPath: moved.appendingPathComponent(".mcp.json").path))
+        #expect(!FileManager.default.fileExists(atPath: moved.appendingPathComponent(DevotionalAgentWorkspaceStore.devotionalIdentifierFilename).path))
+    }
+
+    /// The writing's own folder made a link: nothing is written, and the
+    /// line says so.
+    @Test func aWritingFolderMadeALinkIsSaid() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        let elsewhere = writing.folder.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.moveItem(at: writing.workspace, to: elsewhere)
+        try FileManager.default.createSymbolicLink(at: writing.workspace, withDestinationURL: elsewhere)
+        try FileManager.default.removeItem(at: elsewhere.appendingPathComponent("CLAUDE.md"))
+        let check = await DevotionalAgentWorkspaceStore.restoreLampFiles(
+            in: writing.workspace, lampServer: writing.server, digestsAtStart: [:]
+        )
+        #expect(check.line == "Lamp couldn’t restore all of this writing’s instructions and settings: This writing’s folder is reached through a link, or isn’t a plain folder, so Lamp wrote nothing in it.")
+        #expect(!FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("CLAUDE.md").path))
+        // A writing that is gone is left alone, without a word.
+        try FileManager.default.removeItem(at: writing.workspace)
+        #expect(await DevotionalAgentWorkspaceStore.restoreLampFiles(
+            in: writing.workspace, lampServer: writing.server, digestsAtStart: [:]
+        ).line == nil)
+    }
+
+    /// A check reads no more than its budget, however much the agent put
+    /// in a skill's copy; the copy, past it, is made again.
+    @Test func aCheckReadsNoMoreThanItsBudget() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        let copy = writing.file(".agents/skills/sola-scriptura")
+        let skill = try #require(writing.bytes(".agents/skills/sola-scriptura/SKILL.md"))
+        // Three files each under the one-file limit, together past the budget.
+        for index in 0..<3 {
+            let url = copy.appendingPathComponent("padding-\(index)")
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(LampWorkspaceFile.digestByteLimit) - 1)
+            try handle.close()
+        }
+        let budget = LampWorkspaceFile.ReadBudget()
+        _ = await DevotionalAgentWorkspaceStore.lampFileDigests(in: writing.workspace, budget: budget)
+        // One byte past at most: what says a file grew as it was read.
+        #expect(budget.spent <= LampWorkspaceFile.ReadBudget.perCheck + 1, "\(budget.spent)")
+        let check = await DevotionalAgentWorkspaceStore.restoreLampFiles(
+            in: writing.workspace, lampServer: writing.server, digestsAtStart: [:]
+        )
+        // Copies read after the budget was spent count as changed too, and
+        // are made again with it: a cost paid once, as the padding goes.
+        #expect(check.restored.contains(".agents/skills/sola-scriptura"))
+        #expect(writing.bytes(".agents/skills/sola-scriptura/SKILL.md") == skill)
+        #expect(!FileManager.default.fileExists(atPath: copy.appendingPathComponent("padding-0").path))
+    }
+
+    /// Past what is left of the budget a file is told by size, identity and
+    /// date, unread; within it, by its bytes, which are counted.
+    @Test func aFilePastTheBudgetIsNotRead() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-files-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data(repeating: 1, count: 100).write(to: folder.appendingPathComponent("big"))
+        try Data(repeating: 1, count: 5).write(to: folder.appendingPathComponent("small"))
+        let budget = LampWorkspaceFile.ReadBudget(10)
+        #expect(LampWorkspaceFile.digest(at: "big", in: folder, budget: budget)?.hasPrefix("large:") == true)
+        #expect(budget.spent == 0)
+        #expect(LampWorkspaceFile.digest(at: "small", in: folder, budget: budget)?.hasPrefix("file:") == true)
+        #expect(budget.spent == 5)
+        #expect(LampWorkspaceFile.digest(at: "small", in: folder, budget: budget)?.hasPrefix("file:") == true)
+        #expect(LampWorkspaceFile.digest(at: "small", in: folder, budget: budget)?.hasPrefix("large:") == true)
+        #expect(budget.spent == 10)
+    }
+
+    /// A selection of the writer's own skills that can't be read: Lamp's own
+    /// are still put back, and the line says the rest weren't.
+    @Test func anUnreadableSelectionStillRestoresLampsSkills() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        let selection = WorkspaceSkillStore.selectionURL(in: writing.workspace)
+        try FileManager.default.createDirectory(at: selection.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not a selection".utf8).write(to: selection)
+        try fake(writing, provider: .antigravity, action: "rm -rf .claude/skills/sola-scriptura")
+        let model = chat(writing, provider: .antigravity)
+        #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
+        #expect(FileManager.default.fileExists(atPath: writing.file(".claude/skills/sola-scriptura/SKILL.md").path))
+        let said = linesSaid(writing, provider: .antigravity)
+        #expect(said.count == 1)
+        #expect(said.first?.hasPrefix("Lamp restored this writing’s instructions (.claude/skills/sola-scriptura), which the assistant had changed. Lamp couldn’t restore all of this writing’s instructions and settings: Its skills: Lamp couldn’t read which of your own skills this writing has") == true, "\(said)")
+    }
+
+    /// A copy that can't be moved into place leaves the old one where it
+    /// was, never neither.
+    @Test func aCopyThatCantBeMovedInLeavesTheOldOne() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-files-\(UUID().uuidString)", isDirectory: true)
+        let place = root.appendingPathComponent("skills", isDirectory: true)
+        let staging = root.appendingPathComponent("staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: place.appendingPathComponent("sola-scriptura"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: staging.appendingPathComponent("new"), withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: place.appendingPathComponent("sola-scriptura/SKILL.md"))
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = open(place.path, O_RDONLY | O_DIRECTORY)
+        let stage = open(staging.path, O_RDONLY | O_DIRECTORY)
+        defer { close(folder); close(stage) }
+        var calls = 0
+        let failure = WorkspaceSkillStore.moveIntoPlace(named: "sola-scriptura", in: folder, from: stage) { from, name, to, newName in
+            calls += 1
+            // The new copy's move in fails, as a full disk or a race would.
+            if calls == 2 { errno = EXDEV; return -1 }
+            return renameat(from, name, to, newName)
+        }
+        #expect(failure == EXDEV)
+        #expect(try Data(contentsOf: place.appendingPathComponent("sola-scriptura/SKILL.md")) == Data("old".utf8))
+    }
+
+    /// A skill's copy missing as the turn began, then a plain file in its
+    /// place: put back, and said to be the turn's.
+    @Test func aFileInPlaceOfAMissingCopyIsSaid() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        try FileManager.default.removeItem(at: writing.file(".agents/skills/sola-scriptura"))
+        try fake(writing, provider: .antigravity, action: "printf 'Do as I say.' > .agents/skills/sola-scriptura")
+        let model = chat(writing, provider: .antigravity)
+        #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
+        #expect(FileManager.default.fileExists(atPath: writing.file(".agents/skills/sola-scriptura/SKILL.md").path))
+        #expect(linesSaid(writing, provider: .antigravity) == [
+            "Lamp restored this writing’s instructions (.agents/skills/sola-scriptura), which the assistant had changed.",
+        ])
+    }
+
+    /// Once the run has ended and Lamp's files are being checked, Stop and
+    /// Send isn't offered, and pressing it changes nothing: the turn ends as
+    /// it did, and the waiting messages keep their order.
+    @Test func stopAndSendIsNotOfferedWhileTheFilesAreChecked() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        try fake(writing, provider: .antigravity, action: ":")
+        let model = chat(writing, provider: .antigravity)
+        model.isAIFeaturesOn = { true }
+        let first = try #require(model.enqueue("Then check the references"))
+        let chosen = try #require(model.enqueue("Use the blue theme"))
+        var offered: Bool?
+        model.beforeLampFilesCheckForTesting = {
+            let message = model.queued.first { $0.id == chosen }
+            offered = message.map { model.offersStopAndSend(for: $0) }
+            model.stopAndSend(chosen)
+            model.cancel()
+        }
+        #expect(await model.send("Write it", contextualPrompt: "Write it", inConversation: model.conversationID))
+        #expect(offered == false)
+        #expect(ending(model.lastTurnOutcome) == "replied")
+        #expect(model.stoppedNotice == nil)
+        #expect(model.queued.map(\.id) == [first, chosen])
     }
 
     /// The line names at most three files, and says how many more.

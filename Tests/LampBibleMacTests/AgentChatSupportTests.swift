@@ -665,10 +665,11 @@ struct AgentACPTests {
         }
         for refused in [".mcp.json", ".MCP.json", ".claude/settings.json", ".agents/hooks.json", ".agents/mcp_config.json",
                         ".codex/config.toml", "opencode.json", "OpenCode.jsonc", ".opencode/plugins/x.js", ".lamp/terminal/launch.sh",
-                        "alias/settings.json", ".lamp-renders/x/settings.json"] {
+                        "alias/settings.json", ".lamp-renders/x/settings.json", "AGENTS.md", "CLAUDE.md", "Agents.MD"] {
             #expect(decide(refused) == "deny", "\(refused)")
         }
-        for allowed in ["draft.md", "notes/outline.md", ".lamp-renders/scene.py", ".lamp-renders/out.mp4"] {
+        // Instructions are Lamp's at the top alone; a note of that name is the writer's.
+        for allowed in ["draft.md", "notes/outline.md", ".lamp-renders/scene.py", ".lamp-renders/out.mp4", "notes/AGENTS.md"] {
             #expect(decide(allowed) == "allow", "\(allowed)")
         }
         // What the guard rests on: making a link takes a command, and a

@@ -580,6 +580,13 @@ enum DevotionalAgentWorkspaceStore {
         LampWritingWorkspace.url(libraryRootURL: libraryRootURL, writingID: devotionalID)
     }
 
+    /// Makes a writing's workspace ready for its pane, rewriting Lamp's own
+    /// files there whole. The workspace's folder is made, or found, from the
+    /// library down with no folder a link (`LampWorkspaceFile.openWorkspace`),
+    /// or nothing is written: a link from `AgentWorkspaces` or `Writing`
+    /// would lead every write after it out of the library. The instructions
+    /// and the launch files are written through the same opener; the rest by
+    /// their paths, inside the folder so found.
     @discardableResult
     @WritingWorkspaceFiles
     static func prepare(
@@ -590,7 +597,15 @@ enum DevotionalAgentWorkspaceStore {
         mcpConfiguration: LampAgentMCPConfiguration
     ) throws -> URL {
         let workspace = workspaceURL(libraryRootURL: libraryRootURL, devotionalID: devotionalID)
-        try createDirectory(workspace)
+        try createDirectory(libraryRootURL)
+        switch LampWorkspaceFile.openWorkspace(workspace, creating: true) {
+        case .success(let folder):
+            close(folder)
+        case .failure:
+            throw CocoaError(.fileWriteNoPermission, userInfo: [
+                NSLocalizedDescriptionKey: "This writing’s folder in Lamp’s library is reached through a link, or isn’t a plain folder, so Lamp didn’t prepare it.",
+            ])
+        }
         try createDirectory(contextDirectory(in: workspace))
         try WorkspaceContextFileStore.consolidate(
             in: workspace,
@@ -619,7 +634,7 @@ enum DevotionalAgentWorkspaceStore {
         try installBundledSkillsIfNeeded(in: workspace)
         try updateInstructions(in: workspace)
         try synchronizeClaudeSkills(in: workspace)
-        try mcpConfiguration.writeProviderConfigurations(to: workspace)
+        try mcpConfiguration.restoreProviderConfigurations(in: workspace)
         // Opening a workspace brings its history up to the current policy, so a
         // backlog from before compaction existed shrinks without waiting for the
         // next edit or sync. Off the main thread: the first pass over a large
@@ -948,19 +963,12 @@ enum DevotionalAgentWorkspaceStore {
         )
     }
 
+    /// Writes `AGENTS.md` and `CLAUDE.md` as they should say now, never
+    /// through a link (`LampWorkspaceFile.writeConfined`).
     @WritingWorkspaceFiles
     private static func updateInstructions(in workspace: URL) throws {
-        let instructions = currentInstructions(in: workspace)
-        try instructions.write(
-            to: workspace.appendingPathComponent("AGENTS.md"),
-            atomically: true,
-            encoding: .utf8
-        )
-        try instructions.write(
-            to: workspace.appendingPathComponent("CLAUDE.md"),
-            atomically: true,
-            encoding: .utf8
-        )
+        let instructions = Data(currentInstructions(in: workspace).utf8)
+        try LampWorkspaceFile.writeConfined([("AGENTS.md", instructions), ("CLAUDE.md", instructions)], in: workspace)
     }
 
     // MARK: Lamp's own files after a turn
@@ -1011,17 +1019,22 @@ enum DevotionalAgentWorkspaceStore {
     /// Lamp's own files in a workspace as they stand, each by its path in the
     /// workspace: the digest of what is there (`LampWorkspaceFile.digest(at:in:)`),
     /// and none for what isn't. Taken as a turn begins, so its end can tell
-    /// what the turn changed.
+    /// what the turn changed. Read within `budget`
+    /// (`LampWorkspaceFile.ReadBudget`); a workspace not reached from its
+    /// library through plain folders is read no further than to say so.
     @WritingWorkspaceFiles
-    static func lampFileDigests(in workspace: URL) -> [String: String] {
+    static func lampFileDigests(in workspace: URL, budget: LampWorkspaceFile.ReadBudget = .init()) -> [String: String] {
         var digests: [String: String] = [:]
         for path in lampFilePaths {
-            digests[path] = LampWorkspaceFile.digest(at: path, in: workspace)
+            digests[path] = LampWorkspaceFile.digest(at: path, in: workspace, budget: budget)
         }
-        guard let library = libraryRoot(ofWorkspace: workspace) else { return digests }
+        guard let library = libraryRoot(ofWorkspace: workspace),
+              case .success(let folder) = LampWorkspaceFile.openWorkspace(workspace, creating: false)
+        else { return digests }
+        close(folder)
         let names = WorkspaceSkillStore.bundledSkillNames
             .union(WorkspaceSkillStore.tickedSkillNames(in: workspace, libraryRootURL: library))
-        digests.merge(WorkspaceSkillStore.skillCopyDigests(named: names, in: workspace)) { $1 }
+        digests.merge(WorkspaceSkillStore.skillCopyDigests(named: names, in: workspace, budget: budget)) { $1 }
         return digests
     }
 
@@ -1041,16 +1054,29 @@ enum DevotionalAgentWorkspaceStore {
     /// What was already so as the turn began, a writer's own edit to
     /// `AGENTS.md` included, is put back without a word, as the pane's
     /// preparation does.
+    ///
+    /// A workspace that isn't there is left alone, and one not reached from
+    /// its library through plain folders (it, or a folder above it, made a
+    /// link) has nothing written to it, which is said. What it reads is
+    /// bounded by one `LampWorkspaceFile.ReadBudget` for the whole check.
     @WritingWorkspaceFiles
     static func restoreLampFiles(
         in workspace: URL, lampServer: LampAgentMCPConfiguration?, digestsAtStart: [String: String]
     ) -> LampFilesCheck {
         var check = LampFilesCheck()
-        // A workspace that isn't there has nothing of Lamp's to keep.
-        var info = stat()
-        guard lstat(workspace.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return check }
+        switch LampWorkspaceFile.openWorkspace(workspace, creating: false) {
+        case .success(let folder):
+            close(folder)
+        case .failure(.missing):
+            // Gone: nothing of Lamp's to keep.
+            return check
+        case .failure:
+            check.failures.append("This writing’s folder is reached through a link, or isn’t a plain folder, so Lamp wrote nothing in it.")
+            return check
+        }
+        let budget = LampWorkspaceFile.ReadBudget()
         // As the turn left them, before anything is put back.
-        let digestsNow = lampFileDigests(in: workspace)
+        let digestsNow = lampFileDigests(in: workspace, budget: budget)
         func restored(_ path: String) {
             check.restored.append(path)
             if digestsNow[path] != digestsAtStart[path] { check.changedByTurn.append(path) }
@@ -1071,7 +1097,7 @@ enum DevotionalAgentWorkspaceStore {
         if let library = libraryRoot(ofWorkspace: workspace) {
             let skills = WorkspaceSkillStore.restoreSkillCopies(
                 in: workspace, libraryRootURL: library,
-                bundled: writingSkills(in: workspace), from: LampBundledSkills.catalogURL
+                bundled: writingSkills(in: workspace), from: LampBundledSkills.catalogURL, budget: budget
             )
             skills.restored.forEach(restored)
             check.failures += skills.failures.map { "Its skills: \($0)" }

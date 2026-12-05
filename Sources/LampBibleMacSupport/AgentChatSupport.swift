@@ -206,9 +206,10 @@ public enum AgentChatEffortChoice {
 /// assistant's changes marked for review, and Lamp's own files in the
 /// writing, its instructions and launch files, are put back where the turn
 /// changed them (`DevotionalAgentWorkspaceStore.restoreLampFiles`). What
-/// only a permission request guarded does not: an edit to those files is
-/// not refused as it is made (`startsAProvider`), so the turn itself may
-/// read what it wrote there, and commands go unasked in `auto`.
+/// only a permission request guarded does not: an edit to those files,
+/// refused as it is made in the mode that asks (`startsAProvider`), is not
+/// in these, so the turn itself may read what it wrote there, and commands
+/// go unasked in `auto`.
 ///
 /// In a reader chat they are held back (`heldBack`): it is read-only by
 /// design, and its rule sees only what is asked. A mode Lamp has not met is
@@ -2648,8 +2649,9 @@ public enum AgentACPRun {
     /// Whether an edit at `path` would write what a provider is started
     /// from, by name: anything under a hidden name at the top of the
     /// workspace (`.mcp.json`, `.claude/`, `.agents/`, `.codex/`,
-    /// `.opencode/`, Lamp's `.lamp/`), or OpenCode's `opencode.json`,
-    /// judged where the path lands, so `alias/settings.json` with `alias` a
+    /// `.opencode/`, Lamp's `.lamp/`), OpenCode's `opencode.json`, or the
+    /// instructions every provider reads, `AGENTS.md` and `CLAUDE.md` at the
+    /// top (in any case, as the disk matches names), judged where the path lands, so `alias/settings.json` with `alias` a
     /// link to `.claude` counts. Only `.lamp-renders`, the agent's scratch
     /// folder, is free.
     ///
@@ -2661,8 +2663,10 @@ public enum AgentACPRun {
     static func startsAProvider(_ path: String, in workspace: URL) -> Bool {
         guard let landing = resolved(path), let root = resolved(workspace.path) else { return true }
         let inside = root == "/" ? landing : String(landing.dropFirst(root.count))
-        guard let first = inside.split(separator: "/").first.map(String.init) else { return true }
+        let parts = inside.split(separator: "/")
+        guard let first = parts.first.map(String.init) else { return true }
         if first == ".lamp-renders" { return false }
+        if parts.count == 1, ["agents.md", "claude.md"].contains(first.lowercased()) { return true }
         return first.hasPrefix(".") || ["opencode.json", "opencode.jsonc"].contains(first.lowercased())
     }
 
