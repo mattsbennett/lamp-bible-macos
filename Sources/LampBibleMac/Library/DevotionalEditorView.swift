@@ -1022,9 +1022,9 @@ struct DevotionalEditorView: View, Equatable {
     /// made again (`WorkspaceDiskChange.readPageFirst`). The polls meanwhile
     /// leave it to that look.
     @State private var diskLookWaitsOnPage = false
-    /// The poll's reads of the workspace, made away from the main thread,
-    /// and what may have changed since one began (`WorkspaceLooks`).
-    @State private var workspaceLooks = WorkspaceLooks()
+    /// The poll's reads of the workspace, made away from the main thread
+    /// (`WorkspacePoll`).
+    @State private var workspacePoll = WorkspacePoll()
     /// The copy of the writing this editor holds, said to a phone's turn
     /// (`WritingChatTurns.watched`).
     @State private var writingHold: WritingHold?
@@ -2145,11 +2145,8 @@ struct DevotionalEditorView: View, Equatable {
         if selectedWorkspaceDocumentID == id { navigate(to: landing ?? nil) }
         // Quitting waits for the move and its record, as for any write.
         LampPendingWrites.shared.begin()
-        Task { [workspace = workspaceURL, looks = workspaceLooks] in
+        Task { [workspace = workspaceURL] in
             defer {
-                // A poll's read begun while the file was still there lists
-                // it, and once `trashing` lets it go, would list it afresh.
-                looks.changes += 1
                 trashing.remove(id)
                 LampPendingWrites.shared.end()
             }
@@ -4556,7 +4553,6 @@ struct DevotionalEditorView: View, Equatable {
                 named: proposedName,
                 in: workspaceURL
             )
-            workspaceLooks.changes += 1
             if !workspaceDocuments.contains(where: { $0.id == snapshot.id }) {
                 workspaceDocuments.append(DevotionalWorkspaceEditorDocument(
                     url: snapshot.url,
@@ -4989,10 +4985,6 @@ struct DevotionalEditorView: View, Equatable {
         guard let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }) else {
             return
         }
-        // Counted before it reads the file: what it finds there (a conflict,
-        // the file gone) and what it writes are each a change a poll's read
-        // begun before it could miss.
-        workspaceLooks.changes += 1
         let submittedText = workspaceDocuments[index].text
         let fileURL = workspaceDocuments[index].url
         let persistedText = workspaceDocuments[index].persistedText
@@ -5064,9 +5056,6 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func acceptExternalWorkspaceDocument(_ documentID: String) {
-        // Takes in the file's text a look held: a change to what the
-        // editor knows of the disk.
-        workspaceLooks.changes += 1
         guard let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }) else {
             return
         }
@@ -5161,46 +5150,50 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
-    /// The poll's look at the workspace: its files read away from the main
-    /// thread, then looked at here as any look is.
+    /// The poll: the workspace read away from the main thread, for a hint
+    /// only, and looked at here only if the hint says it might have changed.
     ///
     /// Read on the main thread, every 700 ms, the companions were each read
     /// whole while the writer typed, and on a workspace of long documents a
-    /// read held a key back. The other looks are asked for by something
-    /// that has just happened — a turn ending, a conflict answered, the
-    /// page's text read in — and still read where they are asked, so what
-    /// they see is the disk at that moment.
+    /// read held a key back. Nearly always nothing has changed, and the read
+    /// away answers only that: whether the files there might differ from
+    /// what the editor holds (`WorkspaceHint`). Where they might, the look
+    /// is made as every other look is, from the disk read here and now, so
+    /// nothing read away is ever taken for the disk's word: a read away can
+    /// be overtaken (a save, a file closed and opened again, a sync landing,
+    /// a write the assistant declares) and acted on, any of those went
+    /// wrong. Overtaken, a hint that something changed costs a look that
+    /// finds nothing, and one that nothing did leaves the change to the next
+    /// poll.
     ///
-    /// A read that something may have overtaken is not looked at: one begun
-    /// before the editor wrote a file, or before another look took in what
-    /// the disk held, may hold a file as it was before either, and taken for
-    /// the disk's word it would put a save back, or record the assistant's
-    /// change again. It is read again instead. So is one asked about other
-    /// files open by hand than are open now, or begun before the assistant
-    /// declared a write (`WorkspaceLooks.mayLookAt`).
+    /// Where what the editor holds is not something a read can be compared
+    /// with (`WorkspaceKnown.of`), the look is made here at once, as before.
     private func pollWorkspace() {
-        let looks = workspaceLooks
-        guard !diskLookWaitsOnPage, !looks.isReading else { return }
-        looks.isReading = true
-        let began = looks.changes
+        guard !diskLookWaitsOnPage, !workspacePoll.isReading else { return }
         let workspace = workspaceURL
+        guard let known = WorkspaceKnown.of(
+            workspaceDocuments.map {
+                WorkspaceKnown.Document(
+                    id: $0.id, persistedText: $0.persistedText, inConflict: $0.externalText != nil,
+                    removed: $0.wasRemovedExternally, closed: closedTabs.contains($0.id),
+                    failed: $0.errorMessage != nil
+                )
+            },
+            in: workspace, available: workspaceIsAvailable,
+            initialized: workspaceDocumentsInitialized, trashing: !trashing.isEmpty
+        ) else {
+            refreshWorkspaceDocuments()
+            return
+        }
         let handOpened = workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) }
-        let turn = agentChatTurn
         Task {
-            let read = await Task.detached(priority: .userInitiated) {
-                WorkspaceRead.of(workspace, handOpened: handOpened)
-            }.value
-            looks.isReading = false
-            guard !editorIsGone, !diskLookWaitsOnPage, workspace == workspaceURL else { return }
-            let handOpenedNow = Set(workspaceDocuments.filter(\.isHandOpened).map(\.relativePath))
-            guard looks.mayLookAt(
-                read, begunAt: began, handOpenedNow: handOpenedNow,
-                declaredNow: WorkspaceRead.declarations(in: workspace)
-            ) else {
-                pollWorkspace()
-                return
-            }
-            lookAtWorkspace(underTurn: turn, pageTextIsIn: false, read: read)
+            await workspacePoll.tick(
+                known: known,
+                readAway: { WorkspaceRead.of(workspace, handOpened: handOpened) },
+                mayLook: { !editorIsGone && !diskLookWaitsOnPage && workspace == workspaceURL },
+                readHere: { readWorkspaceHere() },
+                look: { lookAtWorkspace(underTurn: agentChatTurn, pageTextIsIn: false, read: $0) }
+            )
         }
     }
 
@@ -5262,7 +5255,6 @@ struct DevotionalEditorView: View, Equatable {
                   let index = workspaceDocuments.firstIndex(where: { $0.id == id }),
                   workspaceDocuments[index].persistedText == text
             else { return }
-            workspaceLooks.changes += 1
             workspaceDocuments[index].externalText = text
         }
     }
@@ -5272,8 +5264,6 @@ struct DevotionalEditorView: View, Equatable {
     /// document that looks clean is.
     /// What `read` found is looked at against the documents as they are now.
     private func lookAtWorkspace(underTurn turn: UUID?, pageTextIsIn: Bool, read: WorkspaceRead) {
-        // A poll's read begun before this look is not looked at after it.
-        workspaceLooks.changes += 1
         do {
             let available = read.available
             if workspaceIsAvailable != available { workspaceIsAvailable = available }
@@ -6726,34 +6716,107 @@ struct OwnObservationScope<Content: View>: View {
     var body: some View { content() }
 }
 
-/// The writing editor's poll of its workspace, as it reads the disk away
-/// from the main thread (`pollWorkspace`). A reference rather than state:
-/// none of it is drawn, and the poll's read outlives the drawing that began
-/// it.
+/// The writing editor's poll of its workspace (`pollWorkspace`): a read
+/// away from the main thread, for a hint, then a look here where the hint
+/// says something might have changed.
 @MainActor
-final class WorkspaceLooks {
-    /// Counted at every change a read begun before it could miss: each of
-    /// the editor's own writes to the workspace's files and each conflict or
-    /// removal a save finds, a file going to the Trash, a file's text taken
-    /// in or held as a conflict, and each look taken in.
-    var changes = 0
+final class WorkspacePoll {
     /// The poll is reading the disk now.
-    var isReading = false
+    private(set) var isReading = false
 
-    /// Whether a poll's read, begun when `changes` stood at `began`, can be
-    /// looked at now, with these files open by hand and these declarations
-    /// of the assistant's waiting: nothing it could miss has happened since,
-    /// it was asked about exactly the files open by hand, and the assistant
-    /// has declared nothing since it began.
-    ///
-    /// A file opened since would be taken for deleted, and one closed since
-    /// opened again. A declaration since may be for a write newer than the
-    /// file the read holds: taken with that file, it marks the newer write's
-    /// text, and the next look marks it again.
-    func mayLookAt(
-        _ read: WorkspaceRead, begunAt began: Int, handOpenedNow: Set<String>, declaredNow: Set<String>
-    ) -> Bool {
-        changes == began && handOpenedNow == read.askedAbout && declaredNow == read.declared
+    /// One poll. `readAway` reads the workspace away from the main thread,
+    /// and its read is only compared with `known` (`WorkspaceHint`), there
+    /// too: where
+    /// it might differ, and `mayLook` still holds, `look` is given a read
+    /// made here by `readHere`, never the one made away, which something
+    /// may have overtaken. Returns whether a look was made.
+    @discardableResult
+    func tick(
+        known: WorkspaceKnown,
+        readAway: @escaping @Sendable () -> WorkspaceRead,
+        mayLook: () -> Bool,
+        readHere: () -> WorkspaceRead,
+        look: (WorkspaceRead) -> Void
+    ) async -> Bool {
+        guard !isReading else { return false }
+        isReading = true
+        // Compared away too: each file's text against the editor's.
+        let mightDiffer = await Task.detached(priority: .userInitiated) {
+            WorkspaceHint.mightDiffer(readAway(), from: known)
+        }.value
+        isReading = false
+        guard mightDiffer, mayLook() else { return false }
+        look(readHere())
+        return true
+    }
+}
+
+/// What the editor holds of its workspace's files, as a poll's read away
+/// from the main thread is compared with it.
+struct WorkspaceKnown: Sendable {
+    /// One document as the editor holds it.
+    struct Document {
+        let id: String
+        let persistedText: String
+        /// It holds a file's text beside its own, as a conflict.
+        let inConflict: Bool
+        let removed: Bool
+        /// Its tab is closed.
+        let closed: Bool
+        /// It shows an error.
+        let failed: Bool
+    }
+
+    let workspace: URL
+    let available: Bool
+    /// Each document whose file the editor holds as there, by its path in
+    /// the workspace: the text it last knew the file to hold.
+    let saved: [String: String]
+
+    /// What a read can be compared with, or nil where a look would act on
+    /// more than the disk's difference from the documents, so only a look
+    /// can tell what it would do: before the first look; while a file goes
+    /// to the Trash; with a conflict held, which a look settles against the
+    /// document's text as well as the disk; or with a removed document that
+    /// a look would still change, letting a closed tab's go or clearing an
+    /// error. Each of those is looked at every poll, as before.
+    static func of(
+        _ documents: [Document], in workspace: URL, available: Bool, initialized: Bool, trashing: Bool
+    ) -> WorkspaceKnown? {
+        guard initialized, !trashing else { return nil }
+        var saved: [String: String] = [:]
+        for document in documents {
+            if document.inConflict { return nil }
+            if document.removed {
+                if document.closed || document.failed { return nil }
+                continue
+            }
+            saved[document.id] = document.persistedText
+        }
+        return WorkspaceKnown(workspace: workspace, available: available, saved: saved)
+    }
+}
+
+/// Whether a read of the workspace might differ from what the editor holds.
+enum WorkspaceHint {
+    /// False only where a look at `read` would find nothing to do: the
+    /// workspace there or not as the editor holds it, the files there
+    /// exactly those it holds as there, each holding the text it last knew.
+    /// Compared as a look compares them (`WorkspaceDiskChange`), so where
+    /// this says nothing differs, a look would say so too. Anything it
+    /// cannot tell, such as a listing that failed, might differ.
+    nonisolated static func mightDiffer(_ read: WorkspaceRead, from known: WorkspaceKnown) -> Bool {
+        guard read.available == known.available, let companions = try? read.companions.get() else {
+            return true
+        }
+        let files = companions + read.reopened
+        guard files.count == known.saved.count else { return true }
+        for file in files {
+            guard let path = WorkspaceTextFileStore.relativePath(of: file.url, in: known.workspace),
+                  let saved = known.saved[path], saved == file.contents
+            else { return true }
+        }
+        return false
     }
 }
 
@@ -6764,16 +6827,8 @@ struct WorkspaceRead: Sendable {
     let companions: Result<[WorkspaceTextFileSnapshot], any Error>
     /// The hand-opened files not among the companions, read on their own.
     let reopened: [WorkspaceTextFileSnapshot]
-    /// The hand-opened files this read was asked about, by relative path.
-    let askedAbout: Set<String>
-    /// The assistant's declarations of what it wrote, waiting as the read
-    /// began (`declarations(in:)`).
-    let declared: Set<String>
 
     nonisolated static func of(_ workspace: URL, handOpened: [(relativePath: String, url: URL)]) -> WorkspaceRead {
-        // Before the files: a declaration is left after the write it names,
-        // so every write one of these names is in what is read below.
-        let declared = declarations(in: workspace)
         let available = FileManager.default.fileExists(atPath: workspace.path)
         let companions = Result { try DevotionalAgentWorkspaceFiles.companions(in: workspace) }
         let listed = Set(((try? companions.get()) ?? []).compactMap {
@@ -6782,17 +6837,7 @@ struct WorkspaceRead: Sendable {
         let reopened = handOpened
             .filter { !listed.contains($0.relativePath) }
             .compactMap { try? WorkspaceTextFileStore.openableSnapshot(at: $0.url, in: workspace) }
-        return WorkspaceRead(
-            available: available, companions: companions, reopened: reopened,
-            askedAbout: Set(handOpened.map(\.relativePath)), declared: declared
-        )
-    }
-
-    /// The names of the assistant's declarations waiting in `workspace`
-    /// (`AgentDeclaredWrites`): a listing of a folder of a few files.
-    nonisolated static func declarations(in workspace: URL) -> Set<String> {
-        let folder = AgentTerminalLaunchPlanner.wroteDirectory(in: workspace)
-        return Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        return WorkspaceRead(available: available, companions: companions, reopened: reopened)
     }
 }
 
