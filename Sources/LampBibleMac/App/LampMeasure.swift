@@ -412,7 +412,13 @@ enum LampMeasure {
         // off the main thread in case that is what holds it: the run is
         // written, and the library is a clone.
         DispatchQueue.global().asyncAfter(deadline: .now() + 15) { exit(0) }
-        NSApp.terminate(nil)
+        // Asked from the run loop, as a writer's Quit is asked, not from
+        // inside this task. A task runs on the main queue, and the main
+        // queue is never served again inside one of its own blocks: asked
+        // from here, the wait for the editors' last saves, and the five
+        // seconds it gives them, both waited on the main queue, so the copy
+        // never quit until the fifteen seconds above ended it.
+        RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 
     private static func realHome() -> String {
@@ -916,7 +922,12 @@ extension LampMeasure {
             var sentAt: [Double] = []
             for index in 0..<count {
                 due.append(startEpoch + Double(index) * interval)
-                try await Task.sleep(until: startInstant + .milliseconds(Double(index) * interval), clock: .continuous)
+                // No tolerance: left to the default, the timer fired up to
+                // 7 ms after a key was due, and that lateness was counted as
+                // the app's. A writer's key isn't sent by a timer.
+                try await Task.sleep(
+                    until: startInstant + .milliseconds(Double(index) * interval), tolerance: .zero, clock: .continuous
+                )
                 send(key.press(index))
                 sentAt.append(Self.now())
                 sent += 1
