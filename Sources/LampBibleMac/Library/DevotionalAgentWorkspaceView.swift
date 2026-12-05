@@ -1022,6 +1022,19 @@ enum DevotionalAgentWorkspaceStore {
     /// what the turn changed. Read within `budget`
     /// (`LampWorkspaceFile.ReadBudget`); a workspace not reached from its
     /// library through plain folders is read no further than to say so.
+    /// The paths of the skill copies `lampFileDigests` looks at: in both
+    /// provider folders, each of Lamp's skills and each of the writer's
+    /// own the writing has ticked. Empty where it reads none, as for a
+    /// workspace not reached through plain folders.
+    @WritingWorkspaceFiles
+    static func skillCopyPaths(in workspace: URL, library: URL) -> Set<String> {
+        guard case .success(let folder) = LampWorkspaceFile.openWorkspace(workspace, creating: false) else { return [] }
+        close(folder)
+        let names = WorkspaceSkillStore.bundledSkillNames
+            .union(WorkspaceSkillStore.tickedSkillNames(in: workspace, libraryRootURL: library))
+        return WorkspaceSkillStore.skillCopyPaths(named: names, in: workspace)
+    }
+
     @WritingWorkspaceFiles
     static func lampFileDigests(in workspace: URL, budget: LampWorkspaceFile.ReadBudget = .init()) -> [String: String] {
         var digests: [String: String] = [:]
@@ -1058,10 +1071,12 @@ enum DevotionalAgentWorkspaceStore {
     /// A workspace that isn't there is left alone, and one not reached from
     /// its library through plain folders (it, or a folder above it, made a
     /// link) has nothing written to it, which is said. What it reads is
-    /// bounded by one `LampWorkspaceFile.ReadBudget` for the whole check.
+    /// bounded by one `LampWorkspaceFile.ReadBudget` for the whole check,
+    /// `budget`, and each copy of a skill is read once.
     @WritingWorkspaceFiles
     static func restoreLampFiles(
-        in workspace: URL, lampServer: LampAgentMCPConfiguration?, digestsAtStart: [String: String]
+        in workspace: URL, lampServer: LampAgentMCPConfiguration?, digestsAtStart: [String: String],
+        budget: LampWorkspaceFile.ReadBudget = .init()
     ) -> LampFilesCheck {
         var check = LampFilesCheck()
         switch LampWorkspaceFile.openWorkspace(workspace, creating: false) {
@@ -1074,7 +1089,6 @@ enum DevotionalAgentWorkspaceStore {
             check.failures.append("This writing’s folder is reached through a link, or isn’t a plain folder, so Lamp wrote nothing in it.")
             return check
         }
-        let budget = LampWorkspaceFile.ReadBudget()
         // As the turn left them, before anything is put back.
         let digestsNow = lampFileDigests(in: workspace, budget: budget)
         func restored(_ path: String) {
@@ -1097,7 +1111,8 @@ enum DevotionalAgentWorkspaceStore {
         if let library = libraryRoot(ofWorkspace: workspace) {
             let skills = WorkspaceSkillStore.restoreSkillCopies(
                 in: workspace, libraryRootURL: library,
-                bundled: writingSkills(in: workspace), from: LampBundledSkills.catalogURL, budget: budget
+                bundled: writingSkills(in: workspace), from: LampBundledSkills.catalogURL, budget: budget,
+                known: (Set(digestsNow.keys).union(skillCopyPaths(in: workspace, library: library)), digestsNow)
             )
             skills.restored.forEach(restored)
             check.failures += skills.failures.map { "Its skills: \($0)" }

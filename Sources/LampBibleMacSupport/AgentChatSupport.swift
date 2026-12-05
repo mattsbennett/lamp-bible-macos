@@ -2666,8 +2666,11 @@ public enum AgentACPRun {
         let parts = inside.split(separator: "/")
         guard let first = parts.first.map(String.init) else { return true }
         if first == ".lamp-renders" { return false }
-        if parts.count == 1, ["agents.md", "claude.md"].contains(first.lowercased()) { return true }
-        return first.hasPrefix(".") || ["opencode.json", "opencode.jsonc"].contains(first.lowercased())
+        // Compared as the disk compares names: case folded (so `ſ` is `s`)
+        // and decomposed, not merely lowercased.
+        let folded = first.decomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
+        if parts.count == 1, ["agents.md", "claude.md"].contains(folded) { return true }
+        return first.hasPrefix(".") || ["opencode.json", "opencode.jsonc"].contains(folded)
     }
 
     /// Whether `path`, as the filesystem will treat it, stays within

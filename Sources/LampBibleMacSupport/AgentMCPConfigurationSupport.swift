@@ -342,6 +342,11 @@ public struct LampAgentMCPConfiguration: Equatable, Sendable {
 /// - Once a check's budget is spent, what is left is told by size, identity
 ///   and date, so a copy Lamp made can be counted as changed and replaced,
 ///   and a file the turn left alone can be named as changed by it.
+/// - A writing's skill selection is read whole, outside the budget, as
+///   everywhere else it is read.
+/// - Finding the writings' folder first moves an earlier library's
+///   `Devotionals` folder to `Writing` by path, once per process, before
+///   anything here is opened, so that move follows a link.
 public enum LampWorkspaceFile {
     /// Past this size a file is told by its size, identity and date rather
     /// than read: none of Lamp's comes near it, so it is never one Lamp

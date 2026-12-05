@@ -146,7 +146,9 @@ public enum WorkspaceSkillStore {
     ///
     /// Reads of the workspace's copies are bounded by `budget`
     /// (`LampWorkspaceFile.ReadBudget`); a copy past it counts as not Lamp's
-    /// and is made again.
+    /// and is made again. `known` gives copies already read in this check,
+    /// by path (`skillCopyDigests`), so none is read twice: `paths` those
+    /// looked at, `digests` what was there.
     ///
     /// The new copy is made in a folder of Lamp's own on the same volume,
     /// then the old one is moved out and the new one in, each by a rename
@@ -160,6 +162,7 @@ public enum WorkspaceSkillStore {
         bundled: Set<String>,
         from bundledCatalog: URL?,
         budget: LampWorkspaceFile.ReadBudget = .init(),
+        known: (paths: Set<String>, digests: [String: String])? = nil,
         fileManager: FileManager = .default
     ) -> SkillRestoration {
         var result = SkillRestoration()
@@ -202,7 +205,9 @@ public enum WorkspaceSkillStore {
                 }
                 let rootFolder = opened.folder
                 defer { close(rootFolder) }
-                if placeDigest(of: root.appendingPathComponent(source.name, isDirectory: true), budget: budget, fileManager: fileManager) == wanted { continue }
+                let current = known.flatMap { $0.paths.contains(path) ? .some($0.digests[path]) : nil }
+                    ?? placeDigest(of: root.appendingPathComponent(source.name, isDirectory: true), budget: budget, fileManager: fileManager)
+                if current == wanted { continue }
                 do {
                     try replaceCopy(named: source.name, in: rootFolder, with: source.url, near: workspace, fileManager: fileManager)
                     result.restored.append(path)
@@ -222,13 +227,17 @@ public enum WorkspaceSkillStore {
         let staging = try fileManager.url(
             for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: workspace, create: true
         )
-        defer { try? fileManager.removeItem(at: staging) }
+        var keep = false
+        defer { if !keep { try? fileManager.removeItem(at: staging) } }
         try safeCopyDirectory(from: source, to: staging.appendingPathComponent("new", isDirectory: true), fileManager: fileManager)
         let stage = open(staging.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard stage >= 0 else { throw unsafeSkillStorageError() }
         defer { close(stage) }
         if let failure = moveIntoPlace(named: name, in: folder, from: stage) {
-            throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
+            // The old copy couldn't be moved back either: the staging folder,
+            // which holds it, is kept rather than removed with it.
+            if failure.stranded { keep = true }
+            throw POSIXError(POSIXErrorCode(rawValue: failure.error) ?? .EIO)
         }
     }
 
@@ -236,20 +245,20 @@ public enum WorkspaceSkillStore {
     /// link included) moved out whole to `old` in `stage` first. Where the
     /// new one can't be moved in, the old one is moved back, so a failure
     /// leaves the folder as it was rather than without the copy. The error
-    /// number, or nil.
+    /// number, and whether the old one is left in `stage` (`stranded`),
+    /// where neither move worked; nil where the new one is in.
     static func moveIntoPlace(
         named name: String, in folder: Int32, from stage: Int32,
         rename: (Int32, String, Int32, String) -> Int32 = { renameat($0, $1, $2, $3) }
-    ) -> Int32? {
+    ) -> (error: Int32, stranded: Bool)? {
         var info = stat()
         let hadOne = fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0
         if hadOne {
-            guard rename(folder, name, stage, "old") == 0 else { return errno }
+            guard rename(folder, name, stage, "old") == 0 else { return (errno, false) }
         }
         guard rename(stage, "new", folder, name) == 0 else {
             let failure = errno
-            if hadOne { _ = rename(stage, "old", folder, name) }
-            return failure
+            return (failure, hadOne && rename(stage, "old", folder, name) != 0)
         }
         return nil
     }
@@ -273,6 +282,18 @@ public enum WorkspaceSkillStore {
             }
         }
         return digests
+    }
+
+    /// The paths `skillCopyDigests` looks at for `names`, whatever is there.
+    @WritingWorkspaceFiles
+    public static func skillCopyPaths(
+        named names: Set<String>, in workspace: URL, fileManager: FileManager = .default
+    ) -> Set<String> {
+        var paths: Set<String> = []
+        for (folder, root) in skillFolders(in: workspace) where isConfined(root, in: workspace, fileManager: fileManager) {
+            for name in names where isValidSkillName(name) { paths.insert("\(folder)/\(name)") }
+        }
+        return paths
     }
 
     /// What is at a copy's place in the workspace: a folder as `copyDigest`

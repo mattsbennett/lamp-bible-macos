@@ -665,7 +665,7 @@ struct AgentACPTests {
         }
         for refused in [".mcp.json", ".MCP.json", ".claude/settings.json", ".agents/hooks.json", ".agents/mcp_config.json",
                         ".codex/config.toml", "opencode.json", "OpenCode.jsonc", ".opencode/plugins/x.js", ".lamp/terminal/launch.sh",
-                        "alias/settings.json", ".lamp-renders/x/settings.json", "AGENTS.md", "CLAUDE.md", "Agents.MD"] {
+                        "alias/settings.json", ".lamp-renders/x/settings.json", "AGENTS.md", "CLAUDE.md", "Agents.MD", "AGENT\u{17F}.md", "OPENCODE.J\u{17F}ON"] {
             #expect(decide(refused) == "deny", "\(refused)")
         }
         // Instructions are Lamp's at the top alone; a note of that name is the writer's.

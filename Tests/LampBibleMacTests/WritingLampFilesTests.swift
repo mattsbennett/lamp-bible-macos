@@ -445,14 +445,32 @@ struct WritingLampFilesTests {
         _ = await DevotionalAgentWorkspaceStore.lampFileDigests(in: writing.workspace, budget: budget)
         // One byte past at most: what says a file grew as it was read.
         #expect(budget.spent <= LampWorkspaceFile.ReadBudget.perCheck + 1, "\(budget.spent)")
+        // The turn's end, all of it, within one budget too.
+        let atEnd = LampWorkspaceFile.ReadBudget()
         let check = await DevotionalAgentWorkspaceStore.restoreLampFiles(
-            in: writing.workspace, lampServer: writing.server, digestsAtStart: [:]
+            in: writing.workspace, lampServer: writing.server, digestsAtStart: [:], budget: atEnd
         )
+        #expect(atEnd.spent <= LampWorkspaceFile.ReadBudget.perCheck + 1, "\(atEnd.spent)")
         // Copies read after the budget was spent count as changed too, and
         // are made again with it: a cost paid once, as the padding goes.
         #expect(check.restored.contains(".agents/skills/sola-scriptura"))
         #expect(writing.bytes(".agents/skills/sola-scriptura/SKILL.md") == skill)
         #expect(!FileManager.default.fileExists(atPath: copy.appendingPathComponent("padding-0").path))
+    }
+
+    /// The turn's end reads each copy once: a budget that holds one reading
+    /// of the writing's copies replaces none of them.
+    @Test func theEndOfATurnReadsEachCopyOnce() async throws {
+        let writing = try await writing()
+        defer { try? FileManager.default.removeItem(at: writing.folder) }
+        let once = LampWorkspaceFile.ReadBudget()
+        _ = await DevotionalAgentWorkspaceStore.lampFileDigests(in: writing.workspace, budget: once)
+        #expect(once.spent > 0)
+        let check = await DevotionalAgentWorkspaceStore.restoreLampFiles(
+            in: writing.workspace, lampServer: writing.server, digestsAtStart: [:],
+            budget: LampWorkspaceFile.ReadBudget(once.spent + 1)
+        )
+        #expect(check.restored.isEmpty, "\(check.restored)")
     }
 
     /// Past what is left of the budget a file is told by size, identity and
@@ -510,8 +528,20 @@ struct WritingLampFilesTests {
             if calls == 2 { errno = EXDEV; return -1 }
             return renameat(from, name, to, newName)
         }
-        #expect(failure == EXDEV)
+        #expect(failure?.error == EXDEV)
+        #expect(failure?.stranded == false)
         #expect(try Data(contentsOf: place.appendingPathComponent("sola-scriptura/SKILL.md")) == Data("old".utf8))
+        // Where the move back fails too, that is said, so the old one, left
+        // in the staging folder, is kept there.
+        calls = 0
+        let both = WorkspaceSkillStore.moveIntoPlace(named: "sola-scriptura", in: folder, from: stage) { from, name, to, newName in
+            calls += 1
+            if calls >= 2 { errno = ENOTEMPTY; return -1 }
+            return renameat(from, name, to, newName)
+        }
+        #expect(both?.error == ENOTEMPTY)
+        #expect(both?.stranded == true)
+        #expect(try Data(contentsOf: staging.appendingPathComponent("old/SKILL.md")) == Data("old".utf8))
     }
 
     /// A skill's copy missing as the turn began, then a plain file in its
