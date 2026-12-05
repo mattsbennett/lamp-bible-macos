@@ -315,7 +315,8 @@ extension TipTapReviewMarksPageTests {
         let list = { (marker: String) in bullets.map { marker + $0 }.joined(separator: "\n") }
         let numbered = bullets.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
         // Each a turn's before and after, every block it touched touched in
-        // one stretch, so a block holds one passage and one ✓ each.
+        // one stretch, so a block holds one passage and one ✓ each. The
+        // last three from Codex's review of the count.
         let turns: [(name: String, old: String, new: String, checks: Int)] = [
             ("a list written in", "Let us pray.\n\nAmen.", "Let us pray.\n\n\(list("- "))\n\nAmen.", 4),
             ("a numbered list written in", "Let us pray.\n\nAmen.", "Let us pray.\n\n\(numbered)\n\nAmen.", 4),
@@ -323,6 +324,10 @@ extension TipTapReviewMarksPageTests {
             ("a table written in", "Before.\n\nAfter.",
              "Before.\n\n| Name | Role |\n| --- | --- |\n| Ruth | Gleaner |\n\nAfter.", 4),
             ("two paragraphs written in", "Kept.", "First new paragraph.\n\nSecond new paragraph.\n\nKept.", 2),
+            ("words taken out at an item's end", "- First item. DeleteMe\n- Original item.", "- First item.\n- Replaced item.", 1),
+            ("a table straight under a paragraph line", "Introduction.\n| OldA | OldB |\n| --- | --- |\n| C | D |",
+             "Introduction.\n| NewA | NewB |\n| --- | --- |\n| C | D |", 2),
+            ("a table of only a head row", "Kept.", "Kept.\n\n| A | B |\n| --- | --- |", 2),
         ]
         for turn in turns {
             let (coordinator, webView) = try await editor(turn.new)
