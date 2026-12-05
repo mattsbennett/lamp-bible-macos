@@ -524,11 +524,10 @@ private struct FormatBarButtonBody: View {
     }
 }
 
-private struct DevotionalEditorToolbarScrollView<Content: View>: View {
+struct DevotionalEditorToolbarScrollView<Content: View>: View {
     @ViewBuilder let content: Content
     @State private var scrollState = DevotionalToolbarScrollState()
     @State private var scrollPosition = ScrollPosition(x: 0)
-    @State private var containerWidth: CGFloat = 0
 
     private let scrollStep: CGFloat = 240
 
@@ -536,17 +535,22 @@ private struct DevotionalEditorToolbarScrollView<Content: View>: View {
         ScrollView(.horizontal) {
             // Centred over the writing while there is room, as the column of
             // text below it is; scrolled only when the window is too narrow.
-            content
-                .frame(minWidth: containerWidth, alignment: .center)
-                // The width arrives from `onGeometryChange`, which reports a
-                // layout that has already happened and so lands outside the
-                // transaction that is animating the pane. Without this the
-                // editor slid while the bar above it jumped to its new centre
-                // in one step. Attached to the value, not to the change, for
-                // the reason `Animation.lampPaneReveal` gives.
-                .animation(.lampPaneReveal, value: containerWidth)
+            //
+            // The room is the scroll view's own width, read as the bar is laid
+            // out, so the bar moves in the transaction that moved the pane:
+            // with a sidebar's slide when one comes or goes, at once for
+            // anything else. It was measured once laid out and kept as state,
+            // which arrived a turn late, outside that transaction, and so was
+            // animated on every change of width: a bar made for another
+            // document's tab started with no width and slid in from the
+            // leading edge, and a window being resized dragged the bar behind.
+            ZStack {
+                Color.clear
+                    .frame(height: 0)
+                    .containerRelativeFrame(.horizontal)
+                content
+            }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
         .scrollIndicators(.hidden)
         .scrollPosition($scrollPosition)
         .onScrollGeometryChange(for: DevotionalToolbarScrollState.self) { geometry in
@@ -653,6 +657,7 @@ struct WritingEditorWindow: View {
                     dismissWindow()
                 })
         }
+        .sharesWritingPaneRows()
         // Attached to the value, not left to the toggle's `withAnimation`:
         // `showsLibrary` lives in defaults, whose change is published on its
         // own turn of the run loop, outside that transaction. See
@@ -745,6 +750,7 @@ private struct WritingEditorLibrary: View {
             // The format bar and the assistant's header stand beside this
             // row, so it takes their height and its rule meets theirs.
             .frame(height: LampMetrics.paneHeaderHeight)
+            .writingPaneRow(.list, isShown ? 0 : nil)
             Divider()
             categoryChips(all)
             List(selection: Binding(
@@ -1819,9 +1825,29 @@ struct DevotionalEditorView: View, Equatable {
             workspaceControls
         }
         .frame(height: LibraryTabStrip.height)
+        .writingPaneRow(.page, pageRowIndex(.tabs))
         // The `Divider()` under it draws the line, as the one under the
         // assistant's header does, so the two lines meet across the window.
         .background { LibraryTabBarTrack(drawsBottomLine: false) }
+    }
+
+    /// The rows across the top of the page, from the top, each paired with
+    /// the assistant's row at its place (`WritingPaneRows`). The format bar
+    /// is always there, the visual editor's or the Markdown one's.
+    private enum PageRow {
+        case tabs
+        case conflict
+        case find
+        case format
+    }
+
+    private func pageRowIndex(_ row: PageRow) -> Int? {
+        var rows: [PageRow] = []
+        if !workspaceDocuments.isEmpty { rows.append(.tabs) }
+        if activeWorkspaceDocument?.hasExternalConflict == true { rows.append(.conflict) }
+        if find.isVisible { rows.append(.find) }
+        rows.append(.format)
+        return rows.firstIndex(of: row)
     }
 
     private var documentTabRank: some View {
@@ -2398,13 +2424,28 @@ struct DevotionalEditorView: View, Equatable {
                     useFile: { answerConflict(document.id, .useFile) },
                     keepMine: { answerConflict(document.id, .keepMine) }
                 )
+                .writingPaneRow(.page, pageRowIndex(.conflict))
+                .background(Color(nsColor: .controlBackgroundColor))
                 Divider()
             }
             if find.isVisible {
                 WritingFindBar(controller: find)
+                    .writingPaneRow(.page, pageRowIndex(.find))
+                    .background(Color(nsColor: .controlBackgroundColor))
                 Divider()
             }
             if activeDocumentSupportsVisual {
+                // Outside the page's identity, which is the document's: inside
+                // it, each tab made a format bar of its own, and the new bar
+                // slid into place on every switch of tab.
+                if editorMode == .visual {
+                    // Drawn in a scope of its own, which is all a change of
+                    // style under the caret draws again
+                    // (`TipTapSelectionHolder`).
+                    OwnObservationScope { visualFormattingToolbar }
+                        .writingPaneRow(.page, pageRowIndex(.format))
+                    Divider()
+                }
                 ZStack {
                     visualEditorPane
                         // Each document gets an editor of its own: giving one editor
@@ -2472,12 +2513,6 @@ struct DevotionalEditorView: View, Equatable {
         // from when the page was made, so it names that document.
         let pageDocumentID = selectedWorkspaceDocumentID
         return VStack(spacing: 0) {
-            if editorMode == .visual {
-                // Drawn in a scope of its own, which is all a change of style
-                // under the caret draws again (`TipTapSelectionHolder`).
-                OwnObservationScope { visualFormattingToolbar }
-                Divider()
-            }
             TipTapEditorView(
                 markdownContent: activeTextBinding,
                 fontSize: editorFontSize,
@@ -2752,7 +2787,8 @@ struct DevotionalEditorView: View, Equatable {
                 // take the shared height rather than each adding up its own.
                 .frame(height: LampMetrics.paneHeaderHeight)
             }
-            
+            .writingPaneRow(.page, pageRowIndex(.format))
+
             Divider()
 
             MarkdownTextEditor(

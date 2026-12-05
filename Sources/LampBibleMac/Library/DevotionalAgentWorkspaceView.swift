@@ -1691,10 +1691,14 @@ struct DevotionalAgentWorkspaceView: View {
             let maximumSection = max(minimumSection, Double(geometry.size.height) - 300)
             let sectionHeight = min(max(workspaceSectionHeight, minimumSection), maximumSection)
             VStack(spacing: 0) {
+                // Its rows beside the page's: the header beside the tabs,
+                // and the row under it beside the next (`WritingPaneRows`).
                 setupHeader
+                    .writingPaneRow(.pane, 0)
                 Divider()
                 if showsSetup {
                     agentToolbar
+                        .writingPaneRow(.pane, 1)
                     Divider()
                         ScrollView {
                             VStack(alignment: .leading, spacing: 18) {
@@ -2404,6 +2408,9 @@ struct DevotionalAgentWorkspaceView: View {
                     chatFullAccessStops = stops
                 }
                 .noticesShownByHost { chatNotices = $0 }
+                // Under the header while the setup is shut, and so beside
+                // the page's second row.
+                .headerRowShownBesideHost(showsSetup || sessionMode != .native ? nil : 1)
                 .onConnectionChanged { state in providerConnection = state }
                 .id("\(selectedProvider.rawValue)|\(workspaceURL.path)")
                 // Covers the terminal kept alive beneath it.

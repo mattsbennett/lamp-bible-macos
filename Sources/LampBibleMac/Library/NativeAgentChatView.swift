@@ -5738,6 +5738,8 @@ struct NativeAgentChatView: View {
     private var fullAccessState: ((_ offered: Bool, _ on: Bool, _ stopsTheReply: Bool) -> Void)?
     /// See `noticesShownByHost(_:)`.
     private var noticesToHost: (([ChatHeaderNotice]) -> Void)?
+    /// See `headerRowShownBesideHost(_:)`.
+    private var headerRowBesideHost: Int?
 
     /// The conversation, and after it the message being prepared, if one
     /// is; only the conversation is ever written back.
@@ -5953,6 +5955,7 @@ struct NativeAgentChatView: View {
         VStack(spacing: 0) {
             if !hostNamesIdentity || headerHasActions || (!hostShowsNotices && !headerNotices.isEmpty) {
                 chatHeader
+                    .writingPaneRow(.pane, headerRowBesideHost)
             }
             if let error = submissionError ?? model.errorMessage {
                 VStack(alignment: .leading, spacing: 6) {
@@ -6420,6 +6423,15 @@ struct NativeAgentChatView: View {
     }
 
     private var hostShowsNotices: Bool { noticesToHost != nil }
+
+    /// Where the host lays this chat's header beside rows of its own: its
+    /// place from the top among the host's rows (`WritingPaneRows`), or nil
+    /// where it is not beside any.
+    func headerRowShownBesideHost(_ index: Int?) -> NativeAgentChatView {
+        var copy = self
+        copy.headerRowBesideHost = index
+        return copy
+    }
 
     private func loadFullAccess() {
         let on = model.isFullAccessOn

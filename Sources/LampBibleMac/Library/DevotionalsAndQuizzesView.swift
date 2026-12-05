@@ -372,6 +372,9 @@ struct DevotionalsView: View {
                         .layoutPriority(2)
                     }
                 }
+                // The list's search and the editor's rows meet across it
+                // (`WritingPaneRows`).
+                .sharesWritingPaneRows()
                 // `showsWritingList` is kept in defaults, and a defaults
                 // change is published outside the `withAnimation` that made
                 // it — so the list appeared and vanished without moving,
@@ -618,6 +621,7 @@ struct DevotionalsView: View {
             searchField
                 .padding(.horizontal, 14)
                 .frame(height: LampMetrics.paneHeaderHeight)
+                .writingPaneRow(.list, 0)
             Divider()
             writingListHeader(shown: shown)
             Divider()
