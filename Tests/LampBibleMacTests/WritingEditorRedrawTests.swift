@@ -434,4 +434,107 @@ struct WritingEditorRedrawTests {
         let palette = try #require(root.range(of: "namedItems: paletteNamedItems(decks: paletteDecks)"))
         #expect(root[..<palette.lowerBound].suffix(200).contains("OwnObservationScope {\n"))
     }
+
+    // MARK: - The writing's text, held apart from the editor
+
+    /// Built as the editor is: it reads `hostRevision` in its body, makes
+    /// the page's binding there, and hands the text to views that read it,
+    /// each in a scope of its own.
+    struct ProseHost: View {
+        let prose: WritingProse
+        let drawings: Drawings
+
+        var body: some View {
+            let _ = prose.hostRevision
+            let _ = prose.pageBinding
+            let _ = drawings.note("host")
+            VStack {
+                OwnObservationScope {
+                    let _ = drawings.note("reader \(prose.text)")
+                    Text(prose.text)
+                }
+                OwnObservationScope {
+                    let _ = drawings.note("filled \(prose.hasContent)")
+                    Text(prose.hasContent ? "Save" : "Empty")
+                }
+            }
+        }
+    }
+
+    /// The page's report of the typing draws what reads the text, and not
+    /// the editor that holds it, though the editor makes the page's binding
+    /// as it draws: the page has the text already. Text from
+    /// anything else draws the editor, which is how it reaches the page and
+    /// the Markdown view. Whether the text holds anything is told only when
+    /// that changes, so what reads it is not drawn for each report.
+    @Test func aPageReportDrawsWhatReadsTheTextAndNotTheEditor() async throws {
+        let drawings = Drawings()
+        let prose = WritingProse()
+        let window = window(showing: ProseHost(prose: prose, drawings: drawings))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("reader ") >= 1 && drawings.of("filled false") >= 1 }
+        let hosts = drawings.of("host")
+        prose.pageBinding.wrappedValue = "In the beginning"
+        try await waitUntil(window) { drawings.of("reader In the beginning") == 1 }
+        prose.pageBinding.wrappedValue = "In the beginning was the Word"
+        try await waitUntil(window) { drawings.of("reader In the beginning was the Word") == 1 }
+        #expect(drawings.of("host") == hosts, "a report drew the editor \(drawings.of("host") - hosts) times")
+        #expect(drawings.of("filled true") == 1, "what reads whether there is text was drawn \(drawings.of("filled true")) times")
+        prose.hostBinding.wrappedValue = "Restored"
+        try await waitUntil(window) { drawings.of("reader Restored") >= 1 }
+        #expect(drawings.of("host") > hosts, "text from the host did not draw the editor")
+    }
+
+    /// Text that differs from what is held only in how its characters are
+    /// composed is taken, as the editor's state took it: equal by `==`, it
+    /// would otherwise be dropped, and the restores compare by units.
+    @Test func textComposedAnotherWayIsTaken() {
+        let prose = WritingProse()
+        prose.takeFromPage("Caf\u{E9}")
+        prose.takeFromPage("Cafe\u{301}")
+        #expect(Array(prose.text.utf8) == Array("Cafe\u{301}".utf8))
+        #expect(Array(prose.pageBinding.wrappedValue.utf8) == Array("Cafe\u{301}".utf8))
+        prose.set("Caf\u{E9}")
+        #expect(Array(prose.text.utf8) == Array("Caf\u{E9}".utf8))
+    }
+
+    /// The editor's own views read none of the writing's text, so the page's
+    /// report draws none of them: the views that follow the text are handed
+    /// the `WritingProse` and read it themselves, and the assistant's pane,
+    /// which is handed the text, is drawn in a scope of its own. Read rather
+    /// than driven, because hosting the whole editor brings up its page and
+    /// its workspace. Comments and strings are left out of the reading.
+    @Test func theEditorsViewsReadNoneOfTheText() throws {
+        let editor = String(try declaration(of: "DevotionalEditorView", in: try source("DevotionalEditorView.swift")))
+        #expect(!editor.contains("@State private var content ="), "the text is the editor's own state again")
+        #expect(editor.contains("markdownContent: pageTextBinding,"), "the page is not given the binding that leaves the editor alone")
+        #expect(editor.contains("OwnObservationScope { agentWorkspacePane }"))
+        #expect(editor.contains("        let _ = prose.hostRevision\n"), "text from the host would not reach the page")
+        let code = editor
+            .replacingOccurrences(of: #"//[^\n]*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #""(?:[^"\\\n]|\\.)*""#, with: "\"\"", options: .regularExpression)
+        let declarations = try NSRegularExpression(
+            pattern: #"^    (?:private |fileprivate )?(?:var (\w+): some View \{|func (\w+)\([^{]*-> some View \{)"#,
+            options: [.anchorsMatchLines]
+        )
+        let reads = try NSRegularExpression(
+            pattern: #"(?<![.\w])(content|activeText|editedFields|isDirty)\b(?!\s*\()|\.wrappedValue\b"#
+        )
+        let whole = NSRange(code.startIndex..., in: code)
+        var checked: [String] = []
+        for match in declarations.matches(in: code, range: whole) {
+            let nameRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            let name = String(code[Range(nameRange, in: code)!])
+            guard name != "agentWorkspacePane" else { continue }
+            let start = Range(match.range, in: code)!.upperBound
+            let end = try #require(code.range(of: "\n    }\n", range: start..<code.endIndex)).lowerBound
+            let block = String(code[start..<end])
+            checked.append(name)
+            for read in reads.matches(in: block, range: NSRange(block.startIndex..., in: block)) {
+                Issue.record("\(name) reads \(block[Range(read.range, in: block)!]), so the page's report would draw the editor")
+            }
+        }
+        #expect(checked.contains("body") && checked.contains("contentColumn") && checked.contains("visualEditorPane"),
+                "the editor's views were not found: \(checked)")
+    }
 }

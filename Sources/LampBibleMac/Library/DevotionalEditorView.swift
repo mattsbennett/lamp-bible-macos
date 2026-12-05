@@ -1015,7 +1015,17 @@ struct DevotionalEditorView: View, Equatable {
     @State private var seriesName = ""
     @State private var seriesOrder = 0
     @State private var summary = ""
-    @State private var content = ""
+    /// The writing's text, held where the page's report of the typing
+    /// draws only what reads it (`WritingProse`).
+    @State private var prose = WritingProse()
+    /// The writing's text. Anything that sets it here is not the page, so
+    /// the editor draws again and hands it to both surfaces; the page's own
+    /// reports come in through `WritingProse.pageBinding`. Read only away
+    /// from `body`: read there, every report would draw the whole editor.
+    private var content: String {
+        get { prose.text }
+        nonmutating set { prose.set(newValue) }
+    }
     @State private var originalContentJSON: String?
     @State private var originalPlainContent = ""
     @State private var originalProjectedMarkdown = ""
@@ -1199,12 +1209,25 @@ struct DevotionalEditorView: View, Equatable {
 
     /// Every value a save would persist.
     private var editedFields: [String] {
+        fieldValues(content: content)
+    }
+
+    /// Every value a save would persist, with `content` as the text; the
+    /// text is at `WritingFieldsBesideText.textIndex`.
+    private func fieldValues(content: String) -> [String] {
         [
             title, subtitle, author, date, tags, category, seriesName,
             String(seriesOrder), summary, content, footnotes,
             keyScriptures.map(\.id).joined(separator: "|"),
             mediaJSON ?? "",
         ]
+    }
+
+    /// The fields besides the text, for `body` to hand to the views that
+    /// read the text themselves: the editor still draws again for a change
+    /// of title or tags, as it did, and not for the page's report.
+    private var fieldsBesideText: WritingFieldsBesideText {
+        WritingFieldsBesideText(values: fieldValues(content: ""))
     }
 
     /// The writing's media, decoded once per change of `mediaJSON`.
@@ -1311,8 +1334,9 @@ struct DevotionalEditorView: View, Equatable {
         return supportsRevisionHistory(document.url) ? document.id : nil
     }
 
+    /// The open document's text, for anything but the page to write.
     private var activeTextBinding: Binding<String> {
-        guard let selectedWorkspaceDocumentID else { return $content }
+        guard let selectedWorkspaceDocumentID else { return prose.hostBinding }
         return Binding(
             get: {
                 workspaceDocuments.first { $0.id == selectedWorkspaceDocumentID }?.text ?? ""
@@ -1325,6 +1349,14 @@ struct DevotionalEditorView: View, Equatable {
                 workspaceDocuments[index].errorMessage = nil
             }
         )
+    }
+
+    /// The open document's text as the visual page is given it. The
+    /// writing's own takes the page's reports without drawing the editor
+    /// again (`WritingProse.pageBinding`); a companion document's is
+    /// `activeTextBinding`, as before.
+    private var pageTextBinding: Binding<String> {
+        selectedWorkspaceDocumentID == nil ? prose.pageBinding : activeTextBinding
     }
 
     private var activeSelectionBinding: Binding<NSRange> {
@@ -1414,13 +1446,19 @@ struct DevotionalEditorView: View, Equatable {
         )
     }
 
+    /// Read in `body`: the text only by whether it holds anything, which
+    /// changes far less often than the text (`WritingProse.hasContent`).
     private var hasSavableContent: Bool {
-        [title, subtitle, author, tags, seriesName, summary, content, footnotes]
-            .contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        prose.hasContent
+            || [title, subtitle, author, tags, seriesName, summary, footnotes]
+                .contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             || !keyScriptures.isEmpty
     }
 
     var body: some View {
+        // Text set by anything but the page draws the editor again, which
+        // hands it to the page and the Markdown view (`WritingProse`).
+        let _ = prose.hostRevision
         GeometryReader { geometry in
             let usesSidePane = showsDetails || showingAgentWorkspace
             let dividerWidth = 1.0
@@ -1459,68 +1497,9 @@ struct DevotionalEditorView: View, Equatable {
                 }
                 ZStack {
                     if showingAgentWorkspace, !isTurnedAway {
-                        DevotionalAgentWorkspaceView(
-                            libraryRootURL: model.library.rootURL,
-                            bundledModulesArchiveURL: LampBundledModules.archiveURL,
-                            devotionalID: identifier,
-                            devotionalTitle: title,
-                            draftMarkdown: content,
-                            contextDocument: agentContextDocument,
-                            editorFocus: editorFocus,
-                            reviewNote: reviewSession.agentNote,
-                            importDraft: { importedDraft in
-                                // Held before anything else runs: the
-                                // turn's marks are anchored in it, and
-                                // typing before the next settle would
-                                // otherwise keep it from this editor's
-                                // carries and clears.
-                                reviewSession.holds(importedDraft)
-                                documentLineage += 1
-                                content = importedDraft
-                                // The writing itself changed: its tab is
-                                // shown again, unlike a companion's.
-                                proseTabIsClosed = false
-                                // Saved now rather than on the next
-                                // autosave. A crash in between left
-                                // the library holding the version the
-                                // workspace had just moved away from,
-                                // and the next open read that as the
-                                // writer's newer text and put it back
-                                // — undoing the undo.
-                                save()
-                            },
-                            // Asked before a draft, an undo or a restore
-                            // replaces the writing, so typing the page has
-                            // not reported yet is in `content` first, and
-                            // is read from it directly rather than after
-                            // SwiftUI hands the pane `draftMarkdown`.
-                            readEditorPage: { await readPage() },
-                            editorWriting: { content },
-                            chatTurn: Binding(
-                                get: { agentChatTurn },
-                                set: { turn in
-                                    guard turn != agentChatTurn else { return }
-                                    // What the finishing turn wrote to
-                                    // the workspace's other documents,
-                                    // collected while it is still the
-                                    // turn in hand. These are polled on
-                                    // their own clock, and a run's last
-                                    // write lands just before it ends —
-                                    // so the change was regularly
-                                    // picked up under no turn at all,
-                                    // and an undo then put the draft
-                                    // back and left those files as the
-                                    // turn had made them.
-                                    refreshWorkspaceDocuments()
-                                    agentChatTurn = turn
-                                }
-                            )
-                        )
-                        // Its chat links to this writing's documents open
-                        // here, in their tabs (`WritingChatLinksPlan.md`).
-                        .environment(\.writingChatDocuments, chatDocuments)
-                        .environment(\.writingChatPlaceOpener, chatPlaceOpener)
-                        .id(identifier)
+                        // In a scope of its own: it is handed the text, and
+                        // only it draws again for the page's report.
+                        OwnObservationScope { agentWorkspacePane }
                     }
                     // Kept in the view tree whether it is shown or not.
                     // Taking it out had AppKit validate the toolbar and draw
@@ -1594,35 +1573,9 @@ struct DevotionalEditorView: View, Equatable {
             changedWhileClosed = []
             await monitorWorkspaceDocuments()
         }
-        // Autosave starts after any authored field has content. A newly opened,
-        // untouched editor still never leaves an empty devotional behind.
-        .task(id: AutosaveTrigger(fields: editedFields, canSave: hasSavableContent && newerCopy == nil)) {
-            guard isDirty, hasSavableContent, newerCopy == nil else { return }
-            try? await Task.sleep(for: .milliseconds(1_500))
-            guard !Task.isCancelled else { return }
-            save()
-        }
-        // Counted here rather than in the status bar's own body, so a
-        // keystroke does not measure the document. The pause is what keeps it
-        // off the typing path; a count that lands a moment after the typing
-        // stops reads the same as one that kept up with it.
-        .task(id: activeText) {
-            if hasMeasuredStatistics {
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled else { return }
-            }
-            // Counted off the main thread as well as off the typing path.
-            // Measured with `-O` over writing from the corpus: 1.3ms for a
-            // 10KB writing, 4.1ms for 30KB, around 10ms for 70KB. Even once
-            // per pause, a 70KB writing would drop a frame counting itself.
-            let text = activeText
-            let measured = await Task.detached(priority: .utility) {
-                WritingStatistics.measuring(markdown: text)
-            }.value
-            guard !Task.isCancelled else { return }
-            status.statistics = measured
-            hasMeasuredStatistics = true
-        }
+        // The autosave, the count and the review marks follow the text in a
+        // view of their own, which is all the page's report draws.
+        .background(textFollower)
         .task(id: workspaceDocumentEditTrigger) {
             guard workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) else {
                 return
@@ -1686,7 +1639,6 @@ struct DevotionalEditorView: View, Equatable {
             retryOwedRecords()
         }
         .task(id: reviewFollowing) { await followReviewMarks() }
-        .onChange(of: activeText) { _, text in reviewSession.textChanged(text) }
         // Marks off and on again: a record that could not be written
         // while they were off can be written now.
         .onChange(of: showsReviewMarks) { _, shown in if shown { retryOwedRecords() } }
@@ -1772,6 +1724,106 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
+    private var textFollower: WritingTextFollower {
+        WritingTextFollower(
+            prose: prose,
+            documentText: activeWorkspaceDocument?.text,
+            fields: fieldsBesideText,
+            canSave: hasSavableContent && newerCopy == nil,
+            autosave: autosave,
+            count: countActiveText,
+            textChanged: { reviewSession.textChanged($0) }
+        )
+    }
+
+    /// Autosave starts after any authored field has content. A newly
+    /// opened, untouched editor still never leaves an empty writing behind.
+    private func autosave() async {
+        guard isDirty, hasSavableContent, newerCopy == nil else { return }
+        try? await Task.sleep(for: .milliseconds(1_500))
+        guard !Task.isCancelled else { return }
+        save()
+    }
+
+    /// Counted as the text settles rather than in the status bar's own body,
+    /// so a keystroke does not measure the document. The pause is what keeps
+    /// it off the typing path; a count that lands a moment after the typing
+    /// stops reads the same as one that kept up with it.
+    private func countActiveText() async {
+        if hasMeasuredStatistics {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+        }
+        // Counted off the main thread as well as off the typing path.
+        // Measured with `-O` over writing from the corpus: 1.3ms for a
+        // 10KB writing, 4.1ms for 30KB, around 10ms for 70KB. Even once
+        // per pause, a 70KB writing would drop a frame counting itself.
+        let text = activeText
+        let measured = await Task.detached(priority: .utility) {
+            WritingStatistics.measuring(markdown: text)
+        }.value
+        guard !Task.isCancelled else { return }
+        status.statistics = measured
+        hasMeasuredStatistics = true
+    }
+
+    /// The assistant's pane, drawn inside `OwnObservationScope`: it reads
+    /// the writing's text, which the editor's own `body` must not.
+    private var agentWorkspacePane: some View {
+        DevotionalAgentWorkspaceView(
+            libraryRootURL: model.library.rootURL,
+            bundledModulesArchiveURL: LampBundledModules.archiveURL,
+            devotionalID: identifier,
+            devotionalTitle: title,
+            draftMarkdown: content,
+            contextDocument: agentContextDocument,
+            editorFocus: editorFocus,
+            reviewNote: reviewSession.agentNote,
+            importDraft: { importedDraft in
+                // Held before anything else runs: the turn's marks are
+                // anchored in it, and typing before the next settle would
+                // otherwise keep it from this editor's carries and clears.
+                reviewSession.holds(importedDraft)
+                documentLineage += 1
+                content = importedDraft
+                // The writing itself changed: its tab is shown again, unlike
+                // a companion's.
+                proseTabIsClosed = false
+                // Saved now rather than on the next autosave. A crash in
+                // between left the library holding the version the workspace
+                // had just moved away from, and the next open read that as
+                // the writer's newer text and put it back — undoing the undo.
+                save()
+            },
+            // Asked before a draft, an undo or a restore replaces the
+            // writing, so typing the page has not reported yet is in
+            // `content` first, and is read from it directly rather than after
+            // SwiftUI hands the pane `draftMarkdown`.
+            readEditorPage: { await readPage() },
+            editorWriting: { content },
+            chatTurn: Binding(
+                get: { agentChatTurn },
+                set: { turn in
+                    guard turn != agentChatTurn else { return }
+                    // What the finishing turn wrote to the workspace's other
+                    // documents, collected while it is still the turn in
+                    // hand. These are polled on their own clock, and a run's
+                    // last write lands just before it ends — so the change
+                    // was regularly picked up under no turn at all, and an
+                    // undo then put the draft back and left those files as
+                    // the turn had made them.
+                    refreshWorkspaceDocuments()
+                    agentChatTurn = turn
+                }
+            )
+        )
+        // Its chat links to this writing's documents open here, in their tabs
+        // (`WritingChatLinksPlan.md`).
+        .environment(\.writingChatDocuments, chatDocuments)
+        .environment(\.writingChatPlaceOpener, chatPlaceOpener)
+        .id(identifier)
+    }
+
     /// Everything that belongs to the document itself: the writing surface and
     /// the status bar beneath it. The details and agent sidebars sit outside
     /// this, since they are about the document rather than part of it.
@@ -1791,7 +1843,8 @@ struct DevotionalEditorView: View, Equatable {
             Divider()
             WritingEditorStatusBar(
                 status: status,
-                editedFields: editedFields,
+                prose: prose,
+                fields: fieldsBesideText,
                 hasLoaded: hasLoaded,
                 hasSavableContent: hasSavableContent,
                 isNewWriting: request.devotionalID == nil,
@@ -2067,7 +2120,7 @@ struct DevotionalEditorView: View, Equatable {
                     } else if let document {
                         if document.isDirty { UnsavedMark() }
                     } else {
-                        ProseUnsavedMark(status: status, editedFields: editedFields, hasLoaded: hasLoaded)
+                        ProseUnsavedMark(status: status, prose: prose, fields: fieldsBesideText, hasLoaded: hasLoaded)
                     }
                 }
                 // Room for the close button at the leading edge, and as much
@@ -2514,7 +2567,7 @@ struct DevotionalEditorView: View, Equatable {
         let pageDocumentID = selectedWorkspaceDocumentID
         return VStack(spacing: 0) {
             TipTapEditorView(
-                markdownContent: activeTextBinding,
+                markdownContent: pageTextBinding,
                 fontSize: editorFontSize,
                 mediaScopeID: identifier,
                 libraryRootURL: model.library.rootURL,
@@ -6208,7 +6261,9 @@ struct DevotionalEditorView: View, Equatable {
             }
 
             let submitted = editedFields
-            let previouslySavedContent = status.savedFields.indices.contains(9) ? status.savedFields[9] : ""
+            let textIndex = WritingFieldsBesideText.textIndex
+            let previouslySavedContent = status.savedFields.indices.contains(textIndex)
+                ? status.savedFields[textIndex] : ""
             let devotional = LampDevotional(
                 id: identifier,
                 moduleID: "personal-devotionals",
@@ -6283,7 +6338,7 @@ struct DevotionalEditorView: View, Equatable {
                 createdDate = saved.created
                 originalContentJSON = saved.contentJSON
                 originalPlainContent = saved.content
-                originalProjectedMarkdown = submitted[9]
+                originalProjectedMarkdown = submitted[WritingFieldsBesideText.textIndex]
                 // The library supplies a useful display title for body-only
                 // drafts. Adopt it only if the user did not type a title while
                 // this save was in flight.
@@ -6300,7 +6355,7 @@ struct DevotionalEditorView: View, Equatable {
                 lookForNewerCopy(in: model.devotionals)
                 await recordPrimaryUserRevision(
                     before: previouslySavedContent,
-                    after: submitted[9]
+                    after: submitted[WritingFieldsBesideText.textIndex]
                 )
             } catch {
                 status.saveState = .failed(error.localizedDescription)
@@ -6672,15 +6727,125 @@ private final class WritingEditorStatus {
     }
 }
 
+/// The writing's text, held apart from the editor's state.
+///
+/// The page reports the writer's typing a moment after each pause. Held as
+/// the editor's state, each report drew the whole editor again, toolbar,
+/// details and both surfaces with it: 15 to 22 ms on a long writing, landing
+/// as the writer took up typing again. Held here, a report draws only the
+/// views that read the text: the status bar, the unsaved mark on Main
+/// Prose's tab, and the view the autosave, the count and the review marks
+/// follow it in (`WritingTextFollower`).
+///
+/// The page is the only writer that does not draw the editor: it holds the
+/// text it reports already. Anything else that sets the text (loading, the
+/// Markdown view, a draft, a restore) raises `hostRevision`, which the
+/// editor reads in its `body`, so the editor draws again and hands the text
+/// to the page and the Markdown view as it always did.
+///
+/// The bindings read the text unwatched. A binding reads its value as it is
+/// made, and the editor makes the page's inside its layout's closure: read
+/// watched, every report rebuilt the whole of that closure, which is most of
+/// the editor, and updated the page with it.
+@MainActor @Observable
+final class WritingProse {
+    private(set) var text = ""
+    /// Whether the text holds anything but blanks. Set only when that
+    /// changes, so a view that reads it is not drawn for each report.
+    private(set) var hasContent = false
+    /// Raised by every write that is not the page's.
+    private(set) var hostRevision = 0
+    /// `text`, for the bindings, which must not watch it.
+    @ObservationIgnored private var unwatchedText = ""
+
+    /// Text from anything but the page.
+    func set(_ newText: String) {
+        hostRevision += 1
+        store(newText)
+    }
+
+    /// Text the page reported, which it holds already.
+    func takeFromPage(_ newText: String) {
+        store(newText)
+    }
+
+    /// The binding the visual page is given.
+    var pageBinding: Binding<String> {
+        Binding(get: { self.unwatchedText }, set: { self.takeFromPage($0) })
+    }
+
+    /// The binding everything else is given: the Markdown view, and the
+    /// edits and restores made through the open document's text.
+    var hostBinding: Binding<String> {
+        Binding(get: { self.unwatchedText }, set: { self.set($0) })
+    }
+
+    private func store(_ newText: String) {
+        // Compared by bytes: text that differs only in how its characters
+        // are composed is taken, as the editor's state took it, and the
+        // restores here compare by units. Equal by `==`, it tells nothing
+        // that reads the text.
+        if !unwatchedText.utf8.elementsEqual(newText.utf8) {
+            unwatchedText = newText
+            text = newText
+        }
+        let filled = newText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        if hasContent != filled { hasContent = filled }
+    }
+}
+
+/// What a save would persist, with the writing's text left out for a view
+/// that reads it (`WritingProse`) to put in: the editor reads the other
+/// fields in its `body`, as before, and hands them on.
+struct WritingFieldsBesideText: Equatable {
+    /// Where the text stands among the fields, in `editedFields` and in
+    /// what was last saved.
+    static let textIndex = 9
+    let values: [String]
+
+    func with(text: String) -> [String] {
+        var all = values
+        all[Self.textIndex] = text
+        return all
+    }
+}
+
+/// Follows the open document's text for the editor, in a view of its own,
+/// so the page's report draws this and not the editor (`WritingProse`): the
+/// autosave starts again, the count is taken once the text settles, and the
+/// review marks are told the text moved.
+private struct WritingTextFollower: View {
+    let prose: WritingProse
+    /// The companion document's text while one is open; nil for the
+    /// writing's own.
+    let documentText: String?
+    let fields: WritingFieldsBesideText
+    let canSave: Bool
+    let autosave: () async -> Void
+    let count: () async -> Void
+    let textChanged: (String) -> Void
+
+    var body: some View {
+        let open = documentText ?? prose.text
+        Color.clear
+            .task(id: AutosaveTrigger(fields: fields.with(text: prose.text), canSave: canSave)) { await autosave() }
+            .task(id: open) { await count() }
+            .onChange(of: open) { _, text in textChanged(text) }
+            .accessibilityHidden(true)
+    }
+}
+
 /// The unsaved mark on Main Prose's tab: its own view, so a save finishing
-/// draws only the mark (`WritingEditorStatus`).
+/// or the page's report of the typing draws only the mark
+/// (`WritingEditorStatus`, `WritingProse`).
 private struct ProseUnsavedMark: View {
     let status: WritingEditorStatus
-    let editedFields: [String]
+    let prose: WritingProse
+    let fields: WritingFieldsBesideText
     let hasLoaded: Bool
 
     var body: some View {
-        if status.isDirty(editedFields, hasLoaded: hasLoaded) { UnsavedMark() }
+        if status.isDirty(fields.with(text: prose.text), hasLoaded: hasLoaded) { UnsavedMark() }
     }
 }
 
@@ -6699,7 +6864,10 @@ private struct UnsavedMark: View {
 /// this (`WritingEditorStatus`).
 private struct WritingEditorStatusBar: View {
     let status: WritingEditorStatus
-    let editedFields: [String]
+    /// Read here rather than by the editor, so the page's report draws the
+    /// status bar alone (`WritingProse`).
+    let prose: WritingProse
+    let fields: WritingFieldsBesideText
     let hasLoaded: Bool
     let hasSavableContent: Bool
     let isNewWriting: Bool
@@ -6716,7 +6884,7 @@ private struct WritingEditorStatusBar: View {
     /// headings and the footnotes under the prose (owner, 2026-11-28).
     @AppStorage(WordCountMenu.countsEverythingKey) private var countsEverything = true
 
-    private var isDirty: Bool { status.isDirty(editedFields, hasLoaded: hasLoaded) }
+    private var isDirty: Bool { status.isDirty(fields.with(text: prose.text), hasLoaded: hasLoaded) }
 
     var body: some View {
         HStack(spacing: 10) {
