@@ -404,9 +404,9 @@ struct LibraryRootView: View {
                     Color.lampPanelScrim
                         .ignoresSafeArea()
                         .onTapGesture { showingCommandPalette = false }
-                    // It names writings, which the library does not publish
-                    // (`LibraryWritings`): made again as they change.
-                    LibraryWritingsReading(model.writings) {
+                    // It names writings, read in a view of its own, so a save
+                    // draws this and not the root (`LibraryWritings`).
+                    OwnObservationScope {
                         CommandPaletteView(
                             typedItems: paletteTypedItems,
                             namedItems: paletteNamedItems(decks: paletteDecks),
@@ -1930,6 +1930,10 @@ typealias ReaderSidebar = ReaderTabSidebar.Pane
 /// date as it comes back into view. Without it the reader's tab bar and frame
 /// were rebuilt, unseen, on every library change made from another section,
 /// and the writing window's hidden list drew every row on every save.
+///
+/// It holds back only what its maker hands it. An observable value read
+/// inside `content` draws `content` again however this compares, so what it
+/// shows is read outside and passed in (`WritingEditorLibrary`).
 struct OutOfSightUpdates<Content: View>: View, Equatable {
     let isShown: Bool
     @ViewBuilder let content: () -> Content

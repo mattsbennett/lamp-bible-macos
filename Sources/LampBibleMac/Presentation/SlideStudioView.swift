@@ -750,13 +750,7 @@ struct SlideStudioView: View {
         deck != savedDeck
     }
 
-    // The library does not publish its writings (`LibraryWritings`), and this
-    // shows the writing a deck’s notes follow: drawn again as they change.
     var body: some View {
-        LibraryWritingsReading(model.writings) { writingsBody }
-    }
-
-    private var writingsBody: some View {
         Group {
             if isLoading {
                 ProgressView("Opening Slide Studio…")

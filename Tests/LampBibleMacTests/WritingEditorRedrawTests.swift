@@ -205,7 +205,7 @@ struct WritingEditorRedrawTests {
 
         var body: some View {
             let _ = drawings.note("library")
-            LibraryWritingsReading(model.writings) {
+            OwnObservationScope {
                 let shown = model.devotionals.map { "\($0.title): \($0.content)" }.joined(separator: ", ")
                 let _ = drawings.note("writings \(shown)")
                 Text(shown)
@@ -213,11 +213,11 @@ struct WritingEditorRedrawTests {
         }
     }
 
-    /// A save of a writing draws what shows the writings, and nothing that
+    /// A save of a writing draws what reads the writings, and nothing that
     /// only watches the library. Every autosave puts the saved copy in the
     /// list, and published by the library itself it drew the main window's
     /// root, its reader and its tab bar, though none of them shows a writing.
-    @Test func aSaveDrawsWhatShowsTheWritingsAndNotWhatWatchesTheLibrary() async throws {
+    @Test func aSaveDrawsWhatReadsTheWritingsAndNotWhatWatchesTheLibrary() async throws {
         let (model, root) = try await model()
         defer { try? FileManager.default.removeItem(at: root) }
         let drawings = Drawings()
@@ -236,6 +236,56 @@ struct WritingEditorRedrawTests {
         #expect(drawings.of("library") == library, "the library's watcher was drawn \(drawings.of("library") - library) times")
     }
 
+    /// A shelf as Presentations' is: a lazy stack of fixed entries, each
+    /// naming its writing by looking it up in the library as it is drawn.
+    /// Beside it, a reading that says when a save has reached the views.
+    struct LazyShelf: View {
+        let ids: [String]
+        let drawings: Drawings
+        @EnvironmentObject private var model: LibraryModel
+
+        var body: some View {
+            VStack {
+                ScrollView {
+                    LazyVStack {
+                        ForEach(ids, id: \.self) { id in
+                            let title = model.devotionals.first { $0.id == id }?.title ?? "nothing"
+                            let _ = drawings.note("deck of \(title)")
+                            Text(title)
+                        }
+                    }
+                }
+                OwnObservationScope {
+                    let _ = drawings.note("seen \(model.devotionals.map(\.title).joined(separator: " "))")
+                    Color.clear
+                }
+            }
+        }
+    }
+
+    /// A row that looks a writing up shows it renamed, though nothing it is
+    /// given has changed. Given the same entries, the shelf does not draw
+    /// the row again; watched only through whoever made it, it kept the old
+    /// title.
+    @Test func aLazyRowThatLooksAWritingUpShowsItRenamed() async throws {
+        let (model, root) = try await model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await model.savePersonalDevotional(writing("lent", "Lent", "Ash."))
+        let drawings = Drawings()
+        let window = window(showing: LazyShelf(ids: ["lent"], drawings: drawings).environmentObject(model))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("deck of Lent") >= 1 }
+        _ = try await model.savePersonalDevotional(writing("lent", "Lenten", "Ash."))
+        try await waitUntil(window) { drawings.of("seen Lenten") >= 1 }
+        // The save has reached the views; a row that follows it is drawn in
+        // the same update or the next.
+        for _ in 0..<20 where drawings.of("deck of Lenten") == 0 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(drawings.of("deck of Lenten") >= 1, "the row kept the old title")
+    }
+
     struct GatedRow: View, Equatable {
         let writing: LampDevotional
         let drawings: Drawings
@@ -248,9 +298,9 @@ struct WritingEditorRedrawTests {
         }
     }
 
-    /// The writing window's list as it is built: watching the writings,
-    /// taking no updates while hidden, and a row compared by its writing.
-    /// Beside it, outside the gate, a reading that says when a save has
+    /// The writing window's list as it is built: the writings read outside
+    /// the gate and handed in, no updates while hidden, and a row compared
+    /// by its writing. Beside it, a reading that says when a save has
     /// reached the views.
     struct GatedList: View {
         let shown: Box
@@ -258,14 +308,13 @@ struct WritingEditorRedrawTests {
         @EnvironmentObject private var model: LibraryModel
 
         var body: some View {
+            let all = model.devotionals
             VStack {
-                LibraryWritingsReading(model.writings) {
-                    OutOfSightUpdates(isShown: shown.value != 0) {
-                        ForEach(model.devotionals) { GatedRow(writing: $0, drawings: drawings).equatable() }
-                    }
-                    .equatable()
+                OutOfSightUpdates(isShown: shown.value != 0) {
+                    ForEach(all) { GatedRow(writing: $0, drawings: drawings).equatable() }
                 }
-                LibraryWritingsReading(model.writings) {
+                .equatable()
+                OwnObservationScope {
                     let _ = drawings.note("seen \(model.devotionals.map(\.content).joined(separator: " "))")
                     Color.clear
                 }
@@ -302,53 +351,32 @@ struct WritingEditorRedrawTests {
         #expect(drawings.of("row b B2") == 1, "showing the list drew a row that had not changed")
     }
 
-    /// The writing window's list is the one above: watching the writings,
-    /// gated on whether it shows, its rows each a view compared by what they
-    /// show. Read, as hosting it brings up the whole window.
+    /// The writing window's list is the one above: the writings read outside
+    /// its gate and handed in, its rows each a view compared by what they
+    /// show, its chips given their counts, its dates in the window's locale.
+    /// Read, as hosting it brings up the whole window.
     @Test func theWritingWindowsListIsGatedAndDrawnByTheRow() throws {
         let source = try source("DevotionalEditorView.swift")
         let list = try declaration(of: "WritingEditorLibrary:", in: source)
-        #expect(list.contains("LibraryWritingsReading(model.writings) {\n            OutOfSightUpdates(isShown: isShown) { library }\n                .equatable()"))
-        #expect(list.contains("WritingEditorLibraryRow(") && list.contains("                            .equatable()"))
+        #expect(list.contains("let all = model.devotionals\n        OutOfSightUpdates(isShown: isShown) { library(all) }\n            .equatable()"))
+        let gated = String(list[try #require(list.range(of: "private func library(_ all")).lowerBound...])
+        #expect(!gated.contains("model.devotionals"), "the gated list reads the writings itself")
+        #expect(gated.contains("WritingEditorLibraryRow(") && gated.contains("                            .equatable()"))
+        #expect(gated.contains("ForEach(chips) { chip($0.title, count: $0.count, category: $0.kind) }"))
         #expect(try declaration(of: "WritingEditorWindow", in: source).contains("isShown: showsLibrary"))
-        #expect(try declaration(of: "WritingEditorLibraryRow: View, Equatable", in: source).contains("let writing: LampDevotional"))
+        let row = try declaration(of: "WritingEditorLibraryRow: View, Equatable", in: source)
+        #expect(row.contains("let writing: LampDevotional") && row.contains("@Environment(\\.locale) private var locale"))
+        #expect(row.contains("locale: locale)"))
     }
 
-    /// Every view that reads the writings watches them. The library does not
-    /// publish them, so a view that read them and watched only the library
-    /// would show a list as it was when something else last drew it.
-    @Test func everyViewThatReadsTheWritingsWatchesThem() throws {
-        let sources = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/LampBibleMac")
-        let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)?
-            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
-        #expect(files.count > 50)
-        let reads = try NSRegularExpression(pattern: #"\b(model|libraryModel)\??\.(devotionals|devotionalsRevision)\b"#)
-        let declarations = try NSRegularExpression(
-            pattern: #"\n(?:private |fileprivate )?(?:struct|extension) (\w+)[^\n{]*\{"#
-        )
-        var readers: [String: (reads: Bool, watches: Bool)] = [:]
-        var views: Set<String> = []
-        for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            let whole = NSRange(text.startIndex..., in: text)
-            for match in declarations.matches(in: text, range: whole) {
-                guard let start = Range(match.range, in: text),
-                      let name = Range(match.range(at: 1), in: text).map({ String(text[$0]) }) else { continue }
-                let end = text.range(of: "\n}\n", range: start.upperBound..<text.endIndex)?.lowerBound ?? text.endIndex
-                let block = String(text[start.lowerBound..<end])
-                if block.hasPrefix("\nstruct") || block.hasPrefix("\nprivate struct") || block.hasPrefix("\nfileprivate struct"),
-                   block.prefix(while: { $0 != "{" }).contains("View") {
-                    views.insert(name)
-                }
-                let found = reads.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)) != nil
-                let entry = readers[name] ?? (false, false)
-                readers[name] = (entry.reads || found, entry.watches || block.contains("LibraryWritingsReading("))
-            }
-        }
-        let unwatched = readers.filter { views.contains($0.key) && $0.value.reads && !$0.value.watches }.keys.sorted()
-        #expect(unwatched.isEmpty, "views that read the writings without watching them: \(unwatched)")
-        #expect(readers["DevotionalsView"]?.reads == true && readers["WritingEditorLibrary"]?.reads == true)
+    /// The editor and the main window's root read the writings only inside
+    /// a view of their own, so a save draws that and not them.
+    @Test func theEditorAndTheRootReadTheWritingsInAViewOfTheirOwn() throws {
+        let editor = try source("DevotionalEditorView.swift")
+        let field = try #require(editor.range(of: "held: model.devotionals.map(\\.category)"))
+        #expect(editor[..<field.lowerBound].suffix(260).contains("OwnObservationScope {\n"))
+        let root = try source("LibraryRootView.swift")
+        let palette = try #require(root.range(of: "namedItems: paletteNamedItems(decks: paletteDecks)"))
+        #expect(root[..<palette.lowerBound].suffix(200).contains("OwnObservationScope {\n"))
     }
 }

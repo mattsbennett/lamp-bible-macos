@@ -698,9 +698,9 @@ private struct WritingEditorLibrary: View {
     @AppStorage(LampReadingMode.aloud.wordsPerMinuteKey)
     private var aloudWordsPerMinute = LampReadingMode.aloud.defaultWordsPerMinute
 
-    private var writings: [LampDevotional] {
+    private func writings(of all: [LampDevotional]) -> [LampDevotional] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.devotionals
+        return all
             .filter(\.isEditable)
             .filter { category == nil
                 || LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(category) }
@@ -709,16 +709,18 @@ private struct WritingEditorLibrary: View {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
+    /// The writings are read here, outside the gate, and handed in. Read in
+    /// it, they would draw the hidden list again on every save themselves,
+    /// whatever the gate says (`LibraryWritings`).
     var body: some View {
-        LibraryWritingsReading(model.writings) {
-            OutOfSightUpdates(isShown: isShown) { library }
-                .equatable()
-        }
+        let all = model.devotionals
+        OutOfSightUpdates(isShown: isShown) { library(all) }
+            .equatable()
     }
 
     /// The Writing section's list as it is there: the same search over it,
     /// and rows with their opening words and date, chosen in the same grey.
-    private var library: some View {
+    private func library(_ all: [LampDevotional]) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
@@ -744,7 +746,7 @@ private struct WritingEditorLibrary: View {
             // row, so it takes their height and its rule meets theirs.
             .frame(height: LampMetrics.paneHeaderHeight)
             Divider()
-            categoryChips
+            categoryChips(all)
             List(selection: Binding(
                 get: { shown.devotionalID },
                 set: { id in
@@ -754,7 +756,7 @@ private struct WritingEditorLibrary: View {
                 }
             )) {
                 Section {
-                    ForEach(writings) { writing in
+                    ForEach(writings(of: all)) { writing in
                         // A view of its own, drawn again only when what it
                         // shows has changed: a save changes one writing,
                         // and every row was drawn again for it.
@@ -777,21 +779,15 @@ private struct WritingEditorLibrary: View {
     /// there. Under the search row's rule, closed off from the rows by one
     /// of their own.
     @ViewBuilder
-    private var categoryChips: some View {
-        let categories = LampWritingCategory.kindsHeld(model.devotionals.map(\.category))
-        if categories.count > 1 {
+    private func categoryChips(_ all: [LampDevotional]) -> some View {
+        let chips = WritingEditorLibraryChip.chips(of: all)
+        if chips.count > 2 {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    chip("All", count: model.devotionals.filter(\.isEditable).count, category: nil)
-                    ForEach(categories, id: \.self) { kind in
-                        chip(
-                            LampWritingCategory.displayName(kind) ?? kind,
-                            count: model.devotionals.filter {
-                                $0.isEditable && LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(kind)
-                            }.count,
-                            category: kind
-                        )
-                    }
+                    // Each with its count in what it is given, not worked
+                    // out inside: a chip whose kind is still held, given
+                    // the same, is not drawn again, count and all.
+                    ForEach(chips) { chip($0.title, count: $0.count, category: $0.kind) }
                 }
                 .padding(.horizontal, 12)
             }
@@ -816,6 +812,30 @@ private struct WritingEditorLibrary: View {
     private var wordsPerMinute: Int { readingMode == .aloud ? aloudWordsPerMinute : silentWordsPerMinute }
 }
 
+/// One of the writing window's category chips: All first, then each kind
+/// held, with how many writings it holds.
+private struct WritingEditorLibraryChip: Identifiable, Equatable {
+    let kind: String?
+    let title: String
+    let count: Int
+
+    var id: String { kind.map { "kind:\($0)" } ?? "all" }
+
+    static func chips(of all: [LampDevotional]) -> [Self] {
+        let editable = all.filter(\.isEditable)
+        let kinds = LampWritingCategory.kindsHeld(all.map(\.category))
+        return [Self(kind: nil, title: "All", count: editable.count)] + kinds.map { kind in
+            Self(
+                kind: kind,
+                title: LampWritingCategory.displayName(kind) ?? kind,
+                count: editable.filter {
+                    LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(kind)
+                }.count
+            )
+        }
+    }
+}
+
 /// One row of the writing window's list: its title, opening words, date and
 /// how long it takes to read. Compared by what it shows, so a save draws only
 /// the saved writing's row.
@@ -823,6 +843,14 @@ private struct WritingEditorLibraryRow: View, Equatable {
     let writing: LampDevotional
     let readingMode: LampReadingMode
     let wordsPerMinute: Int
+    /// What its date is written in. Read here, so a change of region draws
+    /// every row again, not only the next one saved.
+    @Environment(\.locale) private var locale
+
+    /// What it is given; the locale draws it again itself.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.writing == rhs.writing && lhs.readingMode == rhs.readingMode && lhs.wordsPerMinute == rhs.wordsPerMinute
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -856,7 +884,7 @@ private struct WritingEditorLibraryRow: View, Equatable {
     private func displayDate(_ stored: String?) -> String? {
         guard let stored, !stored.isEmpty else { return nil }
         guard let date = Self.storedDates.date(from: String(stored.prefix(10))) else { return stored }
-        return date.formatted(date: .abbreviated, time: .omitted)
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale))
     }
 
     /// One parser for every row: making a formatter is the dear part.
@@ -1698,7 +1726,7 @@ struct DevotionalEditorView: View, Equatable {
         // Published only when the writings change, so this is not asked on
         // every keystroke. The new value is passed in: read off the model
         // here, it would still be the old one.
-        .onReceive(model.writings.$list) { devotionals in lookForNewerCopy(in: devotionals) }
+        .onReceive(model.writings.changes) { devotionals in lookForNewerCopy(in: devotionals) }
         // A turn's notification clicked: the assistant, where its reply or
         // what it waits on is.
         .onReceive(Self.assistantAsked, perform: showAssistant(asked:))
@@ -2789,7 +2817,9 @@ struct DevotionalEditorView: View, Equatable {
                             WritingDateField(storedValue: $date)
                         }
                         inspectorField("Category") {
-                            LibraryWritingsReading(model.writings) {
+                            // Read in a view of its own, so a save draws this
+                            // and not the editor (`LibraryWritings`).
+                            OwnObservationScope {
                                 WritingCategoryField(
                                     title: "Category",
                                     storedValue: $category,
@@ -6897,24 +6927,6 @@ struct LibraryReading<Value, Content: View>: View {
 
     var body: some View {
         content(model[keyPath: value])
-    }
-}
-
-/// Draws `content` again whenever the library's writings change: for a view
-/// that shows writings, which the library model does not publish
-/// (`LibraryWritings`). What `content` reads of the library otherwise is the
-/// view's own to watch, as before.
-struct LibraryWritingsReading<Content: View>: View {
-    @ObservedObject var writings: LibraryWritings
-    @ViewBuilder let content: () -> Content
-
-    init(_ writings: LibraryWritings, @ViewBuilder content: @escaping () -> Content) {
-        self.writings = writings
-        self.content = content
-    }
-
-    var body: some View {
-        content()
     }
 }
 

@@ -32,7 +32,7 @@ struct QuietRefreshTests {
         return [
             watch("modules", model.$modules), watch("highlightSets", model.$highlightSets),
             watch("plans", model.$plans), watch("selectedPlanIDs", model.$selectedPlanIDs),
-            watch("completedReadingIDs", model.$completedReadingIDs), watch("devotionals", model.writings.$list),
+            watch("completedReadingIDs", model.$completedReadingIDs), watch("devotionals", model.writings.changes),
             watch("quizModules", model.$quizModules), watch("errorMessage", model.$errorMessage),
             watch("translationBookNames", model.$translationBookNames),
             model.$isRefreshing.sink { if $0 { count("isRefreshing") } },

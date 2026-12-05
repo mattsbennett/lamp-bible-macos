@@ -63,13 +63,7 @@ struct PresentationsLibraryView: View {
         return model.devotionals.first { $0.id == id }?.title
     }
 
-    // The library does not publish its writings (`LibraryWritings`), and this
-    // shows each deck’s writing by its title: drawn again as they change.
     var body: some View {
-        LibraryWritingsReading(model.writings) { writingsBody }
-    }
-
-    private var writingsBody: some View {
         Group {
             if hasLoaded, entries.isEmpty {
                 LampEmptyState(

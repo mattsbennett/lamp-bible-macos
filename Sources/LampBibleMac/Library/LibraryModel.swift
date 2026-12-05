@@ -1,10 +1,12 @@
 import AppKit
+import Combine
 import Foundation
 import LampCore
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
 import LampModuleKit
+import Observation
 
 struct DictionaryLookupRequest: Equatable {
     let id = UUID()
@@ -109,20 +111,30 @@ actor LexiconMappingStore {
 /// Every autosave of a writing puts the saved copy in this list. Published by
 /// the library model itself, each save drew everything that watches the
 /// library: the main window's root, its reader and tab bar, and every other
-/// window's views of the library, though none of them shows a writing. What
-/// does show one watches this instead (`LibraryWritingsReading`).
+/// window's views of the library, though none of them shows a writing.
+///
+/// Observed by what reads it, not by who holds it: a view that reads the
+/// list while it draws, a row of a lazy list included, is drawn again as it
+/// changes, and nothing else is. So a hot view (the editor, the root) reads
+/// it only inside a small view of its own (`OwnObservationScope`), or in an
+/// action rather than as it draws.
 @MainActor
-final class LibraryWritings: ObservableObject {
-    @Published fileprivate(set) var list: [LampDevotional] = []
+@Observable
+final class LibraryWritings {
+    fileprivate(set) var list: [LampDevotional] = []
     /// Bumped whenever `list` changes, so a view that works something out
     /// from the list off the main actor can tell whether its answer is still
     /// about the list in hand. A count and a newest date would nearly do;
     /// nearly is how a stale list gets shown.
-    @Published fileprivate(set) var revision = 0
+    fileprivate(set) var revision = 0
+    /// Each new list, once it is in place, for code that acts on a change
+    /// rather than showing it. Starts with the list as it stands.
+    @ObservationIgnored let changes = CurrentValueSubject<[LampDevotional], Never>([])
 
     fileprivate func publish(_ updated: [LampDevotional]) {
         list = updated
         revision += 1
+        changes.send(updated)
     }
 }
 
@@ -193,11 +205,11 @@ final class LibraryModel: ObservableObject {
     private var lastAbsorbedContents = ReaderChapterContents.empty
     @Published private(set) var installedNotesByReference: [Int: [LampVerseNote]] = [:]
     @Published private(set) var plans: [LampReadingPlan] = []
-    /// The writings, published on their own (`LibraryWritings`): a view that
-    /// shows them watches `writings`, since a change to them is not a change
-    /// to the library this model publishes.
+    /// The writings, published on their own (`LibraryWritings`): a change to
+    /// them is not a change to the library this model publishes.
     let writings = LibraryWritings()
-    /// The writings as they stand, for code that reads them when it acts.
+    /// The writings as they stand. Read as a view draws, it is that view that
+    /// is drawn again as they change (`LibraryWritings`).
     var devotionals: [LampDevotional] { writings.list }
     /// See `LibraryWritings.revision`.
     var devotionalsRevision: Int { writings.revision }
