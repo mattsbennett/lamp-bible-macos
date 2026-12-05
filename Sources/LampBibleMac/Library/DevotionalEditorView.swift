@@ -622,39 +622,19 @@ struct WritingEditorWindow: View {
     /// writing again finds the window showing it, not the one it opened on.
     @Binding var request: DevotionalEditorRequest?
 
-    @EnvironmentObject private var model: LibraryModel
     @AppStorage("writing.editorShowsLibrary") private var showsLibrary = true
     /// For a window restored without its value.
     @State private var blank = DevotionalEditorRequest()
 
     private var shown: DevotionalEditorRequest { request ?? blank }
-
-    @State private var query = ""
-    @State private var category: String?
     @Environment(\.dismissWindow) private var dismissWindow
-    @AppStorage(LampReadingMode.defaultsKey) private var readingModeRawValue = LampReadingMode.silent.rawValue
-    @AppStorage(LampReadingMode.silent.wordsPerMinuteKey)
-    private var silentWordsPerMinute = LampReadingMode.silent.defaultWordsPerMinute
-    @AppStorage(LampReadingMode.aloud.wordsPerMinuteKey)
-    private var aloudWordsPerMinute = LampReadingMode.aloud.defaultWordsPerMinute
-
-    private var writings: [LampDevotional] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.devotionals
-            .filter(\.isEditable)
-            .filter { category == nil
-                || LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(category) }
-            .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-                || ($0.content.localizedCaseInsensitiveContains(query)) }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-    }
 
     var body: some View {
         HStack(spacing: 0) {
             // By width, so the editor beside it moves with it rather than
             // jumping once the list has gone (see `LampPaneWidth`).
             HStack(spacing: 0) {
-                library
+                WritingEditorLibrary(request: $request, shown: shown)
                     .frame(width: 304)
                     // A side pane, so it recedes one step from the writing,
                     // as the in-place writing list does.
@@ -667,7 +647,7 @@ struct WritingEditorWindow: View {
             // into the next.
             // The way back, named: the writing is saved as it is typed, so
             // being done is closing the window, back to the library.
-            DevotionalEditorView(request: shown)
+            WritingEditor(request: shown)
                 .id(shown.editorIdentity)
                 .environment(\.writingEditorDone, WritingEditorDone(help: "Close the editor and go back to Writing") {
                     dismissWindow()
@@ -693,6 +673,39 @@ struct WritingEditorWindow: View {
             }
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.writingEditor)
+    }
+}
+
+/// The writing window's list of writing: the Writing section's list as it is
+/// there. Its own view, as the only part of the window that watches the
+/// library: the window around it, and the editor beside it, are not drawn
+/// again each time a save changes the list.
+private struct WritingEditorLibrary: View {
+    @Binding var request: DevotionalEditorRequest?
+    let shown: DevotionalEditorRequest
+
+    @EnvironmentObject private var model: LibraryModel
+    @State private var query = ""
+    @State private var category: String?
+    @AppStorage(LampReadingMode.defaultsKey) private var readingModeRawValue = LampReadingMode.silent.rawValue
+    @AppStorage(LampReadingMode.silent.wordsPerMinuteKey)
+    private var silentWordsPerMinute = LampReadingMode.silent.defaultWordsPerMinute
+    @AppStorage(LampReadingMode.aloud.wordsPerMinuteKey)
+    private var aloudWordsPerMinute = LampReadingMode.aloud.defaultWordsPerMinute
+
+    private var writings: [LampDevotional] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.devotionals
+            .filter(\.isEditable)
+            .filter { category == nil
+                || LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(category) }
+            .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                || ($0.content.localizedCaseInsensitiveContains(query)) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    var body: some View {
+        library
     }
 
     /// The Writing section's list as it is there: the same search over it,
@@ -836,11 +849,24 @@ struct WritingEditorWindow: View {
     }
 }
 
-struct DevotionalEditorView: View {
+struct DevotionalEditorView: View, Equatable {
     let request: DevotionalEditorRequest
+    /// The library, held rather than watched (`WritingEditor`). The few
+    /// things of it the editor shows are each read by a small view of their
+    /// own (`LibraryReading`), which is all a change to them draws again.
+    let model: LibraryModel
+
+    /// Equal for the same writing in the same library: all the rest is the
+    /// editor's own state and environment, which draw it again themselves.
+    /// Left to SwiftUI's own compare, a new copy of the editor always
+    /// differed from the last, since each copy makes new starting values for
+    /// its state (a new `WritingEditorStatus`, find controller and so on)
+    /// that are then thrown away for the ones already held.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.request == rhs.request && lhs.model === rhs.model
+    }
 
     @Environment(\.openWindow) private var openWindow
-    @EnvironmentObject private var model: LibraryModel
     @AppStorage("devotional.editor.fontSize")
     private var editorFontSize = LampTextScale.writingEditorText.defaultValue
     /// The face the writing is read in, from the Writing section's text menu,
@@ -1080,7 +1106,8 @@ struct DevotionalEditorView: View {
     @State private var refusedRestore: String?
     /// A restore made in the writing whose save has not yet recorded it.
     @State private var restoreNotRecorded = false
-    @State private var tipTapSelection = TipTapSelectionState()
+    /// Which styles are on where the caret is, for the format bar.
+    @State private var tipTapSelection = TipTapSelectionHolder()
     /// The text selected in the visual editor, read from the page a moment
     /// after the selection settles, while the agent pane is open to be told.
     @State private var visualSelectedText = ""
@@ -1090,35 +1117,19 @@ struct DevotionalEditorView: View {
     /// often ran this whole view again each time — across a large selection
     /// being dragged, a rebuild of the editor per move.
     @State private var selectionRead = PendingSelectionRead()
-    /// The words selected in the page, or nil with nothing selected: read
-    /// once the selection holds still, never as it is dragged.
-    @State private var selectedWordCount: Int?
-    /// Whether the count, and the reading time with it, take in the
-    /// headings and the footnotes under the prose (owner, 2026-11-28).
-    @AppStorage(WordCountMenu.countsEverythingKey) private var countsEverything = true
+    /// The save's state, the count and the selection's words the status bar
+    /// shows, and what was last saved (`WritingEditorStatus`).
+    @State private var status = WritingEditorStatus()
     @State private var visualEditorIsReady = false
     @State private var find = WritingFindController()
     @State private var markdownFinder = MarkdownTextFinder()
-    /// The count and reading time the status bar shows, measured once the
-    /// text has settled rather than inside `body`.
-    ///
-    /// Measuring walks the whole document and builds a prose copy of it to
-    /// count. In `body` that ran on every keystroke, and the cost grew with
-    /// the writing — which is the wrong way round, since it is the long
-    /// writing whose typing must stay smooth.
-    @State private var statistics = WritingStatistics(wordCount: 0, characterCount: 0)
     /// Whether anything has been counted yet, so the first count is immediate
     /// and a writing never opens reading "No words".
     @State private var hasMeasuredStatistics = false
-    @State private var saveState: DevotionalSaveState = .idle
     /// Identifies this editor to the quit hook, for as long as it is on screen.
     @State private var pendingWritesID = UUID()
     @State private var showingAudioRecorder = false
     @State private var hasLoaded = false
-    /// The document as last written to the library. Dirtiness is this compared with
-    /// the live fields — a snapshot rather than a flag, so no ordering between
-    /// loading and change-tracking can leave a freshly opened devotional "edited".
-    @State private var savedFields: [String] = []
 
     /// Every value a save would persist.
     private var editedFields: [String] {
@@ -1145,7 +1156,7 @@ struct DevotionalEditorView: View {
     }
 
     private var isDirty: Bool {
-        hasLoaded && editedFields != savedFields
+        status.isDirty(editedFields, hasLoaded: hasLoaded)
     }
 
     private var workspaceURL: URL {
@@ -1323,7 +1334,7 @@ struct DevotionalEditorView: View {
                     // document.
                     guard readID == pending.id, isEditingVisually else { return }
                     let selected = count > 0 ? count : nil
-                    if selectedWordCount != selected { selectedWordCount = selected }
+                    if status.selectedWordCount != selected { status.selectedWordCount = selected }
                 }
             }
         }
@@ -1543,7 +1554,7 @@ struct DevotionalEditorView: View {
                 WritingStatistics.measuring(markdown: text)
             }.value
             guard !Task.isCancelled else { return }
-            statistics = measured
+            status.statistics = measured
             hasMeasuredStatistics = true
         }
         .task(id: workspaceDocumentEditTrigger) {
@@ -1671,7 +1682,7 @@ struct DevotionalEditorView: View {
         }
         .onChange(of: selectedWorkspaceDocumentID) {
             visualSelectedText = ""
-            selectedWordCount = nil
+            status.selectedWordCount = nil
             readVisualSelectionSoon()
         }
         .sheet(isPresented: $showingAudioRecorder) {
@@ -1712,7 +1723,20 @@ struct DevotionalEditorView: View {
             editorPane
 
             Divider()
-            statusBar
+            WritingEditorStatusBar(
+                status: status,
+                editedFields: editedFields,
+                hasLoaded: hasLoaded,
+                hasSavableContent: hasSavableContent,
+                isNewWriting: request.devotionalID == nil,
+                keepingFailed: keepingFailed,
+                newerCopy: newerCopy,
+                keptEdits: keptEdits,
+                activeDocument: activeWorkspaceDocument,
+                workspaceDocumentError: workspaceDocumentError,
+                isEditingVisually: isEditingVisually,
+                tryAgain: { keepEdits(over: $0) }
+            )
         }
     }
 
@@ -1914,7 +1938,6 @@ struct DevotionalEditorView: View {
             workspaceDocuments.first { $0.id == documentID }
         }
         let title = document.map(title(of:)) ?? "Main Prose"
-        let isDirty = document?.isDirty ?? self.isDirty
         let hasConflict = document?.hasExternalConflict ?? false
         let conflictWording = document.flatMap { document in
             document.hasExternalConflict
@@ -1955,11 +1978,10 @@ struct DevotionalEditorView: View {
                             .foregroundStyle(.orange)
                             .accessibilityLabel("File conflict")
                             .help(conflictWording?.help ?? "")
-                    } else if isDirty {
-                        Circle()
-                            .fill(.secondary)
-                            .frame(width: 5, height: 5)
-                            .accessibilityLabel("Unsaved changes")
+                    } else if let document {
+                        if document.isDirty { UnsavedMark() }
+                    } else {
+                        ProseUnsavedMark(status: status, editedFields: editedFields, hasLoaded: hasLoaded)
                     }
                 }
                 // Room for the close button at the leading edge, and as much
@@ -2391,7 +2413,9 @@ struct DevotionalEditorView: View {
         let pageDocumentID = selectedWorkspaceDocumentID
         return VStack(spacing: 0) {
             if editorMode == .visual {
-                visualFormattingToolbar
+                // Drawn in a scope of its own, which is all a change of style
+                // under the caret draws again (`TipTapSelectionHolder`).
+                OwnObservationScope { visualFormattingToolbar }
                 Divider()
             }
             TipTapEditorView(
@@ -2439,8 +2463,8 @@ struct DevotionalEditorView: View {
                             // nothing about where the caret is, so typing
                             // inside a paragraph reports the same state over
                             // and over: only a change of style is news.
-                            if tipTapSelection != selection {
-                                tipTapSelection = selection
+                            if tipTapSelection.state != selection {
+                                tipTapSelection.state = selection
                             }
                             // What is selected does change with the caret, and
                             // this reads it on its own clock, a moment later.
@@ -2454,7 +2478,7 @@ struct DevotionalEditorView: View {
                         guard let coordinator, tipTapCoordinator === coordinator else { return }
                         tipTapCoordinator = nil
                         visualEditorIsReady = false
-                        tipTapSelection = TipTapSelectionState()
+                        tipTapSelection.state = TipTapSelectionState()
                     }
                 }
             )
@@ -2496,14 +2520,14 @@ struct DevotionalEditorView: View {
                     visualCommandButton(
                         "Bold",
                         systemImage: "bold",
-                        isActive: tipTapSelection.bold
+                        isActive: tipTapSelection.state.bold
                     ) { tipTapCoordinator?.applyStyle(.bold) }
                     visualCommandButton(
                         "Italic",
                         systemImage: "italic",
-                        isActive: tipTapSelection.italic
+                        isActive: tipTapSelection.state.italic
                     ) { tipTapCoordinator?.applyStyle(.italic) }
-                    if tipTapSelection.link {
+                    if tipTapSelection.state.link {
                         visualCommandButton(
                             "Remove Link",
                             systemImage: "link",
@@ -2518,12 +2542,12 @@ struct DevotionalEditorView: View {
                     visualCommandButton(
                         "Bulleted List",
                         systemImage: "list.bullet",
-                        isActive: tipTapSelection.bulletList
+                        isActive: tipTapSelection.state.bulletList
                     ) { tipTapCoordinator?.applyStyle(.bullet) }
                     visualCommandButton(
                         "Numbered List",
                         systemImage: "list.number",
-                        isActive: tipTapSelection.orderedList
+                        isActive: tipTapSelection.state.orderedList
                     ) { tipTapCoordinator?.applyStyle(.numberedList) }
                     visualCommandButton("Decrease Indent", systemImage: "decrease.indent") {
                         tipTapCoordinator?.applyStyle(.outdent)
@@ -2539,7 +2563,7 @@ struct DevotionalEditorView: View {
                     visualCommandButton(
                         "Quote",
                         systemImage: "text.quote",
-                        isActive: tipTapSelection.blockquote
+                        isActive: tipTapSelection.state.blockquote
                     ) { tipTapCoordinator?.applyStyle(.quote) }
                     visualCommandButton("Divider", systemImage: "minus") {
                         tipTapCoordinator?.insertHorizontalRule()
@@ -2583,13 +2607,15 @@ struct DevotionalEditorView: View {
     /// why. In the menu it says so.
     private func insertMenu(includesFootnote: Bool) -> some View {
         Menu {
-            Button(
-                model.selectedVerseReference == nil
-                    ? "Scripture Link (open a verse in the reader first)"
-                    : "Scripture Link",
-                systemImage: "book"
-            ) { insertScriptureLink() }
-                .disabled(model.selectedVerseReference == nil)
+            LibraryReading(\.selectedVerseReference) { reference in
+                Button(
+                    reference == nil
+                        ? "Scripture Link (open a verse in the reader first)"
+                        : "Scripture Link",
+                    systemImage: "book"
+                ) { insertScriptureLink() }
+                    .disabled(reference == nil)
+            }
             if includesFootnote {
                 Button("Footnote", systemImage: "text.badge.plus") { insertFootnote() }
             }
@@ -2700,52 +2726,6 @@ struct DevotionalEditorView: View {
                     }
     }
 
-    private var statusBar: some View {
-        HStack(spacing: 10) {
-            Text(activeSaveStateDescription)
-                .foregroundStyle(activeSaveStateIsProblem ? AnyShapeStyle(.red) : AnyShapeStyle(Color.lampSecondaryText))
-
-            if activeWorkspaceDocument == nil, keepingFailed != nil, let newer = newerCopy {
-                Button("Try Again") { keepEdits(over: newer) }
-                    .controlSize(.mini)
-            } else if activeWorkspaceDocument == nil, let keptEdits, !isDirty {
-                Button("Open Your Edits") {
-                    openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: keptEdits.id))
-                }
-                .controlSize(.mini)
-            }
-
-            Spacer(minLength: 8)
-
-            // Its own figure, beside the writing's: the writing's count and
-            // its reading time stay what they are while text is selected.
-            if let selectedWordCount, isEditingVisually {
-                Text(selectedWordCount == 1 ? "1 selected" : "\(selectedWordCount.formatted()) selected")
-                    .monospacedDigit()
-                Text("·")
-                    .foregroundStyle(.tertiary)
-            }
-            WordCountMenu(statistics: statistics)
-            Text("·")
-                .foregroundStyle(.tertiary)
-            ReadingTimeMenu(statistics: statistics.counted(everything: countsEverything))
-        }
-        .font(.subheadline)
-        .foregroundStyle(Color.primary.opacity(0.72))
-        .lineLimit(1)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-            }
-
-    private var activeSaveStateIsProblem: Bool {
-        if let document = activeWorkspaceDocument {
-            return document.errorMessage != nil || document.hasExternalConflict
-        }
-        if keepingFailed != nil { return true }
-        if case .failed = saveState { return true }
-        return false
-    }
-
     /// The writing's details, as a writing tool's inspector rather than a
     /// settings form: each field under its own small label, in a bordered
     /// box that says it can be typed in, at the inspector's full width. The
@@ -2777,11 +2757,13 @@ struct DevotionalEditorView: View {
                             WritingDateField(storedValue: $date)
                         }
                         inspectorField("Category") {
-                            WritingCategoryField(
-                                title: "Category",
-                                storedValue: $category,
-                                held: model.devotionals.map(\.category)
-                            )
+                            LibraryReading(\.devotionals) { devotionals in
+                                WritingCategoryField(
+                                    title: "Category",
+                                    storedValue: $category,
+                                    held: devotionals.map(\.category)
+                                )
+                            }
                             .labelsHidden()
                             .modifier(InspectorFieldBox(trailingInset: 4))
                         }
@@ -2821,18 +2803,20 @@ struct DevotionalEditorView: View {
                             .buttonStyle(.borderless)
                         }
                     }
-                    if let reference = model.selectedVerseReference {
-                        Button(
-                            "Add \(LampBibleReferenceFormatter.describeRange(from: reference, to: reference))",
-                            systemImage: "book"
-                        ) {
-                            guard !keyScriptures.contains(where: { $0.startReference == reference }) else { return }
-                            keyScriptures.append(LampScriptureLink(startReference: reference))
+                    LibraryReading(\.selectedVerseReference) { reference in
+                        if let reference {
+                            Button(
+                                "Add \(LampBibleReferenceFormatter.describeRange(from: reference, to: reference))",
+                                systemImage: "book"
+                            ) {
+                                guard !keyScriptures.contains(where: { $0.startReference == reference }) else { return }
+                                keyScriptures.append(LampScriptureLink(startReference: reference))
+                            }
+                        } else {
+                            Text("Select a verse in the reader to add it here.")
+                                .font(.callout)
+                                .foregroundStyle(Color.lampSecondaryText)
                         }
-                    } else {
-                        Text("Select a verse in the reader to add it here.")
-                            .font(.callout)
-                            .foregroundStyle(Color.lampSecondaryText)
                     }
                 }
 
@@ -4102,34 +4086,6 @@ struct DevotionalEditorView: View {
         }
     }
 
-    private var saveStateDescription: String {
-        if let keepingFailed {
-            return "Not saved — a newer version arrived, and your edits couldn’t be kept: \(keepingFailed)"
-        }
-        if newerCopy != nil { return "A newer version arrived — keeping your edits…" }
-        if let keptEdits, !isDirty {
-            return "A newer version arrived from another device. Your edits are kept as “\(keptEdits.title)”."
-        }
-        if case .failed(let message) = saveState { return "Not saved — \(message)" }
-        if saveState == .saving { return "Saving…" }
-        if isDirty { return hasSavableContent ? "Unsaved changes" : "Add content to save" }
-        if saveState == .saved { return "Saved" }
-        return request.devotionalID == nil ? "Not saved yet" : "Up to date"
-    }
-
-    private var activeSaveStateDescription: String {
-        if let workspaceDocumentError { return "Issue — \(workspaceDocumentError)" }
-        guard let document = activeWorkspaceDocument else { return saveStateDescription }
-        if document.hasExternalConflict {
-            return WorkspaceConflictWording.of(removed: document.wasRemovedExternally).status
-        }
-        if let errorMessage = document.errorMessage {
-            return errorMessage.hasPrefix("Saved,")
-                ? errorMessage : "Issue — \(errorMessage)"
-        }
-        return document.isDirty ? "Unsaved changes" : "Up to date"
-    }
-
     /// Whether ⌘S has something to write in this document, or in the writing
     /// for nil.
     private func documentCanSave(_ documentID: String?) -> Bool {
@@ -4139,7 +4095,7 @@ struct DevotionalEditorView: View {
             }
             return document.isDirty && !document.hasExternalConflict
         }
-        return hasSavableContent && isDirty && saveState != .saving && newerCopy == nil
+        return hasSavableContent && isDirty && status.saveState != .saving && newerCopy == nil
     }
 
     /// Tab labels for the open companions, read the way "Main Prose" reads
@@ -4244,7 +4200,7 @@ struct DevotionalEditorView: View {
     }
 
     private var visualStyleLabel: String {
-        tipTapSelection.heading == 0 ? "Body" : "H\(tipTapSelection.heading)"
+        tipTapSelection.state.heading == 0 ? "Body" : "H\(tipTapSelection.state.heading)"
     }
 
     private func switchEditorMode(to newMode: DevotionalEditorMode) {
@@ -4267,7 +4223,7 @@ struct DevotionalEditorView: View {
             editorMode = newMode
             // Another surface: what the page had selected is not selected, and
             // a count still on its way is from before.
-            selectedWordCount = nil
+            status.selectedWordCount = nil
             readVisualSelectionSoon()
         }
     }
@@ -4471,7 +4427,7 @@ struct DevotionalEditorView: View {
                         : "[▶︎ \(label)](\(portableURL))")
                 }
             } catch {
-                saveState = .failed(error.localizedDescription)
+                status.saveState = .failed(error.localizedDescription)
             }
         }
     }
@@ -4501,7 +4457,7 @@ struct DevotionalEditorView: View {
                     insert("[▶︎ \(label)](media/\(reference.id))")
                 }
             } catch {
-                saveState = .failed(error.localizedDescription)
+                status.saveState = .failed(error.localizedDescription)
             }
         }
     }
@@ -4635,7 +4591,7 @@ struct DevotionalEditorView: View {
                    let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }) {
                     workspaceDocuments[index].errorMessage = error.localizedDescription
                 } else {
-                    saveState = .failed(error.localizedDescription)
+                    status.saveState = .failed(error.localizedDescription)
                 }
             }
         }
@@ -4699,7 +4655,7 @@ struct DevotionalEditorView: View {
                 content = markdown
                 save()
             } catch {
-                saveState = .failed(error.localizedDescription)
+                status.saveState = .failed(error.localizedDescription)
             }
         }
     }
@@ -5478,7 +5434,7 @@ struct DevotionalEditorView: View {
             originalContentJSON = nil
             originalPlainContent = ""
             originalProjectedMarkdown = ""
-            savedFields = editedFields
+            status.savedFields = editedFields
             hasLoaded = true
             return
         }
@@ -5519,8 +5475,8 @@ struct DevotionalEditorView: View {
         mediaJSON = devotional.mediaJSON
         footnotes = devotional.footnotes ?? ""
         keyScriptures = devotional.keyScriptures
-        saveState = .idle
-        savedFields = editedFields
+        status.saveState = .idle
+        status.savedFields = editedFields
         heldRevision = devotional.lastModified
         newerCopy = nil
         keepingFailed = nil
@@ -5533,7 +5489,7 @@ struct DevotionalEditorView: View {
     /// Asked as the writings change, and again as a save finishes, since a
     /// copy that lands while a save is working is seen only then.
     private func lookForNewerCopy(in devotionals: [LampDevotional]) {
-        guard hasLoaded, saveState != .saving, newerCopy == nil, !isWeighingNewerCopy,
+        guard hasLoaded, status.saveState != .saving, newerCopy == nil, !isWeighingNewerCopy,
               newerStoredCopy(in: devotionals) != nil
         else { return }
         isWeighingNewerCopy = true
@@ -5542,7 +5498,7 @@ struct DevotionalEditorView: View {
             // What the visual page holds now: it reports typing only after a
             // pause, and an editor that looks clean may not be.
             await readPage()
-            guard saveState != .saving, newerCopy == nil,
+            guard status.saveState != .saving, newerCopy == nil,
                   let stored = newerStoredCopy(in: model.devotionals)
             else { return }
             if !isDirty || editedFields == fields(of: stored) {
@@ -5937,7 +5893,7 @@ struct DevotionalEditorView: View {
             // the way out, rather than leave them only in this window.
             if keepingFailed != nil { keepEdits(over: newer) }
         } else if isDirty, hasSavableContent {
-            if saveState == .saving {
+            if status.saveState == .saving {
                 // A save already has its copy of the writing, taken before
                 // the last sentence was typed; `save()` would do nothing
                 // and the window is going. Queued behind it, and counted,
@@ -5949,10 +5905,10 @@ struct DevotionalEditorView: View {
                     // early left the last sentence in no file at all, and
                     // the view is going, so nothing else will write it.
                     // Quitting has its own deadline over this.
-                    for _ in 0..<1_200 where saveState == .saving {
+                    for _ in 0..<1_200 where status.saveState == .saving {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
-                    if isDirty, hasSavableContent, newerCopy == nil, saveState != .saving { save() }
+                    if isDirty, hasSavableContent, newerCopy == nil, status.saveState != .saving { save() }
                 }
             } else {
                 save()
@@ -5990,7 +5946,7 @@ struct DevotionalEditorView: View {
         if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
             saveDirtyWorkspaceDocuments()
         }
-        for _ in 0..<1_200 where saveState == .saving || isKeepingEdits {
+        for _ in 0..<1_200 where status.saveState == .saving || isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(100))
         }
         if let newer = newerCopy {
@@ -6084,19 +6040,19 @@ struct DevotionalEditorView: View {
                     bodyChanged: markdown != originalProjectedMarkdown
                 )
             } catch {
-                saveState = .failed(error.localizedDescription)
+                status.saveState = .failed(error.localizedDescription)
             return false
             }
             // The writing moved on while the body was being worked out, so this
             // save would write one document and record another as saved. The
             // edit that overtook it has already started the next autosave.
             guard content == markdown else {
-                saveState = .idle
+                status.saveState = .idle
             return false
             }
 
             let submitted = editedFields
-            let previouslySavedContent = savedFields.indices.contains(9) ? savedFields[9] : ""
+            let previouslySavedContent = status.savedFields.indices.contains(9) ? status.savedFields[9] : ""
             let devotional = LampDevotional(
                 id: identifier,
                 moduleID: "personal-devotionals",
@@ -6147,11 +6103,11 @@ struct DevotionalEditorView: View {
                         } else {
                             newerCopy = stored
                             keepingFailed = nil
-                            saveState = .idle
+                            status.saveState = .idle
                             await keepEditsNow()
                         }
                     }
-                    saveState = .idle
+                    status.saveState = .idle
             return false
                 }
                 heldRevision = saved.lastModified
@@ -6182,8 +6138,8 @@ struct DevotionalEditorView: View {
                 // save was in flight stay marked dirty.
                 var persistedFields = submitted
                 persistedFields[0] = saved.title
-                savedFields = persistedFields
-                saveState = .saved
+                status.savedFields = persistedFields
+                status.saveState = .saved
                 committed = true
                 lookForNewerCopy(in: model.devotionals)
                 await recordPrimaryUserRevision(
@@ -6191,16 +6147,16 @@ struct DevotionalEditorView: View {
                     after: submitted[9]
                 )
             } catch {
-                saveState = .failed(error.localizedDescription)
+                status.saveState = .failed(error.localizedDescription)
             }
         return committed
     }
 
     /// Starts a save and does not wait: the autosave's way in.
     private func save() {
-        guard hasSavableContent, saveState != .saving, newerCopy == nil else { return }
+        guard hasSavableContent, status.saveState != .saving, newerCopy == nil else { return }
         let submitted = content
-        saveState = .saving
+        status.saveState = .saving
         // Counted before the task, so a save started on the way out is
         // already something for quitting to wait on.
         LampPendingWrites.shared.begin()
@@ -6217,14 +6173,14 @@ struct DevotionalEditorView: View {
         await LampPendingWrites.saveUntilLanded(
             tries: 3,
             ready: {
-                for _ in 0..<600 where saveState == .saving {
+                for _ in 0..<600 where status.saveState == .saving {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
-                return hasSavableContent && saveState != .saving && newerCopy == nil
+                return hasSavableContent && status.saveState != .saving && newerCopy == nil
             },
             held: { content },
             save: { submitted in
-                saveState = .saving
+                status.saveState = .saving
                 LampPendingWrites.shared.begin()
                 return await saveNow(submitted)
             }
@@ -6325,7 +6281,7 @@ struct DevotionalEditorView: View {
                     isOpeningPresentation = false
                     return
                 }
-                if case .failed = saveState {
+                if case .failed = status.saveState {
                     isOpeningPresentation = false
                     return
                 }
@@ -6335,7 +6291,7 @@ struct DevotionalEditorView: View {
                     return
                 }
             }
-            saveState = .failed("Save this writing before building its presentation.")
+            status.saveState = .failed("Save this writing before building its presentation.")
             isOpeningPresentation = false
         }
     }
@@ -6515,9 +6471,228 @@ struct WritingDoneToolbarItem: ToolbarContent {
 
 /// The way back from editing a writing, where the host offers one: back to
 /// reading in place, or the window closed.
+///
+/// Made with a closure, which never compares equal to the last: a host
+/// drawn again draws the whole editor again. So each host makes it in a
+/// view that the library's changes do not draw (`WritingEditorWindow`,
+/// `InPlaceWritingEditor`).
 struct WritingEditorDone {
     let help: String
     let action: () -> Void
+}
+
+/// What the editor's status bar shows of the writing, and what was last
+/// saved of it, held apart from the editor's own state.
+///
+/// Each changes on its own between keystrokes: a save starting and then
+/// finishing, the count a moment after the typing stops, the words of a
+/// selection. Held as the editor's state, each change drew the whole editor
+/// again, its toolbar and details pane with it, for a word in the status
+/// bar, and an autosave landing as the writer typed on held a key back by a
+/// frame or more. Here, they draw only the views that show them: the status
+/// bar, and the unsaved mark on Main Prose's tab.
+@MainActor @Observable
+private final class WritingEditorStatus {
+    var saveState: DevotionalSaveState = .idle
+    /// The document as last written to the library. Dirtiness is this compared with
+    /// the live fields — a snapshot rather than a flag, so no ordering between
+    /// loading and change-tracking can leave a freshly opened devotional "edited".
+    var savedFields: [String] = []
+    /// The count and reading time the status bar shows, measured once the
+    /// text has settled rather than inside `body`.
+    ///
+    /// Measuring walks the whole document and builds a prose copy of it to
+    /// count. In `body` that ran on every keystroke, and the cost grew with
+    /// the writing — which is the wrong way round, since it is the long
+    /// writing whose typing must stay smooth.
+    var statistics = WritingStatistics(wordCount: 0, characterCount: 0)
+    /// The words selected in the page, or nil with nothing selected: read
+    /// once the selection holds still, never as it is dragged.
+    var selectedWordCount: Int?
+
+    /// Whether the writing as it stands differs from what was last saved.
+    func isDirty(_ editedFields: [String], hasLoaded: Bool) -> Bool {
+        hasLoaded && editedFields != savedFields
+    }
+}
+
+/// The unsaved mark on Main Prose's tab: its own view, so a save finishing
+/// draws only the mark (`WritingEditorStatus`).
+private struct ProseUnsavedMark: View {
+    let status: WritingEditorStatus
+    let editedFields: [String]
+    let hasLoaded: Bool
+
+    var body: some View {
+        if status.isDirty(editedFields, hasLoaded: hasLoaded) { UnsavedMark() }
+    }
+}
+
+/// A tab's mark for changes not yet saved.
+private struct UnsavedMark: View {
+    var body: some View {
+        Circle()
+            .fill(.secondary)
+            .frame(width: 5, height: 5)
+            .accessibilityLabel("Unsaved changes")
+    }
+}
+
+/// The writing editor's status bar: the save, or the open file's state, and
+/// the count. Its own view, so that what changes only here changes only
+/// this (`WritingEditorStatus`).
+private struct WritingEditorStatusBar: View {
+    let status: WritingEditorStatus
+    let editedFields: [String]
+    let hasLoaded: Bool
+    let hasSavableContent: Bool
+    let isNewWriting: Bool
+    let keepingFailed: String?
+    let newerCopy: LampDevotional?
+    let keptEdits: LampDevotional?
+    let activeDocument: DevotionalWorkspaceEditorDocument?
+    let workspaceDocumentError: String?
+    let isEditingVisually: Bool
+    let tryAgain: (LampDevotional) -> Void
+
+    @Environment(\.openWindow) private var openWindow
+    /// Whether the count, and the reading time with it, take in the
+    /// headings and the footnotes under the prose (owner, 2026-11-28).
+    @AppStorage(WordCountMenu.countsEverythingKey) private var countsEverything = true
+
+    private var isDirty: Bool { status.isDirty(editedFields, hasLoaded: hasLoaded) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(activeSaveStateDescription)
+                .foregroundStyle(activeSaveStateIsProblem ? AnyShapeStyle(.red) : AnyShapeStyle(Color.lampSecondaryText))
+
+            if activeDocument == nil, keepingFailed != nil, let newer = newerCopy {
+                Button("Try Again") { tryAgain(newer) }
+                    .controlSize(.mini)
+            } else if activeDocument == nil, let keptEdits, !isDirty {
+                Button("Open Your Edits") {
+                    openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: keptEdits.id))
+                }
+                .controlSize(.mini)
+            }
+
+            Spacer(minLength: 8)
+
+            // Its own figure, beside the writing's: the writing's count and
+            // its reading time stay what they are while text is selected.
+            if let selectedWordCount = status.selectedWordCount, isEditingVisually {
+                Text(selectedWordCount == 1 ? "1 selected" : "\(selectedWordCount.formatted()) selected")
+                    .monospacedDigit()
+                Text("·")
+                    .foregroundStyle(.tertiary)
+            }
+            WordCountMenu(statistics: status.statistics)
+            Text("·")
+                .foregroundStyle(.tertiary)
+            ReadingTimeMenu(statistics: status.statistics.counted(everything: countsEverything))
+        }
+        .font(.subheadline)
+        .foregroundStyle(Color.primary.opacity(0.72))
+        .lineLimit(1)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    private var activeSaveStateIsProblem: Bool {
+        if let activeDocument {
+            return activeDocument.errorMessage != nil || activeDocument.hasExternalConflict
+        }
+        if keepingFailed != nil { return true }
+        if case .failed = status.saveState { return true }
+        return false
+    }
+
+    private var saveStateDescription: String {
+        if let keepingFailed {
+            return "Not saved — a newer version arrived, and your edits couldn’t be kept: \(keepingFailed)"
+        }
+        if newerCopy != nil { return "A newer version arrived — keeping your edits…" }
+        if let keptEdits, !isDirty {
+            return "A newer version arrived from another device. Your edits are kept as “\(keptEdits.title)”."
+        }
+        if case .failed(let message) = status.saveState { return "Not saved — \(message)" }
+        if status.saveState == .saving { return "Saving…" }
+        if isDirty { return hasSavableContent ? "Unsaved changes" : "Add content to save" }
+        if status.saveState == .saved { return "Saved" }
+        return isNewWriting ? "Not saved yet" : "Up to date"
+    }
+
+    private var activeSaveStateDescription: String {
+        if let workspaceDocumentError { return "Issue — \(workspaceDocumentError)" }
+        guard let document = activeDocument else { return saveStateDescription }
+        if document.hasExternalConflict {
+            return WorkspaceConflictWording.of(removed: document.wasRemovedExternally).status
+        }
+        if let errorMessage = document.errorMessage {
+            return errorMessage.hasPrefix("Saved,")
+                ? errorMessage : "Issue — \(errorMessage)"
+        }
+        return document.isDirty ? "Unsaved changes" : "Up to date"
+    }
+}
+
+/// Which styles are on where the caret is, held apart from the editor's
+/// state and read only by the format bar.
+///
+/// The caret moving into or out of a bold word, a link or a list changes
+/// it, and a writer types across those boundaries all the time. As the
+/// editor's state, each change drew the whole editor again for a button's
+/// pressed look, and a key typed across a boundary waited behind that.
+@MainActor @Observable
+private final class TipTapSelectionHolder {
+    var state = TipTapSelectionState()
+}
+
+/// Draws `content` as a view of its own, so the observable values it reads
+/// are watched by this view alone, not by the view that made it: a change
+/// to them draws only `content` again.
+struct OwnObservationScope<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
+/// The writing editor, given the library it edits in.
+///
+/// Only this watches the library. Every save of the open writing changes the
+/// library's list of writings, as do sync and the reader; watched by the
+/// editor itself, each of those drew all of it again, toolbar and details
+/// pane included, and an autosave landing during typing held a key back by
+/// a frame. Drawn again here, the editor is handed the same library and is
+/// left as it was.
+struct WritingEditor: View {
+    let request: DevotionalEditorRequest
+    @EnvironmentObject private var model: LibraryModel
+
+    var body: some View {
+        // Compared by what it is given: the editor's own state, at the
+        // default compare, made it differ from itself each time.
+        DevotionalEditorView(request: request, model: model).equatable()
+    }
+}
+
+/// One value of the library's, read by a view of its own so that a change
+/// to it draws only that view: for a view that holds the library without
+/// watching it (`WritingEditor`).
+struct LibraryReading<Value, Content: View>: View {
+    @EnvironmentObject private var model: LibraryModel
+    let value: KeyPath<LibraryModel, Value>
+    @ViewBuilder let content: (Value) -> Content
+
+    init(_ value: KeyPath<LibraryModel, Value>, @ViewBuilder content: @escaping (Value) -> Content) {
+        self.value = value
+        self.content = content
+    }
+
+    var body: some View {
+        content(model[keyPath: value])
+    }
 }
 
 /// Whether the writing editor's assistant pane is open, for a host that

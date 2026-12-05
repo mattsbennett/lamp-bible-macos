@@ -348,12 +348,8 @@ struct DevotionalsView: View {
                     )
 
                     if let request = editing {
-                        DevotionalEditorView(request: request)
+                        InPlaceWritingEditor(request: request, editing: $editing)
                             .id(request.editorIdentity)
-                            // The editor puts Done last in its toolbar.
-                            .environment(\.writingEditorDone, WritingEditorDone(help: "Stop editing and read the writing") {
-                                editing = nil
-                            })
                             .onPreferenceChange(WritingAssistantOpenKey.self) { open in
                                 withAnimation(.lampPaneReveal) { layout.setAssistantOpen(open) }
                             }
@@ -2348,5 +2344,26 @@ private struct StartedWritingNotice: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
         }
+    }
+}
+
+/// The writing editor in place of the writing it edits, with Done back to
+/// reading it.
+///
+/// Its own view, because this section watches the library and is drawn
+/// again with every save of the writing being edited. Made there, Done was
+/// a new closure each time, which the editor read, so each autosave drew
+/// the whole editor again. Made here, it is made again only when the
+/// writing being edited changes.
+private struct InPlaceWritingEditor: View {
+    let request: DevotionalEditorRequest
+    @Binding var editing: DevotionalEditorRequest?
+
+    var body: some View {
+        WritingEditor(request: request)
+            // The editor puts Done last in its toolbar.
+            .environment(\.writingEditorDone, WritingEditorDone(help: "Stop editing and read the writing") {
+                editing = nil
+            })
     }
 }
