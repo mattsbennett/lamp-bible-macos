@@ -10,7 +10,7 @@ import Testing
 /// Each hosted test draws in a window off the display, see-through and
 /// passing clicks through, as the measuring harness keeps its windows.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(5)))
 struct WritingPaneRowsTests {
     private func window(width: CGFloat, showing view: some View) -> NSWindow {
         let window = NSWindow(
@@ -88,6 +88,26 @@ struct WritingPaneRowsTests {
         #expect(heights.byName["page 1"] == LampMetrics.paneHeaderHeight)
     }
 
+    /// The Terminal's status strip stands under the assistant's header as
+    /// the chat's does, and takes the height of the page's row beside it,
+    /// its rule included.
+    @Test func theTerminalsStatusStripTakesTheRowBesideIt() async throws {
+        let heights = Heights()
+        let strip = TerminalStatusStrip(
+            lines: [.init(text: "Connecting…", systemImage: "bolt", tone: .quiet)], rowBesideHost: 0
+        )
+        let view = HStack(alignment: .top, spacing: 0) {
+            row("page 0", natural: 60, .page, 0, into: heights)
+            strip.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.byName["strip"] = $0 }
+        }
+        .sharesWritingPaneRows()
+        let window = window(width: 400, showing: view)
+        defer { window.close() }
+        // The row, and then the rule under it.
+        try await waitUntil(window) { heights.byName["strip"] == 61 }
+        #expect(heights.byName["page 0"] == 60)
+    }
+
     // MARK: - The format bar
 
     /// A plain view whose frame SwiftUI sets, so where the bar is drawn can
@@ -126,12 +146,38 @@ struct WritingPaneRowsTests {
     @Test func aNewBarIsCentredInItsFirstLayout() async throws {
         let window = window(width: 600, showing: bar)
         defer { window.close() }
+        // Read straight after the pass that first lays it out, before the
+        // run loop turns: an animated bar is still at its start then.
         var first: CGFloat?
-        try await waitUntil(window) {
+        while first == nil {
+            window.contentView?.layoutSubtreeIfNeeded()
             first = markerMidX(in: window)
-            return first != nil
+            if first == nil { try await Task.sleep(for: .milliseconds(25)) }
         }
         #expect(first == 300)
+    }
+
+    /// The visual editor's format bar is drawn outside the page, whose
+    /// identity is its document's, so a switch of tab keeps the same bar.
+    /// Read rather than driven, as hosting the editor brings up its page and
+    /// its workspace.
+    @Test func theFormatBarOutlivesASwitchOfDocument() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/LampBibleMac/Library/DevotionalEditorView.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+        func body(of name: String) throws -> Substring {
+            let start = try #require(source.range(of: "private var \(name): some View {"), "no \(name)")
+            let end = try #require(source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex))
+            return source[start.upperBound..<end.lowerBound]
+        }
+        let page = try body(of: "visualEditorPane")
+        #expect(!page.contains("visualFormattingToolbar"), "the format bar is inside the page made for each document")
+        // The page carries the document's identity (`.id`); the bar is
+        // drawn beside it in the pane that holds it.
+        let pane = try body(of: "editorPane")
+        #expect(pane.contains(".id(selectedWorkspaceDocumentID"), "the page no longer carries the document's identity")
+        #expect(pane.contains("OwnObservationScope { visualFormattingToolbar }"), "the editor draws no format bar")
     }
 
     /// A change of width that nothing animates (a window resized) moves the

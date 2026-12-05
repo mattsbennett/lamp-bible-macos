@@ -5951,66 +5951,83 @@ struct NativeAgentChatView: View {
         return true
     }
 
+    /// Whether the header is drawn.
+    private var showsHeader: Bool {
+        !hostNamesIdentity || headerHasActions || (!hostShowsNotices && !headerNotices.isEmpty)
+    }
+
+    /// Whether anything stands above the chat's first rule: the header, an
+    /// error, held messages or a tool's question.
+    private var hasRowsAboveRule: Bool {
+        showsHeader || submissionError != nil || model.errorMessage != nil
+            || (model.queueHeld && model.hasWaitingMessage && !model.isRunning) || !model.pendingApprovals.isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            if !hostNamesIdentity || headerHasActions || (!hostShowsNotices && !headerNotices.isEmpty) {
-                chatHeader
-                    .writingPaneRow(.pane, headerRowBesideHost)
-            }
-            if let error = submissionError ?? model.errorMessage {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                    if !refusedSettings.isEmpty, submissionError != nil {
-                        Button("Show in Finder", systemImage: "folder") {
-                            NSWorkspace.shared.activateFileViewerSelecting(refusedSettings)
+            // What stands above the chat's first rule, as one row beside the
+            // host's (`headerRowShownBesideHost`): the rule comes after all
+            // of it, so it is the row whose height is matched.
+            VStack(spacing: 0) {
+                if showsHeader {
+                    chatHeader
+                }
+                if let error = submissionError ?? model.errorMessage {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                        if !refusedSettings.isEmpty, submissionError != nil {
+                            Button("Show in Finder", systemImage: "folder") {
+                                NSWorkspace.shared.activateFileViewerSelecting(refusedSettings)
+                            }
+                            .buttonStyle(.lampSecondary)
+                        }
+                        if model.needsProviderSetup {
+                            Button("Set Up \(provider.shortName) in Terminal", systemImage: "terminal") {
+                                terminalRequest = AIProviderTerminalRequest(
+                                    provider: provider,
+                                    title: "Set Up \(provider.name)",
+                                    command: provider.executable
+                                )
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if model.queueHeld, model.hasWaitingMessage, !model.isRunning {
+                    HStack(spacing: 8) {
+                        Label("Waiting messages are held after that.", systemImage: "pause.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("Send Them") {
+                            model.releaseQueue()
+                            drainQueue()
                         }
                         .buttonStyle(.lampSecondary)
                     }
-                    if model.needsProviderSetup {
-                        Button("Set Up \(provider.shortName) in Terminal", systemImage: "terminal") {
-                            terminalRequest = AIProviderTerminalRequest(
-                                provider: provider,
-                                title: "Set Up \(provider.name)",
-                                command: provider.executable
-                            )
-                        }
-                        .controlSize(.small)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+                // Under the header, beside Stop, rather than in the chat's input
+                // slot: SwiftyChat lays that out at the input's own height.
+                if let request = model.pendingApprovals.first {
+                    AgentToolApprovalCard(
+                        request: request,
+                        providerName: provider.shortName,
+                        waitingCount: model.pendingApprovals.count,
+                        allowForChat: request.chatGrant != nil && model.chatGrantKey != nil
+                            ? { model.answer(request, with: .allow, forChat: true) } : nil
+                    ) { answer in
+                        model.answer(request, with: answer)
                     }
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if model.queueHeld, model.hasWaitingMessage, !model.isRunning {
-                HStack(spacing: 8) {
-                    Label("Waiting messages are held after that.", systemImage: "pause.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Button("Send Them") {
-                        model.releaseQueue()
-                        drainQueue()
-                    }
-                    .buttonStyle(.lampSecondary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-            }
-            // Under the header, beside Stop, rather than in the chat's input
-            // slot: SwiftyChat lays that out at the input's own height.
-            if let request = model.pendingApprovals.first {
-                AgentToolApprovalCard(
-                    request: request,
-                    providerName: provider.shortName,
-                    waitingCount: model.pendingApprovals.count,
-                    allowForChat: request.chatGrant != nil && model.chatGrantKey != nil
-                        ? { model.answer(request, with: .allow, forChat: true) } : nil
-                ) { answer in
-                    model.answer(request, with: answer)
-                }
-            }
+            .writingPaneRow(.pane, hasRowsAboveRule ? headerRowBesideHost : nil)
             Divider()
             QueuedMessagesView(
                 messages: model.queued,
@@ -6424,9 +6441,10 @@ struct NativeAgentChatView: View {
 
     private var hostShowsNotices: Bool { noticesToHost != nil }
 
-    /// Where the host lays this chat's header beside rows of its own: its
-    /// place from the top among the host's rows (`WritingPaneRows`), or nil
-    /// where it is not beside any.
+    /// Where the host lays this chat's header, and what stands with it
+    /// above the chat's first rule, beside rows of its own: its place from
+    /// the top among the host's rows (`WritingPaneRows`), or nil where it is
+    /// not beside any.
     func headerRowShownBesideHost(_ index: Int?) -> NativeAgentChatView {
         var copy = self
         copy.headerRowBesideHost = index

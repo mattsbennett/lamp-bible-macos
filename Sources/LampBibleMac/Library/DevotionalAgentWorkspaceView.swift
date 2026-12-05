@@ -3772,7 +3772,9 @@ struct DevotionalAgentWorkspaceView: View {
         if let status = terminalCapture.status() {
             lines.append(.init(text: status.text, systemImage: status.systemImage, tone: status.isProblem ? .problem : .quiet))
         }
-        return TerminalStatusStrip(lines: lines)
+        // Under the header while the setup is shut, and so beside the
+        // page's second row.
+        return TerminalStatusStrip(lines: lines, rowBesideHost: showsSetup || sessionMode != .terminal ? nil : 1)
     }
 
     private func revealWorkspace() {
@@ -3996,6 +3998,9 @@ struct TerminalStatusStrip: View {
     }
 
     let lines: [Line]
+    /// Its place from the top among the host's rows, where it stands beside
+    /// the page's (`WritingPaneRows`).
+    var rowBesideHost: Int?
 
     var body: some View {
         if !lines.isEmpty {
@@ -4012,6 +4017,7 @@ struct TerminalStatusStrip: View {
                 // The header's own inset, so the two strips' text lines up.
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
+                .writingPaneRow(.pane, rowBesideHost)
                 Divider()
             }
         }
