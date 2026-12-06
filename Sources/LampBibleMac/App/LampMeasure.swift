@@ -218,7 +218,27 @@ enum LampMeasure {
                 sample.end()
             }
         }
+        // The main thread at rest once the typing has settled: each turn of
+        // its run loop, and each pass of the assistant pane's poll, so a
+        // poll's cost can be read per pass against a launch without the pane.
+        try await pause(.seconds(4))
+        let rest = TurnWatch()
+        assistantPolls = 0
+        rest.start()
+        try await pause(.seconds(10))
+        rest.stop()
+        recorder.note(["at rest": ["ms": 10_000, "turns": rest.turns, "assistant polls": assistantPolls]])
         recorder.note(writing.notes())
+    }
+
+    /// The passes of the assistant pane's poll since the count was last set
+    /// to 0 (`assistantPolled`).
+    private static var assistantPolls = 0
+
+    /// Called by the assistant pane as its poll runs a pass.
+    static func assistantPolled() {
+        guard launch != nil else { return }
+        assistantPolls += 1
     }
 
     private static func firstDrawing(_ studio: StudioProbe, _ recorder: Recorder, after wait: Duration) async throws {
@@ -1000,6 +1020,37 @@ extension LampMeasure {
             }
             observer = made
             CFRunLoopAddObserver(CFRunLoopGetMain(), made, .commonModes)
+        }
+    }
+
+    /// Notes every turn of the main run loop, from waking to going back to
+    /// sleep, while it runs: when each began, in ms since 1970, and how long
+    /// it ran.
+    @MainActor
+    final class TurnWatch {
+        private(set) var turns: [[Double]] = []
+        private var observer: CFRunLoopObserver?
+
+        func start() {
+            guard observer == nil else { return }
+            var woke = TypingClock.now()
+            let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+            let made = CFRunLoopObserverCreateWithHandler(nil, activities, true, Int.max) { [weak self] _, activity in
+                let now = TypingClock.now()
+                if activity == .afterWaiting {
+                    woke = now
+                } else {
+                    MainActor.assumeIsolated { self?.turns.append([woke, now - woke]) }
+                }
+            }
+            observer = made
+            CFRunLoopAddObserver(CFRunLoopGetMain(), made, .commonModes)
+        }
+
+        func stop() {
+            guard let observer else { return }
+            CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+            self.observer = nil
         }
     }
 

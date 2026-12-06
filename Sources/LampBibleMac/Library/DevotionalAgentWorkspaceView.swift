@@ -2937,6 +2937,9 @@ struct DevotionalAgentWorkspaceView: View {
     }
 
     private func runPoll(in workspaceURL: URL) async {
+        #if DEBUG || LAMP_MEASURE
+        LampMeasure.assistantPolled()
+        #endif
         do {
             // Read when the job runs, not when it was asked for: the
             // writer may have typed through a long import since.
