@@ -124,8 +124,13 @@ Only when the owner asks.
   nothing waits for a button.
 - The interface says "writing", not "devotional". Internal names stay. Other
   terms are in core's glossary.
+- Before naming a colour, read core's
+  [Documentation/ColorRules.md](../lamp-bible-core/Documentation/ColorRules.md).
+  Red is the app (controls, what's selected), blue takes you somewhere in the
+  text, and every other colour carries one meaning. Ask for the role
+  (`LampColorRole`, `.lampLink`), never a hue. Nothing in scripture text wears
+  the accent, and charts draw in the accent alone.
 - Style:
-  - one link colour, `.lampLink`, from core;
   - buttons are `.lampProminent` or `.lampSecondary`, and menus take
     `.lampMenu()`;
   - a disclosure opens on its whole heading, not only the chevron;
