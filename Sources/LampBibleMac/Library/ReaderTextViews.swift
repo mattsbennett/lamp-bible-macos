@@ -615,6 +615,7 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
         textView.verseTextClicked = context.environment.readerVerseTextClick
         textView.selectionStore = context.environment.readerTextSelection
         textView.highlighter = context.environment.readerHighlighter
+        textView.lookupMarker = context.environment.readerLookupMarker
         return textView
     }
 
@@ -624,6 +625,7 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
         textView.verseTextClicked = context.environment.readerVerseTextClick
         textView.selectionStore = context.environment.readerTextSelection
         textView.highlighter = context.environment.readerHighlighter
+        textView.lookupMarker = context.environment.readerLookupMarker
         textView.textLeading = textLeading
         if textView.attributedString() != attributedText {
             let selection = textView.selectedRange()
@@ -639,6 +641,8 @@ private struct ReaderTextRepresentable: NSViewRepresentable {
                 textView.setSelectedRange(kept ?? NSRange(location: 0, length: 0))
             }
             textView.isRestoringSelection = false
+            // The same words, found again in the new text.
+            textView.refreshLookupMark()
         }
         // After the text, which the marks' locations count in.
         textView.marks = marks
@@ -716,6 +720,17 @@ final class ReaderTextView: LampTextView {
     /// What was selected before a right-click, which selects the word under
     /// the pointer itself: that word is not what the reader chose to mark.
     private var selectionBeforeRightClick: NSRange?
+    /// The reader's lookup mark, which this view draws wherever its text
+    /// holds the words.
+    weak var lookupMarker: ReaderLookupMarker? {
+        didSet {
+            guard lookupMarker !== oldValue else { return }
+            lookupMarker?.register(self)
+            refreshLookupMark()
+        }
+    }
+    /// Where the lookup mark's words are in this view's text, if here.
+    private(set) var lookupMarkRange: NSRange?
 
     /// The strip the marks are drawn in. Drawn in the text view's own pass,
     /// after its text, they never reached the screen.
@@ -753,6 +768,108 @@ final class ReaderTextView: LampTextView {
     }
 
     override var textContainerOrigin: NSPoint { NSPoint(x: textLeading, y: 0) }
+
+    // MARK: The lookup mark
+
+    /// Finds the lookup mark's words in the text: when the mark moves, and
+    /// when the text is replaced.
+    func refreshLookupMark() {
+        let range = lookupMarker?.mark.flatMap { mark in
+            textStorage.flatMap { ReaderLookupMarks.range(of: mark, in: $0) }
+        }
+        guard range != lookupMarkRange else { return }
+        lookupMarkRange = range
+        needsDisplay = true
+    }
+
+    /// Under everything the text draws: a highlight's translucent ground
+    /// is laid over the tint, so a highlighted word keeps its colour with
+    /// the tint showing through, and the words and the selection are drawn
+    /// as they were. Nothing is written into the text, which copying,
+    /// finding and selecting read.
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        let pieces = lookupMarkPieces()
+        guard !pieces.isEmpty else { return }
+        NSColor.lampLookupMark.setFill()
+        for piece in pieces where piece.ground.intersects(rect) {
+            NSBezierPath(roundedRect: piece.ground, xRadius: 3, yRadius: 3).fill()
+        }
+        NSColor.lampLookupMarkLine.setFill()
+        for piece in pieces where piece.line.intersects(rect) {
+            NSBezierPath(rect: piece.line).fill()
+        }
+    }
+
+    /// The lookup mark on one line: its ground, and the line along its foot.
+    struct LookupMarkPiece: Equatable {
+        let ground: NSRect
+        let line: NSRect
+    }
+
+    /// The lookup mark, line by line, in the view's space: from the top of
+    /// its words' tallest letters to the foot of their descenders, a little
+    /// past them either side, and not over the space a line breaks at. The
+    /// line along the foot sits below a highlight's underline, which runs
+    /// just under the letters, so the two never draw over each other.
+    ///
+    /// Each line's piece is the rectangles a selection of the words would
+    /// fill, which part where a change of direction sets other words among
+    /// them: one box from the first to the last took in an untagged Hebrew
+    /// word drawn between two tagged ones (found by Codex).
+    func lookupMarkPieces() -> [LookupMarkPiece] {
+        guard let range = lookupMarkRange, let layoutManager, let textContainer, let textStorage,
+              NSMaxRange(range) <= textStorage.length else { return [] }
+        let string = textStorage.string as NSString
+        let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let origin = textContainerOrigin
+        var pieces: [LookupMarkPiece] = []
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+            let onLine = layoutManager.characterRange(
+                forGlyphRange: NSIntersectionRange(lineGlyphs, glyphs), actualGlyphRange: nil
+            )
+            var start = onLine.location, end = NSMaxRange(onLine)
+            while start < end, Self.isSpace(string.character(at: start)) { start += 1 }
+            while end > start, Self.isSpace(string.character(at: end - 1)) { end -= 1 }
+            guard end > start else { return }
+            let characters = NSRange(location: start, length: end - start)
+            // The words' own type, not a note's raised numeral among them.
+            var ascender: CGFloat = 0, descender: CGFloat = 0
+            textStorage.enumerateAttribute(.font, in: characters) { value, run, _ in
+                guard let font = value as? NSFont,
+                      textStorage.attribute(ReaderTextMarks.apparatus, at: run.location, effectiveRange: nil) == nil
+                else { return }
+                ascender = max(ascender, font.ascender)
+                descender = min(descender, font.descender)
+            }
+            guard ascender > 0 else { return }
+            let piece = layoutManager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+            let baseline = fragment.minY + layoutManager.location(forGlyphAt: piece.location).y + origin.y
+            let thickness = max(1.5, ((ascender - descender) * 0.07).rounded())
+            layoutManager.enumerateEnclosingRects(
+                forGlyphRange: piece,
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                in: textContainer
+            ) { box, _ in
+                let ground = NSRect(
+                    x: box.minX + origin.x - 2,
+                    y: baseline - ascender,
+                    width: box.width + 4,
+                    height: ascender - descender
+                )
+                pieces.append(LookupMarkPiece(
+                    ground: ground,
+                    line: NSRect(x: ground.minX, y: ground.maxY - thickness, width: ground.width, height: thickness)
+                ))
+            }
+        }
+        return pieces
+    }
+
+    private static func isSpace(_ unit: unichar) -> Bool {
+        guard let scalar = Unicode.Scalar(unit) else { return false }
+        return CharacterSet.whitespacesAndNewlines.contains(scalar)
+    }
 
     override func mouseDown(with event: NSEvent) {
         // Here rather than in the margin view: SwiftUI hands a click anywhere
@@ -1034,10 +1151,22 @@ struct ReaderLexicalHoverDetails: Equatable {
     }
 }
 
+/// A lookup link clicked in the reader, and the words it was clicked on.
+struct ReaderLinkActivation {
+    let url: URL
+    /// The lookup's whole run of words where it was clicked; nil where the
+    /// text view could not say.
+    let mark: ReaderLookupMark?
+}
+
 @MainActor
 final class ReaderLexicalHoverStore: ObservableObject {
     @Published var details: ReaderLexicalHoverDetails?
-    let linkActivations = PassthroughSubject<URL, Never>()
+    let linkActivations = PassthroughSubject<ReaderLinkActivation, Never>()
+    /// Where the pointer is now, in a `CGEvent`'s space: a click that moved
+    /// further than a click's tolerance before letting go was a drag. A test
+    /// hands in the place of the click it makes, which has no pointer.
+    var pointerLocation: () -> CGPoint? = { CGEvent(source: nil)?.location }
     private weak var readerWindow: NSWindow?
     private var eventMonitor: Any?
     private var isDetailsEnabled = false
@@ -1090,7 +1219,8 @@ final class ReaderLexicalHoverStore: ObservableObject {
         }
     }
 
-    private func observe(_ event: NSEvent) {
+    /// What the store's monitor hands it: every move and press in the app.
+    func observe(_ event: NSEvent) {
         guard isDetailsEnabled,
               let readerWindow,
               event.window === readerWindow else { return }
@@ -1115,11 +1245,15 @@ final class ReaderLexicalHoverStore: ObservableObject {
         guard !isScrollFrozen,
               event.clickCount == 1,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-              let url = textHit(at: event.locationInWindow, in: window)?.link,
+              let (row, hit) = rowHit(at: event.locationInWindow, in: window),
+              let url = hit.link,
               LexiconLookupLink(url: url) != nil,
-              let startPoint = event.cgEvent?.location ?? CGEvent(source: nil)?.location else {
+              let startPoint = event.cgEvent?.location ?? pointerLocation() else {
             return
         }
+        // Read at the press, from the row the link was found in: the text
+        // can be drawn again before the click is let go.
+        let mark = row.lookupMark(at: event.locationInWindow, in: window)
 
         clickTrackingGeneration &+= 1
         let generation = clickTrackingGeneration
@@ -1127,14 +1261,14 @@ final class ReaderLexicalHoverStore: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self,
                       self.clickTrackingGeneration == generation else { return }
-                let movedBeyondClickTolerance = (CGEvent(source: nil)?.location).map { point in
+                let movedBeyondClickTolerance = self.pointerLocation().map { point in
                     let deltaX = point.x - startPoint.x
                     let deltaY = point.y - startPoint.y
                     return (deltaX * deltaX) + (deltaY * deltaY) > 36
                 } ?? false
                 guard !movedBeyondClickTolerance,
                       !self.isScrollFrozen else { return }
-                self.linkActivations.send(url)
+                self.linkActivations.send(ReaderLinkActivation(url: url, mark: mark))
             }
         }
     }
@@ -1162,6 +1296,13 @@ final class ReaderLexicalHoverStore: ObservableObject {
     }
 
     private func textHit(at windowPoint: NSPoint, in window: NSWindow) -> ReaderTextHit? {
+        rowHit(at: windowPoint, in: window)?.hit
+    }
+
+    /// The reader's row under a point, and what its text has there.
+    private func rowHit(
+        at windowPoint: NSPoint, in window: NSWindow
+    ) -> (row: ReaderNativeContextMenuAugmenter.ContextMenuObservationView, hit: ReaderTextHit)? {
         for candidate in ReaderLexicalHoverRowRegistry.registeredRows(in: window) {
             guard let row = candidate as?
                     ReaderNativeContextMenuAugmenter.ContextMenuObservationView,
@@ -1169,7 +1310,7 @@ final class ReaderLexicalHoverStore: ObservableObject {
             let localPoint = row.convert(windowPoint, from: nil)
             guard row.visibleRect.insetBy(dx: -2, dy: -2).contains(localPoint) else { continue }
             if let hit = row.textHit(at: windowPoint, in: window) {
-                return hit
+                return (row, hit)
             }
         }
         return nil
@@ -1575,23 +1716,41 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
         }
 
         func textHit(at windowPoint: NSPoint, in window: NSWindow) -> ReaderTextHit? {
+            firstText(at: windowPoint, in: window) { view, point in
+                if let textView = view as? NSTextView {
+                    return ReaderTextLinkHitTester.hit(at: point, in: textView)
+                }
+                if let textField = view as? NSTextField {
+                    return ReaderTextLinkHitTester.hit(at: point, in: textField)
+                }
+                return nil
+            }
+        }
+
+        /// The lookup whose words are under a point, found where `textHit`
+        /// finds the link: the whole run of them, in the text view's own text.
+        func lookupMark(at windowPoint: NSPoint, in window: NSWindow) -> ReaderLookupMark? {
+            firstText(at: windowPoint, in: window) { view, point in
+                guard let textView = view as? NSTextView, let storage = textView.textStorage,
+                      let index = ReaderTextLinkHitTester.characterIndex(at: point, in: textView)
+                else { return nil }
+                return ReaderLookupMarks.mark(at: index, in: storage)?.mark
+            }
+        }
+
+        /// The first text under a point that `probe` finds something in,
+        /// handed the point in that view's space.
+        private func firstText<Found>(
+            at windowPoint: NSPoint,
+            in window: NSWindow,
+            _ probe: (NSView, NSPoint) -> Found?
+        ) -> Found? {
             guard let contentView = window.contentView else { return nil }
             let contentPoint = contentView.convert(windowPoint, from: nil)
             var candidate = contentView.hitTest(contentPoint)
             while let view = candidate {
-                if let textView = view as? NSTextView,
-                   let hit = ReaderTextLinkHitTester.hit(
-                        at: textView.convert(windowPoint, from: nil),
-                        in: textView
-                   ) {
-                    return hit
-                }
-                if let textField = view as? NSTextField,
-                   let hit = ReaderTextLinkHitTester.hit(
-                        at: textField.convert(windowPoint, from: nil),
-                        in: textField
-                   ) {
-                    return hit
+                if let found = probe(view, view.convert(windowPoint, from: nil)) {
+                    return found
                 }
                 candidate = view.superview
             }
@@ -1603,12 +1762,13 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
             // from being mistaken for passage text.
             var searchRoot = superview
             while let root = searchRoot {
-                if let hit = descendantTextHit(
+                if let found = descendantText(
                     at: windowPoint,
                     in: root,
-                    excluding: self
+                    excluding: self,
+                    probe
                 ) {
-                    return hit
+                    return found
                 }
                 guard root !== contentView else { break }
                 searchRoot = root.superview
@@ -1616,11 +1776,12 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
             return nil
         }
 
-        private func descendantTextHit(
+        private func descendantText<Found>(
             at windowPoint: NSPoint,
             in root: NSView,
-            excluding excludedView: NSView
-        ) -> ReaderTextHit? {
+            excluding excludedView: NSView,
+            _ probe: (NSView, NSPoint) -> Found?
+        ) -> Found? {
             for subview in root.subviews.reversed() where
                 subview !== excludedView
                     && !subview.isHidden
@@ -1629,20 +1790,16 @@ struct ReaderNativeContextMenuAugmenter: NSViewRepresentable {
                 guard subview.bounds.insetBy(dx: -2, dy: -2).contains(localPoint) else {
                     continue
                 }
-                if let hit = descendantTextHit(
+                if let found = descendantText(
                     at: windowPoint,
                     in: subview,
-                    excluding: excludedView
+                    excluding: excludedView,
+                    probe
                 ) {
-                    return hit
+                    return found
                 }
-                if let textView = subview as? NSTextView,
-                   let hit = ReaderTextLinkHitTester.hit(at: localPoint, in: textView) {
-                    return hit
-                }
-                if let textField = subview as? NSTextField,
-                   let hit = ReaderTextLinkHitTester.hit(at: localPoint, in: textField) {
-                    return hit
+                if let found = probe(subview, localPoint) {
+                    return found
                 }
             }
             return nil
@@ -2380,6 +2537,35 @@ extension EnvironmentValues {
     /// What a single click on a verse's own words does: the reader's, which
     /// chooses the verse only while the commentary pane shows front matter.
     @Entry var readerVerseTextClick: ((Int) -> Void)? = nil
+
+    /// The reader's lookup mark, which its text views draw.
+    @Entry var readerLookupMarker: ReaderLookupMarker? = nil
+}
+
+/// A reader's lookup mark: the words in it a dictionary lookup was made
+/// from, while the study pane beside it shows that lookup's entry
+/// (`StudyPaneState.lookupMark`). One for each reader, handed to its text
+/// views by the environment. Each view finds the words in its own text
+/// (`ReaderLookupMarks`), so text drawn afresh, or a row scrolled back into
+/// sight, is marked again, and a view whose text does not hold them draws
+/// nothing.
+@MainActor
+final class ReaderLookupMarker {
+    private(set) var mark: ReaderLookupMark?
+    private let views = NSHashTable<ReaderTextView>.weakObjects()
+
+    func register(_ view: ReaderTextView) {
+        views.add(view)
+    }
+
+    /// Marks `mark`'s words, and only them; nil marks nothing.
+    func show(_ mark: ReaderLookupMark?) {
+        guard mark != self.mark else { return }
+        self.mark = mark
+        for view in views.allObjects {
+            view.refreshLookupMark()
+        }
+    }
 }
 
 /// The palette: its colours, the one in use ticked, and the four ways a

@@ -36,25 +36,30 @@ public enum ReaderTextLinkHitTester {
     }
 
     public static func hit(at point: NSPoint, in textView: NSTextView) -> ReaderTextHit? {
+        guard let textStorage = textView.textStorage,
+              let index = characterIndex(at: point, in: textView) else { return nil }
+        return hit(atCharacterIndex: index, attributedString: textStorage)
+    }
+
+    /// The character on a glyph under `point`, in the view's space, or nil
+    /// where no glyph is: what a click there is on.
+    public static func characterIndex(at point: NSPoint, in textView: NSTextView) -> Int? {
         guard let textStorage = textView.textStorage, textStorage.length > 0 else { return nil }
-        let containerPoint = NSPoint(
-            x: point.x - textView.textContainerOrigin.x,
-            y: point.y - textView.textContainerOrigin.y
-        )
         // A TextKit 2 view, such as the study pane's commentary: asking it for
         // `layoutManager` would switch it to TextKit 1 for good, so its own
         // layout manager finds the character.
         if textView.textLayoutManager != nil {
-            guard let index = characterIndex(at: point, inTextKit2View: textView) else { return nil }
-            return hit(atCharacterIndex: index, attributedString: textStorage)
+            return characterIndex(at: point, inTextKit2View: textView)
         }
         guard let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return nil }
-        return hit(
-            at: containerPoint,
-            attributedString: textStorage,
-            layoutManager: layoutManager,
-            textContainer: textContainer
+        let containerPoint = NSPoint(
+            x: point.x - textView.textContainerOrigin.x,
+            y: point.y - textView.textContainerOrigin.y
+        )
+        return characterIndex(
+            at: containerPoint, length: textStorage.length,
+            layoutManager: layoutManager, textContainer: textContainer
         )
     }
 
@@ -86,20 +91,21 @@ public enum ReaderTextLinkHitTester {
             x: point.x - drawingRect.minX,
             y: point.y - drawingRect.minY
         )
-        return hit(
-            at: containerPoint,
-            attributedString: attributedString,
-            layoutManager: layoutManager,
-            textContainer: textContainer
-        )
+        guard let index = characterIndex(
+            at: containerPoint, length: attributedString.length,
+            layoutManager: layoutManager, textContainer: textContainer
+        ) else { return nil }
+        return hit(atCharacterIndex: index, attributedString: attributedString)
     }
 
-    private static func hit(
+    /// The character on a glyph under `point`, in a TextKit 1 container's
+    /// space, or nil off every glyph.
+    private static func characterIndex(
         at point: NSPoint,
-        attributedString: NSAttributedString,
+        length: Int,
         layoutManager: NSLayoutManager,
         textContainer: NSTextContainer
-    ) -> ReaderTextHit? {
+    ) -> Int? {
         var fraction: CGFloat = 0
         let glyphIndex = layoutManager.glyphIndex(
             for: point,
@@ -114,8 +120,8 @@ public enum ReaderTextLinkHitTester {
         guard glyphRect.insetBy(dx: -2, dy: -2).contains(point) else { return nil }
 
         let characterIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
-        guard characterIndex < attributedString.length else { return nil }
-        return hit(atCharacterIndex: characterIndex, attributedString: attributedString)
+        guard characterIndex < length else { return nil }
+        return characterIndex
     }
 
     /// The character under `point` in a TextKit 2 layout, in the container's
@@ -166,7 +172,7 @@ public enum ReaderTextLinkHitTester {
         if link == nil {
             var internalRange = NSRange(location: NSNotFound, length: 0)
             let internalValue = attributedString.attribute(
-                .languageIdentifier,
+                ReaderLookupMarks.link,
                 at: characterIndex,
                 effectiveRange: &internalRange
             )
@@ -290,6 +296,108 @@ public struct LexiconLookupLink: Equatable, Sendable {
             + (word.map { [URLQueryItem(name: "word", value: $0)] } ?? [])
             + subKeys.map { URLQueryItem(name: "sub", value: $0) }
         return components.url
+    }
+}
+
+/// The words a dictionary lookup was made from in the reader: the whole run
+/// of one lookup's link, in the column it was clicked in.
+///
+/// Held as which words they are, not where they were drawn, so the same
+/// words are found again in text built afresh: at another size, in another
+/// layout, with a highlight added or a note's numeral shown.
+public struct ReaderLookupMark: Equatable, Sendable {
+    /// The lookup's link as the text carries it (`ReaderLookupMarks.link`):
+    /// its keys, its verse and its word.
+    public let link: String
+    /// The companion translation the words are in; nil in the translation
+    /// being read.
+    public let translationID: String?
+    /// Which of the column's runs of this link it is, from 0: a verse can
+    /// hold the same word, looked up the same way, twice.
+    public let occurrence: Int
+
+    public init(link: String, translationID: String?, occurrence: Int) {
+        self.link = link
+        self.translationID = translationID
+        self.occurrence = occurrence
+    }
+
+    /// By their bytes, as ids are: `String`'s own `==` takes canonically
+    /// equivalent spellings for one.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        LampExactID.same(lhs.link, rhs.link)
+            && LampExactID.same(lhs.translationID, rhs.translationID)
+            && lhs.occurrence == rhs.occurrence
+    }
+}
+
+/// Finding a lookup's words in the reader's text (`ReaderLookupMark`).
+public enum ReaderLookupMarks {
+    /// Where the reader's text carries a word's lookup link: Lamp's own
+    /// hit-test metadata rather than `.link`, which would show the routing
+    /// URL on hover and change what a right-click selects.
+    public static let link = NSAttributedString.Key.languageIdentifier
+
+    /// The lookup a character is part of, and the whole run of it there.
+    /// Nil where the character carries no lookup.
+    public static func mark(at index: Int, in text: NSAttributedString) -> (mark: ReaderLookupMark, range: NSRange)? {
+        guard index >= 0, index < text.length,
+              let link = linkString(text.attribute(Self.link, at: index, effectiveRange: nil)) else { return nil }
+        let translationID = text.attribute(ReaderTextMarks.translation, at: index, effectiveRange: nil) as? String
+        let spans = spans(of: link, translationID: translationID, in: text)
+        guard let occurrence = spans.firstIndex(where: { NSLocationInRange(index, $0) }) else { return nil }
+        return (ReaderLookupMark(link: link, translationID: translationID, occurrence: occurrence), spans[occurrence])
+    }
+
+    /// Whether `mark` is words of `lookup`: its link is the lookup's.
+    public static func belongs(_ mark: ReaderLookupMark, to lookup: LexiconLookupLink) -> Bool {
+        URL(string: mark.link).flatMap(LexiconLookupLink.init(url:)) == lookup
+    }
+
+    /// Where `mark`'s words are drawn in `text`, or nil where the text does
+    /// not hold them.
+    public static func range(of mark: ReaderLookupMark, in text: NSAttributedString) -> NSRange? {
+        let spans = spans(of: mark.link, translationID: mark.translationID, in: text)
+        return spans.indices.contains(mark.occurrence) ? spans[mark.occurrence] : nil
+    }
+
+    /// Each whole run of `link` in one column, in order. Every attribute
+    /// change inside one — a highlight's edge, red letters, an italic word —
+    /// leaves the link's value alone, so its longest run is the lookup's
+    /// words; a note's numeral or letter set among them parts the run but not
+    /// the words, so a run that resumes past apparatus alone is the same one.
+    static func spans(of link: String, translationID: String?, in text: NSAttributedString) -> [NSRange] {
+        var spans: [NSRange] = []
+        text.enumerateAttribute(Self.link, in: NSRange(location: 0, length: text.length)) { value, run, _ in
+            guard let value = linkString(value), LampExactID.same(value, link),
+                  LampExactID.same(
+                    text.attribute(ReaderTextMarks.translation, at: run.location, effectiveRange: nil) as? String,
+                    translationID
+                  ) else { return }
+            if let last = spans.last,
+               isApparatus(NSRange(location: NSMaxRange(last), length: run.location - NSMaxRange(last)), in: text) {
+                spans[spans.count - 1] = NSUnionRange(last, run)
+            } else {
+                spans.append(run)
+            }
+        }
+        return spans
+    }
+
+    private static func isApparatus(_ range: NSRange, in text: NSAttributedString) -> Bool {
+        var all = true
+        text.enumerateAttribute(ReaderTextMarks.apparatus, in: range) { value, _, stop in
+            if value == nil {
+                all = false
+                stop.pointee = true
+            }
+        }
+        return all
+    }
+
+    private static func linkString(_ value: Any?) -> String? {
+        if let string = value as? String { return string }
+        return (value as? URL)?.absoluteString
     }
 }
 

@@ -55,6 +55,22 @@ extension NSColor {
             : NSColor.systemYellow.withAlphaComponent(LampColorRole.findMatchOpacity)
     }
 
+    /// Behind the reader's words a lookup was made from, while the study
+    /// pane beside them shows its entry (`ReaderLookupMarker`): the accent,
+    /// light enough to stay up beside the pane without shouting, quieter than
+    /// the phone's mark under its sheet. Drawn under a highlight's ground, not
+    /// in its place, so a highlighted word keeps its colour.
+    static let lampLookupMark = NSColor(name: nil) { appearance in
+        let accent = LampColorRole.accent.color
+        return appearance.lampIsDark
+            ? NSColor(accent.dark).withAlphaComponent(0.24)
+            : NSColor(accent.light).withAlphaComponent(0.13)
+    }
+
+    /// The line along the foot of a lookup's words (`lampLookupMark`): the
+    /// accent itself, which says the tint is the app's and not a highlight.
+    static let lampLookupMarkLine = NSColor(LampColorRole.accent.color)
+
     /// The words on a find match's ground: their own colour on white, core's
     /// cream (`findMatchDarkText`) on the dark window's deep amber.
     static let lampOnFindMatch = NSColor(name: nil) { appearance in

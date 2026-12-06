@@ -145,7 +145,11 @@ final class StudyPaneState {
         self.recents = recents ?? StudyPaneRecents(capacity: 24)
         self.recentAnalyses = recentAnalyses ?? StudyPaneRecents(capacity: 4)
     }
-    var tool = "commentary"
+    var tool = "commentary" {
+        // Another tool shown: the dictionary no longer stands beside the
+        // words, and coming back to it does not mark them again.
+        didSet { if tool != "dictionary" { lookupMark = nil } }
+    }
     /// A verse whose note was asked for from the reader (Add Note), opened
     /// ready to write rather than as the one-line prompt an empty note is.
     var noteToCompose: Int?
@@ -157,6 +161,11 @@ final class StudyPaneState {
     var noteQuote: NoteQuote?
     var dictionaryQuery = ""
     var dictionaryLookup: DictionaryLookup?
+    /// The reader's words the entry showing was looked up from
+    /// (`ReaderLookupMarker`); nil for a lookup made anywhere else, and once
+    /// the reader or this pane has moved on. Set only with the lookup itself,
+    /// so any other lookup, from anywhere, takes it away or moves it.
+    private(set) var lookupMark: ReaderLookupMark?
     /// The analyses opened over the dictionary entry, the one showing last.
     /// Empty while the entry itself is showing.
     var analysisKeys: [String] = []
@@ -338,14 +347,44 @@ final class StudyPaneState {
             ? nil
             : DictionaryLookup(keys: sidebar.dictionaryKeys, word: sidebar.dictionaryWord)
         analysisKeys = sidebar.analysisKeys
+        lookupMark = nil
     }
 
     /// Shows a word's entry, putting away any analysis opened over the last
     /// one: a word clicked in the reader is asked about from the start.
-    func lookUp(_ lookup: DictionaryLookup) {
+    /// `mark` is the reader's words it was clicked on, where it was.
+    func lookUp(_ lookup: DictionaryLookup, mark: ReaderLookupMark? = nil) {
         dictionaryLookup = lookup
         analysisKeys = []
         tool = "dictionary"
+        lookupMark = mark
+    }
+
+    /// Shows the entry for a word looked up through the library, beside
+    /// `reader`: the words it was clicked on are marked only where they
+    /// are this tab's reader's. A request queued in one tab can be taken up
+    /// by another, chosen before the first's pane appeared, which shows the
+    /// entry and marks nothing (found by Codex).
+    func lookUp(_ request: DictionaryLookupRequest, in reader: ReaderWorkspace) {
+        lookUp(
+            DictionaryLookup(keys: request.keys, word: request.word, subKeys: request.subKeys),
+            mark: request.markedReader == ObjectIdentifier(reader) ? request.lookupMark : nil
+        )
+    }
+
+    /// The mark the reader draws: only while this pane is on screen beside
+    /// it (`isStudyShown`) showing the dictionary, and the entry the mark
+    /// was made with is still the one up. A query typed in its place drops
+    /// the lookup, and with it the mark.
+    func shownLookupMark(isStudyShown: Bool) -> ReaderLookupMark? {
+        guard isStudyShown, tool == "dictionary", dictionaryLookup != nil else { return nil }
+        return lookupMark
+    }
+
+    /// The reader's words are no longer what the entry answers: the pane
+    /// closed, the chapter, translation or column changed.
+    func dropLookupMark() {
+        if lookupMark != nil { lookupMark = nil }
     }
 
     /// This pane as a tab keeps it, with the column showing `pane`.
@@ -495,7 +534,7 @@ struct StudyInspectorView: View {
 
     private func adoptDictionaryLookup(_ request: DictionaryLookupRequest?) {
         guard let request, !request.keys.isEmpty else { return }
-        pane.lookUp(DictionaryLookup(keys: request.keys, word: request.word, subKeys: request.subKeys))
+        pane.lookUp(request, in: reader)
         model.consumeDictionaryLookupRequest(request)
     }
 }

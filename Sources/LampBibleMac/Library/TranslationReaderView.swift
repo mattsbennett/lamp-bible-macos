@@ -95,6 +95,9 @@ struct TranslationReaderView: View, Equatable {
     @State private var highlightVerse: LampVerse?
     /// The highlight controls by the words selected or the highlight clicked.
     @State private var highlighter = ReaderHighlighter()
+    /// The words a lookup was made from, marked while the study pane shows
+    /// their entry.
+    @State private var lookupMarker = ReaderLookupMarker()
     // The tab's, which the window's toolbar reads too (`ReaderWorkspace`).
     private var planReadingChapters: [LampChapter] {
         get { workspace.planReadingChapters }
@@ -225,15 +228,35 @@ struct TranslationReaderView: View, Equatable {
         }
         .onChange(of: workspace.selectedTranslationID) { _, _ in
             readAloud.stop()
+            studyPane.dropLookupMark()
             // Do not leave details from the previous translation visible while
             // the replacement passage is loading. The new passage opts back in
             // after confirming it contains Strong's annotations.
             lexicalHoverStore.configure(isDetailsEnabled: false)
         }
-        .onChange(of: workspace.selectedBookNumber) { _, _ in readAloud.stop() }
-        .onChange(of: workspace.selectedChapterNumber) { _, _ in readAloud.stop() }
+        .onChange(of: workspace.selectedBookNumber) { _, _ in
+            readAloud.stop()
+            studyPane.dropLookupMark()
+        }
+        .onChange(of: workspace.selectedChapterNumber) { _, _ in
+            readAloud.stop()
+            studyPane.dropLookupMark()
+        }
         .onChange(of: planReadingMode) { _, mode in
             if mode == nil { showingPlanQuiz = false }
+            studyPane.dropLookupMark()
+        }
+        // A companion's words, with the companions changed or put away: the
+        // last one closed leaves the list as it was and changes the layout
+        // (found by Codex).
+        .onChange(of: chosenCompanionIDs) { _, _ in
+            if studyPane.lookupMark?.translationID != nil { studyPane.dropLookupMark() }
+        }
+        .onChange(of: readerLayoutMode) { _, _ in
+            if studyPane.lookupMark?.translationID != nil { studyPane.dropLookupMark() }
+        }
+        .background {
+            ReaderLookupMarkSync(pane: studyPane, isStudyShown: showingStudyInspector, marker: lookupMarker)
         }
         // Hidden, a cross-reference's marker is gone, and so is its entry.
         .onChange(of: showsCrossReferenceMarkers) { _, shows in
@@ -252,6 +275,7 @@ struct TranslationReaderView: View, Equatable {
         // The tab's own: a chat reads the selection of the tab it belongs to.
         .environment(\.readerTextSelection, workspace.textSelection)
         .environment(\.readerHighlighter, highlighter)
+        .environment(\.readerLookupMarker, lookupMarker)
         // A plain click on a verse's words chooses it only while the
         // commentary pane shows front matter, as clicking a verse brings the
         // pane back; otherwise a click in the words selects nothing, as it
@@ -728,11 +752,11 @@ struct TranslationReaderView: View, Equatable {
                 }
                 .frame(width: viewport.size.width, height: viewport.size.height)
                 .scrollIndicators(isPanelTransitioning ? .hidden : .automatic)
-                .onReceive(lexicalHoverStore.linkActivations) { url in
+                .onReceive(lexicalHoverStore.linkActivations) { activation in
                     // The store is the window's, shared by its kept tabs: only
                     // the tab on screen follows a link clicked in it.
                     guard isShown, isActiveReader else { return }
-                    _ = handleReaderLink(url)
+                    _ = handleReaderLink(activation.url, clickedWords: activation.mark)
                 }
                 // A new passage gets a fresh scroll container at its natural zero
                 // offset, including the padding above the book heading.
@@ -2145,16 +2169,22 @@ struct TranslationReaderView: View, Equatable {
         )
     }
 
-    private func openLexicon(_ lookup: LexiconLookupLink) {
+    /// `clickedWords` are the lookup's words where it was clicked, which
+    /// the reader marks while the pane shows the entry.
+    private func openLexicon(_ lookup: LexiconLookupLink, clickedWords: ReaderLookupMark? = nil) {
         selectVerseFromReader(lookup.reference)
         // Queue the lookup before mounting the inspector. Its first rendered
         // instance can then adopt this exact request immediately on appearance.
-        model.requestDictionaryLookup(keys: lookup.keys, word: lookup.word, subKeys: lookup.subKeys)
+        model.requestDictionaryLookup(
+            keys: lookup.keys, word: lookup.word, subKeys: lookup.subKeys,
+            lookupMark: clickedWords.flatMap { ReaderLookupMarks.belongs($0, to: lookup) ? $0 : nil },
+            in: workspace
+        )
         studyPane.tool = "dictionary"
         showingStudyInspector = true
     }
 
-    private func handleReaderLink(_ url: URL) -> Bool {
+    private func handleReaderLink(_ url: URL, clickedWords: ReaderLookupMark? = nil) -> Bool {
         let isReaderLink = readerVerseReference(from: url) != nil
             || ReaderNoteLink(url: url) != nil
             || LexiconLookupLink(url: url) != nil
@@ -2169,7 +2199,7 @@ struct TranslationReaderView: View, Equatable {
         } else if let reference = readerVerseReference(from: url) {
             openVerseStudy(reference: reference)
         } else if let lookup = LexiconLookupLink(url: url) {
-            openLexicon(lookup)
+            openLexicon(lookup, clickedWords: clickedWords)
         }
         return true
     }
@@ -2237,5 +2267,26 @@ struct TranslationReaderView: View, Equatable {
 
 }
 
+
+/// Hands the reader's text views the mark its study pane's entry carries
+/// (`StudyPaneState.shownLookupMark`), and drops the mark when the pane is
+/// closed. A view of its own, so that only it reads the pane: the reader is
+/// not drawn again as the dictionary is typed into.
+struct ReaderLookupMarkSync: View {
+    let pane: StudyPaneState
+    let isStudyShown: Bool
+    let marker: ReaderLookupMarker
+
+    var body: some View {
+        Color.clear
+            .onChange(of: pane.shownLookupMark(isStudyShown: isStudyShown), initial: true) { _, mark in
+                marker.show(mark)
+            }
+            .onChange(of: isStudyShown) { _, shown in
+                if !shown { pane.dropLookupMark() }
+            }
+            .accessibilityHidden(true)
+    }
+}
 
 // The Modules section's view is InstalledModulesView.swift.

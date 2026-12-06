@@ -15,6 +15,11 @@ struct DictionaryLookupRequest: Equatable {
     let word: String?
     /// The word's lettered numbers, case kept (`LexiconLookupLink.subKeys`).
     var subKeys: [String] = []
+    /// The reader's words the lookup was made from, which the reader marks
+    /// while the entry shows; nil for a lookup made anywhere else.
+    var lookupMark: ReaderLookupMark? = nil
+    /// The reader those words are in: only its own pane marks them.
+    var markedReader: ObjectIdentifier? = nil
 }
 
 enum BiblicalOriginalLanguage: String, CaseIterable {
@@ -1320,12 +1325,19 @@ final class LibraryModel: ObservableObject {
         selectedVerseReference = reference
     }
 
-    func requestDictionaryLookup(keys: [String], word: String? = nil, subKeys: [String] = []) {
+    /// `lookupMark` is the words in `reader` the lookup was clicked on.
+    func requestDictionaryLookup(
+        keys: [String], word: String? = nil, subKeys: [String] = [],
+        lookupMark: ReaderLookupMark? = nil, in reader: ReaderWorkspace? = nil
+    ) {
         let normalizedKeys = keys
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
             .filter { !$0.isEmpty }
         guard !normalizedKeys.isEmpty else { return }
-        dictionaryLookupRequest = DictionaryLookupRequest(keys: normalizedKeys, word: word, subKeys: subKeys)
+        dictionaryLookupRequest = DictionaryLookupRequest(
+            keys: normalizedKeys, word: word, subKeys: subKeys,
+            lookupMark: reader == nil ? nil : lookupMark, markedReader: reader.map(ObjectIdentifier.init)
+        )
 
         // Start the lookup on the click, rather than leaving it until the dictionary
         // pane exists. The pane's own load does not get a turn until the study column

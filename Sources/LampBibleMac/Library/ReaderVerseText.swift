@@ -289,7 +289,7 @@ struct ReaderVerseText {
             // Lexicon mappings are Lamp-owned hit-test metadata, not native
             // links. A normal `.link` leaks the routing URL in hover UI and
             // changes AppKit's right-click selection behavior.
-            result.addAttribute(.languageIdentifier, value: route, range: range)
+            result.addAttribute(ReaderLookupMarks.link, value: route, range: range)
             let overlapsRedLetter = redLetters.contains { $0.overlaps(scalars) }
             if !overlapsRedLetter {
                 result.addAttribute(.foregroundColor, value: NSColor.labelColor, range: range)
