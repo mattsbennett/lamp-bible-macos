@@ -219,7 +219,7 @@ public struct AgentTerminalIngestResult: Equatable, Sendable {
 /// atomically, a new inode each time. The folder's names alone are listed,
 /// with `ingest`'s own test of a name.
 public struct AgentTerminalCaptureCheck: Sendable {
-    private var launch: (identity: LampFileIdentity, prefix: String?)?
+    private var launch: (identity: LampFileIdentity, prefix: String)?
 
     public init() {}
 
@@ -233,14 +233,18 @@ public struct AgentTerminalCaptureCheck: Sendable {
             launch = nil
             return false
         }
-        let prefix: String?
+        let prefix: String
         if let launch, launch.identity == identity {
             prefix = launch.prefix
         } else {
-            prefix = AgentTerminalCaptureStore.capturePrefix(in: workspace)
-            launch = (identity, prefix)
+            // Only a prefix found is kept: a record that couldn't be read
+            // this time (out of file descriptors, say) is read again at the
+            // next look, though nothing about the file has changed.
+            launch = nil
+            guard let found = AgentTerminalCaptureStore.capturePrefix(in: workspace) else { return false }
+            prefix = found
+            launch = (identity, found)
         }
-        guard let prefix else { return false }
         let folder = AgentTerminalCaptureStore.captureDirectory(in: workspace)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         return names.contains { !$0.hasPrefix(".") && AgentTerminalCaptureStore.isCapture(named: $0, prefix: prefix) }

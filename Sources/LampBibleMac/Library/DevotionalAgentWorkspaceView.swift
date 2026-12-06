@@ -1629,9 +1629,14 @@ struct HistoryGate {
     mutating func beginRead() { isReading = true }
 
     /// A read begun with the folder at `before` has ended with it at
-    /// `after`: whether what it read may be shown. Ends the read either way.
-    mutating func endRead(from before: LampFileIdentity?, to after: LampFileIdentity?) -> Bool {
+    /// `after`, having read the history or not: whether what it read may be
+    /// shown. Ends the read either way. A read that failed records nothing,
+    /// so the next pass tries again: it can fail with the folder standing
+    /// still (out of file descriptors, say), and waiting for the folder to
+    /// move would leave the history unread.
+    mutating func endRead(from before: LampFileIdentity?, to after: LampFileIdentity?, read: Bool) -> Bool {
         isReading = false
+        guard read else { return false }
         return took(from: before, to: after)
     }
 
@@ -3506,10 +3511,8 @@ struct DevotionalAgentWorkspaceView: View {
     /// listing the folder's files to tell took 1.5 ms of every pass on a
     /// long history. A read the folder moved under is not shown, so a
     /// restore's own history, installed while a poll's read was in flight,
-    /// is never replaced by the older one; the next pass reads again. A read
-    /// that fails waits for the next change to the folder rather than
-    /// retrying — it can only fail if the folder went away, which is itself
-    /// such a change.
+    /// is never replaced by the older one; the next pass reads again, as it
+    /// does after a read that failed.
     private func reloadRevisionsIfChanged(in workspace: URL) {
         let poll = panePoll
         let before = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
@@ -3518,8 +3521,8 @@ struct DevotionalAgentWorkspaceView: View {
         Task {
             let loaded = try? await DevotionalAgentRevisionHistory.shared.revisions(in: workspace)
             let after = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
-            guard poll.history.endRead(from: before, to: after), workspace == workspaceURL,
-                  let loaded
+            guard poll.history.endRead(from: before, to: after, read: loaded != nil),
+                  workspace == workspaceURL, let loaded
             else { return }
             if loaded != revisions { revisions = loaded }
         }
@@ -3994,6 +3997,12 @@ struct DevotionalAgentWorkspaceView: View {
     /// nothing can come between the look and the read. Read at every pass,
     /// the launch record was decoded and the folder listed with every
     /// file's attributes to find it empty, nearly always.
+    ///
+    /// Limit: a pass already queued when its pane goes still runs, and can
+    /// read in a Terminal's capture another window's pane would have read.
+    /// The turn still reaches the conversation on disk; only that pane's
+    /// count of saved messages misses it. The queue has run on past its
+    /// pane since before this poll was made cheap.
     private func collectTerminalTurnsIfAny(in workspace: URL) {
         guard panePoll.terminalCaptures.capturesWaiting(in: workspace) else {
             // What reading a folder with nothing to read comes to: nothing

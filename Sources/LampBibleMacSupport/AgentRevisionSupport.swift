@@ -1166,7 +1166,12 @@ public enum DevotionalAgentRevisionStore {
     private static func storedRevisions(in workspace: URL) throws -> [StoredRevision] {
         let directory = revisionsDirectory(in: workspace)
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        let token = historyToken(in: workspace)
+        // The folder's own identity as well as the token: a revision sync
+        // replaces keeps its own date, so where that is older than the
+        // newest, the count and the newest date stay put, and only the
+        // folder says it moved. Taken first, so a change during the read
+        // is never held as read.
+        let token = HeldToken(folder: historyFolderIdentity(in: workspace), history: historyToken(in: workspace))
         if let held = held(for: workspace, token: token) { return held }
         let decoded = try FileManager.default.contentsOfDirectory(
             at: directory,
@@ -1185,11 +1190,18 @@ public enum DevotionalAgentRevisionStore {
     }
 
     private static let historyLock = NSLock()
+    /// What a decoded history is held against: the folder's identity
+    /// (`historyFolderIdentity`) and the history's token.
+    private struct HeldToken: Equatable {
+        let folder: LampFileIdentity?
+        let history: HistoryToken
+    }
+
     private nonisolated(unsafe) static var decodedHistories:
-        [String: (token: HistoryToken, revisions: [StoredRevision])] = [:]
+        [String: (token: HeldToken, revisions: [StoredRevision])] = [:]
     private nonisolated(unsafe) static var decodedHistoryOrder: [String] = []
 
-    private static func held(for workspace: URL, token: HistoryToken) -> [StoredRevision]? {
+    private static func held(for workspace: URL, token: HeldToken) -> [StoredRevision]? {
         let key = workspace.standardizedFileURL.path
         historyLock.lock()
         defer { historyLock.unlock() }
@@ -1217,7 +1229,7 @@ public enum DevotionalAgentRevisionStore {
     }
 
     private static func remember(
-        _ revisions: [StoredRevision], for workspace: URL, token: HistoryToken
+        _ revisions: [StoredRevision], for workspace: URL, token: HeldToken
     ) {
         let key = workspace.standardizedFileURL.path
         historyLock.lock()
