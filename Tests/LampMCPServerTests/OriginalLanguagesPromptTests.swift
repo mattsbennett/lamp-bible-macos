@@ -18,6 +18,25 @@ struct OriginalLanguagesPromptTests {
         #expect(text.contains("## What is being asked\n\nWhy do renderings differ?"))
         #expect(text.contains("## The writing to audit\n\nThe aorist proves"))
     }
+
+    /// The skills send an agent to the best lexicon the library holds, a reader's
+    /// standard lexicon before the bundled ones, and never to Dodson's glosses.
+    @Test func lexiconsAreRankedByQualityAndDodsonIsNotNamed() throws {
+        let catalog = try #require(LampBundledSkills.catalogURL)
+        let files = try #require(FileManager.default.enumerator(at: catalog, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "md" }
+        #expect(!files.isEmpty)
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.lowercased().contains("dodson"), "\(file.lastPathComponent) names Dodson")
+            #expect(!text.contains("cannot rank"), "\(file.lastPathComponent) still forbids ranking")
+        }
+        let originalLanguages = try LampBundledSkills.read(name: "original-languages")
+        #expect(originalLanguages.contains("**For a lexicon, use the best one the library holds.**"))
+        #expect(originalLanguages.contains("These are the best of the bundled set, not the best there is."))
+        let solaScriptura = try LampBundledSkills.read(name: "sola-scriptura")
+        #expect(solaScriptura.contains("a standard scholarly\nlexicon the reader has installed comes before the bundled ones"))
+    }
 }
 
 /// Exact delivery parity, not phrase matching: changing any instruction or

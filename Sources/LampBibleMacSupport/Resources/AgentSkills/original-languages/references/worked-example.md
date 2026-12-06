@@ -53,18 +53,19 @@ suggesting a translation policy, and mark that suggestion as an inference.
 
 ## Then the range, named
 
+`list_modules` showed no lexicon beyond the bundled set, so the range comes from
+the best of what ships; had the library held BDAG, it would come from there.
 `lookup_dictionary_keys` on G4561:
 
 - TBESG (Abbott-Smith, 1922), sense 3(b): "in ethical sense, esp. in Pauline Epp.,
   of the flesh as the seat and vehicle of sinful desires", citing Rom.7:25 and
   Rom.8:4-9. It also notes the word is "in LXX chiefly for בָּשָׂר".
-- Dodson Greek Lexicon: *flesh, body, human nature, materiality; kindred*
 - Strong's Greek Dictionary: *carnal(-ly, + -ly minded), flesh(-ly)*
 
 The full entry gives a sense near the one "sinful man" paraphrases, attested in
 the verses just after. It does not place 8:3 itself, and it does not say whether
 "man" keeps what "flesh" carries there; that is the contextual argument still to
-make. Dodson's glosses could not show even the sense. Strong's rendering list is
+make. Strong's rendering list is
 not independent lexical proof. If the available entry does not support the needed
 step, report that limit rather than declaring both alternatives inside the range
 from a gloss.

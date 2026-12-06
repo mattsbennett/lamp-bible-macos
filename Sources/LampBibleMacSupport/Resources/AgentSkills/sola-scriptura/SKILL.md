@@ -89,12 +89,13 @@ authority (2 Timothy 3:16; 2 Peter 1:20–21). Four things follow:
 Call `list_modules` once at the start of the task; refresh if availability changes.
 Use only what it lists. Use the module the reader selected — in the question, in
 this task, or in `original-languages`, whose choices and offers carry over — and
-otherwise the bundled default named below. Where the inventory shows another
-lexicon or original-language text bearing on the question, offer it once rather
-than answering from the bundled set in silence, and carry on meanwhile; an
-installed translation you are quoting needs no offer, only naming. You cannot rank
-them yourself: the inventory gives a module's id, name, language and whether it
-tags Strong's, and nothing about its edition.
+otherwise the bundled default named below. For a lexicon, use the best the
+library holds, ranked as `original-languages` ranks them: a standard scholarly
+lexicon the reader has installed comes before the bundled ones. Where the
+inventory shows another original-language text, or a lexicon whose name does not
+identify a work you know, offer it once rather than answering from the bundled set
+in silence, and carry on meanwhile; never prefer or dismiss a module on its name.
+An installed translation you are quoting needs no offer, only naming.
 
 Reuse passages, annotations and lexicon entries already verified in this task,
 including work shared with `original-languages`. Batch nearby verses and
@@ -119,10 +120,11 @@ compatible translations, not an entire library by default.
   `kinds: ["book"]` to trace a framing. Search results are bounded samples (default
   20, subject to the reader's cap), not proof of absence or complete inventories.
   Use alternate wording and narrower module/book ranges when relevant.
-- `lookup_dictionary_keys` retrieves exact keys; of the bundled lexicons prefer
-  `bdb` for Hebrew and `tbesg` for Greek semantic range, these two being from 1906
-  and 1922. When using `bdb`, ask with the Strong's key: each entry lists the keys
-  that led to it in `mappedFrom`, and one key can lead to several. Strong's glosses and
+- `lookup_dictionary_keys` retrieves exact keys. Without a standard lexicon of
+  the reader's, prefer `bdb` for Hebrew and `tbesg` for Greek semantic range: from
+  1906 and 1922, the best of the bundled set, not the best there is. When using
+  `bdb`, ask with the Strong's key: each entry lists the keys that led to it in
+  `mappedFrom`, and one key can lead to several. Strong's glosses and
   `analyze_strongs` rendering counts describe tagging/rendering, not the sense in
   this sentence.
 
