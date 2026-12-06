@@ -7,14 +7,15 @@ import Testing
 /// own storage, but a plain `let` keeps whatever it was handed and never
 /// changes again.
 ///
-/// `draftMarkdown` is one of those `let`s. Resolving a manuscript-following
-/// deck's speaker notes against it meant that editing the writing and then
-/// letting a deck import land rewrote the notes from the draft as it stood
-/// when the pane opened — undoing the correct notes saved moments earlier.
-/// Nothing short of relaunching the app cleared it.
+/// A `let` holding the writing's text would be one of those. Resolving a
+/// manuscript-following deck's speaker notes against one meant that editing
+/// the writing and then letting a deck import land rewrote the notes from the
+/// draft as it stood when the pane opened, undoing the correct notes saved
+/// moments earlier, and nothing short of relaunching the app cleared it.
 ///
-/// Anything the loop reaches must therefore take the draft from the workspace
-/// or from `@State`, never from the property.
+/// So the pane is handed the editor's `WritingProse`, a reference read live,
+/// and anything the loop reaches takes the draft from the workspace, from
+/// `@State` or from that reference, never from a copy of the text.
 struct WorkspacePollingFreshnessTests {
     private var source: String {
         get throws {
@@ -77,6 +78,8 @@ struct WorkspacePollingFreshnessTests {
 
     @Test func thePollingLoopNeverReadsTheFrozenDraftProperty() throws {
         let source = try source
+        #expect(source.contains("    let draft: WritingProse\n"), "the pane holds a copy of the text again")
+        #expect(!source.contains("draftMarkdown"), "the pane holds a copy of the text again")
         for function in reachedByThePoll {
             let body = try body(of: function, in: source)
             // The helper's documentation names the property it exists to avoid.

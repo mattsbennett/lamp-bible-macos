@@ -1599,7 +1599,10 @@ struct DevotionalAgentWorkspaceView: View {
     let devotionalID: String
     /// What the chat calls the workspace: the writing's title.
     var devotionalTitle: String = ""
-    let draftMarkdown: String
+    /// The writing's text as the editor holds it, read only in the views
+    /// that follow it (`WritingDraftFollower`, `DraftSyncState`): read in
+    /// this pane's `body`, every report of the typing drew the whole pane.
+    let draft: WritingProse
     let contextDocument: String
     /// What the editor beside this has open and selected, which each message
     /// is sent with, less a selection the writer dismissed (`sentFocus`).
@@ -1629,8 +1632,8 @@ struct DevotionalAgentWorkspaceView: View {
     /// typing it would otherwise replace.
     let readEditorPage: () async -> Void
     /// The writing's text as the editor holds it at the moment of asking.
-    /// `draftMarkdown` and `work.editorText` both reach it only a SwiftUI
-    /// update later, which is too late to see what a page read just brought.
+    /// `work.editorText` reaches it only a SwiftUI update later, which is
+    /// too late to see what a page read just brought.
     let editorWriting: () -> String
     /// The chat turn running now, so what the agent changes is marked with
     /// the question that asked for it.
@@ -1692,7 +1695,13 @@ struct DevotionalAgentWorkspaceView: View {
     @State private var contextFiles: [DevotionalAgentContextFile] = []
     @State private var skills: [DevotionalAgentSkill] = []
     @State private var librarySkills: [DevotionalAgentSkill] = []
-    @State private var workspaceDraft = ""
+    /// The draft as the workspace last left it, held where only the views
+    /// that say whether it has caught up read it (`WorkspaceDraftSync`).
+    @State private var draftSync = WorkspaceDraftSync()
+    private var workspaceDraft: String {
+        get { draftSync.left }
+        nonmutating set { draftSync.left = newValue }
+    }
     @State private var lastSyncedDraft: String?
     @State private var revisions: [DevotionalAgentRevision] = []
     /// The state of the revision folder the loaded `revisions` were read from.
@@ -2006,16 +2015,14 @@ struct DevotionalAgentWorkspaceView: View {
             // Before anything can read it. A pass that ran against the empty
             // string would find the draft newer than "the writing" and take
             // it, and preparation is allowed to fail.
-            work.editorText = draftMarkdown
+            work.editorText = draft.currentText
             await prepareWorkspace()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(400))
                 schedulePoll()
             }
         }
-        .onChange(of: draftMarkdown) { _, draft in
-            scheduleEditorSync(draft)
-        }
+        .background(WritingDraftFollower(draft: draft) { scheduleEditorSync($0) })
         .onChange(of: contextDocument) { _, document in
             Task { await synchronizeContext(document) }
         }
@@ -2122,10 +2129,14 @@ struct DevotionalAgentWorkspaceView: View {
                         .font(.callout)
                         .foregroundStyle(providerConnection.color)
                         .lineLimit(1)
-                    if workspaceURL != nil, workspaceDraft != draftMarkdown {
-                        Text("Syncing…")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                    if workspaceURL != nil {
+                        DraftSyncState(draft: draft, sync: draftSync) { isSynchronized in
+                            if !isSynchronized {
+                                Text("Syncing…")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     // The notices take the room when there are any.
                     if hostedChatNotices.isEmpty { Spacer(minLength: 0) }
@@ -2232,21 +2243,24 @@ struct DevotionalAgentWorkspaceView: View {
     }
 
     private var draftSection: some View {
-        let isSynchronized = workspaceURL != nil && workspaceDraft == draftMarkdown
+        let hasWorkspace = workspaceURL != nil
         return VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Draft", systemImage: "doc.text")
             HStack(alignment: .firstTextBaseline) {
-                Label(
-                    workspaceURL == nil
-                        ? "Preparing live sync…"
-                        : isSynchronized
-                            ? "Live sync is active"
-                            : "Applying changes…",
-                    systemImage: isSynchronized
-                        ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath"
-                )
-                .font(.caption)
-                .foregroundStyle(isSynchronized ? .green : .secondary)
+                DraftSyncState(draft: draft, sync: draftSync) { caughtUp in
+                    let isSynchronized = hasWorkspace && caughtUp
+                    Label(
+                        !hasWorkspace
+                            ? "Preparing live sync…"
+                            : isSynchronized
+                                ? "Live sync is active"
+                                : "Applying changes…",
+                        systemImage: isSynchronized
+                            ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(isSynchronized ? .green : .secondary)
+                }
                 Spacer()
                 Button("Revisions (\(revisions.count))", systemImage: "clock.arrow.circlepath") {
                     showingRevisionHistory = true
@@ -2825,9 +2839,9 @@ struct DevotionalAgentWorkspaceView: View {
         do {
             let workspace = try await WritingChatTurns.prepare(
                 writingID: devotionalID,
-                // The box, not the property: this closure's copy of
-                // `draftMarkdown` froze when the pane opened, and this is
-                // the text a workspace with no draft yet is created from.
+                // The box, which each change of the editor's text reaches
+                // as it is made: this is the text a workspace with no draft
+                // yet is created from.
                 draft: work.editorText,
                 context: contextDocument,
                 libraryModel: libraryModel,
@@ -2841,14 +2855,13 @@ struct DevotionalAgentWorkspaceView: View {
             loadChoices(in: workspace)
             workspaceURL = workspace
 
-            // The editor's text as it stands now, taken from the box
-            // rather than from `draftMarkdown`: preparing the workspace can
-            // wait seconds on the owner, the writer can type through it, and
-            // this closure's copy of the property froze when the pane opened.
-            // Keystrokes in that window do reach the box, queuing no
-            // synchronise because there was no workspace yet — so writing the
-            // property back here erased them, and the pass that followed took
-            // the draft over text the writer had just typed.
+            // The editor's text as it stands now, taken from the box:
+            // preparing the workspace can wait seconds on the owner, and the
+            // writer can type through it. Keystrokes in that window reach
+            // the box, queuing no synchronise because there was no workspace
+            // yet, so the text from before the wait, written back here,
+            // erased them, and the pass that followed took the draft over
+            // text the writer had just typed.
             let opening = work.editorText
             let pass = try await reconciler(for: workspace).prepare(
                 writing: opening,
@@ -3039,8 +3052,8 @@ struct DevotionalAgentWorkspaceView: View {
             // nothing — but it does have to take it, or its own next save
             // writes the older copy back over the newer one.
             //
-            // The box is told here rather than waiting for SwiftUI to
-            // deliver the change back through `draftMarkdown`: a pass that
+            // The box is told here rather than waiting for the editor's
+            // text to come back through `WritingDraftFollower`: a pass that
             // ran in that gap would reconcile the text this one replaced
             // and import the same draft a second time.
             work.editorText = draft
@@ -3444,18 +3457,17 @@ struct DevotionalAgentWorkspaceView: View {
 
     /// The prose a manuscript-following deck's notes are resolved against.
     ///
-    /// Read from the workspace rather than from `draftMarkdown`, which goes
-    /// stale: the import runs inside the long-lived polling task started by
-    /// `.task(id:)`, and that closure holds the view struct as it was when the
-    /// pane opened. `@State` reads through it stay live because they go via
-    /// SwiftUI's storage, but a plain `let` keeps whatever it was given —
-    /// forever. Resolving against it silently rewrote a deck's notes from a
-    /// draft the writing had moved on from, and only a relaunch cleared it.
+    /// Read from the workspace: the import runs inside the long-lived
+    /// polling task started by `.task(id:)`, and that closure holds the view
+    /// struct as it was when the pane opened. A plain `let` read there keeps
+    /// whatever it was given, forever, and resolving against a draft the
+    /// writing had moved on from silently rewrote a deck's notes, which only
+    /// a relaunch cleared.
     ///
     /// `draft.md` is where the editor and the agent meet: the editor writes it
     /// on every change, and the agent's own edits are read back from it. The
-    /// `@State` copies are the fallback for the brief moment before the
-    /// workspace has one.
+    /// copies this pane holds in its state are the fallback for the brief
+    /// moment before the workspace has one.
     private func manuscript(in workspace: URL) async -> String {
         (try? await DevotionalAgentWorkspaceStore.readDraft(from: workspace))
             ?? lastSyncedDraft
@@ -3703,10 +3715,9 @@ struct DevotionalAgentWorkspaceView: View {
             await launch(provider, checked: checked, attempt: attempt + 1, ticket: ticket)
             return
         }
-        // The editor's text as it is now, not `draftMarkdown`: this task's
-        // copy of it froze at the click, and the launch has waited since,
-        // through its checks and perhaps a chat being stopped, whose last
-        // edit the editor may have taken in meanwhile.
+        // The editor's text as it is now: the launch has waited since the
+        // click, through its checks and perhaps a chat being stopped, whose
+        // last edit the editor may have taken in meanwhile.
         scheduleEditorSync(editorWriting())
         do {
             terminalCommand = try prepareTerminalLaunch(of: provider, in: workspaceURL)
@@ -4453,5 +4464,38 @@ private struct TerminalLaunchCheckSheet: View {
         }
         .padding(18)
         .frame(width: 520)
+    }
+}
+
+/// The draft the workspace last left, apart from the pane's state, so that
+/// a sync landing draws the views that say whether the draft has caught up
+/// (`DraftSyncState`), not the whole pane.
+@MainActor @Observable
+final class WorkspaceDraftSync {
+    var left = ""
+}
+
+/// Whether the workspace's draft has caught up with the editor's text, in
+/// a view of its own: it reads the text, which the pane must not.
+private struct DraftSyncState<Content: View>: View {
+    let draft: WritingProse
+    let sync: WorkspaceDraftSync
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        content(sync.left == draft.text)
+    }
+}
+
+/// Hands each change of the editor's text to the pane's sync, in a view of
+/// its own, so a report of the typing draws this and not the pane.
+private struct WritingDraftFollower: View {
+    let draft: WritingProse
+    let changed: (String) -> Void
+
+    var body: some View {
+        Color.clear
+            .onChange(of: draft.text) { _, text in changed(text) }
+            .accessibilityHidden(true)
     }
 }

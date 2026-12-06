@@ -263,7 +263,13 @@ struct MarkdownTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            let updated = textView.string
+            // A native copy, not the text view's own string bridged: every
+            // comparison of that one reads the view's storage a character
+            // at a time, normalizing as it goes, and the host's views and
+            // tasks compare the text many times a key. Measured on a 45 KB
+            // writing, those comparisons were most of 20 ms a key
+            // (`TipTapEditorCoordinator.nativeText`).
+            let updated = TipTapEditorCoordinator.nativeText(textView.string)
             let range = textView.selectedRange()
             pendingSelection = range
             parent.finder?.textDidChange()

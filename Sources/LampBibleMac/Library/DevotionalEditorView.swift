@@ -98,7 +98,7 @@ private struct WorkspaceEditTrigger: Equatable {
     let conflicts: [Bool]
 }
 
-private struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
+struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
     let url: URL
     /// Where the file sits inside the workspace. This is the document's
     /// identity — a file opened by hand can live in a subdirectory, where its
@@ -963,7 +963,17 @@ struct DevotionalEditorView: View, Equatable {
     @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
     @State private var linkedPresentationDecks: [LampPresentationDeck] = []
     @State private var isOpeningPresentation = false
-    @State private var workspaceDocuments: [DevotionalWorkspaceEditorDocument] = []
+    /// The documents beside the writing, held where the typing in one draws
+    /// only what reads its text (`WritingWorkspaceDocuments`).
+    @State private var workspace = WritingWorkspaceDocuments()
+    /// The documents beside the writing. Anything that sets them here draws
+    /// the editor again; a surface's typing comes in through
+    /// `WritingWorkspaceDocuments.surfaceTextBinding`. Read unwatched, so
+    /// reading them in `body` does not draw the editor for each report.
+    private var workspaceDocuments: [DevotionalWorkspaceEditorDocument] {
+        get { workspace.all }
+        nonmutating set { workspace.set(newValue) }
+    }
     @State private var selectedWorkspaceDocumentID: String?
     /// The companion tabs closed in this writing, remembered on this Mac
     /// (`WritingClosedTabs`). Their documents are still looked at, saved and
@@ -1036,7 +1046,13 @@ struct DevotionalEditorView: View, Equatable {
     @State private var footnotes = ""
     @State private var keyScriptures: [LampScriptureLink] = []
 
-    @State private var contentSelection = NSRange(location: 0, length: 0)
+    /// The writing's caret and selection in the Markdown view
+    /// (`WritingProse.selection`). Anything that sets it here draws the
+    /// editor again, which hands it to the view.
+    private var contentSelection: NSRange {
+        get { prose.currentSelection }
+        nonmutating set { prose.setSelection(newValue) }
+    }
     /// Where the caret sits in the Footnotes field, so that clicking a marker
     /// whose note is kept there can put the writer on that line.
     @State private var footnotesSelection = NSRange(location: 0, length: 0)
@@ -1162,7 +1178,7 @@ struct DevotionalEditorView: View, Equatable {
     @State private var keptEdits: LampDevotional?
     /// What the assistant changed that the writer has not yet read, where
     /// they keep marks (`WritingReviewMarks`).
-    @StateObject private var reviewSession = WritingReviewSession()
+    @State private var reviewSession = WritingReviewSession()
     @AppStorage(WritingReviewMarks.key) private var reviewMarksEnabled = LampPreferenceDefaults.writingReviewMarksEnabled
     /// A restore the writer has been shown and not yet taken: what would
     /// change, before anything does.
@@ -1184,9 +1200,9 @@ struct DevotionalEditorView: View, Equatable {
     @State private var restoreNotRecorded = false
     /// Which styles are on where the caret is, for the format bar.
     @State private var tipTapSelection = TipTapSelectionHolder()
-    /// The text selected in the visual editor, read from the page a moment
-    /// after the selection settles, while the agent pane is open to be told.
-    @State private var visualSelectedText = ""
+    /// What the assistant's pane is told is open and selected
+    /// (`WritingFocusFeed`), the visual editor's selected text among it.
+    @State private var focusFeed = WritingFocusFeed()
     /// The read of the selection waiting for it to hold still. Held in a
     /// reference, not as state: the page reports a selection on every
     /// keystroke and every mouse move of a drag, and state written that
@@ -1351,21 +1367,54 @@ struct DevotionalEditorView: View, Equatable {
         )
     }
 
-    /// The open document's text as the visual page is given it. The
-    /// writing's own takes the page's reports without drawing the editor
-    /// again while the page is shown (`WritingProse.pageBinding`); a
-    /// companion document's is `activeTextBinding`, as before.
+    /// The open document's text as the visual page is given it: its reports
+    /// go in without drawing the editor again while the page is shown
+    /// (`WritingProse.pageBinding`,
+    /// `WritingWorkspaceDocuments.surfaceTextBinding`).
     private var pageTextBinding: Binding<String> {
-        guard selectedWorkspaceDocumentID == nil else { return activeTextBinding }
-        // The mode alone, not the editor: the page's coordinator keeps this
-        // binding, and an editor kept with it would keep its own state,
-        // that coordinator among it, after the page is let go.
+        // The mode and the tab alone, not the editor: the page's coordinator
+        // keeps this binding, and an editor kept with it would keep its own
+        // state, that coordinator among it, after the page is let go.
         let mode = $editorMode
-        return prose.pageBinding { mode.wrappedValue == .visual }
+        guard let id = selectedWorkspaceDocumentID else {
+            return prose.pageBinding { mode.wrappedValue == .visual }
+        }
+        let selected = $selectedWorkspaceDocumentID
+        return workspace.surfaceTextBinding(id) {
+            mode.wrappedValue == .visual && selected.wrappedValue == id
+        }
+    }
+
+    /// The open document's text as the Markdown view is given it: its typing
+    /// goes in without drawing the editor again while the view is shown, as
+    /// the page's does. Only the document it was made for, in Markdown: the
+    /// view hands its text on a turn after the key, and one that lands
+    /// after a switch is text nothing shown has, which draws the editor.
+    private var markdownTextBinding: Binding<String> {
+        let isShown = markdownIsShown
+        guard let id = selectedWorkspaceDocumentID else { return prose.markdownBinding(isShown: isShown) }
+        return workspace.surfaceTextBinding(id, isShown: isShown)
+    }
+
+    /// The Markdown view's selection, taken as its text is.
+    private var markdownSelectionBinding: Binding<NSRange> {
+        let isShown = markdownIsShown
+        guard let id = selectedWorkspaceDocumentID else { return prose.markdownSelectionBinding(isShown: isShown) }
+        return workspace.surfaceSelectionBinding(id, isShown: isShown)
+    }
+
+    /// Whether the Markdown view made now is still the one shown, asked as
+    /// it writes.
+    private var markdownIsShown: () -> Bool {
+        let mode = $editorMode
+        let selected = $selectedWorkspaceDocumentID
+        let id = selectedWorkspaceDocumentID
+        let visual = activeDocumentSupportsVisual
+        return { selected.wrappedValue == id && (!visual || mode.wrappedValue == .markdown) }
     }
 
     private var activeSelectionBinding: Binding<NSRange> {
-        guard let selectedWorkspaceDocumentID else { return $contentSelection }
+        guard let selectedWorkspaceDocumentID else { return prose.hostSelectionBinding }
         return Binding(
             get: {
                 workspaceDocuments.first { $0.id == selectedWorkspaceDocumentID }?.selection
@@ -1381,23 +1430,25 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     /// What the writing chat is told the editor has open and selected.
+    /// Worked out in `WritingFocusFollower`, where it reads the text and the
+    /// selection watched, and handed to the pane through `focusFeed`.
     private var editorFocus: WritingEditorFocus {
         let document = selectedWorkspaceDocumentID.flatMap { id in
-            workspaceDocuments.first { $0.id == id }
+            workspace.documents.first { $0.id == id }
         }
         let path = document?.relativePath ?? LampWritingWorkspace.draftFilename
         let name = document == nil ? "Main Prose" : path
         guard !isEditingVisually else {
             return WritingEditorFocus(
                 documentPath: path, documentName: name, isVisual: true,
-                selectedText: visualSelectedText
+                selectedText: focusFeed.visualSelectedText
             )
         }
         return .markdown(
             documentPath: path,
             documentName: name,
-            text: activeTextBinding.wrappedValue,
-            selection: activeSelectionBinding.wrappedValue
+            text: document?.text ?? prose.text,
+            selection: document?.selection ?? prose.selection
         )
     }
 
@@ -1420,7 +1471,7 @@ struct DevotionalEditorView: View, Equatable {
                     // document would hand the assistant the last one's words.
                     guard readID == pending.id else { return }
                     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if visualSelectedText != text { visualSelectedText = text }
+                    if focusFeed.visualSelectedText != text { focusFeed.visualSelectedText = text }
                 }
             }
             // The page's selection as WebKit reads it, a line break a
@@ -1443,14 +1494,6 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
-    private var workspaceDocumentEditTrigger: WorkspaceEditTrigger {
-        WorkspaceEditTrigger(
-            ids: workspaceDocuments.map(\.id),
-            texts: workspaceDocuments.map(\.text),
-            conflicts: workspaceDocuments.map(\.hasExternalConflict)
-        )
-    }
-
     /// Read in `body`: the text only by whether it holds anything, which
     /// changes far less often than the text (`WritingProse.hasContent`).
     private var hasSavableContent: Bool {
@@ -1464,6 +1507,7 @@ struct DevotionalEditorView: View, Equatable {
         // Text set by anything but the page draws the editor again, which
         // hands it to the page and the Markdown view (`WritingProse`).
         let _ = prose.hostRevision
+        let _ = workspace.hostRevision
         GeometryReader { geometry in
             let usesSidePane = showsDetails || showingAgentWorkspace
             let dividerWidth = 1.0
@@ -1579,16 +1623,11 @@ struct DevotionalEditorView: View, Equatable {
             await monitorWorkspaceDocuments()
         }
         // The autosave, the count and the review marks follow the text in a
-        // view of their own, which is all the page's report draws.
+        // view of their own, which is all a surface's report draws; so do
+        // the documents' saves, and what the assistant is told is open.
         .background(textFollower)
-        .task(id: workspaceDocumentEditTrigger) {
-            guard workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) else {
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled else { return }
-            saveDirtyWorkspaceDocuments()
-        }
+        .background(WorkspaceSaveFollower(workspace: workspace) { saveDirtyWorkspaceDocuments() })
+        .background(WritingFocusFollower(focus: { editorFocus }, feed: focusFeed))
         .onAppear {
             chatPlaceOpener.open = { place, words in showChatPlace(place, words: words) }
             // Quitting saves what the page has reported at once, then waits
@@ -1713,7 +1752,7 @@ struct DevotionalEditorView: View, Equatable {
             }
         }
         .onChange(of: selectedWorkspaceDocumentID) {
-            visualSelectedText = ""
+            if !focusFeed.visualSelectedText.isEmpty { focusFeed.visualSelectedText = "" }
             status.selectedWordCount = nil
             readVisualSelectionSoon()
         }
@@ -1741,7 +1780,8 @@ struct DevotionalEditorView: View, Equatable {
     private var textFollower: WritingTextFollower {
         WritingTextFollower(
             prose: prose,
-            documentText: activeWorkspaceDocument?.text,
+            workspace: workspace,
+            documentID: selectedWorkspaceDocumentID,
             fields: fieldsBesideText,
             canSave: hasSavableContent && newerCopy == nil,
             autosave: autosave,
@@ -1789,9 +1829,9 @@ struct DevotionalEditorView: View, Equatable {
             bundledModulesArchiveURL: LampBundledModules.archiveURL,
             devotionalID: identifier,
             devotionalTitle: title,
-            draftMarkdown: content,
+            draft: prose,
             contextDocument: agentContextDocument,
-            editorFocus: editorFocus,
+            editorFocus: focusFeed.focus,
             reviewNote: reviewSession.agentNote,
             importDraft: { importedDraft in
                 // Held before anything else runs: the turn's marks are
@@ -1812,7 +1852,7 @@ struct DevotionalEditorView: View, Equatable {
             // Asked before a draft, an undo or a restore replaces the
             // writing, so typing the page has not reported yet is in
             // `content` first, and is read from it directly rather than after
-            // SwiftUI hands the pane `draftMarkdown`.
+            // the pane hears of the change.
             readEditorPage: { await readPage() },
             editorWriting: { content },
             chatTurn: Binding(
@@ -1865,7 +1905,8 @@ struct DevotionalEditorView: View, Equatable {
                 keepingFailed: keepingFailed,
                 newerCopy: newerCopy,
                 keptEdits: keptEdits,
-                activeDocument: activeWorkspaceDocument,
+                workspace: workspace,
+                activeDocumentID: selectedWorkspaceDocumentID,
                 workspaceDocumentError: workspaceDocumentError,
                 isEditingVisually: isEditingVisually,
                 tryAgain: { keepEdits(over: $0) }
@@ -2132,7 +2173,7 @@ struct DevotionalEditorView: View, Equatable {
                             .accessibilityLabel("File conflict")
                             .help(conflictWording?.help ?? "")
                     } else if let document {
-                        if document.isDirty { UnsavedMark() }
+                        CompanionUnsavedMark(workspace: workspace, id: document.id)
                     } else {
                         ProseUnsavedMark(status: status, prose: prose, fields: fieldsBesideText, hasLoaded: hasLoaded)
                     }
@@ -2579,71 +2620,81 @@ struct DevotionalEditorView: View, Equatable {
         // The document this page is made for: `onCoordinatorReady` is kept
         // from when the page was made, so it names that document.
         let pageDocumentID = selectedWorkspaceDocumentID
+        let prose = prose
+        let workspace = workspace
         return VStack(spacing: 0) {
-            TipTapEditorView(
-                markdownContent: pageTextBinding,
-                fontSize: editorFontSize,
-                mediaScopeID: identifier,
-                libraryRootURL: model.library.rootURL,
-                isVisible: editorMode == .visual,
-                mediaReferences: mediaReferences,
-                // A note written beneath the prose opens in a panel by its
-                // marker, which the page draws itself. A note kept in the
-                // Footnotes field isn't on the page for it to open, so the
-                // page reports the click and `revealFootnote` answers it.
-                footnoteClicks: .popover,
-                proseTypeface: writingTypeface,
-                // Each document has a page of its own, read as it is let go.
-                documentKey: pageKey(pageDocumentID),
-                onCoordinatorReady: { coordinator in
-                    tipTapCoordinator = coordinator
-                    visualEditorIsReady = true
-                    // Only the page made for the document it was asked in: the
-                    // last document's page can still report ready after a switch.
-                    if let pending = pendingChatReveal, pending.documentID == pageDocumentID,
-                       pageDocumentID == selectedWorkspaceDocumentID {
-                        pendingChatReveal = nil
-                        coordinator.reveal(pending.marked)
-                    }
-                    // The writing's own page only. A companion document's
-                    // page would take these marks, draw them wherever its
-                    // text happened to match, and hand a press back as
-                    // though it were the writing's — putting a restore
-                    // into the writing from a file that is not it.
-                    if reviewKey != nil { connectReviewMarks(to: coordinator) }
-                    coordinator.onFootnoteNotInPage = { label in
-                        revealFootnote(label)
-                    }
-                    coordinator.onSelectionChanged = { selection in
-                        DispatchQueue.main.async {
-                            // The page reports a selection with every
-                            // keystroke, and this state is read by the format
-                            // bar — so writing a value equal to the one held
-                            // rebuilt the editor, its status bar and both
-                            // surfaces for a caret that had moved one
-                            // character. It carries which styles are on,
-                            // nothing about where the caret is, so typing
-                            // inside a paragraph reports the same state over
-                            // and over: only a change of style is news.
-                            if tipTapSelection.state != selection {
-                                tipTapSelection.state = selection
+            WritingPageHost(isShown: editorMode == .visual, follow: {
+                if let pageDocumentID {
+                    _ = workspace.documents.first { $0.id == pageDocumentID }?.text
+                } else {
+                    _ = prose.text
+                }
+            }) {
+                TipTapEditorView(
+                    markdownContent: pageTextBinding,
+                    fontSize: editorFontSize,
+                    mediaScopeID: identifier,
+                    libraryRootURL: model.library.rootURL,
+                    isVisible: editorMode == .visual,
+                    mediaReferences: mediaReferences,
+                    // A note written beneath the prose opens in a panel by its
+                    // marker, which the page draws itself. A note kept in the
+                    // Footnotes field isn't on the page for it to open, so the
+                    // page reports the click and `revealFootnote` answers it.
+                    footnoteClicks: .popover,
+                    proseTypeface: writingTypeface,
+                    // Each document has a page of its own, read as it is let go.
+                    documentKey: pageKey(pageDocumentID),
+                    onCoordinatorReady: { coordinator in
+                        tipTapCoordinator = coordinator
+                        visualEditorIsReady = true
+                        // Only the page made for the document it was asked in: the
+                        // last document's page can still report ready after a switch.
+                        if let pending = pendingChatReveal, pending.documentID == pageDocumentID,
+                           pageDocumentID == selectedWorkspaceDocumentID {
+                            pendingChatReveal = nil
+                            coordinator.reveal(pending.marked)
+                        }
+                        // The writing's own page only. A companion document's
+                        // page would take these marks, draw them wherever its
+                        // text happened to match, and hand a press back as
+                        // though it were the writing's — putting a restore
+                        // into the writing from a file that is not it.
+                        if reviewKey != nil { connectReviewMarks(to: coordinator) }
+                        coordinator.onFootnoteNotInPage = { label in
+                            revealFootnote(label)
+                        }
+                        coordinator.onSelectionChanged = { selection in
+                            DispatchQueue.main.async {
+                                // The page reports a selection with every
+                                // keystroke, and this state is read by the format
+                                // bar — so writing a value equal to the one held
+                                // rebuilt the editor, its status bar and both
+                                // surfaces for a caret that had moved one
+                                // character. It carries which styles are on,
+                                // nothing about where the caret is, so typing
+                                // inside a paragraph reports the same state over
+                                // and over: only a change of style is news.
+                                if tipTapSelection.state != selection {
+                                    tipTapSelection.state = selection
+                                }
+                                // What is selected does change with the caret, and
+                                // this reads it on its own clock, a moment later.
+                                readVisualSelectionSoon()
                             }
-                            // What is selected does change with the caret, and
-                            // this reads it on its own clock, a moment later.
-                            readVisualSelectionSoon()
+                        }
+                        // Nothing should reach this editor's text once it has gone.
+                        // The editor for the next document can report in first, so
+                        // only the editor still held is let go.
+                        coordinator.onDetached = { [weak coordinator] in
+                            guard let coordinator, tipTapCoordinator === coordinator else { return }
+                            tipTapCoordinator = nil
+                            visualEditorIsReady = false
+                            tipTapSelection.state = TipTapSelectionState()
                         }
                     }
-                    // Nothing should reach this editor's text once it has gone.
-                    // The editor for the next document can report in first, so
-                    // only the editor still held is let go.
-                    coordinator.onDetached = { [weak coordinator] in
-                        guard let coordinator, tipTapCoordinator === coordinator else { return }
-                        tipTapCoordinator = nil
-                        visualEditorIsReady = false
-                        tipTapSelection.state = TipTapSelectionState()
-                    }
-                }
-            )
+                )
+            }
         }
         // No colour here either. The page is transparent and shows whatever
         // is behind it, so a colour here would be the one it showed — and
@@ -2868,30 +2919,34 @@ struct DevotionalEditorView: View, Equatable {
 
             Divider()
 
-            MarkdownTextEditor(
-                text: activeTextBinding,
-                selection: activeSelectionBinding,
-                fontSize: editorFontSize,
-                revealToken: bodyRevealToken,
-                revealIndicator: bodyReveal?.documentID == selectedWorkspaceDocumentID ? bodyReveal?.range : nil,
-                finder: markdownFinder,
-                measure: 76,
-                reviewRanges: reviewKey != nil ? reviewSession.ranges : [],
-                onMarkAsReviewed: reviewKey != nil ? { reviewSession.clear(range: $0) } : nil,
-                onRestoreWording: reviewKey != nil ? { offerRestore(of: $0) } : nil,
-                // Only in what they were worked out in. One surface draws
-                // whatever is open, so edits for a document handed to
-                // another file — one holding the same text passes a check
-                // on the text alone — would replace its words instead.
-                pendingEdits: markdownEditsKey == reviewKey ? markdownEdits : nil,
-                onEditsConsidered: { token, applied in
-                    if applied { markdownEditsApplied = token }
-                    if markdownEdits?.token == token {
-                        markdownEdits = nil
-                        markdownEditsKey = nil
+            // Drawn in a scope of its own, which is all a change of the marks
+            // drawn draws again (`WritingReviewSession`).
+            OwnObservationScope {
+                MarkdownTextEditor(
+                    text: markdownTextBinding,
+                    selection: markdownSelectionBinding,
+                    fontSize: editorFontSize,
+                    revealToken: bodyRevealToken,
+                    revealIndicator: bodyReveal?.documentID == selectedWorkspaceDocumentID ? bodyReveal?.range : nil,
+                    finder: markdownFinder,
+                    measure: 76,
+                    reviewRanges: reviewKey != nil ? reviewSession.ranges : [],
+                    onMarkAsReviewed: reviewKey != nil ? { reviewSession.clear(range: $0) } : nil,
+                    onRestoreWording: reviewKey != nil ? { offerRestore(of: $0) } : nil,
+                    // Only in what they were worked out in. One surface draws
+                    // whatever is open, so edits for a document handed to
+                    // another file — one holding the same text passes a check
+                    // on the text alone — would replace its words instead.
+                    pendingEdits: markdownEditsKey == reviewKey ? markdownEdits : nil,
+                    onEditsConsidered: { token, applied in
+                        if applied { markdownEditsApplied = token }
+                        if markdownEdits?.token == token {
+                            markdownEdits = nil
+                            markdownEditsKey = nil
+                        }
                     }
-                }
-            )
+                )
+            }
             // The text view draws no background of its own, so without this it
             // shows whatever happens to be behind the window — which is close to
             // the colour the visual editor is told to paint, but not equal to it.
@@ -3214,7 +3269,9 @@ struct DevotionalEditorView: View, Equatable {
 
         if showsReviewMarks, reviewSession.count > 0 {
             ToolbarItem {
-                reviewToolbarControl
+                // Drawn in a scope of its own, which is all a change of the
+                // marks drawn draws again (`WritingReviewSession`).
+                OwnObservationScope { reviewToolbarControl }
             }
         }
 
@@ -5180,10 +5237,16 @@ struct DevotionalEditorView: View, Equatable {
             guard let savedIndex = workspaceDocuments.firstIndex(where: {
                 $0.id == documentID
             }) else { return }
-            workspaceDocuments[savedIndex].persistedText = submittedText
-            workspaceDocuments[savedIndex].externalText = nil
-            workspaceDocuments[savedIndex].wasRemovedExternally = false
-            workspaceDocuments[savedIndex].errorMessage = nil
+            if closedTabs.contains(documentID) {
+                // A closed tab is shown while it has unsaved text, so the
+                // rank changes with this save: the editor draws it.
+                workspaceDocuments[savedIndex].persistedText = submittedText
+                workspaceDocuments[savedIndex].externalText = nil
+                workspaceDocuments[savedIndex].wasRemovedExternally = false
+                workspaceDocuments[savedIndex].errorMessage = nil
+            } else {
+                workspace.takeSaved(submittedText, in: documentID)
+            }
             carryReviewMarks(ofDocument: documentID, to: submittedText, from: persistedText)
             // What this save's own copy of the document is proof of. The
             // writing's save settles the prose's; nothing settled a
@@ -6743,19 +6806,22 @@ private final class WritingEditorStatus {
 
 /// The writing's text, held apart from the editor's state.
 ///
-/// The page reports the writer's typing a moment after each pause. Held as
-/// the editor's state, each report drew the whole editor again, toolbar,
-/// details and both surfaces with it: 15 to 22 ms on a long writing, landing
-/// as the writer took up typing again. Held here, a report draws only the
-/// views that read the text: the status bar, the unsaved mark on Main
-/// Prose's tab, and the view the autosave, the count and the review marks
-/// follow it in (`WritingTextFollower`).
+/// The page reports the writer's typing a moment after each pause, and the
+/// Markdown view with every key. Held as the editor's state, each of those
+/// drew the whole editor again, toolbar, details and both surfaces with it:
+/// 15 to 22 ms on a long writing, landing as the writer took up typing
+/// again. Held here, they draw only the views that read the text: the status
+/// bar, the unsaved mark on Main Prose's tab, the view the autosave, the
+/// count and the review marks follow it in (`WritingTextFollower`), and the
+/// page while the Markdown view is shown in its place (`WritingPageHost`).
 ///
-/// The page, while it is shown, is the only writer that does not draw the
-/// editor: it holds the text it reports already. Anything else that sets the text (loading, the
-/// Markdown view, a draft, a restore) raises `hostRevision`, which the
-/// editor reads in its `body`, so the editor draws again and hands the text
-/// to the page and the Markdown view as it always did.
+/// The surface shown, the page or the Markdown view, is the only writer that
+/// does not draw the editor: it holds the text it reports already. Anything
+/// else that sets the text (loading, a draft, a restore, a surface out of
+/// sight) raises `hostRevision`, which the editor reads in its `body`, so the
+/// editor draws again and hands the text to both surfaces as it always did.
+/// The Markdown view's selection is held here for the same reason: it moves
+/// with every key.
 ///
 /// The bindings read the text unwatched. A binding reads its value as it is
 /// made, and the editor makes the page's inside its layout's closure: read
@@ -6767,20 +6833,30 @@ final class WritingProse {
     /// Whether the text holds anything but blanks. Set only when that
     /// changes, so a view that reads it is not drawn for each report.
     private(set) var hasContent = false
-    /// Raised by every write that is not the page's.
+    /// Raised by every write that is not the shown surface's.
     private(set) var hostRevision = 0
+    /// The Markdown view's caret and selection.
+    private(set) var selection = NSRange(location: 0, length: 0)
     /// `text`, for the bindings, which must not watch it.
     @ObservationIgnored private var unwatchedText = ""
+    @ObservationIgnored private var unwatchedSelection = NSRange(location: 0, length: 0)
 
-    /// Text from anything but the page.
+    /// Text from anything but the surface shown.
     func set(_ newText: String) {
         hostRevision += 1
         store(newText)
     }
 
-    /// Text the page reported, which it holds already.
+    /// Text the surface shown reported, which it holds already.
     func takeFromPage(_ newText: String) {
         store(newText)
+    }
+
+    /// A selection from anything but the Markdown view while it is shown:
+    /// the editor draws again to hand it to the view.
+    func setSelection(_ range: NSRange) {
+        hostRevision += 1
+        storeSelection(range)
     }
 
     /// The binding the visual page is given. `isShown` is asked as each
@@ -6791,16 +6867,47 @@ final class WritingProse {
     /// Markdown view kept the older text, and its next edit wrote that back
     /// over the report.
     func pageBinding(isShown: @escaping () -> Bool) -> Binding<String> {
+        surfaceBinding(isShown: isShown)
+    }
+
+    /// The binding the Markdown view is given, as the page's is: its edits
+    /// go in quietly while it is shown. One that lands after a switch to
+    /// the page (the view hands its text on a turn after the key) is text
+    /// the page has not got, and draws the editor to hand it on.
+    func markdownBinding(isShown: @escaping () -> Bool) -> Binding<String> {
+        surfaceBinding(isShown: isShown)
+    }
+
+    /// The Markdown view's selection, taken as its text is.
+    func markdownSelectionBinding(isShown: @escaping () -> Bool) -> Binding<NSRange> {
+        Binding(
+            get: { self.unwatchedSelection },
+            set: { if isShown() { self.storeSelection($0) } else { self.setSelection($0) } }
+        )
+    }
+
+    /// The binding everything else is given: the edits and restores made
+    /// through the open document's text.
+    var hostBinding: Binding<String> {
+        Binding(get: { self.unwatchedText }, set: { self.set($0) })
+    }
+
+    /// The text, unwatched, for a read made away from a view's `body`.
+    var currentText: String { unwatchedText }
+
+    /// The selection, unwatched, for the editor to read away from `body`.
+    var currentSelection: NSRange { unwatchedSelection }
+
+    /// The selection as everything but the Markdown view sets it.
+    var hostSelectionBinding: Binding<NSRange> {
+        Binding(get: { self.unwatchedSelection }, set: { self.setSelection($0) })
+    }
+
+    private func surfaceBinding(isShown: @escaping () -> Bool) -> Binding<String> {
         Binding(
             get: { self.unwatchedText },
             set: { if isShown() { self.takeFromPage($0) } else { self.set($0) } }
         )
-    }
-
-    /// The binding everything else is given: the Markdown view, and the
-    /// edits and restores made through the open document's text.
-    var hostBinding: Binding<String> {
-        Binding(get: { self.unwatchedText }, set: { self.set($0) })
     }
 
     private func store(_ newText: String) {
@@ -6814,6 +6921,235 @@ final class WritingProse {
         }
         let filled = newText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
         if hasContent != filled { hasContent = filled }
+    }
+
+    private func storeSelection(_ range: NSRange) {
+        guard unwatchedSelection != range else { return }
+        unwatchedSelection = range
+        selection = range
+    }
+}
+
+/// The documents beside the writing, held apart from the editor's state, as
+/// `WritingProse` holds the writing's text.
+///
+/// Held as the editor's state, every report of the typing in a document's
+/// page, and every key in its Markdown view, drew the whole editor again.
+/// Held here, those draw only what follows the document's text: its tab's
+/// unsaved mark (`dirty`), the status bar, the save and the count
+/// (`WorkspaceSaveFollower`, `WritingTextFollower`), and its page while the
+/// Markdown view is shown in its place. Every other change, a save, a look
+/// at the disk, a conflict, a document opened or closed, raises
+/// `hostRevision`, which the editor reads in its `body`, and draws the editor
+/// as before.
+///
+/// The editor reads `all`, which is not watched, everywhere: its `body`
+/// would otherwise be drawn for each report.
+@MainActor @Observable
+final class WritingWorkspaceDocuments {
+    /// The documents, watched: for the views that follow their text.
+    private(set) var documents: [DevotionalWorkspaceEditorDocument] = []
+    /// Raised by every change but the shown surface's typing.
+    private(set) var hostRevision = 0
+    /// The documents with text not yet saved, told only as that changes.
+    private(set) var dirty: Set<String> = []
+    /// The documents, not watched.
+    @ObservationIgnored private(set) var all: [DevotionalWorkspaceEditorDocument] = []
+
+    /// The documents as anything but a shown surface's typing leaves them.
+    /// The same documents, by their bytes, change nothing and draw nothing.
+    func set(_ new: [DevotionalWorkspaceEditorDocument]) {
+        guard !Self.identical(all, new) else { return }
+        hostRevision += 1
+        store(new)
+    }
+
+    /// Text the surface showing document `id` reported, which it holds
+    /// already. It clears the document's error, as any edit does; an error
+    /// is shown, so that draws the editor.
+    func takeFromSurface(_ text: String, in id: String) {
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+        var next = all
+        next[index].text = text
+        guard next[index].errorMessage == nil else {
+            next[index].errorMessage = nil
+            return set(next)
+        }
+        guard !Self.identical(all, next) else { return }
+        store(next)
+    }
+
+    /// Document `id` saved as `text`. Only its unsaved mark and the status
+    /// bar say so, and they follow the documents themselves, so a save that
+    /// settles nothing else draws nothing more; one that clears a conflict
+    /// or an error draws the editor, which shows those.
+    func takeSaved(_ text: String, in id: String) {
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+        var next = all
+        let settled = next[index].externalText == nil && !next[index].wasRemovedExternally
+            && next[index].errorMessage == nil
+        next[index].persistedText = text
+        next[index].externalText = nil
+        next[index].wasRemovedExternally = false
+        next[index].errorMessage = nil
+        guard settled else { return set(next) }
+        guard !Self.identical(all, next) else { return }
+        store(next)
+    }
+
+    /// The caret the Markdown view showing document `id` reported.
+    func takeSelectionFromSurface(_ range: NSRange, in id: String) {
+        guard let index = all.firstIndex(where: { $0.id == id }), all[index].selection != range else { return }
+        var next = all
+        next[index].selection = range
+        store(next)
+    }
+
+    /// A surface's binding to document `id`'s text: quiet while `isShown`,
+    /// as `WritingProse.pageBinding` is, and otherwise taken as any other
+    /// change, which draws the editor to hand it on.
+    func surfaceTextBinding(_ id: String, isShown: @escaping () -> Bool) -> Binding<String> {
+        Binding(
+            get: { self.all.first { $0.id == id }?.text ?? "" },
+            set: { text in
+                if isShown() { return self.takeFromSurface(text, in: id) }
+                guard let index = self.all.firstIndex(where: { $0.id == id }) else { return }
+                var next = self.all
+                next[index].text = text
+                next[index].errorMessage = nil
+                self.set(next)
+            }
+        )
+    }
+
+    /// The Markdown view's binding to document `id`'s selection, taken as
+    /// its text is.
+    func surfaceSelectionBinding(_ id: String, isShown: @escaping () -> Bool) -> Binding<NSRange> {
+        Binding(
+            get: { self.all.first { $0.id == id }?.selection ?? NSRange(location: 0, length: 0) },
+            set: { range in
+                if isShown() { return self.takeSelectionFromSurface(range, in: id) }
+                guard let index = self.all.firstIndex(where: { $0.id == id }) else { return }
+                var next = self.all
+                next[index].selection = range
+                self.set(next)
+            }
+        )
+    }
+
+    private func store(_ new: [DevotionalWorkspaceEditorDocument]) {
+        all = new
+        documents = new
+        let unsaved = Set(new.filter(\.isDirty).map(\.id))
+        if dirty != unsaved { dirty = unsaved }
+    }
+
+    /// Equal, the texts by their bytes: a text composed another way is a
+    /// change, as the editor's state took it.
+    private static func identical(
+        _ lhs: [DevotionalWorkspaceEditorDocument], _ rhs: [DevotionalWorkspaceEditorDocument]
+    ) -> Bool {
+        func bytes(_ a: String?, _ b: String?) -> Bool {
+            switch (a, b) {
+            case (nil, nil): return true
+            case let (a?, b?): return a.utf8.elementsEqual(b.utf8)
+            default: return false
+            }
+        }
+        return lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { a, b in
+            a == b && bytes(a.text, b.text) && bytes(a.persistedText, b.persistedText)
+                && bytes(a.externalText, b.externalText)
+        }
+    }
+}
+
+/// The visual page, made in a view of its own that follows the text it
+/// shows while the Markdown view is shown in its place.
+///
+/// The Markdown view's typing goes in without drawing the editor
+/// (`WritingProse`), and the page kept out of sight behind it must still be
+/// given each key: a report it sends late, typed before the switch, is not
+/// taken over text it has been given since (`TipTapEditorCoordinator`), and
+/// a page left holding the older text would put it back over the Markdown
+/// view's. So while it is out of sight this view watches the text, and each
+/// change draws it alone, handing the page the text as the editor's drawing
+/// did. Shown, it watches nothing: the page's own reports draw nothing.
+struct WritingPageHost<Page: View>: View {
+    let isShown: Bool
+    /// Reads the text the page shows, watched.
+    let follow: () -> Void
+    @ViewBuilder let page: () -> Page
+
+    var body: some View {
+        let _ = isShown ? () : follow()
+        page()
+    }
+}
+
+/// What the assistant's pane is told the editor has open and selected,
+/// held apart so the pane is drawn only when that changes
+/// (`WritingFocusFollower`), not for each key.
+@MainActor @Observable
+final class WritingFocusFeed {
+    var focus = WritingEditorFocus(
+        documentPath: LampWritingWorkspace.draftFilename, documentName: "Main Prose", isVisual: true
+    )
+    /// The text selected in the visual editor, read from the page a moment
+    /// after the selection settles, while the assistant is open to be told.
+    var visualSelectedText = ""
+}
+
+/// Works out what the editor has open and selected, in a view of its own,
+/// and hands it to the assistant's pane only when it changes. In the
+/// Markdown view it reads the selection, and the text only while something
+/// is selected, so a key draws this and not the pane.
+struct WritingFocusFollower: View {
+    let focus: () -> WritingEditorFocus
+    let feed: WritingFocusFeed
+
+    var body: some View {
+        let current = focus()
+        Color.clear
+            .onChange(of: current, initial: true) { _, now in
+                if feed.focus != now { feed.focus = now }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Follows the documents' text for the editor, in a view of its own, and
+/// saves a document 900 ms after the last change to it, so a report of the
+/// typing in a document draws this and not the editor
+/// (`WritingWorkspaceDocuments`).
+private struct WorkspaceSaveFollower: View {
+    let workspace: WritingWorkspaceDocuments
+    let save: () -> Void
+
+    var body: some View {
+        let documents = workspace.documents
+        Color.clear
+            .task(id: WorkspaceEditTrigger(
+                ids: documents.map(\.id),
+                texts: documents.map(\.text),
+                conflicts: documents.map(\.hasExternalConflict)
+            )) {
+                guard workspace.all.contains(where: { $0.isDirty && !$0.hasExternalConflict }) else { return }
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled else { return }
+                save()
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// A document's unsaved mark on its tab: its own view, so the report of the
+/// typing in it draws the mark alone, and only as it comes and goes.
+private struct CompanionUnsavedMark: View {
+    let workspace: WritingWorkspaceDocuments
+    let id: String
+
+    var body: some View {
+        if workspace.dirty.contains(id) { UnsavedMark() }
     }
 }
 
@@ -6834,14 +7170,16 @@ struct WritingFieldsBesideText: Equatable {
 }
 
 /// Follows the open document's text for the editor, in a view of its own,
-/// so the page's report draws this and not the editor (`WritingProse`): the
-/// autosave starts again, the count is taken once the text settles, and the
-/// review marks are told the text moved.
+/// so a surface's report draws this and not the editor (`WritingProse`,
+/// `WritingWorkspaceDocuments`): the autosave starts again, the count is
+/// taken once the text settles, and the review marks are told the text
+/// moved.
 private struct WritingTextFollower: View {
     let prose: WritingProse
-    /// The companion document's text while one is open; nil for the
-    /// writing's own.
-    let documentText: String?
+    let workspace: WritingWorkspaceDocuments
+    /// The document beside the writing that is open; nil for the writing's
+    /// own, and the writing's is followed where the document is not found.
+    let documentID: String?
     let fields: WritingFieldsBesideText
     let canSave: Bool
     let autosave: () async -> Void
@@ -6849,7 +7187,7 @@ private struct WritingTextFollower: View {
     let textChanged: (String) -> Void
 
     var body: some View {
-        let open = documentText ?? prose.text
+        let open = documentID.flatMap { id in workspace.documents.first { $0.id == id }?.text } ?? prose.text
         Color.clear
             .task(id: AutosaveTrigger(fields: fields.with(text: prose.text), canSave: canSave)) { await autosave() }
             .task(id: open) { await count() }
@@ -6897,7 +7235,10 @@ private struct WritingEditorStatusBar: View {
     let keepingFailed: String?
     let newerCopy: LampDevotional?
     let keptEdits: LampDevotional?
-    let activeDocument: DevotionalWorkspaceEditorDocument?
+    /// Read here rather than by the editor, so the report of the typing in
+    /// a document draws the status bar alone (`WritingWorkspaceDocuments`).
+    let workspace: WritingWorkspaceDocuments
+    let activeDocumentID: String?
     let workspaceDocumentError: String?
     let isEditingVisually: Bool
     let tryAgain: (LampDevotional) -> Void
@@ -6908,6 +7249,10 @@ private struct WritingEditorStatusBar: View {
     @AppStorage(WordCountMenu.countsEverythingKey) private var countsEverything = true
 
     private var isDirty: Bool { status.isDirty(fields.with(text: prose.text), hasLoaded: hasLoaded) }
+
+    private var activeDocument: DevotionalWorkspaceEditorDocument? {
+        activeDocumentID.flatMap { id in workspace.documents.first { $0.id == id } }
+    }
 
     var body: some View {
         HStack(spacing: 10) {

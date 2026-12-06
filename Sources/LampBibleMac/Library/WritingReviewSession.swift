@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import Observation
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -383,14 +384,19 @@ final class WritingReviewWork {
 /// marked something, or another device's clears arrived by sync — checked
 /// about once a second while the writing is open. What to draw is worked out
 /// off the main actor, once the text has settled.
-@MainActor
-final class WritingReviewSession: ObservableObject {
+///
+/// Observed, not published: a view is drawn again for what it reads of
+/// this, so the marks drawn after a pause in the typing draw the views that
+/// show them (the Markdown view, the toolbar's count), not the whole editor.
+/// What is kept for the work is not watched.
+@MainActor @Observable
+final class WritingReviewSession {
     /// What is still marked, in the writing's Markdown, for the Markdown
     /// editor to draw.
-    @Published private(set) var ranges: [NSRange] = []
+    private(set) var ranges: [NSRange] = []
     /// How many passages are still to read, places words were taken out
     /// among them.
-    @Published private(set) var count = 0
+    private(set) var count = 0
     /// Whether the surface showing the writing has refused the marks.
     ///
     /// The page draws marks by parsing a copy of the Markdown with
@@ -403,87 +409,87 @@ final class WritingReviewSession: ObservableObject {
     /// nothing marked cannot tell "the assistant changed nothing" from
     /// "the assistant changed this paragraph and nobody can show you".
     /// That is the one thing marks exist to tell them.
-    @Published private(set) var isUnshown = false
+    private(set) var isUnshown = false
     /// With `isUnshown`: the page drew some of the marks, and not others.
     /// One mark's markers can make the document another where they fall,
     /// in Markdown nobody foresaw; the page then places the rest without
     /// it, and the writer is told some are missing rather than that none
     /// are drawn.
-    @Published private(set) var isPartlyShown = false
+    private(set) var isPartlyShown = false
     /// The warning stands because the page holds this text and could not
     /// place every mark, not because it held another: typing does not lift
     /// it, since the page keeps what it drew and is not asked again.
-    private var isUnplaceable = false
+    @ObservationIgnored private var isUnplaceable = false
     /// What of those can be put back as the assistant found it, in the
     /// order they stand. Worked out with what is drawn, off the main actor,
     /// so the editor can offer a restore without asking for it: short of
     /// the marks, since a passage the writer has typed into is not offered.
-    @Published private(set) var restorable: [LampWritingReview.Restorable] = []
+    private(set) var restorable: [LampWritingReview.Restorable] = []
     /// What the writing's agent is told is still marked
     /// (`WritingChatTurns.reviewNote`), for `.lamp/editor.md`: nil only
     /// while marks are off, `unreadReviewNote` until the marks file is first
     /// read. Changes only as the marks are drawn, once the text settles, so
     /// typing writes nothing.
-    @Published private(set) var agentNote: String?
+    private(set) var agentNote: String?
 
     /// The marks as the visual editor takes them, each time they change:
     /// the writing's Markdown with markers, or nil for none, and what a
     /// restore of each marked passage would come to. The page keeps them
     /// through the writer's typing itself, so typing sends nothing.
-    var onMarksChanged: ((String?, [LampWritingReview.Change?]) -> Void)?
+    @ObservationIgnored var onMarksChanged: ((String?, [LampWritingReview.Change?]) -> Void)?
     /// The marks last sent, for an editor that is ready late.
-    private(set) var markedMarkdown: String?
+    @ObservationIgnored private(set) var markedMarkdown: String?
     /// What they were sent for: the document the session was following
     /// when it published them, which the page's answer is checked against.
-    private(set) var markedKey: WritingReviewKey?
+    @ObservationIgnored private(set) var markedKey: WritingReviewKey?
     /// What was sent with them, one to each marked passage, in the order
     /// they stand — which is the order the page finds its markers in.
-    private(set) var markedChanges: [LampWritingReview.Change?] = []
+    @ObservationIgnored private(set) var markedChanges: [LampWritingReview.Change?] = []
 
-    private var writingID: String?
+    @ObservationIgnored private var writingID: String?
     /// The document beside the writing whose marks these are, or nil for
     /// the writing's own prose. The session follows whichever document the
     /// editor has open.
-    private var document: String?
+    @ObservationIgnored private var document: String?
     /// What the session is following, for the holders that are keyed by it.
     private var key: WritingReviewKey? {
         writingID.map { WritingReviewKey(writingID: $0, document: document) }
     }
-    private var store: LampWritingReviewStore?
+    @ObservationIgnored private var store: LampWritingReviewStore?
     /// Where the records are, kept whether or not this session is reading
     /// them: a restore made in one document is still owed its record when
     /// the writer opens something that has none.
-    private var libraryRoot: URL?
-    private var review: LampWritingReview?
-    private var text = ""
-    private var fileDate: Date?
+    @ObservationIgnored private var libraryRoot: URL?
+    @ObservationIgnored private var review: LampWritingReview?
+    @ObservationIgnored private var text = ""
+    @ObservationIgnored private var fileDate: Date?
     /// Whether the marks file has been read since the writing was followed:
     /// the first read is drawn even when it finds nothing, so the agent is
     /// told that nothing is marked.
-    private var hasRead = false
-    private var settleTask: Task<Void, Never>?
-    private var drawGeneration = 0
+    @ObservationIgnored private var hasRead = false
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
+    @ObservationIgnored private var drawGeneration = 0
     /// Changes to each document's marks file being written. Its marks are
     /// not drawn meanwhile: drawn from the record as it was before the
     /// change, they put back on the page what a ✓ had just taken off, and
     /// the change's own draw took it off again a second later (owner,
     /// 2026-11-26). A draw asked for meanwhile waits for the last write.
-    private var writesInFlight: [WritingReviewKey: Int] = [:]
+    @ObservationIgnored private var writesInFlight: [WritingReviewKey: Int] = [:]
     /// A draw was asked for while a write was in flight.
-    private var drawWaiting = false
+    @ObservationIgnored private var drawWaiting = false
     /// Writes to the marks files begun, ever: a read that began before one
     /// may have read the record from before it.
-    private var writesBegun = 0
+    @ObservationIgnored private var writesBegun = 0
     /// The page refused the last marks sent (its text was a moment ahead of
     /// this one's), so the next draw sends them again.
-    private var needsResend = false
+    @ObservationIgnored private var needsResend = false
     /// The text a refused set of marks was last sent again for. Refused
     /// again for the same text, they wait for the text to change rather
     /// than going round every few hundred milliseconds.
-    private var resentFor: String?
+    @ObservationIgnored private var resentFor: String?
     /// The texts this editor has held, newest last: what its clears and its
     /// saves' carries take marks from.
-    private(set) var texts: [String] = []
+    @ObservationIgnored private(set) var texts: [String] = []
 
     static let checkInterval: Duration = .seconds(1)
     static let settleDelay: Duration = .milliseconds(300)

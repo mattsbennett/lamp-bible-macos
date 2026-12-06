@@ -507,36 +507,354 @@ struct WritingEditorRedrawTests {
         #expect(Array(prose.text.utf8) == Array("Caf\u{E9}".utf8))
     }
 
-    /// The editor's own views read none of the writing's text, so the page's
-    /// report draws none of them: the views that follow the text are handed
-    /// the `WritingProse` and read it themselves, and the assistant's pane,
-    /// which is handed the text, is drawn in a scope of its own. Read rather
-    /// than driven, because hosting the whole editor brings up its page and
-    /// its workspace. Comments and strings are left out of the reading.
+    // MARK: - The Markdown view and the page out of sight
+
+    /// The Markdown view's typing goes in as the page's does: without
+    /// drawing the editor while the view is shown, which holds the text
+    /// already, and drawing it once the view is not, for a write that lands
+    /// after a switch to the page, which has not got it. Its selection moves
+    /// with every key and is taken the same way; set by anything else, it
+    /// draws the editor, which hands it to the view.
+    @Test func theMarkdownViewsTypingDrawsWhatReadsTheTextAndNotTheEditor() async throws {
+        let drawings = Drawings()
+        let prose = WritingProse()
+        let window = window(showing: ProseHost(prose: prose, drawings: drawings))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("reader ") >= 1 }
+        let hosts = drawings.of("host")
+        var shown = true
+        let text = prose.markdownBinding { shown }
+        let selection = prose.markdownSelectionBinding { shown }
+        text.wrappedValue = "In"
+        selection.wrappedValue = NSRange(location: 2, length: 0)
+        try await waitUntil(window) { drawings.of("reader In") == 1 }
+        text.wrappedValue = "In the"
+        selection.wrappedValue = NSRange(location: 6, length: 0)
+        try await waitUntil(window) { drawings.of("reader In the") == 1 }
+        #expect(drawings.of("host") == hosts, "a key in the Markdown view drew the editor \(drawings.of("host") - hosts) times")
+        #expect(prose.currentSelection == NSRange(location: 6, length: 0))
+        #expect(prose.selection == NSRange(location: 6, length: 0))
+        shown = false
+        text.wrappedValue = "In the beginning"
+        try await waitUntil(window) { drawings.of("reader In the beginning") == 1 }
+        #expect(drawings.of("host") > hosts, "a write from a Markdown view out of sight did not draw the editor")
+        let afterLate = drawings.of("host")
+        prose.hostSelectionBinding.wrappedValue = NSRange(location: 0, length: 2)
+        #expect(prose.currentSelection == NSRange(location: 0, length: 2))
+        try await waitUntil(window) { drawings.of("host") > afterLate }
+    }
+
+    struct MarkdownHost: View {
+        let prose: WritingProse
+
+        var body: some View {
+            let _ = prose.hostRevision
+            OwnObservationScope {
+                MarkdownTextEditor(
+                    text: prose.markdownBinding { true },
+                    selection: prose.markdownSelectionBinding { true }
+                )
+            }
+        }
+    }
+
+    private func textView(in view: NSView) -> NSTextView? {
+        if let textView = view as? NSTextView { return textView }
+        return view.subviews.lazy.compactMap { textView(in: $0) }.first
+    }
+
+    /// The Markdown view hands on its text as a native string. Bridged from
+    /// the text view, every comparison of it read the view's storage a
+    /// character at a time, and the views and tasks that follow the text
+    /// compare it many times a key: most of 20 ms a key on a long writing.
+    /// What it hands on is the text typed, and its caret.
+    @Test func theMarkdownViewHandsOnItsTextNative() async throws {
+        let prose = WritingProse()
+        prose.set(String(repeating: "In the beginning was the Word. ", count: 40))
+        let window = window(showing: MarkdownHost(prose: prose))
+        defer { window.close() }
+        try await waitUntil(window) { window.contentView.flatMap { textView(in: $0) }?.string.isEmpty == false }
+        let view = try #require(window.contentView.flatMap { textView(in: $0) })
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        view.insertText("x", replacementRange: view.selectedRange())
+        try await waitUntil(window) { prose.currentText.hasPrefix("In thxe") }
+        #expect(prose.currentText.isContiguousUTF8, "the text was handed on bridged")
+        #expect(prose.currentText == view.string)
+        try await waitUntil(window) { prose.currentSelection == NSRange(location: 6, length: 0) }
+    }
+
+    @MainActor @Observable
+    final class Surface {
+        var pageIsShown = true
+    }
+
+    /// Built as the editor's page is: the page made in `WritingPageHost`,
+    /// which follows the text only while the page is out of sight.
+    struct PageHostHost: View {
+        let prose: WritingProse
+        let surface: Surface
+        let drawings: Drawings
+
+        var body: some View {
+            let _ = prose.hostRevision
+            let _ = drawings.note("host")
+            VStack {
+                // The page's binding made as the page is, as the editor's is:
+                // one made by the host holds the text as it was then.
+                WritingPageHost(isShown: surface.pageIsShown, follow: { _ = prose.text }) {
+                    let page = prose.pageBinding { true }
+                    let _ = drawings.note("page \(page.wrappedValue)")
+                    Text("")
+                }
+                OwnObservationScope {
+                    let _ = drawings.note("reader \(prose.text)")
+                    Text(prose.text)
+                }
+            }
+        }
+    }
+
+    /// The page kept out of sight behind the Markdown view is given each
+    /// edit made there, though the edit does not draw the editor: a report
+    /// it sends late, typed before the switch, is then not taken over the
+    /// newer text, and it holds the text when it is shown again. Shown, its
+    /// own reports do not draw it.
+    @Test func thePageOutOfSightIsGivenTheMarkdownViewsTyping() async throws {
+        let drawings = Drawings()
+        let prose = WritingProse()
+        let surface = Surface()
+        let window = window(showing: PageHostHost(prose: prose, surface: surface, drawings: drawings))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("reader ") >= 1 && drawings.of("page ") >= 1 }
+        prose.pageBinding { true }.wrappedValue = "Typed on the page"
+        try await waitUntil(window) { drawings.of("reader Typed on the page") == 1 }
+        #expect(drawings.of("page Typed on the page") == 0, "the page shown was drawn for its own report")
+        surface.pageIsShown = false
+        try await waitUntil(window) { drawings.of("page Typed on the page") == 1 }
+        let hosts = drawings.of("host")
+        prose.markdownBinding { true }.wrappedValue = "Typed in Markdown"
+        try await waitUntil(window) { drawings.of("reader Typed in Markdown") == 1 }
+        #expect(drawings.of("page Typed in Markdown") == 1, "the page out of sight was not given the Markdown view's typing")
+        #expect(drawings.of("host") == hosts, "the Markdown view's typing drew the editor")
+    }
+
+    // MARK: - The documents beside the writing
+
+    private func document(_ name: String, _ text: String) -> DevotionalWorkspaceEditorDocument {
+        DevotionalWorkspaceEditorDocument(
+            url: URL(fileURLWithPath: "/nonexistent/\(name)"), text: text, persistedText: text
+        )
+    }
+
+    /// Built as the editor is: it reads `hostRevision` in its body, makes a
+    /// surface's binding there, and the views that follow the document read
+    /// it themselves, each in a scope of its own.
+    struct WorkspaceHost: View {
+        let workspace: WritingWorkspaceDocuments
+        let drawings: Drawings
+
+        var body: some View {
+            let _ = workspace.hostRevision
+            let _ = workspace.surfaceTextBinding("Sources.md") { true }
+            let _ = drawings.note("host")
+            VStack {
+                OwnObservationScope {
+                    let text = workspace.documents.first?.text ?? ""
+                    let _ = drawings.note("reader \(text)")
+                    let _ = drawings.note("caret \(workspace.documents.first?.selection.location ?? -1)")
+                    Text(text)
+                }
+                OwnObservationScope {
+                    let _ = drawings.note("unsaved \(workspace.dirty.contains("Sources.md"))")
+                    Text("")
+                }
+            }
+        }
+    }
+
+    /// A document's surfaces, its page and its Markdown view, report its
+    /// typing as the writing's do: what follows the document's text is
+    /// drawn, and the editor is not, while the surface is shown; its
+    /// unsaved mark is told only as it comes and goes; and what a save
+    /// reads has the typing. A save draws the mark, not the editor. A
+    /// surface out of sight, and anything else that sets the documents,
+    /// draws the editor, which hands them on.
+    @Test func aDocumentsSurfaceDrawsWhatReadsItsTextAndNotTheEditor() async throws {
+        let drawings = Drawings()
+        let workspace = WritingWorkspaceDocuments()
+        workspace.set([document("Sources.md", "Saved")])
+        let window = window(showing: WorkspaceHost(workspace: workspace, drawings: drawings))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("reader Saved") >= 1 && drawings.of("unsaved false") >= 1 }
+        let hosts = drawings.of("host")
+        var shown = true
+        let text = workspace.surfaceTextBinding("Sources.md") { shown }
+        let caret = workspace.surfaceSelectionBinding("Sources.md") { shown }
+        text.wrappedValue = "Saved, then"
+        try await waitUntil(window) { drawings.of("reader Saved, then") == 1 }
+        text.wrappedValue = "Saved, then typed"
+        caret.wrappedValue = NSRange(location: 17, length: 0)
+        try await waitUntil(window) { drawings.of("caret 17") == 1 }
+        #expect(drawings.of("host") == hosts, "a report drew the editor \(drawings.of("host") - hosts) times")
+        #expect(drawings.of("unsaved true") == 1, "the unsaved mark was drawn \(drawings.of("unsaved true")) times")
+        #expect(workspace.all.first?.text == "Saved, then typed", "what a save reads has not got the typing")
+        #expect(workspace.all.first?.selection == NSRange(location: 17, length: 0))
+        shown = false
+        text.wrappedValue = "Late"
+        try await waitUntil(window) { drawings.of("reader Late") >= 1 }
+        #expect(drawings.of("host") > hosts, "a report from a surface out of sight did not draw the editor")
+        let afterLate = drawings.of("host")
+        caret.wrappedValue = NSRange(location: 1, length: 0)
+        try await waitUntil(window) { drawings.of("caret 1") >= 1 }
+        #expect(drawings.of("host") > afterLate, "a caret set out of sight did not draw the editor")
+        let beforeSave = drawings.of("host")
+        workspace.takeSaved("Late", in: "Sources.md")
+        try await waitUntil(window) { drawings.of("unsaved false") >= 2 }
+        #expect(drawings.of("host") == beforeSave, "a save drew the editor")
+        #expect(workspace.all.first?.isDirty == false)
+        var moved = workspace.all
+        moved[0].text = "Moved on disk"
+        moved[0].persistedText = "Moved on disk"
+        workspace.set(moved)
+        try await waitUntil(window) { drawings.of("reader Moved on disk") >= 1 }
+        #expect(drawings.of("host") > beforeSave, "a change from the disk did not draw the editor")
+        let revision = workspace.hostRevision
+        workspace.set(workspace.all)
+        #expect(workspace.hostRevision == revision, "the same documents drew the editor")
+    }
+
+    /// A save that settles a conflict or an error draws the editor, which
+    /// shows them; the document is saved either way.
+    @Test func aSaveThatSettlesAConflictDrawsTheEditor() {
+        let workspace = WritingWorkspaceDocuments()
+        var conflicted = document("Sources.md", "Mine")
+        conflicted.externalText = "Theirs"
+        workspace.set([conflicted])
+        let revision = workspace.hostRevision
+        workspace.takeSaved("Mine", in: "Sources.md")
+        #expect(workspace.all[0].externalText == nil)
+        #expect(workspace.all[0].persistedText == "Mine")
+        #expect(workspace.hostRevision > revision, "a conflict settled by a save left the editor showing it")
+    }
+
+    /// A surface's edit clears its document's error, as any edit does, and
+    /// draws the editor to take the error away.
+    @Test func aDocumentsSurfaceClearsItsErrorAndDrawsTheEditorToSaySo() {
+        let workspace = WritingWorkspaceDocuments()
+        var failed = document("Sources.md", "Saved")
+        failed.errorMessage = "The disk is full."
+        workspace.set([failed])
+        let revision = workspace.hostRevision
+        workspace.surfaceTextBinding("Sources.md") { true }.wrappedValue = "Saved again"
+        #expect(workspace.all[0].errorMessage == nil)
+        #expect(workspace.all[0].text == "Saved again")
+        #expect(workspace.hostRevision > revision)
+    }
+
+    /// A document's text that differs only in how its characters are
+    /// composed is taken, from a surface and from the host, as the editor's
+    /// state took it.
+    @Test func aDocumentsTextComposedAnotherWayIsTaken() {
+        let workspace = WritingWorkspaceDocuments()
+        workspace.set([document("Sources.md", "Caf\u{E9}")])
+        let revision = workspace.hostRevision
+        workspace.set([document("Sources.md", "Cafe\u{301}")])
+        #expect(Array(workspace.all[0].text.utf8) == Array("Cafe\u{301}".utf8))
+        #expect(workspace.hostRevision > revision)
+        workspace.surfaceTextBinding("Sources.md") { true }.wrappedValue = "Caf\u{E9}"
+        #expect(Array(workspace.all[0].text.utf8) == Array("Caf\u{E9}".utf8))
+        #expect(Array(workspace.documents[0].text.utf8) == Array("Caf\u{E9}".utf8))
+    }
+
+    // MARK: - What the assistant is told
+
+    struct FocusHost: View {
+        let prose: WritingProse
+        let feed: WritingFocusFeed
+        let drawings: Drawings
+
+        var body: some View {
+            let _ = drawings.note("host")
+            VStack {
+                WritingFocusFollower(focus: {
+                    .markdown(documentPath: "draft.md", documentName: "Main Prose", text: prose.text, selection: prose.selection)
+                }, feed: feed)
+                OwnObservationScope {
+                    let _ = drawings.note("pane \(feed.focus.selectedText ?? "")")
+                    Text("")
+                }
+                OwnObservationScope {
+                    let _ = drawings.note("reader \(prose.text)")
+                    Text("")
+                }
+            }
+        }
+    }
+
+    /// The assistant's pane is told what is open and selected only when
+    /// that changes: a key in the Markdown view moves the caret and changes
+    /// the text, and neither draws the pane.
+    @Test func theAssistantIsToldTheFocusOnlyWhenItChanges() async throws {
+        let drawings = Drawings()
+        let prose = WritingProse()
+        let feed = WritingFocusFeed()
+        feed.focus = .markdown(documentPath: "draft.md", documentName: "Main Prose", text: "", selection: NSRange())
+        let window = window(showing: FocusHost(prose: prose, feed: feed, drawings: drawings))
+        defer { window.close() }
+        try await waitUntil(window) { drawings.of("reader ") >= 1 && drawings.of("pane ") >= 1 }
+        let panes = drawings.of("pane ")
+        let text = prose.markdownBinding { true }
+        let selection = prose.markdownSelectionBinding { true }
+        text.wrappedValue = "In the beginning"
+        selection.wrappedValue = NSRange(location: 16, length: 0)
+        try await waitUntil(window) { drawings.of("reader In the beginning") == 1 }
+        text.wrappedValue = "In the beginning was"
+        selection.wrappedValue = NSRange(location: 20, length: 0)
+        try await waitUntil(window) { drawings.of("reader In the beginning was") == 1 }
+        #expect(drawings.of("pane ") == panes, "a key drew the pane \(drawings.of("pane ") - panes) times")
+        selection.wrappedValue = NSRange(location: 0, length: 2)
+        try await waitUntil(window) { drawings.of("pane In") == 1 }
+    }
+
+    /// The editor's own views read none of the text, the writing's or a
+    /// document's, and none of the marks drawn over it, so neither a
+    /// surface's report nor the marks that follow it draw any of them: the
+    /// views that follow the text are handed the `WritingProse` or the
+    /// `WritingWorkspaceDocuments` and read them themselves, and what reads
+    /// the rest is drawn in a scope of its own, as is the page's follow of
+    /// the text while it is out of sight. Read rather than driven, because
+    /// hosting the whole editor brings up its page and its workspace.
+    /// Comments and strings are left out of the reading.
     @Test func theEditorsViewsReadNoneOfTheText() throws {
         let editor = String(try declaration(of: "DevotionalEditorView", in: try source("DevotionalEditorView.swift")))
         #expect(!editor.contains("@State private var content ="), "the text is the editor's own state again")
         #expect(editor.contains("markdownContent: pageTextBinding,"), "the page is not given the binding that leaves the editor alone")
-        #expect(editor.contains("let mode = $editorMode\n        return prose.pageBinding { mode.wrappedValue == .visual }"),
+        #expect(editor.contains("let mode = $editorMode\n        guard let id = selectedWorkspaceDocumentID else {\n            return prose.pageBinding { mode.wrappedValue == .visual }"),
                 "a report from a page out of sight would not reach the Markdown view, or the page's binding keeps the editor")
         #expect(editor.contains("OwnObservationScope { agentWorkspacePane }"))
         #expect(editor.contains("        let _ = prose.hostRevision\n"), "text from the host would not reach the page")
-        let code = editor
+        #expect(editor.contains("        let _ = workspace.hostRevision\n"), "a document set by the host would not reach its surfaces")
+        #expect(editor.contains("text: markdownTextBinding,"), "the Markdown view is not given the binding that leaves the editor alone")
+        #expect(editor.contains("markdownContent: pageTextBinding,"))
+        #expect(editor.contains("editorFocus: focusFeed.focus,"), "the assistant's pane works out the focus itself, reading the text")
+        let bare = editor
             .replacingOccurrences(of: #"//[^\n]*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #""(?:[^"\\\n]|\\.)*""#, with: "\"\"", options: .regularExpression)
+        let code = withoutScopes(bare)
         let declarations = try NSRegularExpression(
             pattern: #"^    (?:private |fileprivate )?(?:var (\w+): some View \{|func (\w+)\([^{]*-> some View \{)"#,
             options: [.anchorsMatchLines]
         )
         let reads = try NSRegularExpression(
-            pattern: #"(?<![.\w])(content|activeText|editedFields|isDirty)\b(?!\s*\()|\.wrappedValue\b"#
+            pattern: #"(?<![.\w])(content|activeText|editedFields|isDirty|editorFocus)\b(?!\s*\()|\.wrappedValue\b|\.(text|documents|isDirty|ranges|restorable|isUnshown|isPartlyShown|agentNote)\b"#
         )
         let whole = NSRange(code.startIndex..., in: code)
         var checked: [String] = []
         for match in declarations.matches(in: code, range: whole) {
             let nameRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
             let name = String(code[Range(nameRange, in: code)!])
-            guard name != "agentWorkspacePane" else { continue }
+            // Drawn only in a scope of its own, which is what it reads for.
+            guard !bare.contains("OwnObservationScope { \(name) }") else { continue }
             let start = Range(match.range, in: code)!.upperBound
             let end = try #require(code.range(of: "\n    }\n", range: start..<code.endIndex)).lowerBound
             let block = String(code[start..<end])
@@ -545,7 +863,72 @@ struct WritingEditorRedrawTests {
                 Issue.record("\(name) reads \(block[Range(read.range, in: block)!]), so the page's report would draw the editor")
             }
         }
-        #expect(checked.contains("body") && checked.contains("contentColumn") && checked.contains("visualEditorPane"),
+        #expect(checked.contains("body") && checked.contains("contentColumn") && checked.contains("visualEditorPane")
+                    && checked.contains("markdownEditorPane") && checked.contains("documentTab"),
                 "the editor's views were not found: \(checked)")
+    }
+
+    /// The review session is observed, not published: a view is drawn for
+    /// what it reads of it, so the marks drawn after a pause draw the views
+    /// that show them. Published, every change to them drew the editor that
+    /// holds it, whatever it read.
+    @Test func theReviewSessionIsObservedNotPublished() {
+        let session: Any = WritingReviewSession()
+        #expect(session is any Observable)
+        #expect(!(session is any ObservableObject))
+    }
+
+    /// The assistant's pane reads none of the writing's text in its own
+    /// views: it is handed the `WritingProse`, and a report of the typing
+    /// draws only the views that follow it, the one that hands it to the
+    /// workspace and those that say whether the workspace has caught up.
+    /// Read rather than driven, as the editor's views are.
+    @Test func theAssistantsPaneReadsNoneOfTheText() throws {
+        let pane = String(try declaration(
+            of: "DevotionalAgentWorkspaceView", in: try source("DevotionalAgentWorkspaceView.swift")
+        ))
+        #expect(pane.contains("    let draft: WritingProse\n"), "the pane is handed the text again")
+        let code = pane
+            .replacingOccurrences(of: #"//[^\n]*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #""(?:[^"\\\n]|\\.)*""#, with: "\"\"", options: .regularExpression)
+        let declarations = try NSRegularExpression(
+            pattern: #"^    (?:private |fileprivate )?(?:var (\w+): some View \{|func (\w+)\([^{]*-> some View \{)"#,
+            options: [.anchorsMatchLines]
+        )
+        let reads = try NSRegularExpression(pattern: #"draft\.text\b|(?<![.\w])workspaceDraft\b|editorWriting\b"#)
+        var checked: [String] = []
+        for match in declarations.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
+            let nameRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            let name = String(code[Range(nameRange, in: code)!])
+            let start = Range(match.range, in: code)!.upperBound
+            let end = try #require(code.range(of: "\n    }\n", range: start..<code.endIndex)).lowerBound
+            let block = String(code[start..<end])
+            checked.append(name)
+            for read in reads.matches(in: block, range: NSRange(block.startIndex..., in: block)) {
+                Issue.record("\(name) reads \(block[Range(read.range, in: block)!]), so a report of the typing would draw the pane")
+            }
+        }
+        #expect(checked.contains("body") && checked.contains("draftSection"), "the pane's views were not found: \(checked)")
+    }
+
+    /// `code` without what is read in a scope of its own: the body of each
+    /// `OwnObservationScope { … }`, the page's follow of the text while it
+    /// is out of sight (`WritingPageHost`), and what the assistant is told
+    /// (`WritingFocusFollower`), by brace matching.
+    private func withoutScopes(_ code: String) -> String {
+        var result = code
+        for opening in ["OwnObservationScope {", "follow: {", "focus: {"] {
+            while let start = result.range(of: opening) {
+                var depth = 0
+                var index = result.index(before: start.upperBound)
+                repeat {
+                    if result[index] == "{" { depth += 1 }
+                    if result[index] == "}" { depth -= 1 }
+                    index = result.index(after: index)
+                } while depth > 0 && index < result.endIndex
+                result.replaceSubrange(start.lowerBound..<index, with: "SCOPED")
+            }
+        }
+        return result
     }
 }
