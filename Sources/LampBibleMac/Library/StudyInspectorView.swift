@@ -436,10 +436,10 @@ struct StudyInspectorView: View {
                     }
                 }
             case "verse":
-                VerseInspectorView { key, word in
+                VerseInspectorView { keys, word, subKeys in
                     // The dictionary pane seeds the field from the lookup itself;
                     // clearing the query here would read as the user typing.
-                    pane.lookUp(DictionaryLookup(keys: [key], word: word))
+                    pane.lookUp(DictionaryLookup(keys: keys, word: word, subKeys: subKeys))
                 }
             case "notes":
                 NotesInspectorView()
@@ -495,7 +495,7 @@ struct StudyInspectorView: View {
 
     private func adoptDictionaryLookup(_ request: DictionaryLookupRequest?) {
         guard let request, !request.keys.isEmpty else { return }
-        pane.lookUp(DictionaryLookup(keys: request.keys, word: request.word))
+        pane.lookUp(DictionaryLookup(keys: request.keys, word: request.word, subKeys: request.subKeys))
         model.consumeDictionaryLookupRequest(request)
     }
 }
@@ -1765,6 +1765,15 @@ private enum PersonalStudyExportFormat: Sendable {
 struct DictionaryLookup: Equatable {
     let keys: [String]
     let word: String?
+    /// The word's lettered numbers, case kept: where in what `keys` find to
+    /// open (`LampSubMeaning`). Empty for a lookup that has none.
+    var subKeys: [String] = []
+
+    /// The lettered number of one of `keys`, if the word has one: a lettered
+    /// number is its own plain key and one letter.
+    func subKey(for key: String) -> String? {
+        subKeys.lazy.compactMap { LampSubMeaning.key(for: key, strongs: key, subKey: $0) }.first
+    }
 }
 
 private struct DictionarySearchRequest: Hashable {
@@ -1774,6 +1783,9 @@ private struct DictionarySearchRequest: Hashable {
 
 private struct DictionaryLookupRequestKey: Hashable {
     let keys: [String]
+    /// Part of the request: H1254A and H1254B find the same entries and open
+    /// them at different places.
+    let subKeys: [String]
     let moduleIDs: Set<String>
 }
 
@@ -1785,6 +1797,49 @@ private struct DictionaryKeySection: Identifiable, Equatable {
     /// Entries that only mention the key in their definition text. Kept, but folded
     /// away, so a dictionary that spells its keys differently still shows something.
     let mentions: [LampDictionaryResult]
+    /// Where among `entries` the word's lettered number opens, if anywhere.
+    var pick: LampSubMeaning.Pick? = nil
+}
+
+/// The entry, and the sense row in it, a lookup's pick scrolls to: the first
+/// section's that has one. A new value each time, so the same pick asked for
+/// again scrolls again.
+private struct DictionaryPickLanding: Equatable {
+    let entryAnchor: String
+    let rowAnchor: String?
+    private let serial = UUID()
+
+    fileprivate init?(sections: [DictionaryKeySection], lookup: DictionaryLookup) {
+        guard let section = sections.first(where: { $0.pick != nil }), let pick = section.pick,
+              section.entries.contains(where: { $0.moduleID == pick.moduleID && $0.entryID == pick.entryID })
+        else { return nil }
+        let entry = Self.anchor(section: section.id, moduleID: pick.moduleID, entryID: pick.entryID, lookup: lookup)
+        entryAnchor = entry
+        rowAnchor = pick.outlineRow.map { Self.rowAnchor(entry: entry, row: $0) }
+    }
+
+    /// The first entry, for a lookup with no pick: it opens at the top, and
+    /// not where the last word's pick had scrolled the reused pane to.
+    fileprivate init?(topOf sections: [DictionaryKeySection], lookup: DictionaryLookup) {
+        guard let section = sections.first(where: { !$0.entries.isEmpty }), let entry = section.entries.first
+        else { return nil }
+        entryAnchor = Self.anchor(section: section.id, moduleID: entry.moduleID, entryID: entry.entryID, lookup: lookup)
+        rowAnchor = nil
+    }
+
+    /// An entry's scroll id: by section too, as one entry can answer two keys,
+    /// and by the lookup's lettered numbers, so a word looked up with others
+    /// builds its entries anew. Kept, an entry folded away under the last
+    /// word stayed folded, and its sense row was not there to scroll to
+    /// (found by Codex).
+    static func anchor(section: String, moduleID: String, entryID: String, lookup: DictionaryLookup?) -> String {
+        "\(section)|\(moduleID)|\(entryID)|" + (lookup?.subKeys.joined(separator: ",") ?? "")
+    }
+
+    /// The scroll id of row `row` of the entry's outline.
+    static func rowAnchor(entry: String, row: Int) -> String {
+        "\(entry)#\(row)"
+    }
 }
 
 private struct DictionaryInspectorView: View {
@@ -1818,6 +1873,9 @@ private struct DictionaryInspectorView: View {
     /// "not asked yet", and the two must not look alike.
     @State private var completedLookupRequest: DictionaryLookupRequestKey?
     @State private var completedSearchRequest: DictionarySearchRequest?
+    /// Where a lookup just answered opens, once: the entry or sense its
+    /// lettered number picks. Cleared once scrolled to.
+    @State private var pickLanding: DictionaryPickLanding?
 
     private var searchRequest: DictionarySearchRequest {
         DictionarySearchRequest(query: query, moduleIDs: activeDictionaryIDs(for: [query]))
@@ -1827,6 +1885,7 @@ private struct DictionaryInspectorView: View {
         lookup.map {
             DictionaryLookupRequestKey(
                 keys: $0.keys,
+                subKeys: $0.subKeys,
                 moduleIDs: activeDictionaryIDs(for: $0.keys)
             )
         }
@@ -2119,49 +2178,68 @@ private struct DictionaryInspectorView: View {
                 // finish and simply appeared. Every other study pane already uses
                 // a plain scroll view, which is why only this one misbehaved.
                 let headword = headwordEntry?.lemma
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18, pinnedViews: [.sectionHeaders]) {
-                        ForEach(sections) { section in
-                            Section {
-                                ForEach(section.entries) { result in
-                                    dictionaryResult(result, isExpanded: true, headword: headword)
-                                }
-                                if !section.mentions.isEmpty {
-                                    DisclosureGroup(
-                                        section.entries.isEmpty
-                                            ? "No exact entry — \(referencingEntriesLabel(section.mentions.count))"
-                                            : referencingEntriesLabel(section.mentions.count)
-                                    ) {
-                                        ForEach(section.mentions) { result in
-                                            dictionaryResult(result)
-                                        }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18, pinnedViews: [.sectionHeaders]) {
+                            ForEach(sections) { section in
+                                Section {
+                                    ForEach(section.entries) { result in
+                                        let anchor = DictionaryPickLanding.anchor(
+                                            section: section.id, moduleID: result.moduleID, entryID: result.entryID,
+                                            lookup: displayedLookup ?? lookup
+                                        )
+                                        dictionaryResult(result, isExpanded: true, headword: headword, rowAnchor: anchor)
+                                            .id(anchor)
                                     }
-                                    .disclosureGroupStyle(LampDisclosureStyle())
-                                    .font(.caption)
-                                }
-                            } header: {
-                                // Only where there are several keys to tell
-                                // apart: with one, the header above names it.
-                                if sections.count > 1 {
-                                    Text(section.id)
-                                        .font(.caption.monospaced().weight(.semibold))
-                                        .foregroundStyle(Color.lampOriginalLanguage)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.vertical, 4)
-                                        .background(.bar)
+                                    if !section.mentions.isEmpty {
+                                        DisclosureGroup(
+                                            section.entries.isEmpty
+                                                ? "No exact entry — \(referencingEntriesLabel(section.mentions.count))"
+                                                : referencingEntriesLabel(section.mentions.count)
+                                        ) {
+                                            ForEach(section.mentions) { result in
+                                                dictionaryResult(result)
+                                            }
+                                        }
+                                        .disclosureGroupStyle(LampDisclosureStyle())
+                                        .font(.caption)
+                                    }
+                                } header: {
+                                    // Only where there are several keys to tell
+                                    // apart: with one, the header above names it.
+                                    if sections.count > 1 {
+                                        Text(section.id)
+                                            .font(.caption.monospaced().weight(.semibold))
+                                            .foregroundStyle(Color.lampOriginalLanguage)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.vertical, 4)
+                                            .background(.bar)
+                                    }
                                 }
                             }
                         }
+                        .padding(StudyPaneMetrics.contentInset)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        // A tab chosen again goes back to where its entry was read.
+                        .background(ScrollMemoryLink(
+                            memory: studyPane.scrollMemory,
+                            passage: scrollPassage(displayedLookup ?? lookup)
+                        ))
                     }
-                    .padding(StudyPaneMetrics.contentInset)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    // A tab chosen again goes back to where its entry was read.
-                    .background(ScrollMemoryLink(
-                        memory: studyPane.scrollMemory,
-                        passage: "dictionary:" + ((displayedLookup ?? lookup)?.keys.joined(separator: ",") ?? "")
-                    ))
+                    .modifier(SupersededContent(isSuperseded: isAwaitingLookup))
+                    .task(id: pickLanding) {
+                        guard let landing = pickLanding else { return }
+                        // To the entry first: a lazy stack builds only the entries
+                        // it shows, and a sense's row is inside its entry. Then,
+                        // once that entry is laid out, to the sense.
+                        proxy.scrollTo(landing.entryAnchor, anchor: .top)
+                        if let row = landing.rowAnchor {
+                            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+                            proxy.scrollTo(row, anchor: .top)
+                        }
+                        pickLanding = nil
+                    }
                 }
-                .modifier(SupersededContent(isSuperseded: isAwaitingLookup))
             }
         } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ContentUnavailableView(
@@ -2224,12 +2302,14 @@ private struct DictionaryInspectorView: View {
     private func dictionaryResult(
         _ result: LampDictionaryResult,
         isExpanded: Bool = false,
-        headword: String? = nil
+        headword: String? = nil,
+        rowAnchor: String? = nil
     ) -> some View {
         DictionaryResultView(
             result: result,
             isExpanded: isExpanded,
             headword: headword,
+            rowAnchor: rowAnchor,
             fontSize: dictionaryFontSize,
             lineSpacing: dictionaryLineSpacing,
             typeface: typeface
@@ -2336,15 +2416,32 @@ private struct DictionaryInspectorView: View {
                     keys: exactKeys,
                     moduleIDs: dictionaryIDs
                 )
-                loaded.append(DictionaryKeySection(id: key, entries: exactEntries, mentions: []))
+                // The lettered number says where in these to open: a sense
+                // that names it, else the entry its own mapping row names.
+                var pick: LampSubMeaning.Pick?
+                if let subKey = lookup.subKey(for: key) {
+                    let letteredTargets = try await model.lexiconMappings(sourceKey: subKey)
+                    pick = LampSubMeaning.pick(subKey: subKey, entries: exactEntries, letteredTargets: letteredTargets)
+                }
+                loaded.append(DictionaryKeySection(id: key, entries: exactEntries, mentions: [], pick: pick))
             }
+            // A lookup asked for since has the pane: this one's answer, come
+            // back from an await after it, must not replace that one's.
+            try Task.checkCancellation()
             sections = loaded
             displayedLookup = lookup
             completedLookupRequest = request
+            // A tab taken up again goes back to where it was read instead.
+            if !studyPane.scrollMemory.isRestoring(scrollPassage(lookup)) {
+                pickLanding = DictionaryPickLanding(sections: loaded, lookup: lookup)
+                    ?? DictionaryPickLanding(topOf: loaded, lookup: lookup)
+            }
             if let request { studyPane.recents.keep(loaded, for: request) }
         } catch is CancellationError {
             return
         } catch {
+            // A lookup asked for since has the pane; its own answer stands.
+            if Task.isCancelled { return }
             errorMessage = error.localizedDescription
             sections = []
             displayedLookup = lookup
@@ -2375,9 +2472,11 @@ private struct DictionaryInspectorView: View {
                     mentions: matches.filter {
                         !exactKeySet.contains($0.key.uppercased())
                             && !seenEntryIDs.contains($0.id)
-                    }
+                    },
+                    pick: section.pick
                 ))
             }
+            try Task.checkCancellation()
             sections = refined
             if let request { studyPane.recents.keep(refined, for: request) }
         } catch is CancellationError {
@@ -2400,6 +2499,20 @@ private struct DictionaryInspectorView: View {
         sections = recent
         displayedLookup = lookup
         completedLookupRequest = request
+        // A word looked up again opens at its pick as before; a tab chosen
+        // again goes back to where it was read instead.
+        if !studyPane.scrollMemory.isRestoring(scrollPassage(lookup)) {
+            pickLanding = DictionaryPickLanding(sections: recent, lookup: lookup)
+                ?? DictionaryPickLanding(topOf: recent, lookup: lookup)
+        }
+    }
+
+    /// What the scroll memory keeps a lookup's place under: its keys, which
+    /// say what is on screen. Not its lettered numbers, which only say where
+    /// it first opened, and which a tab taken up again doesn't keep: under
+    /// them, a relaunched tab's place was never found (found by Codex).
+    private func scrollPassage(_ lookup: DictionaryLookup?) -> String {
+        "dictionary:" + (lookup?.keys.joined(separator: ",") ?? "")
     }
 
     /// Puts a search made lately back on screen at once.
@@ -2487,7 +2600,8 @@ private struct VerseInspectorView: View {
     @State private var footnotesByReference: [Int: [LampVerseFootnote]] = [:]
     @State private var isLoading = false
     @State private var errorMessage: String?
-    let openDictionary: (String, String?) -> Void
+    /// The word's keys, the word, and its lettered numbers.
+    let openDictionary: ([String], String?, [String]) -> Void
 
     private var request: VerseStudyRequest {
         VerseStudyRequest(
@@ -2515,7 +2629,7 @@ private struct VerseInspectorView: View {
                 title: "\(chapter.book.name) \(chapter.number):\(verse.number)",
                 footnotes: footnotesByReference[verse.id] ?? [],
                 lexical: verse.annotations.filter {
-                    $0.strongs != nil || $0.lemma != nil || $0.morphology != nil
+                    $0.strongs != nil || $0.lemma != nil || $0.morphology != nil || $0.gloss != nil
                 },
                 scripture: sortedScriptureAnnotations(
                     verse.annotations.filter { $0.startReference != nil }
@@ -2688,6 +2802,16 @@ private struct VerseInspectorView: View {
                         .foregroundStyle(Color.lampSecondaryText)
                         .accessibilityLabel("No original word given")
                 }
+                // The word's English in this verse, where the text gives it
+                // (TAHOT, TAGNT): the original word's own translation,
+                // beside the parsing it was translated by.
+                if let gloss = annotation.gloss {
+                    Text(gloss)
+                        .font(.callout)
+                        .foregroundStyle(Color.lampProse)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
                 if let morphology = annotation.morphology {
                     Text(morphology)
                         .font(.caption.monospaced())
@@ -2700,7 +2824,19 @@ private struct VerseInspectorView: View {
                 StrongsTagButton(
                     key: strongs,
                     lemma: annotation.lemma,
-                    open: { openDictionary(strongs, annotation.text ?? annotation.lemma) }
+                    open: {
+                        // Each key apart, so each can open at its lettered
+                        // number; as written, as this pane always asked, so a
+                        // dictionary keyed G0026 still answers (found by Codex).
+                        let keys = strongs.split { $0 == "," || $0 == ";" || $0 == "|" || $0.isWhitespace }
+                            .map(String.init)
+                            .filter { !StrongsKey.readerLookupKeys([$0]).isEmpty }
+                        let lookupKeys = keys.isEmpty ? [strongs] : keys
+                        openDictionary(
+                            lookupKeys, annotation.text ?? annotation.lemma,
+                            LexiconLookupLink.subKeys(for: lookupKeys, in: [annotation])
+                        )
+                    }
                 )
                 .gridColumnAlignment(.trailing)
             } else {
@@ -2922,6 +3058,9 @@ struct DictionaryResultView: View {
     /// Strong's pane's dictionary menu does: the entry is then only its
     /// senses, always open, with nothing to fold it away by.
     var showsSummary = true
+    /// The entry's scroll id, which each outline row's is made from
+    /// (`DictionaryPickLanding.rowAnchor`); nil where nothing scrolls to a sense.
+    var rowAnchor: String? = nil
     let fontSize: Double
     let lineSpacing: Double
     let typeface: ProseTypeface
@@ -3005,6 +3144,7 @@ struct DictionaryResultView: View {
                     senseText(row.sense)
                 }
                 .padding(.leading, DictionaryOutlineMarks.indent(forDepth: row.depth))
+                .id(rowAnchor.map { DictionaryPickLanding.rowAnchor(entry: $0, row: index) } ?? "\(index)")
             }
         }
         .padding(.vertical, 8)

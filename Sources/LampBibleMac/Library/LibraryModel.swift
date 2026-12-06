@@ -13,6 +13,8 @@ struct DictionaryLookupRequest: Equatable {
     let keys: [String]
     /// The word in the verse that was clicked, when the lookup came from the reader.
     let word: String?
+    /// The word's lettered numbers, case kept (`LexiconLookupLink.subKeys`).
+    var subKeys: [String] = []
 }
 
 enum BiblicalOriginalLanguage: String, CaseIterable {
@@ -1318,12 +1320,12 @@ final class LibraryModel: ObservableObject {
         selectedVerseReference = reference
     }
 
-    func requestDictionaryLookup(keys: [String], word: String? = nil) {
+    func requestDictionaryLookup(keys: [String], word: String? = nil, subKeys: [String] = []) {
         let normalizedKeys = keys
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
             .filter { !$0.isEmpty }
         guard !normalizedKeys.isEmpty else { return }
-        dictionaryLookupRequest = DictionaryLookupRequest(keys: normalizedKeys, word: word)
+        dictionaryLookupRequest = DictionaryLookupRequest(keys: normalizedKeys, word: word, subKeys: subKeys)
 
         // Start the lookup on the click, rather than leaving it until the dictionary
         // pane exists. The pane's own load does not get a turn until the study column

@@ -277,7 +277,10 @@ struct ReaderVerseText {
             guard !keys.isEmpty,
                   let wordRange = taggedRange(from: wordScalars.lowerBound, to: wordScalars.upperBound),
                   case let word = result.mutableString.substring(with: wordRange),
-                  let lookup = LexiconLookupLink(keys: keys, reference: verse.id, word: word),
+                  let lookup = LexiconLookupLink(
+                      keys: keys, reference: verse.id, word: word,
+                      subKeys: LexiconLookupLink.subKeys(for: keys, in: covering)
+                  ),
                   let route = lookup.url?.absoluteString,
                   let range = taggedRange(
                       from: scalars.lowerBound,

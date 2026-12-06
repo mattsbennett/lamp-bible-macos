@@ -230,8 +230,12 @@ public struct LexiconLookupLink: Equatable, Sendable {
     /// which word it is answering about — a lookup can resolve to several Strong's
     /// keys, and several entries per key, which is unreadable without it.
     public let word: String?
+    /// The word's lettered numbers (`H1254A`), which say where in what the
+    /// plain keys find to open (`LampSubMeaning`). Never upper-cased: the
+    /// letter's case is part of the number (H2148z and H2148Z are two people).
+    public let subKeys: [String]
 
-    public init?(keys: [String], reference: Int, word: String? = nil) {
+    public init?(keys: [String], reference: Int, word: String? = nil, subKeys: [String] = []) {
         var seen: Set<String> = []
         let normalizedKeys = keys.compactMap { rawKey -> String? in
             let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -243,6 +247,22 @@ public struct LexiconLookupLink: Equatable, Sendable {
         self.reference = reference
         let trimmedWord = word?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.word = trimmedWord?.isEmpty == false ? trimmedWord : nil
+        var seenSubKeys: Set<String> = []
+        self.subKeys = subKeys.compactMap { rawKey -> String? in
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, seenSubKeys.insert(key).inserted else { return nil }
+            return key
+        }
+    }
+
+    /// The lettered numbers of the words in `annotations` for `keys`: each
+    /// word's own, for each of its plain keys that is looked up.
+    public static func subKeys(for keys: [String], in annotations: [LampVerseAnnotation]) -> [String] {
+        annotations.flatMap { annotation in
+            keys.compactMap {
+                LampSubMeaning.key(for: $0, strongs: annotation.strongs, subKey: annotation.subKey)
+            }
+        }
     }
 
     public init?(url: URL) {
@@ -255,7 +275,10 @@ public struct LexiconLookupLink: Equatable, Sendable {
             .filter { $0.name == "key" }
             .compactMap(\.value) ?? []
         let word = components.queryItems?.first { $0.name == "word" }?.value
-        self.init(keys: keys, reference: reference, word: word)
+        let subKeys = components.queryItems?
+            .filter { $0.name == "sub" }
+            .compactMap(\.value) ?? []
+        self.init(keys: keys, reference: reference, word: word, subKeys: subKeys)
     }
 
     public var url: URL? {
@@ -265,6 +288,7 @@ public struct LexiconLookupLink: Equatable, Sendable {
         components.queryItems = keys.map { URLQueryItem(name: "key", value: $0) }
             + [URLQueryItem(name: "reference", value: String(reference))]
             + (word.map { [URLQueryItem(name: "word", value: $0)] } ?? [])
+            + subKeys.map { URLQueryItem(name: "sub", value: $0) }
         return components.url
     }
 }

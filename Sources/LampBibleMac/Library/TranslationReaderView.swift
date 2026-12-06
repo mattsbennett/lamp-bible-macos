@@ -2149,7 +2149,7 @@ struct TranslationReaderView: View, Equatable {
         selectVerseFromReader(lookup.reference)
         // Queue the lookup before mounting the inspector. Its first rendered
         // instance can then adopt this exact request immediately on appearance.
-        model.requestDictionaryLookup(keys: lookup.keys, word: lookup.word)
+        model.requestDictionaryLookup(keys: lookup.keys, word: lookup.word, subKeys: lookup.subKeys)
         studyPane.tool = "dictionary"
         showingStudyInspector = true
     }
