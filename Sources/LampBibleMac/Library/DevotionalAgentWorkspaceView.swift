@@ -680,6 +680,84 @@ enum DevotionalAgentWorkspaceStore {
         return imported == artifact ? nil : artifact
     }
 
+    /// What a poll found of the agent's deck (`lookAtPresentation`).
+    struct PresentationLook: Sendable {
+        /// The deck's bytes, where they differ from the last deck taken in.
+        let changed: Data?
+        /// What Slide Studio has changed, to be handed to the next look.
+        let studioEditCheck: StudioEditCheck?
+    }
+
+    /// A poll's look at the agent's deck: its bytes, where they differ from
+    /// the deck last taken in. Where they don't, the workspace is told there
+    /// is nothing to take, once rather than at every poll, so an agent can
+    /// tell "Lamp has looked and there is no change" from "Lamp has not
+    /// looked yet", with what Slide Studio has changed since
+    /// (`studioEdits(in:store:known:)`).
+    @WritingWorkspaceFiles
+    static func lookAtPresentation(
+        in workspace: URL, store: LampPresentationDeckStore, studioEdits known: StudioEditCheck?
+    ) throws -> PresentationLook {
+        if let data = try changedPresentationData(in: workspace) {
+            return PresentationLook(changed: data, studioEditCheck: known)
+        }
+        let present = FileManager.default.fileExists(
+            atPath: workspace.appendingPathComponent(presentationFilename).path
+        )
+        let (edits, check) = studioEdits(in: workspace, store: store, known: known)
+        LampPresentationImportStatusStore.writeIfChanged(
+            LampPresentationImportStatus(
+                outcome: present ? .unchanged : .absent,
+                message: present ? "No change since the last import." : "No presentation.lampdeck in this workspace.",
+                studioEdits: edits
+            ),
+            in: workspace
+        )
+        return PresentationLook(changed: nil, studioEditCheck: check)
+    }
+
+    /// Records a deck that would not import. It has not undone anything the
+    /// writer did in Slide Studio, so what they changed is said beside it.
+    @WritingWorkspaceFiles
+    static func notePresentationFailed(
+        _ status: LampPresentationImportStatus,
+        in workspace: URL, store: LampPresentationDeckStore, studioEdits known: StudioEditCheck?
+    ) -> StudioEditCheck? {
+        var status = status
+        let (edits, check) = studioEdits(in: workspace, store: store, known: known)
+        status.studioEdits = edits
+        LampPresentationImportStatusStore.writeIfChanged(status, in: workspace)
+        return check
+    }
+
+    /// What Slide Studio has changed since Lamp last wrote this workspace's
+    /// deck, or nil when the two still agree, with the check to hand the
+    /// next look.
+    ///
+    /// Gated on the deck file's size and modification date. The workspace is
+    /// looked at several times a second, and a deck carrying a talk's notes is
+    /// not cheap to decode — so the file is read again only when it has moved,
+    /// and the last answer (`known`) stands until then.
+    ///
+    /// Empty becomes nil deliberately: the status file says what the writer
+    /// has changed, and a section listing nothing would read as a warning
+    /// rather than the absence of one.
+    @WritingWorkspaceFiles
+    private static func studioEdits(
+        in workspace: URL, store: LampPresentationDeckStore, known: StudioEditCheck?
+    ) -> (edits: LampPresentationImportStatus.StudioEdits?, check: StudioEditCheck?) {
+        guard let deckID = LampPresentationImportStatusStore.read(in: workspace)
+            .flatMap({ $0.deckID ?? $0.lastImport?.deckID }),
+            let stamp = LampPresentationStudioEdits.stamp(deckID: deckID, store: store)
+        else { return (nil, known) }
+        if let known, known.deckID == deckID, known.stamp == stamp {
+            return (known.edits, known)
+        }
+        let found = LampPresentationStudioEdits.edits(in: workspace, deckID: deckID, store: store)
+        let edits = (found?.isEmpty ?? true) ? nil : found
+        return (edits, StudioEditCheck(deckID: deckID, stamp: stamp, edits: edits))
+    }
+
     @WritingWorkspaceFiles
     static func markPresentationImported(_ data: Data, in workspace: URL) throws {
         let markerURL = presentationImportMarkerURL(in: workspace)
@@ -1348,6 +1426,13 @@ enum DevotionalAgentWorkspaceStore {
 final class WritingWorkspaceWork {
     /// The editor's text as it stands. Set before each job is asked for.
     var editorText = ""
+    /// Where the pane last saw the workspace and the writing agree: the
+    /// marker each pass leaves. Kept here rather than as the pane's state,
+    /// as nothing draws it: each synchronise moves it, one at every pause in
+    /// the typing, and as state each move drew the pane, its chat and every
+    /// message row in view, 12–18 ms on the main thread as the writer
+    /// paused.
+    var lastSyncedDraft: String?
     private var tail: Task<Void, Never>?
     private var pollWaiting = false
 
@@ -1475,6 +1560,36 @@ final class WritingWorkspaceWork {
         }
         throw WritingKeptMoving()
     }
+}
+
+/// What the assistant pane's poll keeps between its passes and never draws.
+///
+/// A reference held in `@State`, not state of its own: the poll runs every
+/// 400 ms, and each assignment to the pane's state drew the pane again, and
+/// with it the chat and every message row in view, about 10 ms a pass on
+/// the main thread with nothing on screen changing. Read through the
+/// reference, it is also live in the long-lived task the poll runs in.
+@MainActor
+final class AgentPanePoll {
+    /// A deck is being taken in, so a poll that comes round meanwhile
+    /// leaves it alone rather than importing the same deck again.
+    var isImportingPresentation = false
+    /// The last answer about what Slide Studio has changed, and the state
+    /// of the library's deck file it was worked out from
+    /// (`DevotionalAgentWorkspaceStore.lookAtPresentation`).
+    var studioEditCheck: StudioEditCheck?
+    /// The state of the revision folder the pane's history was read from.
+    /// Reading the history decodes every file in it, so the poll compares
+    /// this first and reads only when the history has moved.
+    var loadedRevisionsToken: DevotionalAgentRevisionStore.HistoryToken?
+}
+
+/// What Slide Studio has changed in a writing's deck since Lamp last wrote
+/// it, and the deck file's state when that was worked out.
+struct StudioEditCheck: Sendable {
+    let deckID: String
+    let stamp: LampPresentationStudioEdits.Stamp
+    let edits: LampPresentationImportStatus.StudioEdits?
 }
 
 /// The small shared surface the writing editor needs in order to discover companion
@@ -1711,12 +1826,19 @@ struct DevotionalAgentWorkspaceView: View {
         get { draftSync.left }
         nonmutating set { draftSync.left = newValue }
     }
-    @State private var lastSyncedDraft: String?
-    @State private var revisions: [DevotionalAgentRevision] = []
-    /// The state of the revision folder the loaded `revisions` were read from.
-    /// Reading them decodes every file in it, so the refresh loop compares this
-    /// first and reads only when the history has actually moved.
-    @State private var loadedRevisionsToken: DevotionalAgentRevisionStore.HistoryToken?
+    /// Where this pane last saw the workspace and the writing agree, kept
+    /// in `work` (`WritingWorkspaceWork.lastSyncedDraft`).
+    private var lastSyncedDraft: String? {
+        get { work.lastSyncedDraft }
+        nonmutating set { work.lastSyncedDraft = newValue }
+    }
+    /// The history as the pane last read it, held where only the views that
+    /// show it read it (`WorkspaceHistory`).
+    @State private var history = WorkspaceHistory()
+    private var revisions: [DevotionalAgentRevision] {
+        get { history.revisions }
+        nonmutating set { history.revisions = newValue }
+    }
     @State private var errorMessage: String?
     /// Settings in the writing that would run something on opening the
     /// Terminal, waiting on the person's answer.
@@ -1781,22 +1903,8 @@ struct DevotionalAgentWorkspaceView: View {
     /// said, for the reader: on screen only, never in the workspace, which
     /// holds nothing worked out from a module (record 0110).
     @State private var libraryChartNotes: [LampPresentationDeckIssue] = []
-    /// The last answer about what Slide Studio has changed, and the state of
-    /// the library's deck file when it was worked out.
-    ///
-    /// The workspace is looked at several times a second and decoding a deck
-    /// with its notes in it is not cheap, so the file is read again only when
-    /// its size or modification date has moved.
-    @State private var studioEditCheck: (
-        deckID: String,
-        stamp: LampPresentationStudioEdits.Stamp,
-        edits: LampPresentationImportStatus.StudioEdits?
-    )?
-    /// An import is already running. The workspace is polled several times a
-    /// second and taking a deck in is no longer instant — a chart's values
-    /// come from the library — so without this two polls could import the same
-    /// deck at once.
-    @State private var isImportingPresentation = false
+    /// What the poll keeps between passes and never draws (`AgentPanePoll`).
+    @State private var panePoll = AgentPanePoll()
 
     private var selectedProvider: AIProviderCLI {
         AIProviderCLI(
@@ -2070,11 +2178,13 @@ struct DevotionalAgentWorkspaceView: View {
             refreshBundledSkills()
         }
         .sheet(isPresented: $showingRevisionHistory) {
-            DevotionalAgentRevisionHistoryView(
-                documentTitle: "Main Prose",
-                revisions: revisions
-            ) { markdown in
-                Task { await restoreRevision(markdown) }
+            OwnObservationScope {
+                DevotionalAgentRevisionHistoryView(
+                    documentTitle: "Main Prose",
+                    revisions: revisions
+                ) { markdown in
+                    Task { await restoreRevision(markdown) }
+                }
             }
         }
     }
@@ -2271,11 +2381,13 @@ struct DevotionalAgentWorkspaceView: View {
                     .foregroundStyle(isSynchronized ? .green : .secondary)
                 }
                 Spacer()
-                Button("Revisions (\(revisions.count))", systemImage: "clock.arrow.circlepath") {
-                    showingRevisionHistory = true
+                OwnObservationScope {
+                    Button("Revisions (\(revisions.count))", systemImage: "clock.arrow.circlepath") {
+                        showingRevisionHistory = true
+                    }
+                    .disabled(revisions.isEmpty)
+                    .help("Review or restore agent changes")
                 }
-                .disabled(revisions.isEmpty)
-                .help("Review or restore agent changes")
             }
             .controlSize(.small)
             Text("Changes stay synchronized with the writing editor. Saved and agent edits remain reversible in each Markdown tab’s history.")
@@ -2994,10 +3106,11 @@ struct DevotionalAgentWorkspaceView: View {
             }
             Task { await refreshWorkspaceMetadata(in: workspaceURL) }
             Task { await importPresentationArtifactIfNeeded(in: workspaceURL) }
-            collectTerminalTurns(in: workspaceURL)
-            refreshErrorMessage = nil
+            await collectTerminalTurnsIfAny(in: workspaceURL)
+            if refreshErrorMessage != nil { refreshErrorMessage = nil }
         } catch {
-            refreshErrorMessage = error.localizedDescription
+            let message = error.localizedDescription
+            if refreshErrorMessage != message { refreshErrorMessage = message }
         }
     }
 
@@ -3272,7 +3385,7 @@ struct DevotionalAgentWorkspaceView: View {
         if let loaded = try? DevotionalAgentRevisionStore.revisions(in: workspace),
            loaded != revisions {
             revisions = loaded
-            loadedRevisionsToken = DevotionalAgentRevisionStore.historyToken(in: workspace)
+            panePoll.loadedRevisionsToken = DevotionalAgentRevisionStore.historyToken(in: workspace)
         }
     }
 
@@ -3314,7 +3427,7 @@ struct DevotionalAgentWorkspaceView: View {
             // on elsewhere is installed again, and the instructions follow.
             try? await DevotionalAgentWorkspaceStore.refreshBundledSkills(in: workspace)
         }
-        reloadRevisionsIfChanged(in: workspace)
+        await reloadRevisionsIfChanged(in: workspace)
     }
 
     /// Reads the history when the revision folder has moved since the loaded
@@ -3322,14 +3435,23 @@ struct DevotionalAgentWorkspaceView: View {
     /// both sides of every change; at 400ms intervals it was the most expensive
     /// thing the pane did, and most passes find nothing new.
     ///
+    /// The folder is listed away from the main thread too: a long history is
+    /// hundreds of files, and listing them took 1.5 ms of every pass. A
+    /// listing overtaken by a write the pane made (`refreshAfterWriting`)
+    /// costs one read of the history more, never a stale one: the history is
+    /// read after the listing, from the disk.
+    ///
     /// The token is taken as read before the read finishes, so the ticks arriving
     /// while it runs don't queue the same read behind it. A read that then fails
     /// waits for the next change to the folder rather than retrying — it can only
     /// fail if the folder went away, which is itself such a change.
-    private func reloadRevisionsIfChanged(in workspace: URL) {
-        let token = DevotionalAgentRevisionStore.historyToken(in: workspace)
-        guard token != loadedRevisionsToken else { return }
-        loadedRevisionsToken = token
+    private func reloadRevisionsIfChanged(in workspace: URL) async {
+        let token = await Task.detached(priority: .utility) {
+            DevotionalAgentRevisionStore.historyToken(in: workspace)
+        }.value
+        let poll = panePoll
+        guard workspace == workspaceURL, token != poll.loadedRevisionsToken else { return }
+        poll.loadedRevisionsToken = token
         Task {
             guard let loaded = try? await DevotionalAgentRevisionHistory.shared.revisions(
                 in: workspace
@@ -3340,7 +3462,7 @@ struct DevotionalAgentWorkspaceView: View {
             // put the older list back, and because the token had moved on
             // with it, no later pass read again — the restore stayed
             // missing from the history until the pane was reopened.
-            guard loadedRevisionsToken == token else { return }
+            guard poll.loadedRevisionsToken == token else { return }
             if loaded != revisions { revisions = loaded }
         }
     }
@@ -3376,33 +3498,21 @@ struct DevotionalAgentWorkspaceView: View {
     /// below matters: without it a slow import could be started again while
     /// the first was still saving, and both would write the same deck.
     private func importPresentationArtifactIfNeeded(in workspace: URL) async {
-        guard !isImportingPresentation else { return }
-        isImportingPresentation = true
-        defer { isImportingPresentation = false }
+        let poll = panePoll
+        guard !poll.isImportingPresentation else { return }
+        poll.isImportingPresentation = true
+        defer { poll.isImportingPresentation = false }
         let store = LampPresentationDeckStore(rootURL: libraryRootURL)
         do {
-            guard let data = try await DevotionalAgentWorkspaceStore.changedPresentationData(
-                in: workspace
-            ) else {
-                // Nothing to take. Say so once rather than on every poll, so an
-                // agent can tell "Lamp has looked and there is no change" from
-                // "Lamp has not looked yet".
-                let artifact = workspace.appendingPathComponent(
-                    DevotionalAgentWorkspaceStore.presentationFilename
-                )
-                let present = FileManager.default.fileExists(atPath: artifact.path)
-                LampPresentationImportStatusStore.writeIfChanged(
-                    LampPresentationImportStatus(
-                        outcome: present ? .unchanged : .absent,
-                        message: present
-                            ? "No change since the last import."
-                            : "No presentation.lampdeck in this workspace.",
-                        studioEdits: studioEdits(in: workspace, store: store)
-                    ),
-                    in: workspace
-                )
-                return
-            }
+            // Compared with the deck last taken and, where there is nothing
+            // to take, said so in the workspace, all on the files' owner:
+            // here, a pass read and decoded the status twice on the main
+            // thread to find nothing had changed.
+            let look = try await DevotionalAgentWorkspaceStore.lookAtPresentation(
+                in: workspace, store: store, studioEdits: poll.studioEditCheck
+            )
+            poll.studioEditCheck = look.studioEditCheck
+            guard let data = look.changed else { return }
             // What reaches the workspace carries nothing worked out from a
             // module (record 0110); the library's chart notes stay on screen.
             let outcome = try await LampWorkspaceDeckImport.run(
@@ -3421,53 +3531,22 @@ struct DevotionalAgentWorkspaceView: View {
             )
             SlideStudioInbox.shared.deckFilesChanged()
             try await DevotionalAgentWorkspaceStore.markPresentationImported(data, in: workspace)
-            studioEditCheck = nil
-            presentationStatus = outcome.status.message
-            libraryChartNotes = outcome.libraryChartIssues
+            poll.studioEditCheck = nil
+            if presentationStatus != outcome.status.message { presentationStatus = outcome.status.message }
+            if libraryChartNotes != outcome.libraryChartIssues { libraryChartNotes = outcome.libraryChartIssues }
         } catch {
-            presentationStatus = "Deck not imported: \(error.localizedDescription)"
-            libraryChartNotes = []
-            var status = LampPresentationImportStatus(
-                issues: presentationIssues(in: error),
-                outcome: .failed,
-                message: "Deck not imported: \(error.localizedDescription)"
+            // A deck that fails fails again at every pass until the agent
+            // writes another, so each is assigned only as it changes.
+            let message = "Deck not imported: \(error.localizedDescription)"
+            if presentationStatus != message { presentationStatus = message }
+            if !libraryChartNotes.isEmpty { libraryChartNotes = [] }
+            poll.studioEditCheck = await DevotionalAgentWorkspaceStore.notePresentationFailed(
+                LampPresentationImportStatus(
+                    issues: presentationIssues(in: error), outcome: .failed, message: message
+                ),
+                in: workspace, store: store, studioEdits: poll.studioEditCheck
             )
-            // A deck that would not import has not undone anything the writer
-            // did in the editor, so the warning has to survive the failure.
-            status.studioEdits = studioEdits(in: workspace, store: store)
-            LampPresentationImportStatusStore.writeIfChanged(status, in: workspace)
         }
-    }
-
-    /// What Slide Studio has changed since Lamp last wrote this workspace's
-    /// deck, or nil when the two still agree.
-    ///
-    /// Gated on the deck file's size and modification date. The workspace is
-    /// looked at several times a second, and a deck carrying a talk's notes is
-    /// not cheap to decode — so the file is read again only when it has moved,
-    /// and the last answer stands until then.
-    ///
-    /// Empty becomes nil deliberately: the status file says what the writer
-    /// has changed, and a section listing nothing would read as a warning
-    /// rather than the absence of one.
-    private func studioEdits(
-        in workspace: URL,
-        store: LampPresentationDeckStore
-    ) -> LampPresentationImportStatus.StudioEdits? {
-        guard let deckID = LampPresentationImportStatusStore.read(in: workspace)
-            .flatMap({ $0.deckID ?? $0.lastImport?.deckID }),
-            let stamp = LampPresentationStudioEdits.stamp(deckID: deckID, store: store)
-        else { return nil }
-
-        if let check = studioEditCheck, check.deckID == deckID, check.stamp == stamp {
-            return check.edits
-        }
-        let found = LampPresentationStudioEdits.edits(
-            in: workspace, deckID: deckID, store: store
-        )
-        let edits = (found?.isEmpty ?? true) ? nil : found
-        studioEditCheck = (deckID, stamp, edits)
-        return edits
     }
 
     /// The prose a manuscript-following deck's notes are resolved against.
@@ -3847,6 +3926,32 @@ struct DevotionalAgentWorkspaceView: View {
             workspace: workspace,
             installID: LampInstallIdentity.current()
         ) else { return }
+        takeInTerminalTurns(result, in: workspace)
+    }
+
+    /// The poll's collection of Terminal turns. The capture folder is listed
+    /// away from the main thread first, and read here only where it holds a
+    /// file: read here at every pass, the launch record was decoded and the
+    /// folder listed on the main thread to find it empty, nearly always.
+    ///
+    /// Nothing is lost to the listing. Only a read here takes a file away,
+    /// so one that lands after the listing is still there for the next
+    /// pass, 400 ms on, as it would have been had it landed after the read.
+    private func collectTerminalTurnsIfAny(in workspace: URL) async {
+        let waiting = await Task.detached(priority: .utility) {
+            AgentTerminalCaptureStore.hasCaptures(in: workspace)
+        }.value
+        guard waiting else {
+            // What reading an empty folder comes to: nothing taken in,
+            // though a session silent for long enough is now overdue.
+            takeInTerminalTurns(AgentTerminalIngestResult(), in: workspace)
+            return
+        }
+        collectTerminalTurns(in: workspace)
+    }
+
+    /// What a read of the capture folder found, taken into the pane.
+    private func takeInTerminalTurns(_ result: AgentTerminalIngestResult, in workspace: URL) {
         if result.integrationReported, let provider = terminalCapture.provider {
             AgentTerminalIntegrationMemory.forProvider(provider.wireProvider)?.recordRun()
         }
@@ -4480,6 +4585,16 @@ private struct TerminalLaunchCheckSheet: View {
         .padding(18)
         .frame(width: 520)
     }
+}
+
+/// The workspace's history as the pane last read it, apart from the pane's
+/// state, so that a revision recorded draws the views that show the history,
+/// not the whole pane: an autosave records one at every pause in the typing,
+/// and as the pane's state each drew the pane, its chat and every message row
+/// in view.
+@MainActor @Observable
+final class WorkspaceHistory {
+    var revisions: [DevotionalAgentRevision] = []
 }
 
 /// The draft the workspace last left, apart from the pane's state, so that

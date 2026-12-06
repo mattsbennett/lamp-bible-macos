@@ -325,6 +325,16 @@ public enum AgentTerminalCaptureStore {
         return try? JSONDecoder().decode(AgentTerminalLaunchRecord.self, from: data)
     }
 
+    /// Whether the capture folder holds anything `ingest` could read: a
+    /// file a Terminal's hooks left, for any provider. Only the folder's
+    /// names are read, so a poll can ask this away from the main thread
+    /// before reading anything there. It never says no where `ingest` would
+    /// find a file, and a yes `ingest` finds nothing behind costs one read.
+    public static func hasCaptures(in workspace: URL) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: captureDirectory(in: workspace).path)) ?? []
+        return names.contains { $0.hasSuffix(".json") }
+    }
+
     /// Reads every captured file for the launched provider, in the order the
     /// events happened, folds them into the transcript, and removes them.
     ///

@@ -68,6 +68,8 @@ struct WorkspacePollingFreshnessTests {
         "refreshWorkspaceMetadata",
         "importPresentationArtifactIfNeeded",
         "collectTerminalTurns",
+        "collectTerminalTurnsIfAny",
+        "takeInTerminalTurns",
         // The notes are resolved in `LampWorkspaceDeckImport.run`, against
         // the text this reads from the workspace (record 0110).
         "manuscript",

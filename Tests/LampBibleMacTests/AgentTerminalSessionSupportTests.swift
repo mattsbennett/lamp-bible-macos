@@ -281,6 +281,35 @@ struct AgentTerminalIngestTests {
         #expect(result.absorbedMessageCount == 1)
     }
 
+    /// The assistant pane's poll lists the capture folder away from the
+    /// main thread and reads it only where this says a file waits, so it
+    /// must say so wherever `ingest` would read one: for each provider's
+    /// captures, until they are read.
+    @Test func aWaitingCaptureIsSeenForEachProviderUntilItIsRead() throws {
+        for (providerID, prefix, payload) in [
+            ("claude", "claude", CapturedPayloads.claudePrompt),
+            ("codex", "codex", CapturedPayloads.codexPrompt),
+            ("openCode", "opencode", CapturedPayloads.openCodeMessages),
+        ] {
+            let workspace = try makeWorkspace()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "no capture folder yet")
+            try AgentTerminalCaptureStore.saveLaunchRecord(
+                AgentTerminalLaunchRecord(providerID: providerID, launchedAt: Date()), in: workspace
+            )
+            try FileManager.default.createDirectory(
+                at: AgentTerminalCaptureStore.captureDirectory(in: workspace), withIntermediateDirectories: true
+            )
+            #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "an empty capture folder")
+
+            try capture([(prefix, payload)], in: workspace)
+            #expect(AgentTerminalCaptureStore.hasCaptures(in: workspace), "\(prefix)'s capture was not seen")
+            let result = try AgentTerminalCaptureStore.ingest(workspace: workspace, installID: "mac-a")
+            #expect(result.absorbedMessageCount > 0, "\(prefix)'s capture was not read")
+            #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "\(prefix)'s capture is still seen once read")
+        }
+    }
+
     @Test func withoutALaunchRecordNothingIsRead() throws {
         let workspace = try makeWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }
