@@ -83,6 +83,46 @@ struct AgentPanePollTests {
         #expect(source.contains("OwnObservationScope {\n                    Button(\"Revisions ("), "the history's button reads it in the pane's own scope")
     }
 
+    // MARK: - The history
+
+    private func token(_ count: Int) throws -> DevotionalAgentRevisionStore.HistoryToken {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent(".lamp/revisions", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0..<count {
+            try Data("{}".utf8).write(to: folder.appendingPathComponent("\(index).json"))
+        }
+        return DevotionalAgentRevisionStore.historyToken(in: workspace)
+    }
+
+    /// The history's folder is listed away from the main thread, so a
+    /// listing can come back after a read it would repeat, or after the pane
+    /// installed a history of its own. Taken up then, it set the held state
+    /// back to its own, and a read from before a restore passed the check
+    /// and put the history from before the restore back.
+    @Test func aListingOvertakenByAReadOrARestoreIsDropped() throws {
+        let a = try token(1), b = try token(2)
+        #expect(a != b)
+        let poll = AgentPanePoll()
+
+        let first = poll.historyListing()
+        let second = poll.historyListing()
+        let read = try #require(poll.historyRead(listedAt: first, found: a), "a moved folder is read")
+        poll.historyInstalled(at: b)  // a restore installs its own history
+        #expect(poll.historyRead(listedAt: second, found: a) == nil, "a listing from before the restore was taken up")
+        #expect(!poll.mayShowHistory(read: read), "a read from before the restore was shown over it")
+
+        // The next pass lists afresh, finds what the restore left, and
+        // reads nothing; once the folder moves again, it reads.
+        #expect(poll.historyRead(listedAt: poll.historyListing(), found: b) == nil)
+        let next = try #require(poll.historyRead(listedAt: poll.historyListing(), found: a))
+        #expect(poll.mayShowHistory(read: next))
+        let newer = try #require(poll.historyRead(listedAt: poll.historyListing(), found: b))
+        #expect(!poll.mayShowHistory(read: next), "an older read was shown after a newer one was asked for")
+        #expect(poll.mayShowHistory(read: newer))
+    }
+
     // MARK: - The agent's deck
 
     /// A look that finds the deck as it was last taken takes nothing and says
@@ -156,6 +196,33 @@ struct AgentPanePollTests {
             third.studioEditCheck?.edits?.changedSlideIDs == ["slide-1", "slide-2"],
             "a save in Slide Studio was not seen"
         )
+    }
+
+    /// A failure is not written over a deck taken in since: with the writing
+    /// open in two windows, one can take a corrected deck while the other's
+    /// failure waits for the files.
+    @Test func aFailureIsNotWrittenOverADeckTakenSince() async throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = LampPresentationDeckStore(rootURL: workspace.appendingPathComponent("library", isDirectory: true))
+        let corrected = Data("corrected deck".utf8)
+        try writeArtifact(corrected, in: workspace)
+        try await DevotionalAgentWorkspaceStore.markPresentationImported(corrected, in: workspace)
+        LampPresentationImportStatusStore.write(
+            LampPresentationImportStatus(outcome: .imported, message: "Imported."), in: workspace
+        )
+        _ = await DevotionalAgentWorkspaceStore.notePresentationFailed(
+            LampPresentationImportStatus(issues: [], outcome: .failed, message: "Deck not imported: no."),
+            in: workspace, store: store, studioEdits: nil
+        )
+        #expect(LampPresentationImportStatusStore.read(in: workspace)?.outcome == .imported)
+
+        try writeArtifact(Data("a broken deck".utf8), in: workspace)
+        _ = await DevotionalAgentWorkspaceStore.notePresentationFailed(
+            LampPresentationImportStatus(issues: [], outcome: .failed, message: "Deck not imported: no."),
+            in: workspace, store: store, studioEdits: nil
+        )
+        #expect(LampPresentationImportStatusStore.read(in: workspace)?.outcome == .failed, "a failure went unrecorded")
     }
 
     /// A deck that would not import is recorded with what Slide Studio

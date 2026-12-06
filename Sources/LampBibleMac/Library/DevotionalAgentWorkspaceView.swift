@@ -718,11 +718,26 @@ enum DevotionalAgentWorkspaceStore {
 
     /// Records a deck that would not import. It has not undone anything the
     /// writer did in Slide Studio, so what they changed is said beside it.
+    ///
+    /// Not where the deck there now is the one last taken in: the writing
+    /// open in another window can have taken a corrected deck while this
+    /// waited for the files, and the failure would be written over its
+    /// import, about a deck no longer there.
     @WritingWorkspaceFiles
     static func notePresentationFailed(
         _ status: LampPresentationImportStatus,
         in workspace: URL, store: LampPresentationDeckStore, studioEdits known: StudioEditCheck?
     ) -> StudioEditCheck? {
+        // Asked apart from whether the deck could be read: a deck that
+        // couldn't be is a failure to record.
+        let takenSince: Bool
+        do {
+            takenSince = try changedPresentationData(in: workspace) == nil
+                && FileManager.default.fileExists(atPath: workspace.appendingPathComponent(presentationFilename).path)
+        } catch {
+            takenSince = false
+        }
+        guard !takenSince else { return known }
         var status = status
         let (edits, check) = studioEdits(in: workspace, store: store, known: known)
         status.studioEdits = edits
@@ -1578,10 +1593,44 @@ final class AgentPanePoll {
     /// of the library's deck file it was worked out from
     /// (`DevotionalAgentWorkspaceStore.lookAtPresentation`).
     var studioEditCheck: StudioEditCheck?
+    /// The poll is looking for Terminal turns now, so a pass that comes
+    /// round while a listing is held up starts no second one.
+    var isLookingForTurns = false
     /// The state of the revision folder the pane's history was read from.
     /// Reading the history decodes every file in it, so the poll compares
     /// this first and reads only when the history has moved.
-    var loadedRevisionsToken: DevotionalAgentRevisionStore.HistoryToken?
+    private(set) var loadedRevisionsToken: DevotionalAgentRevisionStore.HistoryToken?
+    /// Moved by every read of the history asked for and every history
+    /// installed, so a listing or a read can tell whether one came after it.
+    private var historyGeneration = 0
+
+    /// The history's folder is about to be listed; hand the answer to
+    /// `historyRead(listedAt:found:)`.
+    func historyListing() -> Int { historyGeneration }
+
+    /// Whether a listing begun at `began` that found `token` calls for the
+    /// history to be read, and if so the read's ticket. It doesn't where the
+    /// history held was read from that state, nor where a read was asked
+    /// for or a history installed since the listing began: the listing may
+    /// be older than either, and taken up it would set the held state back
+    /// and let a read from before them install its older history.
+    func historyRead(listedAt began: Int, found token: DevotionalAgentRevisionStore.HistoryToken) -> Int? {
+        guard began == historyGeneration, token != loadedRevisionsToken else { return nil }
+        historyGeneration += 1
+        loadedRevisionsToken = token
+        return historyGeneration
+    }
+
+    /// Whether the read with `ticket` is still the newest asked for, with
+    /// no history installed since, so what it read may be shown.
+    func mayShowHistory(read ticket: Int) -> Bool { ticket == historyGeneration }
+
+    /// The pane installed a history it read itself, from the folder as
+    /// `token` says it stands.
+    func historyInstalled(at token: DevotionalAgentRevisionStore.HistoryToken) {
+        historyGeneration += 1
+        loadedRevisionsToken = token
+    }
 }
 
 /// What Slide Studio has changed in a writing's deck since Lamp last wrote
@@ -3106,7 +3155,7 @@ struct DevotionalAgentWorkspaceView: View {
             }
             Task { await refreshWorkspaceMetadata(in: workspaceURL) }
             Task { await importPresentationArtifactIfNeeded(in: workspaceURL) }
-            await collectTerminalTurnsIfAny(in: workspaceURL)
+            Task { await collectTerminalTurnsIfAny(in: workspaceURL) }
             if refreshErrorMessage != nil { refreshErrorMessage = nil }
         } catch {
             let message = error.localizedDescription
@@ -3385,7 +3434,7 @@ struct DevotionalAgentWorkspaceView: View {
         if let loaded = try? DevotionalAgentRevisionStore.revisions(in: workspace),
            loaded != revisions {
             revisions = loaded
-            panePoll.loadedRevisionsToken = DevotionalAgentRevisionStore.historyToken(in: workspace)
+            panePoll.historyInstalled(at: DevotionalAgentRevisionStore.historyToken(in: workspace))
         }
     }
 
@@ -3437,21 +3486,21 @@ struct DevotionalAgentWorkspaceView: View {
     ///
     /// The folder is listed away from the main thread too: a long history is
     /// hundreds of files, and listing them took 1.5 ms of every pass. A
-    /// listing overtaken by a write the pane made (`refreshAfterWriting`)
-    /// costs one read of the history more, never a stale one: the history is
-    /// read after the listing, from the disk.
+    /// listing overtaken by a read asked for or a history installed since it
+    /// began is dropped (`AgentPanePoll.historyRead`), and the next pass
+    /// lists again.
     ///
     /// The token is taken as read before the read finishes, so the ticks arriving
     /// while it runs don't queue the same read behind it. A read that then fails
     /// waits for the next change to the folder rather than retrying — it can only
     /// fail if the folder went away, which is itself such a change.
     private func reloadRevisionsIfChanged(in workspace: URL) async {
+        let poll = panePoll
+        let began = poll.historyListing()
         let token = await Task.detached(priority: .utility) {
             DevotionalAgentRevisionStore.historyToken(in: workspace)
         }.value
-        let poll = panePoll
-        guard workspace == workspaceURL, token != poll.loadedRevisionsToken else { return }
-        poll.loadedRevisionsToken = token
+        guard workspace == workspaceURL, let ticket = poll.historyRead(listedAt: began, found: token) else { return }
         Task {
             guard let loaded = try? await DevotionalAgentRevisionHistory.shared.revisions(
                 in: workspace
@@ -3462,7 +3511,7 @@ struct DevotionalAgentWorkspaceView: View {
             // put the older list back, and because the token had moved on
             // with it, no later pass read again — the restore stayed
             // missing from the history until the pane was reopened.
-            guard poll.loadedRevisionsToken == token else { return }
+            guard poll.mayShowHistory(read: ticket) else { return }
             if loaded != revisions { revisions = loaded }
         }
     }
@@ -3934,13 +3983,25 @@ struct DevotionalAgentWorkspaceView: View {
     /// file: read here at every pass, the launch record was decoded and the
     /// folder listed on the main thread to find it empty, nearly always.
     ///
-    /// Nothing is lost to the listing. Only a read here takes a file away,
-    /// so one that lands after the listing is still there for the next
-    /// pass, 400 ms on, as it would have been had it landed after the read.
+    /// Nothing is lost to the listing. Only a read of the folder takes a
+    /// file away, so one that lands after the listing is still there for
+    /// the next pass, 400 ms on, as it would have been had it landed after
+    /// the read.
+    ///
+    /// Asked beside the draft's pass rather than inside it, so a listing
+    /// held up by the disk holds up nothing else, and one at a time. A pane
+    /// that has gone, or moved to another writing, while its listing was
+    /// away reads nothing: what it read would be taken into a pane nobody
+    /// sees, and a Terminal started in a new pane would never hear of it.
     private func collectTerminalTurnsIfAny(in workspace: URL) async {
+        let poll = panePoll
+        guard !poll.isLookingForTurns else { return }
+        poll.isLookingForTurns = true
+        defer { poll.isLookingForTurns = false }
         let waiting = await Task.detached(priority: .utility) {
             AgentTerminalCaptureStore.hasCaptures(in: workspace)
         }.value
+        guard !paneLifetime.isGone, workspace == workspaceURL else { return }
         guard waiting else {
             // What reading an empty folder comes to: nothing taken in,
             // though a session silent for long enough is now overdue.

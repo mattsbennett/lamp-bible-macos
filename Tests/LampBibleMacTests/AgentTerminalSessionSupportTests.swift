@@ -310,6 +310,22 @@ struct AgentTerminalIngestTests {
         }
     }
 
+    /// A capture `ingest` would never read, another provider's left from an
+    /// earlier launch or one with no launch at all, isn't taken for one
+    /// waiting: the poll would read the folder at every pass for it.
+    @Test func onlyTheLaunchedProvidersCaptureIsSeenWaiting() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try capture([("claude", CapturedPayloads.claudePrompt)], in: workspace)
+        #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "a capture with no launch to read it")
+        try AgentTerminalCaptureStore.saveLaunchRecord(
+            AgentTerminalLaunchRecord(providerID: "codex", launchedAt: Date()), in: workspace
+        )
+        #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "Claude's capture under a Codex launch")
+        try capture([("codex", CapturedPayloads.codexPrompt)], in: workspace)
+        #expect(AgentTerminalCaptureStore.hasCaptures(in: workspace))
+    }
+
     @Test func withoutALaunchRecordNothingIsRead() throws {
         let workspace = try makeWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }

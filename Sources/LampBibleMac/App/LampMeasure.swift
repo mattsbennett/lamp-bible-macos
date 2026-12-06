@@ -1031,26 +1031,36 @@ extension LampMeasure {
         private(set) var turns: [[Double]] = []
         private var observer: CFRunLoopObserver?
 
+        /// When the turn running now woke.
+        private var woke = 0.0
+
         func start() {
             guard observer == nil else { return }
-            var woke = TypingClock.now()
+            woke = TypingClock.now()
             let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
             let made = CFRunLoopObserverCreateWithHandler(nil, activities, true, Int.max) { [weak self] _, activity in
                 let now = TypingClock.now()
-                if activity == .afterWaiting {
-                    woke = now
-                } else {
-                    MainActor.assumeIsolated { self?.turns.append([woke, now - woke]) }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if activity == .afterWaiting {
+                        self.woke = now
+                    } else {
+                        self.turns.append([self.woke, now - self.woke])
+                    }
                 }
             }
             observer = made
             CFRunLoopAddObserver(CFRunLoopGetMain(), made, .commonModes)
         }
 
+        /// Stops, noting the turn it stops in up to now, so a poll that ran
+        /// earlier in that turn is counted with its time.
         func stop() {
             guard let observer else { return }
             CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
             self.observer = nil
+            let now = TypingClock.now()
+            turns.append([woke, now - woke])
         }
     }
 
