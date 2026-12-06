@@ -1441,7 +1441,7 @@ struct DevotionalEditorView: View, Equatable {
         guard !isEditingVisually else {
             return WritingEditorFocus(
                 documentPath: path, documentName: name, isVisual: true,
-                selectedText: focusFeed.visualSelectedText
+                selectedText: focusFeed.visualSelectedText(in: selectedWorkspaceDocumentID)
             )
         }
         // The text only while something is selected: a key moves the
@@ -1473,12 +1473,15 @@ struct DevotionalEditorView: View, Equatable {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let tipTapCoordinator else { return }
             if showingAgentWorkspace {
+                // The document whose page is asked, which its answer is
+                // kept with.
+                let document = selectedWorkspaceDocumentID
                 tipTapCoordinator.getSelectedText { text in
                     // Only the latest read: one from before a switch of
                     // document would hand the assistant the last one's words.
                     guard readID == pending.id else { return }
                     let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if focusFeed.visualSelectedText != text { focusFeed.visualSelectedText = text }
+                    focusFeed.setVisualSelection(text, in: document)
                 }
             }
             // The page's selection as WebKit reads it, a line break a
@@ -1766,7 +1769,7 @@ struct DevotionalEditorView: View, Equatable {
             }
         }
         .onChange(of: selectedWorkspaceDocumentID) {
-            if !focusFeed.visualSelectedText.isEmpty { focusFeed.visualSelectedText = "" }
+            focusFeed.setVisualSelection("", in: selectedWorkspaceDocumentID)
             status.selectedWordCount = nil
             readVisualSelectionSoon()
         }
@@ -6990,8 +6993,10 @@ final class WritingWorkspaceDocuments {
             next[index].errorMessage = nil
             return set(next)
         }
-        guard !Self.identical(all, next) else { return }
-        store(next)
+        // This document's bytes alone: the others are as they were, and a
+        // long one compared on each report would cost the key.
+        guard !Self.identical(all[index], next[index]) else { return }
+        store(next, changed: index)
     }
 
     /// Document `id` saved as `text`. Only its unsaved mark and the status
@@ -7008,8 +7013,8 @@ final class WritingWorkspaceDocuments {
         next[index].wasRemovedExternally = false
         next[index].errorMessage = nil
         guard settled else { return set(next) }
-        guard !Self.identical(all, next) else { return }
-        store(next)
+        guard !Self.identical(all[index], next[index]) else { return }
+        store(next, changed: index)
     }
 
     /// The caret the Markdown view showing document `id` reported.
@@ -7017,7 +7022,7 @@ final class WritingWorkspaceDocuments {
         guard let index = all.firstIndex(where: { $0.id == id }), all[index].selection != range else { return }
         var next = all
         next[index].selection = range
-        store(next)
+        store(next, changed: index)
     }
 
     /// A surface's binding to document `id`'s text: quiet while `isShown`,
@@ -7052,10 +7057,17 @@ final class WritingWorkspaceDocuments {
         )
     }
 
-    private func store(_ new: [DevotionalWorkspaceEditorDocument]) {
+    /// `changed`: the one document that differs, whose unsaved mark alone
+    /// is worked out again; nil for any change.
+    private func store(_ new: [DevotionalWorkspaceEditorDocument], changed: Int? = nil) {
         all = new
         documents = new
-        let unsaved = Set(new.filter(\.isDirty).map(\.id))
+        var unsaved = dirty
+        if let changed {
+            if new[changed].isDirty { unsaved.insert(new[changed].id) } else { unsaved.remove(new[changed].id) }
+        } else {
+            unsaved = Set(new.filter(\.isDirty).map(\.id))
+        }
         if dirty != unsaved { dirty = unsaved }
     }
 
@@ -7064,6 +7076,12 @@ final class WritingWorkspaceDocuments {
     private static func identical(
         _ lhs: [DevotionalWorkspaceEditorDocument], _ rhs: [DevotionalWorkspaceEditorDocument]
     ) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { identical($0, $1) }
+    }
+
+    private static func identical(
+        _ a: DevotionalWorkspaceEditorDocument, _ b: DevotionalWorkspaceEditorDocument
+    ) -> Bool {
         func bytes(_ a: String?, _ b: String?) -> Bool {
             switch (a, b) {
             case (nil, nil): return true
@@ -7071,10 +7089,8 @@ final class WritingWorkspaceDocuments {
             default: return false
             }
         }
-        return lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { a, b in
-            a == b && bytes(a.text, b.text) && bytes(a.persistedText, b.persistedText)
-                && bytes(a.externalText, b.externalText)
-        }
+        return a == b && bytes(a.text, b.text) && bytes(a.persistedText, b.persistedText)
+            && bytes(a.externalText, b.externalText)
     }
 }
 
@@ -7110,8 +7126,22 @@ final class WritingFocusFeed {
         documentPath: LampWritingWorkspace.draftFilename, documentName: "Main Prose", isVisual: true
     )
     /// The text selected in the visual editor, read from the page a moment
-    /// after the selection settles, while the assistant is open to be told.
-    var visualSelectedText = ""
+    /// after the selection settles, while the assistant is open to be told;
+    /// and the document it was read in, nil for the writing itself.
+    private(set) var visualSelection: (documentID: String?, text: String) = (nil, "")
+
+    /// What is selected in the visual editor showing document
+    /// `documentID`. Asked with the document's own path, it is that
+    /// document's selection or none: a selection read in another document
+    /// is never sent as if it were in this one.
+    func visualSelectedText(in documentID: String?) -> String? {
+        visualSelection.documentID == documentID ? visualSelection.text : nil
+    }
+
+    func setVisualSelection(_ text: String, in documentID: String?) {
+        guard visualSelection.documentID != documentID || visualSelection.text != text else { return }
+        visualSelection = (documentID, text)
+    }
 }
 
 /// Works out what the editor has open and selected, in a view of its own,

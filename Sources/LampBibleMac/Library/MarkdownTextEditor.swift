@@ -60,6 +60,9 @@ struct MarkdownTextEditor: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
+        // Setting the text moves the caret, reported after this update.
+        context.coordinator.isUpdating = true
+        defer { context.coordinator.isUpdating = false }
         let scrollView = NSScrollView()
         // TextKit 1, as `scrollableTextView()` would set it up with TextKit 2:
         // the find bar tints matches with temporary attributes, which TextKit 1
@@ -100,6 +103,10 @@ struct MarkdownTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         context.coordinator.parent = self
+        // What the view does to itself here, the host's edits and its
+        // caret, it reports after the update rather than inside it.
+        context.coordinator.isUpdating = true
+        defer { context.coordinator.isUpdating = false }
         finder?.attach(textView)
         (textView as? MeasuredTextView)?.takesFormattingKeys = takesFormattingKeys
 
@@ -211,6 +218,8 @@ struct MarkdownTextEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MarkdownTextEditor
         var pendingSelection: NSRange?
+        /// Inside `updateNSView`, where the host's state can't be written.
+        var isUpdating = false
         /// The last reveal this view has answered.
         var revealedToken = 0
         /// The review marks last drawn.
@@ -273,10 +282,20 @@ struct MarkdownTextEditor: NSViewRepresentable {
             let range = textView.selectedRange()
             pendingSelection = range
             parent.finder?.textDidChange()
-            // The bindings of the document the key was typed in, taken now:
-            // the view can be handed another document before the task runs,
-            // and this text written through that one's binding would be
-            // saved over it while the view shows it unchanged.
+            // Handed on now, not a turn later. A key is a delegate call, not
+            // a view update, so the host's state can be written here. Given a
+            // turn, an update in between put the text from before the key
+            // back in the view, while the key went on into the host quietly
+            // after it, so the next key reported text without this one; or
+            // the view was handed another document meanwhile, and the key
+            // went into that one.
+            guard isUpdating else {
+                parent.text = updated
+                parent.selection = range
+                return
+            }
+            // The host's own edits, made in an update: reported after it,
+            // through the bindings of the document they were made in.
             let text = parent.$text
             let selection = parent.$selection
             Task { @MainActor in
@@ -289,6 +308,11 @@ struct MarkdownTextEditor: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView else { return }
             let range = textView.selectedRange()
             pendingSelection = range
+            guard isUpdating else {
+                parent.selection = range
+                return
+            }
+            // The update's own caret, reported after it.
             let selection = parent.$selection
             Task { @MainActor in
                 selection.wrappedValue = range

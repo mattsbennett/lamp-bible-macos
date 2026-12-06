@@ -673,6 +673,55 @@ struct WritingEditorRedrawTests {
     }
 
     @MainActor @Observable
+    final class Marks {
+        var ranges: [NSRange] = []
+    }
+
+    /// The Markdown view drawn in a scope of its own with the marks over
+    /// it, as the editor's is.
+    struct MarkedMarkdownHost: View {
+        let prose: WritingProse
+        let marks: Marks
+
+        var body: some View {
+            let _ = prose.hostRevision
+            OwnObservationScope {
+                MarkdownTextEditor(
+                    text: prose.markdownBinding { true },
+                    selection: prose.markdownSelectionBinding { true },
+                    reviewRanges: marks.ranges
+                )
+            }
+        }
+    }
+
+    /// A key, and the Markdown view drawn again before the next turn, by
+    /// the marks over it changing: the key stays, in the view and in what
+    /// a save reads, and the next key adds to it. Handed on a turn later,
+    /// the drawing put the text from before the key back in the view while
+    /// the key went quietly into the store after it, and the next key
+    /// reported text without it, which the save took.
+    @Test func aDrawingRightAfterAKeyKeepsTheKey() async throws {
+        let prose = WritingProse()
+        prose.set("In the beginning was the Word.")
+        let marks = Marks()
+        let window = window(showing: MarkedMarkdownHost(prose: prose, marks: marks))
+        defer { window.close() }
+        try await waitUntil(window) { window.contentView.flatMap { textView(in: $0) }?.string == "In the beginning was the Word." }
+        let view = try #require(window.contentView.flatMap { textView(in: $0) })
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        view.insertText("x", replacementRange: view.selectedRange())
+        marks.ranges = [NSRange(location: 0, length: 2)]
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await waitUntil(window) { prose.currentText.contains("x") }
+        #expect(view.string == "In thxe beginning was the Word.", "the drawing put back the text from before the key")
+        view.insertText("y", replacementRange: view.selectedRange())
+        try await waitUntil(window) { prose.currentText.contains("y") }
+        #expect(prose.currentText == view.string)
+        #expect(prose.currentText.contains("x"), "the next key reported text without the first")
+    }
+
+    @MainActor @Observable
     final class Tab {
         var selected = "A.md"
     }
@@ -866,6 +915,22 @@ struct WritingEditorRedrawTests {
         try await waitUntil(window) { drawings.of("pane In") == 1 }
     }
 
+    /// The visual editor's selection is kept with the document it was read
+    /// in, and asked for by the document shown: a message sent as the
+    /// writer moves from one document to another is sent with the path and
+    /// the words of one document, never the words of the last with the path
+    /// of the next.
+    @Test func aVisualSelectionGoesOnlyWithItsOwnDocument() {
+        let feed = WritingFocusFeed()
+        feed.setVisualSelection("the Word", in: "A.md")
+        #expect(feed.visualSelectedText(in: "A.md") == "the Word")
+        #expect(feed.visualSelectedText(in: "B.md") == nil)
+        #expect(feed.visualSelectedText(in: nil) == nil, "the writing itself was given a document's words")
+        feed.setVisualSelection("light", in: nil)
+        #expect(feed.visualSelectedText(in: nil) == "light")
+        #expect(feed.visualSelectedText(in: "A.md") == nil)
+    }
+
     /// The editor's own views read none of the text, the writing's or a
     /// document's, and none of the marks drawn over it, so neither a
     /// surface's report nor the marks that follow it draw any of them: the
@@ -888,6 +953,9 @@ struct WritingEditorRedrawTests {
         #expect(editor.contains("markdownContent: pageTextBinding,"))
         #expect(editor.contains("editorFocus: focusFeed.focus,"), "the assistant's pane works out the focus itself, reading the text")
         #expect(editor.contains("currentFocus: { editorFocus },"), "a message would be sent with the focus the pane was last drawn with")
+        #expect(editor.contains("selectedText: focusFeed.visualSelectedText(in: selectedWorkspaceDocumentID)"),
+                "the focus pairs the document shown with a selection read in another")
+        #expect(editor.contains("focusFeed.setVisualSelection(text, in: document)"))
         #expect(editor.contains("if showingAgentWorkspace {\n                WritingFocusFollower("),
                 "the focus is worked out on every key with the assistant closed")
         #expect(editor.contains("guard selection.length > 0 else {\n            return WritingEditorFocus(documentPath: path, documentName: name, isVisual: false)\n        }\n        return .markdown("),
