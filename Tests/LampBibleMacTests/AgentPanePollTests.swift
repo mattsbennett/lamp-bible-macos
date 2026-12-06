@@ -85,42 +85,87 @@ struct AgentPanePollTests {
 
     // MARK: - The history
 
-    private func token(_ count: Int) throws -> DevotionalAgentRevisionStore.HistoryToken {
-        let workspace = try makeWorkspace()
-        defer { try? FileManager.default.removeItem(at: workspace) }
+    private func revisionFolder(in workspace: URL) throws -> URL {
         let folder = workspace.appendingPathComponent(".lamp/revisions", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for index in 0..<count {
-            try Data("{}".utf8).write(to: folder.appendingPathComponent("\(index).json"))
-        }
-        return DevotionalAgentRevisionStore.historyToken(in: workspace)
+        return folder
     }
 
-    /// The history's folder is listed away from the main thread, so a
-    /// listing can come back after a read it would repeat, or after the pane
-    /// installed a history of its own. Taken up then, it set the held state
-    /// back to its own, and a read from before a restore passed the check
-    /// and put the history from before the restore back.
-    @Test func aListingOvertakenByAReadOrARestoreIsDropped() throws {
-        let a = try token(1), b = try token(2)
-        #expect(a != b)
-        let poll = AgentPanePoll()
+    /// The history is read again whenever its folder moves, and a read is
+    /// shown only where the folder stood still while it ran. A read the
+    /// folder moved under, by a sync, a compaction or a restore the pane
+    /// read itself, is dropped, and the next pass reads again.
+    @Test func aHistoryReadIsShownOnlyWhereItsFolderStoodStill() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        var gate = HistoryGate()
+        let none = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
+        #expect(none == nil)
+        #expect(gate.wantsRead(none), "the first pass reads")
+        gate.beginRead()
+        #expect(!gate.wantsRead(none), "a second read while one runs")
+        let shown1 = gate.endRead(from: none, to: none)
+        #expect(shown1)
+        #expect(!gate.wantsRead(none))
 
-        let first = poll.historyListing()
-        let second = poll.historyListing()
-        let read = try #require(poll.historyRead(listedAt: first, found: a), "a moved folder is read")
-        poll.historyInstalled(at: b)  // a restore installs its own history
-        #expect(poll.historyRead(listedAt: second, found: a) == nil, "a listing from before the restore was taken up")
-        #expect(!poll.mayShowHistory(read: read), "a read from before the restore was shown over it")
+        let folder = try revisionFolder(in: workspace)
+        let made = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
+        #expect(gate.wantsRead(made), "the folder made was not seen")
+        gate.beginRead()
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("1-a.json"), options: .atomic)
+        let moved = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
+        let shown2 = gate.endRead(from: made, to: moved)
+        #expect(!shown2, "a read the folder moved under was shown")
+        #expect(gate.wantsRead(moved), "the next pass did not read again")
+        gate.beginRead()
+        let shown3 = gate.endRead(from: moved, to: moved)
+        #expect(shown3)
+        #expect(!gate.wantsRead(moved))
 
-        // The next pass lists afresh, finds what the restore left, and
-        // reads nothing; once the folder moves again, it reads.
-        #expect(poll.historyRead(listedAt: poll.historyListing(), found: b) == nil)
-        let next = try #require(poll.historyRead(listedAt: poll.historyListing(), found: a))
-        #expect(poll.mayShowHistory(read: next))
-        let newer = try #require(poll.historyRead(listedAt: poll.historyListing(), found: b))
-        #expect(!poll.mayShowHistory(read: next), "an older read was shown after a newer one was asked for")
-        #expect(poll.mayShowHistory(read: newer))
+        // A restore the pane reads itself, while a poll's read runs.
+        gate.beginRead()
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("2-b.json"), options: .atomic)
+        let restored = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
+        gate.readHere(from: restored, to: restored)
+        let shown4 = gate.endRead(from: moved, to: restored)
+        #expect(!shown4, "the poll's older read was shown over the restore")
+        #expect(!gate.wantsRead(restored))
+    }
+
+    /// Every writer of the folder adds, replaces or removes a whole file.
+    /// Each moves the folder's identity, a file replaced by one of the same
+    /// size dated back to the same moment included.
+    @Test func everyWayTheHistoryChangesMovesItsFolder() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = try revisionFolder(in: workspace)
+        let file = folder.appendingPathComponent("1-a.json")
+        let instant = Date(timeIntervalSince1970: 1_800_000_000)
+        try Data(#"{"a":1}"#.utf8).write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: instant], ofItemAtPath: file.path)
+        var gate = HistoryGate()
+        var seen = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
+        gate.beginRead()
+        let shown5 = gate.endRead(from: seen, to: seen)
+        #expect(shown5)
+
+        for (change, act) in [
+            ("a file added", { try Data("{}".utf8).write(to: folder.appendingPathComponent("2-b.json"), options: .atomic) }),
+            ("a file replaced at the same size, dated back", {
+                try Data(#"{"a":2}"#.utf8).write(to: file, options: .atomic)
+                try FileManager.default.setAttributes([.modificationDate: instant], ofItemAtPath: file.path)
+            }),
+            ("a file removed", { try FileManager.default.removeItem(at: folder.appendingPathComponent("2-b.json")) }),
+        ] as [(String, () throws -> Void)] {
+            try act()
+            let now = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
+            #expect(gate.wantsRead(now), "\(change) was not seen")
+            gate.beginRead()
+            let shown6 = gate.endRead(from: now, to: now)
+            #expect(shown6)
+            seen = now
+        }
+        #expect(!gate.wantsRead(seen))
     }
 
     // MARK: - The agent's deck

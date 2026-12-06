@@ -208,6 +208,45 @@ public struct AgentTerminalIngestResult: Equatable, Sendable {
     public init() {}
 }
 
+/// A poll's look at a workspace's Terminal captures, cheap enough for the
+/// main thread at every pass: whether the capture folder holds a file
+/// `AgentTerminalCaptureStore.ingest` would read.
+///
+/// The launch record says whose captures those are. It is decoded again only
+/// when its identity moves (`LampFileIdentity`: device, inode, size, and the
+/// modification and change times to the nanosecond), so a record written
+/// again in the same second at the same size is still read: it is written
+/// atomically, a new inode each time. The folder's names alone are listed,
+/// with `ingest`'s own test of a name.
+public struct AgentTerminalCaptureCheck: Sendable {
+    private var launch: (identity: LampFileIdentity, prefix: String?)?
+
+    public init() {}
+
+    /// Whether a capture `ingest` would read waits in `workspace`. It never
+    /// says no where `ingest` would find one: the names it counts are the
+    /// ones `ingest` reads, and a file `ingest` skips as hidden only makes
+    /// it say yes for a read that finds nothing.
+    public mutating func capturesWaiting(in workspace: URL) -> Bool {
+        guard let identity = try? LampFileIdentity(url: AgentTerminalCaptureStore.launchRecordURL(in: workspace))
+        else {
+            launch = nil
+            return false
+        }
+        let prefix: String?
+        if let launch, launch.identity == identity {
+            prefix = launch.prefix
+        } else {
+            prefix = AgentTerminalCaptureStore.capturePrefix(in: workspace)
+            launch = (identity, prefix)
+        }
+        guard let prefix else { return false }
+        let folder = AgentTerminalCaptureStore.captureDirectory(in: workspace)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.contains { !$0.hasPrefix(".") && AgentTerminalCaptureStore.isCapture(named: $0, prefix: prefix) }
+    }
+}
+
 public enum AgentTerminalCaptureStore {
     private static let terminalDirectoryName = "terminal"
 
@@ -325,24 +364,10 @@ public enum AgentTerminalCaptureStore {
         return try? JSONDecoder().decode(AgentTerminalLaunchRecord.self, from: data)
     }
 
-    /// Whether the capture folder holds a file `ingest` would read: one the
-    /// launched provider's hooks left (`capturePrefix`). Only the launch
-    /// record and the folder's names are read, so a poll can ask this away
-    /// from the main thread before reading anything there. A capture another
-    /// provider left behind, which `ingest` never reads, doesn't count, or
-    /// the poll would read the folder at every pass for it.
-    public static func hasCaptures(in workspace: URL) -> Bool {
-        guard let prefix = capturePrefix(in: workspace) else { return false }
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: captureDirectory(in: workspace), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-        )) ?? []
-        return files.contains { isCapture($0, prefix: prefix) }
-    }
-
     /// The start of the names of the captures `ingest` reads: those of the
     /// provider the launch record names. Nil with no launch, or one of a
     /// provider Lamp doesn't know, where `ingest` reads nothing.
-    private static func capturePrefix(in workspace: URL) -> String? {
+    static func capturePrefix(in workspace: URL) -> String? {
         guard let launch = loadLaunchRecord(in: workspace),
               let provider = AIProviderIdentity.wireProvider(forProviderID: launch.providerID)
         else { return nil }
@@ -350,7 +375,13 @@ public enum AgentTerminalCaptureStore {
     }
 
     private static func isCapture(_ url: URL, prefix: String) -> Bool {
-        url.lastPathComponent.hasPrefix(prefix) && url.pathExtension == "json"
+        isCapture(named: url.lastPathComponent, prefix: prefix)
+    }
+
+    /// Whether a file of this name in the capture folder is one `ingest`
+    /// reads, for the provider whose captures start with `prefix`.
+    static func isCapture(named name: String, prefix: String) -> Bool {
+        name.hasPrefix(prefix) && (name as NSString).pathExtension == "json"
     }
 
     /// Reads every captured file for the launched provider, in the order the

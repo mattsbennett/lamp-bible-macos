@@ -281,10 +281,9 @@ struct AgentTerminalIngestTests {
         #expect(result.absorbedMessageCount == 1)
     }
 
-    /// The assistant pane's poll lists the capture folder away from the
-    /// main thread and reads it only where this says a file waits, so it
-    /// must say so wherever `ingest` would read one: for each provider's
-    /// captures, until they are read.
+    /// The assistant pane's poll reads the capture folder only where this
+    /// says a capture waits, so it must say so wherever `ingest` would read
+    /// one: for each provider's captures, until they are read.
     @Test func aWaitingCaptureIsSeenForEachProviderUntilItIsRead() throws {
         for (providerID, prefix, payload) in [
             ("claude", "claude", CapturedPayloads.claudePrompt),
@@ -293,20 +292,25 @@ struct AgentTerminalIngestTests {
         ] {
             let workspace = try makeWorkspace()
             defer { try? FileManager.default.removeItem(at: workspace) }
-            #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "no capture folder yet")
+            var check = AgentTerminalCaptureCheck()
+            let waiting1 = check.capturesWaiting(in: workspace)
+            #expect(!waiting1, "no launch and no capture folder yet")
             try AgentTerminalCaptureStore.saveLaunchRecord(
                 AgentTerminalLaunchRecord(providerID: providerID, launchedAt: Date()), in: workspace
             )
             try FileManager.default.createDirectory(
                 at: AgentTerminalCaptureStore.captureDirectory(in: workspace), withIntermediateDirectories: true
             )
-            #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "an empty capture folder")
+            let waiting2 = check.capturesWaiting(in: workspace)
+            #expect(!waiting2, "an empty capture folder")
 
             try capture([(prefix, payload)], in: workspace)
-            #expect(AgentTerminalCaptureStore.hasCaptures(in: workspace), "\(prefix)'s capture was not seen")
+            let waiting3 = check.capturesWaiting(in: workspace)
+            #expect(waiting3, "\(prefix)'s capture was not seen")
             let result = try AgentTerminalCaptureStore.ingest(workspace: workspace, installID: "mac-a")
             #expect(result.absorbedMessageCount > 0, "\(prefix)'s capture was not read")
-            #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "\(prefix)'s capture is still seen once read")
+            let waiting4 = check.capturesWaiting(in: workspace)
+            #expect(!waiting4, "\(prefix)'s capture is still seen once read")
         }
     }
 
@@ -316,14 +320,46 @@ struct AgentTerminalIngestTests {
     @Test func onlyTheLaunchedProvidersCaptureIsSeenWaiting() throws {
         let workspace = try makeWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace) }
+        var check = AgentTerminalCaptureCheck()
         try capture([("claude", CapturedPayloads.claudePrompt)], in: workspace)
-        #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "a capture with no launch to read it")
+        let waiting5 = check.capturesWaiting(in: workspace)
+        #expect(!waiting5, "a capture with no launch to read it")
         try AgentTerminalCaptureStore.saveLaunchRecord(
             AgentTerminalLaunchRecord(providerID: "codex", launchedAt: Date()), in: workspace
         )
-        #expect(!AgentTerminalCaptureStore.hasCaptures(in: workspace), "Claude's capture under a Codex launch")
+        let waiting6 = check.capturesWaiting(in: workspace)
+        #expect(!waiting6, "Claude's capture under a Codex launch")
         try capture([("codex", CapturedPayloads.codexPrompt)], in: workspace)
-        #expect(AgentTerminalCaptureStore.hasCaptures(in: workspace))
+        let waiting7 = check.capturesWaiting(in: workspace)
+        #expect(waiting7)
+    }
+
+    /// The launch record is decoded again only when its identity moves, so
+    /// a launch of another provider written in the same second at the same
+    /// size must still move it: the record is written atomically, a new
+    /// inode each time, whatever its size and dates.
+    @Test func aRelaunchInTheSameSecondAtTheSameSizeIsSeen() throws {
+        let workspace = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let record = AgentTerminalCaptureStore.launchRecordURL(in: workspace)
+        try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let instant = Date(timeIntervalSince1970: 1_800_000_000)
+        func launch(_ json: String) throws {
+            try Data(json.utf8).write(to: record, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: instant], ofItemAtPath: record.path)
+        }
+        let claude = #"{"launchedAt":0,"providerID":"claude"}"#
+        let codex = #"{"launchedAt":0,"providerID":"codex" }"#
+        #expect(claude.utf8.count == codex.utf8.count)
+        try capture([("codex", CapturedPayloads.codexPrompt)], in: workspace)
+
+        var check = AgentTerminalCaptureCheck()
+        try launch(claude)
+        let waiting8 = check.capturesWaiting(in: workspace)
+        #expect(!waiting8, "Codex's capture under a Claude launch")
+        try launch(codex)
+        let waiting9 = check.capturesWaiting(in: workspace)
+        #expect(waiting9, "the relaunch as Codex was not seen")
     }
 
     @Test func withoutALaunchRecordNothingIsRead() throws {

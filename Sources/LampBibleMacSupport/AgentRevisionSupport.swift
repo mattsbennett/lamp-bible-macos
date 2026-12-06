@@ -502,6 +502,21 @@ public enum DevotionalAgentRevisionStore {
         let newest: Date?
     }
 
+    /// The revision folder's own identity (`LampFileIdentity`: device,
+    /// inode, size, and the modification and change times to the
+    /// nanosecond), or nil where there is none: one `stat`, cheap enough for
+    /// the main thread at every pass of a poll.
+    ///
+    /// It moves whenever the history can have: every writer of the folder
+    /// adds, replaces or removes a whole file (`write` and sync's merge
+    /// write atomically, by a rename into the folder; compaction and sync's
+    /// deletions remove), and each of those moves the folder's own times. No
+    /// writer edits a revision file in place, which would leave them where
+    /// they were.
+    public static func historyFolderIdentity(in workspace: URL) -> LampFileIdentity? {
+        try? LampFileIdentity(url: revisionsDirectory(in: workspace))
+    }
+
     /// Stands in for the whole history when deciding whether to read it again.
     ///
     /// Reading the history decodes every file in the folder; this only lists it,

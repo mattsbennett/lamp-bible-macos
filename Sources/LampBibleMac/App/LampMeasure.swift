@@ -224,10 +224,13 @@ enum LampMeasure {
         try await pause(.seconds(4))
         let rest = TurnWatch()
         assistantPolls = 0
+        let began = ContinuousClock.now
         rest.start()
         try await pause(.seconds(10))
         rest.stop()
-        recorder.note(["at rest": ["ms": 10_000, "turns": rest.turns, "assistant polls": assistantPolls]])
+        // As long as it watched: a turn running over the end holds it open.
+        let watched = milliseconds(.now - began)
+        recorder.note(["at rest": ["ms": watched, "turns": rest.turns, "assistant polls": assistantPolls]])
         recorder.note(writing.notes())
     }
 
