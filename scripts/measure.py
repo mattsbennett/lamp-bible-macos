@@ -60,6 +60,12 @@ MEASURES = [
     ("writing-typing-varied", 1),
     ("writing-typing-unmarked", 1),
     ("writing-typing-sync", 1),
+    # These write into the clone (`LampMeasure.WritingSurface`): the companions
+    # stay for the measures after them, and the review marks come last.
+    ("writing-typing-companion", 1),
+    ("writing-typing-markdown", 1),
+    ("writing-typing-assistant", 1),
+    ("writing-typing-review", 1),
 ]
 
 # Measures whose copy syncs, to an empty folder the app makes in the scratch

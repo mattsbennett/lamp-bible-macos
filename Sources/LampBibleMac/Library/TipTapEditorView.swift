@@ -760,7 +760,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         hasLoadedContent = true
         if isFirst, documentKey != nil { reportReady() }
         #if DEBUG || LAMP_MEASURE
-        if isFirst, documentKey != nil, let webView { LampMeasure.writingPageLoaded(webView) }
+        if isFirst, let documentKey, let webView { LampMeasure.writingPageLoaded(webView, documentKey: documentKey) }
         #endif
     }
 

@@ -91,6 +91,9 @@ struct MarkdownTextEditor: NSViewRepresentable {
         scrollView.drawsBackground = false
         textView.drawsBackground = false
         finder?.attach(textView)
+        #if DEBUG || LAMP_MEASURE
+        LampMeasure.markdownViewMade(textView, isWritingBody: measure != nil)
+        #endif
         return scrollView
     }
 

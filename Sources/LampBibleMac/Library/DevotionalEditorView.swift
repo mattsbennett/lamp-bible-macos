@@ -1620,6 +1620,15 @@ struct DevotionalEditorView: View, Equatable {
                 }
             )
         }
+        #if DEBUG || LAMP_MEASURE
+        .onAppear {
+            LampMeasure.writingEditorAppeared(LampMeasure.EditorControls(
+                documentIDs: { workspaceDocuments.map(\.id) },
+                select: { selectWorkspaceDocument($0) },
+                showMarkdown: { switchEditorMode(to: .markdown) }
+            ))
+        }
+        #endif
         .focusedSceneValue(\.writingFind, find)
         // ⌘S lives in the File menu now, not on a toolbar button: see
         // `WritingSaveKey`. What it saves is whatever is open here — the

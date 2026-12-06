@@ -91,10 +91,31 @@ enum LampMeasure {
     ]
 
     /// A measure run in the writing editor rather than Studio: the library's
-    /// longest writing, open in a writing window, its page loaded.
+    /// longest writing, open in a writing window, its page loaded, typed into
+    /// where `surface` says.
     struct WritingMeasure {
         let name: String
-        let run: @MainActor (WritingProbe, Recorder) async throws -> Void
+        var surface: WritingSurface = .prose
+        let run: @MainActor (any TypingProbe, Recorder) async throws -> Void
+    }
+
+    /// Where a writing measure types, and what the clone is given first.
+    /// Whatever a surface writes into the clone stays there for the measures
+    /// after it in the same run, so those that write come last in
+    /// `scripts/measure.py`, the review marks last of all.
+    enum WritingSurface {
+        /// The writing's own page.
+        case prose
+        /// The page of a document beside the writing, `companionName`, in
+        /// front: the clone's workspace for the writing is given two.
+        case companion
+        /// The writing's Markdown view.
+        case markdown
+        /// The writing's page with the assistant's pane open beside it.
+        case assistant
+        /// The writing's page, with marks of an assistant's change standing
+        /// in it for the review session to draw as the typing settles.
+        case review
     }
 
     static let writingMeasures: [WritingMeasure] = [
@@ -119,6 +140,25 @@ enum LampMeasure {
         // pass the local-work check starts, as with the owner's server.
         WritingMeasure(name: "writing-typing-sync") { writing, recorder in
             try await syncPassed()
+            try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
+        },
+        // The varied run in a document beside the writing, its page in front.
+        WritingMeasure(name: "writing-typing-companion", surface: .companion) { writing, recorder in
+            try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
+        },
+        // The varied run in the writing's Markdown view: each key is timed
+        // from when it was due to the main thread next going idle, by then
+        // having drawn what the key changed.
+        WritingMeasure(name: "writing-typing-markdown", surface: .markdown) { writing, recorder in
+            try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
+        },
+        // The varied run with the assistant's pane open.
+        WritingMeasure(name: "writing-typing-assistant", surface: .assistant) { writing, recorder in
+            try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
+        },
+        // The varied run with marks standing in the writing, which the review
+        // session draws again each time the typing settles.
+        WritingMeasure(name: "writing-typing-review", surface: .review) { writing, recorder in
             try await typing(writing, recorder) { run in .milliseconds(1_600 + 100 * run) }
         },
     ]
@@ -160,22 +200,21 @@ enum LampMeasure {
     /// writer deletes a phrase or types one, each run after the pause `gap`
     /// gives for it.
     private static func typing(
-        _ writing: WritingProbe, _ recorder: Recorder, pause gap: (Int) -> Duration
+        _ writing: any TypingProbe, _ recorder: Recorder, pause gap: (Int) -> Duration
     ) async throws {
         try await writing.prepare()
         let interval = 90.0
         for run in 0..<10 {
             try await pause(gap(run))
-            let key: WritingProbe.Key = run % 2 == 0 ? .delete : .letter
+            let key: TypingKey = run % 2 == 0 ? .delete : .letter
             let presses = try await writing.press(key, count: 15, every: interval)
             recorder.note(["run": run, "key": key.rawValue, "first due ms since 1970": writing.lastStart])
             for (index, press) in presses.enumerated() {
                 let sample = recorder.begin()
                 let place = index == 0 ? "first" : "later"
-                sample.record("\(place) \(key.rawValue): in page", ms: press.inPage)
-                sample.record("\(place) \(key.rawValue): page frame", ms: press.pageFrame)
-                sample.record("\(place) \(key.rawValue): shown", ms: press.shown)
-                sample.record("\(place) \(key.rawValue): sent late", ms: press.sentLate)
+                for (stage, ms) in press.stages {
+                    sample.record("\(place) \(key.rawValue): \(stage)", ms: ms)
+                }
                 sample.end()
             }
         }
@@ -361,7 +400,7 @@ enum LampMeasure {
             }
             if let measure = writingMeasures.first(where: { $0.name == launch.measure }) {
                 try await pause(.seconds(3))
-                let writing = try await openWriting(root: root, openWindow: openWindow)
+                let writing = try await openWriting(root: root, openWindow: openWindow, surface: measure.surface)
                 recorder.note(writing.notes())
                 try await measure.run(writing, recorder)
                 watchdog.cancel()
@@ -743,76 +782,253 @@ extension LampMeasure {
 // MARK: - Writing
 
 extension LampMeasure {
-    private static var writingWaiter: CheckedContinuation<WKWebView, Never>?
+    private static var writingWaiter: (document: String, continuation: CheckedContinuation<WKWebView, Never>)?
+    private static var markdownWaiter: CheckedContinuation<NSTextView, Never>?
+    private static var editorControls: EditorControls?
+
+    /// The name of the measure's document beside the writing, and of the
+    /// second it is given so the tab rank holds more than one.
+    static let companionName = "Correspondence.md"
+    static let secondCompanionName = "Sources.md"
+
+    /// What the harness may do in the writing editor it opened, handed over
+    /// as the editor appears.
+    struct EditorControls {
+        /// The documents beside the writing the editor holds, by id.
+        let documentIDs: @MainActor () -> [String]
+        /// Brings a document to the front, as its tab does; nil is the
+        /// writing's own prose.
+        let select: @MainActor (String?) -> Void
+        /// Switches the surface to the Markdown view, as its picker does.
+        let showMarkdown: @MainActor () -> Void
+    }
+
+    /// Called by a writing editor as it appears.
+    static func writingEditorAppeared(_ controls: EditorControls) {
+        guard launch != nil else { return }
+        editorControls = controls
+    }
 
     /// Called by a writing editor's page once it first shows its document's
-    /// text: the writing the harness asked for is open and loaded.
-    static func writingPageLoaded(_ webView: WKWebView) {
-        guard launch != nil, let waiter = writingWaiter else { return }
+    /// text: the page for the document the harness is waiting on, by the
+    /// end of its key (`DevotionalEditorView.pageKey`), is open and loaded.
+    static func writingPageLoaded(_ webView: WKWebView, documentKey: String) {
+        guard launch != nil, let waiter = writingWaiter, documentKey.hasSuffix("/" + waiter.document) else { return }
         writingWaiter = nil
-        waiter.resume(returning: webView)
+        waiter.continuation.resume(returning: webView)
+    }
+
+    /// Called by a Markdown view as it is made; `isWritingBody` is the
+    /// writing editor's own, as against a field's in its details.
+    static func markdownViewMade(_ textView: NSTextView, isWritingBody: Bool) {
+        guard launch != nil, isWritingBody, let waiter = markdownWaiter else { return }
+        markdownWaiter = nil
+        waiter.resume(returning: textView)
+    }
+
+    /// The page made for `document` (nil: the writing's own) once it shows
+    /// its text, after `ask` asks for it.
+    private static func page(for document: String?, _ ask: () -> Void) async -> WKWebView {
+        await withCheckedContinuation { continuation in
+            writingWaiter = (document ?? "#writing", continuation)
+            ask()
+        }
     }
 
     /// The library's longest writing, opened in a writing window of its own,
-    /// once its page shows its text.
-    static func openWriting(root: URL, openWindow: OpenWindowAction) async throws -> WritingProbe {
+    /// once its page shows its text; then made ready for `surface`.
+    static func openWriting(root: URL, openWindow: OpenWindowAction, surface: WritingSurface) async throws -> any TypingProbe {
         let writings = try await LampLibrary(rootURL: root).personalDevotionals()
         guard let longest = writings.max(by: { $0.content.utf8.count < $1.content.utf8.count }) else {
             throw MeasureError("the library has no writing to type in")
         }
-        let asked = ContinuousClock.now
-        let webView = await withCheckedContinuation { continuation in
-            writingWaiter = continuation
-            openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: longest.id))
+        var seeded: [String: Any] = [:]
+        switch surface {
+        case .companion:
+            seeded = try seedCompanions(of: longest, root: root)
+        case .review:
+            seeded = try seedMarks(on: longest, root: root)
+        case .prose, .markdown, .assistant:
+            break
         }
+        let asked = ContinuousClock.now
+        editorControls = nil
+        let request = DevotionalEditorRequest(devotionalID: longest.id, opensAgentPane: surface == .assistant)
+        let webView = await page(for: nil) { openWindow(id: "devotional-editor", value: request) }
+        let opened = milliseconds(.now - asked)
         guard let window = webView.window else { throw MeasureError("the writing's page is in no window") }
-        return WritingProbe(
-            webView: webView, window: window, writingBytes: longest.content.utf8.count,
-            openedMs: milliseconds(.now - asked)
-        )
+        switch surface {
+        case .companion:
+            guard let editor = editorControls else { throw MeasureError("the editor gave the harness no way in") }
+            // Listed as the editor appears, before its page has loaded.
+            guard editor.documentIDs().contains(companionName) else {
+                throw MeasureError("the editor doesn't list \(companionName): \(editor.documentIDs())")
+            }
+            let companion = await page(for: companionName) { editor.select(companionName) }
+            guard companion.window === window else { throw MeasureError("the document's page is in another window") }
+            return WritingProbe(
+                webView: companion, window: window, writingBytes: longest.content.utf8.count,
+                openedMs: opened, seeded: seeded
+            )
+        case .markdown:
+            guard let editor = editorControls else { throw MeasureError("the editor gave the harness no way in") }
+            let textView = await withCheckedContinuation { continuation in
+                markdownWaiter = continuation
+                editor.showMarkdown()
+            }
+            // Made before it is in a window: given a few turns to get there.
+            var turns = 0
+            while textView.window == nil, turns < 200 {
+                turns += 1
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard textView.window === window else { throw MeasureError("the Markdown view is in another window") }
+            return MarkdownProbe(
+                textView: textView, window: window, writingBytes: longest.content.utf8.count, openedMs: opened
+            )
+        case .prose, .assistant, .review:
+            return WritingProbe(
+                webView: webView, window: window, writingBytes: longest.content.utf8.count,
+                openedMs: opened, seeded: seeded
+            )
+        }
+    }
+
+    /// Gives the writing's workspace in the clone two documents beside it,
+    /// each about half the writing, made of its paragraphs: the one typed in
+    /// and a second, so the tab rank holds more than one. Files already
+    /// there by those names are written over: the clone is the harness's.
+    private static func seedCompanions(of writing: LampDevotional, root: URL) throws -> [String: Any] {
+        guard isScratchLibrary(root, fixedHome: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], realHome: realHome())
+        else { throw MeasureError("the library isn't the clone") }
+        let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: writing.id)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let paragraphs = writing.content.components(separatedBy: "\n\n")
+        var sizes: [String: Int] = [:]
+        for (name, parity) in [(companionName, 0), (secondCompanionName, 1)] {
+            let kept = paragraphs.enumerated().filter { $0.offset % 2 == parity }.map(\.element)
+            let title = (name as NSString).deletingPathExtension
+            let text = (["# \(title)"] + kept).joined(separator: "\n\n") + "\n"
+            try Data(text.utf8).write(to: workspace.appendingPathComponent(name), options: .atomic)
+            sizes[name] = text.utf8.count
+        }
+        return ["companion bytes": sizes]
+    }
+
+    /// Marks an assistant's change in the clone's marks file for the writing:
+    /// every third paragraph of some length as though the assistant wrote
+    /// it in place of a shorter one, so marks stand through the writing,
+    /// around the caret among them.
+    private static func seedMarks(on writing: LampDevotional, root: URL) throws -> [String: Any] {
+        guard isScratchLibrary(root, fixedHome: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], realHome: realHome())
+        else { throw MeasureError("the library isn't the clone") }
+        let paragraphs = writing.content.components(separatedBy: "\n\n")
+        var changed = 0
+        let before = paragraphs.enumerated().map { index, paragraph -> String in
+            guard index % 3 == 1, paragraph.count > 120, !paragraph.hasPrefix("#") else { return paragraph }
+            changed += 1
+            return "An earlier wording of this paragraph."
+        }.joined(separator: "\n\n")
+        let store = LampWritingReviewStore(rootURL: root)
+        let review = try store.update(writingID: writing.id) {
+            $0.markingAssistantChange(from: before, to: writing.content, turnID: UUID())
+        }
+        return ["paragraphs marked": changed, "marks": review.marks.count]
+    }
+
+    /// One key a writer presses: a delete, or the next letter of a phrase.
+    enum TypingKey: String {
+        case delete
+        case letter
+
+        /// The characters and key code of this key's `index`th press.
+        func press(_ index: Int) -> (characters: String, keyCode: UInt16) {
+            switch self {
+            case .delete:
+                return ("\u{7F}", 51)
+            case .letter:
+                let phrase = Array("the quick brown fox jumps over")
+                let character = phrase[index % phrase.count]
+                let codes: [Character: UInt16] = [
+                    "t": 17, "h": 4, "e": 14, " ": 49, "q": 12, "u": 32, "i": 34, "c": 8, "k": 40,
+                    "b": 11, "r": 15, "o": 31, "w": 13, "n": 45, "f": 3, "x": 7, "j": 38, "m": 46,
+                    "p": 35, "s": 1, "v": 9,
+                ]
+                return (String(character), codes[character] ?? 0)
+            }
+        }
+    }
+
+    /// One keystroke's stages, each in milliseconds from when it was due,
+    /// in the order they are recorded.
+    struct TypingPress {
+        let stages: [(String, Double)]
+    }
+
+    /// What the typing measures type into.
+    @MainActor
+    protocol TypingProbe: AnyObject {
+        /// When the last run of presses was first due, in ms since 1970.
+        var lastStart: Double { get }
+        func prepare() async throws
+        /// Presses `key` `count` times, one due every `interval` ms, each
+        /// sent when due or, where the main thread was busy then, as soon
+        /// as it is free; returns each press once it is shown.
+        func press(_ key: TypingKey, count: Int, every interval: Double) async throws -> [TypingPress]
+        func notes() -> [String: Any]
+    }
+
+    /// Notes each turn of the main run loop that runs longer than 12 ms,
+    /// from waking to going back to sleep: when each began, in ms since
+    /// 1970, and how long it ran.
+    @MainActor
+    final class StallWatch {
+        private(set) var stalls: [[Double]] = []
+        private var observer: CFRunLoopObserver?
+
+        func start() {
+            guard observer == nil else { return }
+            var woke = TypingClock.now()
+            let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
+            let made = CFRunLoopObserverCreateWithHandler(nil, activities, true, Int.max) { [weak self] _, activity in
+                let now = TypingClock.now()
+                if activity == .afterWaiting {
+                    woke = now
+                } else if now - woke > 12 {
+                    MainActor.assumeIsolated { self?.stalls.append([woke, now - woke]) }
+                }
+            }
+            observer = made
+            CFRunLoopAddObserver(CFRunLoopGetMain(), made, .commonModes)
+        }
+    }
+
+    enum TypingClock {
+        /// Milliseconds since 1970 by the app's clock, as the page's
+        /// `performance.timeOrigin + performance.now()` counts.
+        nonisolated static func now() -> Double { Date().timeIntervalSince1970 * 1000 }
+    }
+
+    /// Sends a key down and up to `window`, which hands them on as it hands
+    /// a writer's.
+    @MainActor
+    static func send(_ press: (characters: String, keyCode: UInt16), to window: NSWindow) {
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: timestamp,
+                windowNumber: window.windowNumber, context: nil, characters: press.characters,
+                charactersIgnoringModifiers: press.characters, isARepeat: false, keyCode: press.keyCode
+            ) else { continue }
+            window.sendEvent(event)
+        }
     }
 
     /// The writing editor's page, typed into as a writer types: key events
     /// sent to its window, which hands them to the web view as it hands a
     /// writer's, and the page's own report of each one's frame.
     @MainActor
-    final class WritingProbe: NSObject, WKScriptMessageHandler {
-        enum Key: String {
-            case delete
-            case letter
-
-            /// The characters and key code of this key's `index`th press: a
-            /// delete, or the next letter of a phrase.
-            func press(_ index: Int) -> (characters: String, keyCode: UInt16) {
-                switch self {
-                case .delete:
-                    return ("\u{7F}", 51)
-                case .letter:
-                    let phrase = Array("the quick brown fox jumps over")
-                    let character = phrase[index % phrase.count]
-                    let codes: [Character: UInt16] = [
-                        "t": 17, "h": 4, "e": 14, " ": 49, "q": 12, "u": 32, "i": 34, "c": 8, "k": 40,
-                        "b": 11, "r": 15, "o": 31, "w": 13, "n": 45, "f": 3, "x": 7, "j": 38, "m": 46,
-                        "p": 35, "s": 1, "v": 9,
-                    ]
-                    return (String(character), codes[character] ?? 0)
-                }
-            }
-        }
-
-        /// One keystroke, each time in milliseconds from when it was due.
-        struct Press {
-            /// When the app sent it: late where the main thread was busy.
-            let sentLate: Double
-            /// When the page's keydown began.
-            let inPage: Double
-            /// When the page's next frame began.
-            let pageFrame: Double
-            /// When the app heard from the page, after that frame: the main
-            /// thread has applied what the frame drew by then.
-            let shown: Double
-        }
-
+    final class WritingProbe: NSObject, WKScriptMessageHandler, TypingProbe {
         private struct Report {
             let key: String
             let inPage: Double
@@ -824,6 +1040,7 @@ extension LampMeasure {
         let window: NSWindow
         let writingBytes: Int
         let openedMs: Double
+        let seeded: [String: Any]
         /// The page's clock less the app's, in milliseconds.
         private var offset = 0.0
         private var offsetSpread = 0.0
@@ -833,40 +1050,16 @@ extension LampMeasure {
         private var lengths: [Int] = []
         private var placed = ""
         private var occlusionDetectionOff = false
-        /// When the last run of presses was first due, in ms since 1970.
         private(set) var lastStart = 0.0
-        /// The main thread's busy stretches over 12 ms while typing: when
-        /// each began, in ms since 1970, and how long it ran.
-        private var stalls: [[Double]] = []
-        private var stallObserver: CFRunLoopObserver?
+        private let stalls = StallWatch()
 
-        /// Notes each turn of the main run loop that runs longer than 12 ms,
-        /// from waking to going back to sleep.
-        private func watchStalls() {
-            var woke = Self.now()
-            let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
-            let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, Int.max) { [weak self] _, activity in
-                let now = Self.now()
-                if activity == .afterWaiting {
-                    woke = now
-                } else if now - woke > 12 {
-                    MainActor.assumeIsolated { self?.stalls.append([woke, now - woke]) }
-                }
-            }
-            stallObserver = observer
-            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-        }
-
-        init(webView: WKWebView, window: NSWindow, writingBytes: Int, openedMs: Double) {
+        init(webView: WKWebView, window: NSWindow, writingBytes: Int, openedMs: Double, seeded: [String: Any] = [:]) {
             self.webView = webView
             self.window = window
             self.writingBytes = writingBytes
             self.openedMs = openedMs
+            self.seeded = seeded
         }
-
-        /// Milliseconds since 1970 by the app's clock, as the page's
-        /// `performance.timeOrigin + performance.now()` counts.
-        private nonisolated static func now() -> Double { Date().timeIntervalSince1970 * 1000 }
 
         /// The window at the size of a writer's full screen, the page drawing
         /// as a window in view does, its clock set against the app's, the
@@ -886,10 +1079,10 @@ extension LampMeasure {
             webView.configuration.userContentController.add(self, name: "lampMeasureTyping")
             var best = Double.infinity
             for _ in 0..<7 {
-                let before = Self.now()
+                let before = TypingClock.now()
                 guard let page = try await webView.evaluateJavaScript("performance.timeOrigin + performance.now()") as? Double
                 else { throw MeasureError("the page gave no time") }
-                let after = Self.now()
+                let after = TypingClock.now()
                 if after - before < best {
                     best = after - before
                     offset = page - (before + after) / 2
@@ -903,20 +1096,17 @@ extension LampMeasure {
             placed = answer
             guard window.makeFirstResponder(webView) else { throw MeasureError("the web view didn't take the keys") }
             lengths.append(try await length())
-            watchStalls()
+            stalls.start()
         }
 
         private func length() async throws -> Int {
             try await webView.evaluateJavaScript("document.querySelector('.ProseMirror').textContent.length") as? Int ?? -1
         }
 
-        /// Presses `key` `count` times, one due every `interval` ms, each sent
-        /// when due or, where the main thread was busy then, as soon as it is
-        /// free; returns each press once the page has reported its frame.
-        func press(_ key: Key, count: Int, every interval: Double) async throws -> [Press] {
+        func press(_ key: TypingKey, count: Int, every interval: Double) async throws -> [TypingPress] {
             let first = sent
             let startInstant = ContinuousClock.now + .milliseconds(5)
-            let startEpoch = Self.now() + 5
+            let startEpoch = TypingClock.now() + 5
             lastStart = startEpoch
             var due: [Double] = []
             var sentAt: [Double] = []
@@ -928,8 +1118,8 @@ extension LampMeasure {
                 try await Task.sleep(
                     until: startInstant + .milliseconds(Double(index) * interval), tolerance: .zero, clock: .continuous
                 )
-                send(key.press(index))
-                sentAt.append(Self.now())
+                LampMeasure.send(key.press(index), to: window)
+                sentAt.append(TypingClock.now())
                 sent += 1
             }
             try await reported(through: first + count)
@@ -940,24 +1130,17 @@ extension LampMeasure {
                 guard report.key == expected else {
                     throw MeasureError("the page reported \(report.key) where \(expected) was pressed")
                 }
-                return Press(
-                    sentLate: sentAt[index] - due[index],
-                    inPage: report.inPage - offset - due[index],
-                    pageFrame: report.frame - offset - due[index],
-                    shown: report.received - due[index]
-                )
-            }
-        }
-
-        private func send(_ press: (characters: String, keyCode: UInt16)) {
-            let timestamp = ProcessInfo.processInfo.systemUptime
-            for type in [NSEvent.EventType.keyDown, .keyUp] {
-                guard let event = NSEvent.keyEvent(
-                    with: type, location: .zero, modifierFlags: [], timestamp: timestamp,
-                    windowNumber: window.windowNumber, context: nil, characters: press.characters,
-                    charactersIgnoringModifiers: press.characters, isARepeat: false, keyCode: press.keyCode
-                ) else { continue }
-                window.sendEvent(event)
+                return TypingPress(stages: [
+                    // When the page's keydown began.
+                    ("in page", report.inPage - offset - due[index]),
+                    // When the page's next frame began.
+                    ("page frame", report.frame - offset - due[index]),
+                    // When the app heard from the page, after that frame:
+                    // the main thread has applied what the frame drew by then.
+                    ("shown", report.received - due[index]),
+                    // When the app sent it: late where the main thread was busy.
+                    ("sent late", sentAt[index] - due[index]),
+                ])
             }
         }
 
@@ -969,7 +1152,7 @@ extension LampMeasure {
         }
 
         nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            let received = Self.now()
+            let received = TypingClock.now()
             MainActor.assumeIsolated {
                 guard let body = message.body as? [String: Any], let index = body["i"] as? Int,
                       let key = body["key"] as? String, let inPage = body["inPage"] as? Double,
@@ -986,6 +1169,7 @@ extension LampMeasure {
             [
                 "writing bytes": writingBytes,
                 "writing opened ms": openedMs,
+                "seeded": seeded,
                 "page clock offset ms": offset,
                 "page clock read in ms": offsetSpread,
                 "caret": placed,
@@ -996,7 +1180,7 @@ extension LampMeasure {
                 "window occlusion visible": window.occlusionState.contains(.visible),
                 "first responder": window.firstResponder.map { String(describing: type(of: $0)) } ?? "none",
                 "web process": (webView.value(forKey: "_webProcessIdentifier") as? Int) ?? -1,
-                "main thread stalls over 12 ms": stalls,
+                "main thread stalls over 12 ms": stalls.stalls,
             ]
         }
 
@@ -1037,6 +1221,203 @@ extension LampMeasure {
               return 'placed in a paragraph of ' + paragraph.textContent.length;
             })()
             """
+    }
+
+    /// The writing editor's Markdown view, typed into as a writer types: key
+    /// events sent to its window. A key is in the view once the text view
+    /// says its text changed, which it does inside the key's handling, and
+    /// shown once the main thread next goes idle, having run what the change
+    /// set off and committed what it drew.
+    @MainActor
+    final class MarkdownProbe: TypingProbe {
+        let textView: NSTextView
+        let window: NSWindow
+        let writingBytes: Int
+        let openedMs: Double
+        private(set) var lastStart = 0.0
+        private let stalls = StallWatch()
+        private var lengths: [Int] = []
+        private var placed = ""
+        /// When the text last changed: inside a key's handling, or a turn
+        /// later where the text input system hands the key on by itself.
+        private var changedAt: Double?
+        private var changeWaiter: CheckedContinuation<Void, Never>?
+        /// What held the keys at the start of a run, each time it was not
+        /// the text view.
+        private var focusTakenBack: [String] = []
+        /// The selections the text view moved to before the first key, with
+        /// when: what a failed run is told.
+        private var selectionsBeforeTyping: [String] = []
+        private var selectionObserver: NSObjectProtocol?
+        /// Keys sent and not yet shown, by index.
+        private var unshown: [Int] = []
+        private var shownAt: [Int: Double] = [:]
+        private var waiter: CheckedContinuation<Void, Never>?
+        private var idleObserver: CFRunLoopObserver?
+        private var changeObserver: NSObjectProtocol?
+
+        init(textView: NSTextView, window: NSWindow, writingBytes: Int, openedMs: Double) {
+            self.textView = textView
+            self.window = window
+            self.writingBytes = writingBytes
+            self.openedMs = openedMs
+        }
+
+        /// The window at a writer's full-screen size, the caret 20
+        /// characters from the end of a long paragraph halfway down, in
+        /// view, and the text view taking the keys.
+        func prepare() async throws {
+            var frame = window.frame
+            frame.size = NSSize(width: 1470, height: 923)
+            window.setFrame(frame, display: true)
+            let text = textView.string as NSString
+            var paragraphs: [NSRange] = []
+            text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) { _, range, _, _ in
+                if range.length > 300 { paragraphs.append(range) }
+            }
+            guard !paragraphs.isEmpty else { throw MeasureError("the Markdown view holds no long paragraph") }
+            let paragraph = paragraphs[paragraphs.count / 2]
+            let caret = NSRange(location: NSMaxRange(paragraph) - 20, length: 0)
+            guard window.makeFirstResponder(textView) else { throw MeasureError("the Markdown view didn't take the keys") }
+            // The view hands a caret on to its host a turn later, and an
+            // update in between puts back the one the host held: placed
+            // again until it stays, as a writer's click again would be.
+            for _ in 0..<10 {
+                textView.setSelectedRange(caret)
+                textView.scrollRangeToVisible(caret)
+                try await Task.sleep(for: .milliseconds(200))
+                if textView.selectedRange() == caret { break }
+            }
+            guard textView.selectedRange() == caret else { throw MeasureError("the Markdown view's caret wouldn't stay put") }
+            placed = "placed in a paragraph of \(paragraph.length)"
+            lengths.append(text.length)
+            let preparedAt = TypingClock.now()
+            selectionObserver = NotificationCenter.default.addObserver(
+                forName: NSTextView.didChangeSelectionNotification, object: textView, queue: nil
+            ) { [weak self] _ in
+                let now = TypingClock.now()
+                MainActor.assumeIsolated {
+                    guard let self, self.lastStart == 0, self.selectionsBeforeTyping.count < 20 else { return }
+                    self.selectionsBeforeTyping.append(
+                        "\(NSStringFromRange(self.textView.selectedRange())) at \(Int(now - preparedAt)) ms"
+                    )
+                }
+            }
+            changeObserver = NotificationCenter.default.addObserver(
+                forName: NSText.didChangeNotification, object: textView, queue: nil
+            ) { [weak self] _ in
+                let now = TypingClock.now()
+                MainActor.assumeIsolated { self?.textChanged(at: now) }
+            }
+            // After everything else the main thread does before it sleeps,
+            // Core Animation's commit among it.
+            let observer = CFRunLoopObserverCreateWithHandler(
+                nil, CFRunLoopActivity.beforeWaiting.rawValue, true, Int.max
+            ) { [weak self] _, _ in
+                let now = TypingClock.now()
+                MainActor.assumeIsolated { self?.wentIdle(at: now) }
+            }
+            idleObserver = observer
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            stalls.start()
+        }
+
+        private func textChanged(at now: Double) {
+            changedAt = now
+            if let changeWaiter {
+                self.changeWaiter = nil
+                changeWaiter.resume()
+            }
+        }
+
+        private func wentIdle(at now: Double) {
+            guard !unshown.isEmpty else { return }
+            for index in unshown { shownAt[index] = now }
+            unshown = []
+            if let waiter {
+                self.waiter = nil
+                waiter.resume()
+            }
+        }
+
+        func press(_ key: TypingKey, count: Int, every interval: Double) async throws -> [TypingPress] {
+            // The keys go to the text view, as a writer's do while they type
+            // in it: taken back, before the run's clock starts, from a field
+            // that took them in the pause, and counted.
+            if window.firstResponder !== textView {
+                focusTakenBack.append(window.firstResponder.map { String(describing: type(of: $0)) } ?? "none")
+                guard window.makeFirstResponder(textView) else { throw MeasureError("the Markdown view didn't take the keys") }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let startInstant = ContinuousClock.now + .milliseconds(5)
+            let startEpoch = TypingClock.now() + 5
+            lastStart = startEpoch
+            shownAt = [:]
+            var due: [Double] = []
+            var sentAt: [Double] = []
+            var inView: [Double] = []
+            for index in 0..<count {
+                due.append(startEpoch + Double(index) * interval)
+                try await Task.sleep(
+                    until: startInstant + .milliseconds(Double(index) * interval), tolerance: .zero, clock: .continuous
+                )
+                changedAt = nil
+                let sent = TypingClock.now()
+                unshown.append(index)
+                LampMeasure.send(key.press(index), to: window)
+                if changedAt == nil {
+                    // Given a second to arrive, which is far longer than
+                    // any key takes: past it, the key went nowhere.
+                    let timeout = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(1))
+                        guard let self, let waiter = self.changeWaiter else { return }
+                        self.changeWaiter = nil
+                        waiter.resume()
+                    }
+                    await withCheckedContinuation { continuation in changeWaiter = continuation }
+                    timeout.cancel()
+                }
+                guard let changed = changedAt else {
+                    let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
+                    throw MeasureError("""
+                        key \(index) of a run of \(key.rawValue) changed nothing in the Markdown view \
+                        (keys held by \(responder), the view's own: \(window.firstResponder === textView), \
+                        editable: \(textView.isEditable), in the window: \(textView.window === window), \
+                        selection: \(NSStringFromRange(textView.selectedRange())), length: \((textView.string as NSString).length), \
+                        taken back from: \(focusTakenBack), caret \(placed), \
+                        moved before typing to: \(selectionsBeforeTyping))
+                        """)
+                }
+                sentAt.append(sent)
+                inView.append(changed)
+            }
+            if !unshown.isEmpty {
+                await withCheckedContinuation { continuation in waiter = continuation }
+            }
+            lengths.append((textView.string as NSString).length)
+            return try (0..<count).map { index in
+                guard let shown = shownAt[index] else { throw MeasureError("key \(index) was never shown") }
+                return TypingPress(stages: [
+                    ("in view", inView[index] - due[index]),
+                    ("shown", shown - due[index]),
+                    ("sent late", sentAt[index] - due[index]),
+                ])
+            }
+        }
+
+        func notes() -> [String: Any] {
+            [
+                "writing bytes": writingBytes,
+                "writing opened ms": openedMs,
+                "caret": placed,
+                "text lengths": lengths,
+                "keys taken back from": focusTakenBack,
+                "window key": window.isKeyWindow,
+                "window frame": NSStringFromRect(window.frame),
+                "first responder": window.firstResponder.map { String(describing: type(of: $0)) } ?? "none",
+                "main thread stalls over 12 ms": stalls.stalls,
+            ]
+        }
     }
 }
 
