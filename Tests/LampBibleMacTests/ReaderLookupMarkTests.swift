@@ -341,7 +341,8 @@ struct ReaderLookupMarkTests {
         #expect((text.string as NSString).substring(with: NSRange(location: inside, length: 1)) == " ")
         let before = try at(inside, unmarked), now = try at(inside, marked)
         #expect(now.alphaComponent > before.alphaComponent + 0.05, "tinted: \(before) then \(now)")
-        #expect(now.redComponent > now.greenComponent + 0.2, "in the accent: \(now)")
+        #expect(now.blueComponent > now.greenComponent + 0.3 && now.redComponent > now.greenComponent + 0.2,
+                "in the original-language purple: \(now)")
         // Just past its end, in the highlight: as it was.
         let ground = try #require(pieces.first).ground
         let past = NSPoint(x: ground.maxX + 1, y: ground.midY)
@@ -354,9 +355,10 @@ struct ReaderLookupMarkTests {
         let lined = try #require(Self.color(at: foot, in: marked, of: textView))
         let highlighted = try #require(Self.color(at: foot, in: unmarked, of: textView))
         #expect(highlighted.alphaComponent > 0.1, "the highlight is under it")
-        // The accent's own line, not the tint alone: far less green.
-        #expect(lined.redComponent > lined.greenComponent + 0.3, "the accent's line under the highlight: \(lined)")
-        #expect(highlighted.greenComponent > lined.greenComponent + 0.3, "\(highlighted) then \(lined)")
+        // The purple line itself, not the tint alone: far more blue than the
+        // yellow highlight has, and less green.
+        #expect(lined.blueComponent > highlighted.blueComponent + 0.3, "the line under the highlight: \(lined)")
+        #expect(highlighted.greenComponent > lined.greenComponent + 0.2, "\(highlighted) then \(lined)")
 
         // Gone with the entry.
         host.marker.show(nil)

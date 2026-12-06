@@ -56,20 +56,21 @@ extension NSColor {
     }
 
     /// Behind the reader's words a lookup was made from, while the study
-    /// pane beside them shows its entry (`ReaderLookupMarker`): the accent,
-    /// light enough to stay up beside the pane without shouting, quieter than
-    /// the phone's mark under its sheet. Drawn under a highlight's ground, not
-    /// in its place, so a highlighted word keeps its colour.
+    /// pane beside them shows its entry (`ReaderLookupMarker`): the
+    /// original-language colour, system purple (`lampOriginalLanguage`), and
+    /// not the accent, since the words are what the lexicon entry beside them
+    /// answers, and the accent among scripture's words would read as part of
+    /// the words of Christ (ColorRules.md). Light enough to stay up beside
+    /// the pane without shouting. Drawn under a highlight's ground, not in its
+    /// place, so a highlighted word keeps its colour.
     static let lampLookupMark = NSColor(name: nil) { appearance in
-        let accent = LampColorRole.accent.color
-        return appearance.lampIsDark
-            ? NSColor(accent.dark).withAlphaComponent(0.24)
-            : NSColor(accent.light).withAlphaComponent(0.13)
+        NSColor.systemPurple.withAlphaComponent(appearance.lampIsDark ? 0.26 : 0.14)
     }
 
     /// The line along the foot of a lookup's words (`lampLookupMark`): the
-    /// accent itself, which says the tint is the app's and not a highlight.
-    static let lampLookupMarkLine = NSColor(LampColorRole.accent.color)
+    /// original-language colour itself, which tells the mark from a purple
+    /// highlight's ground.
+    static let lampLookupMarkLine = lampOriginalLanguage
 
     /// The words on a find match's ground: their own colour on white, core's
     /// cream (`findMatchDarkText`) on the dark window's deep amber.
