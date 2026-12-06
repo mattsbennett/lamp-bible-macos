@@ -675,6 +675,7 @@ struct WritingEditorRedrawTests {
     @MainActor @Observable
     final class Marks {
         var ranges: [NSRange] = []
+        var edits: WritingTextEdits?
     }
 
     /// The Markdown view drawn in a scope of its own with the marks over
@@ -682,14 +683,17 @@ struct WritingEditorRedrawTests {
     struct MarkedMarkdownHost: View {
         let prose: WritingProse
         let marks: Marks
+        var drawings = Drawings()
 
         var body: some View {
             let _ = prose.hostRevision
             OwnObservationScope {
+                let _ = drawings.note("marks \(marks.ranges.count)")
                 MarkdownTextEditor(
                     text: prose.markdownBinding { true },
                     selection: prose.markdownSelectionBinding { true },
-                    reviewRanges: marks.ranges
+                    reviewRanges: marks.ranges,
+                    pendingEdits: marks.edits
                 )
             }
         }
@@ -705,7 +709,8 @@ struct WritingEditorRedrawTests {
         let prose = WritingProse()
         prose.set("In the beginning was the Word.")
         let marks = Marks()
-        let window = window(showing: MarkedMarkdownHost(prose: prose, marks: marks))
+        let drawings = Drawings()
+        let window = window(showing: MarkedMarkdownHost(prose: prose, marks: marks, drawings: drawings))
         defer { window.close() }
         try await waitUntil(window) { window.contentView.flatMap { textView(in: $0) }?.string == "In the beginning was the Word." }
         let view = try #require(window.contentView.flatMap { textView(in: $0) })
@@ -713,12 +718,50 @@ struct WritingEditorRedrawTests {
         view.insertText("x", replacementRange: view.selectedRange())
         marks.ranges = [NSRange(location: 0, length: 2)]
         window.contentView?.layoutSubtreeIfNeeded()
-        try await waitUntil(window) { prose.currentText.contains("x") }
+        // The view drawn again with the marks, and the key handed on.
+        try await waitUntil(window) { drawings.of("marks 1") >= 1 && prose.currentText.contains("x") }
         #expect(view.string == "In thxe beginning was the Word.", "the drawing put back the text from before the key")
         view.insertText("y", replacementRange: view.selectedRange())
         try await waitUntil(window) { prose.currentText.contains("y") }
         #expect(prose.currentText == view.string)
         #expect(prose.currentText.contains("x"), "the next key reported text without the first")
+    }
+
+    /// The host's edits, a restore of wording, made in the Markdown view
+    /// in an update and reported after it; a key typed before that report:
+    /// the key's report, which has the edits in it, is the one kept. The
+    /// older report, taken after it, put the text back as it was before the
+    /// key, and a save took that.
+    @Test func aKeyAfterTheHostsEditsOutlastsTheirReport() async throws {
+        let prose = WritingProse()
+        let before = "In the beginning was the Word."
+        prose.set(before)
+        let marks = Marks()
+        let drawings = Drawings()
+        let window = window(showing: MarkedMarkdownHost(prose: prose, marks: marks, drawings: drawings))
+        defer { window.close() }
+        try await waitUntil(window) { window.contentView.flatMap { textView(in: $0) }?.string == before }
+        let view = try #require(window.contentView.flatMap { textView(in: $0) })
+        let restored = "In the beginning was the Logos."
+        marks.edits = WritingTextEdits(
+            token: 1, actionName: "Restore Original Wording",
+            edits: [WritingTextEdit(range: (before as NSString).range(of: "Word"), replacement: "Logos")],
+            expected: before, result: restored
+        )
+        window.contentView?.layoutSubtreeIfNeeded()
+        // Made in the view, and the key typed before their report's turn.
+        #expect(view.string == restored)
+        view.setSelectedRange(NSRange(location: (restored as NSString).length, length: 0))
+        view.insertText("!", replacementRange: view.selectedRange())
+        try await waitUntil(window) { prose.currentText.hasSuffix("!") }
+        // A few turns of the main actor, for the edits' report queued
+        // before the key: there is nothing it signals when dropped.
+        for _ in 0..<5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(prose.currentText == restored + "!", "the edits' report, taken after the key's, dropped the key")
+        #expect(view.string == restored + "!")
     }
 
     @MainActor @Observable

@@ -220,6 +220,10 @@ struct MarkdownTextEditor: NSViewRepresentable {
         var pendingSelection: NSRange?
         /// Inside `updateNSView`, where the host's state can't be written.
         var isUpdating = false
+        /// Counts of the text and the caret reported, so one reported after
+        /// an update is dropped if a key has reported a newer one since.
+        private var textReports = 0
+        private var selectionReports = 0
         /// The last reveal this view has answered.
         var revealedToken = 0
         /// The review marks last drawn.
@@ -282,6 +286,8 @@ struct MarkdownTextEditor: NSViewRepresentable {
             let range = textView.selectedRange()
             pendingSelection = range
             parent.finder?.textDidChange()
+            textReports += 1
+            selectionReports += 1
             // Handed on now, not a turn later. A key is a delegate call, not
             // a view update, so the host's state can be written here. Given a
             // turn, an update in between put the text from before the key
@@ -295,12 +301,15 @@ struct MarkdownTextEditor: NSViewRepresentable {
                 return
             }
             // The host's own edits, made in an update: reported after it,
-            // through the bindings of the document they were made in.
+            // through the bindings of the document they were made in, unless
+            // a key typed since has reported the text with them in it.
             let text = parent.$text
             let selection = parent.$selection
+            let textReport = textReports
+            let selectionReport = selectionReports
             Task { @MainActor in
-                text.wrappedValue = updated
-                selection.wrappedValue = range
+                if textReport == self.textReports { text.wrappedValue = updated }
+                if selectionReport == self.selectionReports { selection.wrappedValue = range }
             }
         }
 
@@ -308,14 +317,17 @@ struct MarkdownTextEditor: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView else { return }
             let range = textView.selectedRange()
             pendingSelection = range
+            selectionReports += 1
             guard isUpdating else {
                 parent.selection = range
                 return
             }
-            // The update's own caret, reported after it.
+            // The update's own caret, reported after it unless a newer one
+            // has been.
             let selection = parent.$selection
+            let report = selectionReports
             Task { @MainActor in
-                selection.wrappedValue = range
+                if report == self.selectionReports { selection.wrappedValue = range }
             }
         }
     }
