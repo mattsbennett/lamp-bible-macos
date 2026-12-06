@@ -1080,6 +1080,11 @@ public enum LampDeepLink: Equatable, Sendable {
             self = .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor)
         case .commentaryPassage, .commentaryFrontMatter:
             self = .commentary(link)
+        case .dictionaryEntry:
+            // A dictionary article's link to another (core's lexicon 3.1,
+            // `LexiconArticlesPlan.md`): opened once the Mac draws articles
+            // (M2). Until then nothing opens, as on a build that predates it.
+            return nil
         case .writing(let id):
             self = .writing(id: id)
         case .section(let section):

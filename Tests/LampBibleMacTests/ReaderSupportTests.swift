@@ -982,6 +982,11 @@ struct ReaderSupportTests {
             )))
         // A malformed one is not opened.
         #expect(LampDeepLink(url: try #require(URL(string: "lampbible://commentary?sv=43003016"))) == nil)
+        // A dictionary article's link, which core reads (lexicon 3.1, C1),
+        // opens nothing until the Mac draws articles (M2).
+        let entry = try #require(URL(string: "lampbible://dictionary?module=DNTB&entry=temple"))
+        #expect(LampApplicationLink(url: entry) == .dictionaryEntry(moduleID: "DNTB", key: "temple", anchor: nil))
+        #expect(LampDeepLink(url: entry) == nil)
     }
 
     @Test func parsesDevotionalMarkdownMediaBlocks() throws {
