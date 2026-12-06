@@ -36,6 +36,10 @@ describe the app.
 - In the `lamp-mcp` target, `LampBibleMacSupport` isn't a module: guard only
   the import, with `#if canImport(LampBibleMacSupport)`.
   `everySourceGuardsItsSupportImport` enforces it.
+- Run builds and tests through `~/.claude/bin/anybuild`, which takes whichever
+  build lock is free, minitail's first:
+  `anybuild --name <session> --root <worktree set> --repo lamp-bible-macos -- swift test`.
+  Add `--here` for a Release to install, a simulator build or a timing.
 - Checks are Debug, Apple silicon only:
 
   ```
