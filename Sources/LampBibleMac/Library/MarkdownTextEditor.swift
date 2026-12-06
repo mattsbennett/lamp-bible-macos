@@ -273,9 +273,15 @@ struct MarkdownTextEditor: NSViewRepresentable {
             let range = textView.selectedRange()
             pendingSelection = range
             parent.finder?.textDidChange()
+            // The bindings of the document the key was typed in, taken now:
+            // the view can be handed another document before the task runs,
+            // and this text written through that one's binding would be
+            // saved over it while the view shows it unchanged.
+            let text = parent.$text
+            let selection = parent.$selection
             Task { @MainActor in
-                parent.text = updated
-                parent.selection = range
+                text.wrappedValue = updated
+                selection.wrappedValue = range
             }
         }
 
@@ -283,8 +289,9 @@ struct MarkdownTextEditor: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView else { return }
             let range = textView.selectedRange()
             pendingSelection = range
+            let selection = parent.$selection
             Task { @MainActor in
-                parent.selection = range
+                selection.wrappedValue = range
             }
         }
     }

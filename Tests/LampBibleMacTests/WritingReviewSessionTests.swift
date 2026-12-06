@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import Observation
 import Testing
 @testable import LampBibleMac
 
@@ -122,6 +123,38 @@ struct WritingReviewSessionTests {
         defer { following.cancel() }
         try await waitUntil { session.count == 2 }
         #expect(session.ranges.map { (new as NSString).substring(with: $0) } == ["deux", "cinq"])
+    }
+
+    /// Marking one passage of several as read changes the count and not
+    /// whether anything is left to read, which is all the editor's toolbar
+    /// asks: a view that asks only that is not drawn until the last goes.
+    @Test func whetherAnythingIsLeftChangesOnlyWithTheLast() async throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LampWritingReviewStore(rootURL: root)
+        let new = "One deux three.\n\nFour cinq six."
+        try store.save(LampWritingReview(writingID: "w").markingAssistantChange(
+            from: "One two three.\n\nFour five six.", to: new
+        ))
+        let session = WritingReviewSession()
+        let following = Task { await session.follow(writingID: "w", text: new, libraryRootURL: root, isShown: true) }
+        defer { following.cancel() }
+        try await waitUntil { session.count == 2 }
+        #expect(session.hasMarks)
+        final class Told { var times = 0 }
+        let told = Told()
+        func watch() {
+            withObservationTracking { _ = session.hasMarks } onChange: { told.times += 1 }
+        }
+        watch()
+        session.clear(range: (new as NSString).range(of: "deux"))
+        try await waitUntil { session.count == 1 }
+        #expect(told.times == 0, "marking one of two as read was news to a view asking whether any are left")
+        #expect(session.hasMarks)
+        session.clear(range: (new as NSString).range(of: "cinq"))
+        try await waitUntil { session.count == 0 }
+        #expect(!session.hasMarks)
+        #expect(told.times == 1)
     }
 
     /// Review's case: the writer types into a marked passage and clears it

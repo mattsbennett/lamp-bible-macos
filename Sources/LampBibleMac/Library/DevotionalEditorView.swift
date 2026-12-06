@@ -1444,11 +1444,18 @@ struct DevotionalEditorView: View, Equatable {
                 selectedText: focusFeed.visualSelectedText
             )
         }
+        // The text only while something is selected: a key moves the
+        // caret, and reading the text as well would work all this out
+        // again from the whole of it.
+        let selection = document?.selection ?? prose.selection
+        guard selection.length > 0 else {
+            return WritingEditorFocus(documentPath: path, documentName: name, isVisual: false)
+        }
         return .markdown(
             documentPath: path,
             documentName: name,
             text: document?.text ?? prose.text,
-            selection: document?.selection ?? prose.selection
+            selection: selection
         )
     }
 
@@ -1627,7 +1634,14 @@ struct DevotionalEditorView: View, Equatable {
         // the documents' saves, and what the assistant is told is open.
         .background(textFollower)
         .background(WorkspaceSaveFollower(workspace: workspace) { saveDirtyWorkspaceDocuments() })
-        .background(WritingFocusFollower(focus: { editorFocus }, feed: focusFeed))
+        // Only while the assistant is open to be told: it is worked out
+        // afresh as it opens, and a message is sent with the focus as it
+        // is then (`currentFocus`).
+        .background {
+            if showingAgentWorkspace {
+                WritingFocusFollower(focus: { editorFocus }, feed: focusFeed)
+            }
+        }
         .onAppear {
             chatPlaceOpener.open = { place, words in showChatPlace(place, words: words) }
             // Quitting saves what the page has reported at once, then waits
@@ -1832,6 +1846,7 @@ struct DevotionalEditorView: View, Equatable {
             draft: prose,
             contextDocument: agentContextDocument,
             editorFocus: focusFeed.focus,
+            currentFocus: { editorFocus },
             reviewNote: reviewSession.agentNote,
             importDraft: { importedDraft in
                 // Held before anything else runs: the turn's marks are
@@ -3267,7 +3282,7 @@ struct DevotionalEditorView: View, Equatable {
             .tint(Color.primary.opacity(0.55))
         }
 
-        if showsReviewMarks, reviewSession.count > 0 {
+        if showsReviewMarks, reviewSession.hasMarks {
             ToolbarItem {
                 // Drawn in a scope of its own, which is all a change of the
                 // marks drawn draws again (`WritingReviewSession`).

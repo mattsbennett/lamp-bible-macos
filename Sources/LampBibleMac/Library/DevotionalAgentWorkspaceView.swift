@@ -1607,6 +1607,11 @@ struct DevotionalAgentWorkspaceView: View {
     /// What the editor beside this has open and selected, which each message
     /// is sent with, less a selection the writer dismissed (`sentFocus`).
     let editorFocus: WritingEditorFocus
+    /// The same, worked out as it is at the moment it is asked, which is
+    /// what a message is sent with. `editorFocus` reaches this pane an
+    /// update after the editor's focus changes, and a queued message sent
+    /// in that update was sent with the document left behind.
+    let currentFocus: () -> WritingEditorFocus
     /// A focus whose selection the writer asked to send without, until the
     /// selection changes.
     @State private var dismissedFocus: WritingEditorFocus?
@@ -1614,11 +1619,15 @@ struct DevotionalAgentWorkspaceView: View {
     /// The editor's focus as the agent is told it: without its selection
     /// where the writer dismissed it from the chat.
     private var sentFocus: WritingEditorFocus {
-        guard editorFocus.selectedText != nil, editorFocus == dismissedFocus else { return editorFocus }
-        var focus = editorFocus
-        focus.selectedText = nil
-        focus.selectedLines = nil
-        return focus
+        Self.sent(editorFocus, dismissed: dismissedFocus)
+    }
+
+    static func sent(_ focus: WritingEditorFocus, dismissed: WritingEditorFocus?) -> WritingEditorFocus {
+        guard focus.selectedText != nil, focus == dismissed else { return focus }
+        var sent = focus
+        sent.selectedText = nil
+        sent.selectedLines = nil
+        return sent
     }
     /// What of the writing is still marked for the writer to read, as the
     /// editor draws it (`WritingReviewSession.agentNote`): kept beside the
@@ -2482,7 +2491,10 @@ struct DevotionalAgentWorkspaceView: View {
                 NativeAgentChatView(
                     provider: selectedProvider,
                     workspace: workspaceURL,
-                    preparePrompt: { [sentFocus, libraryRootURL, devotionalID] message in
+                    preparePrompt: { [currentFocus, dismissed = $dismissedFocus, libraryRootURL, devotionalID] message in
+                        // The focus as it is now, as the message goes, not
+                        // as it was when this pane was last drawn.
+                        let focus = Self.sent(currentFocus(), dismissed: dismissed.wrappedValue)
                         // The marks file read off the main actor, since
                         // another writer can hold its lock for as long as a
                         // long draft takes, and that should not hold up a
@@ -2532,7 +2544,7 @@ struct DevotionalAgentWorkspaceView: View {
                             ].compactMap { $0 }.joined(separator: "\n")
                         }.value
                         return WritingChatTurns.prompt(
-                            for: message, focus: sentFocus, note: note.isEmpty ? nil : note
+                            for: message, focus: focus, note: note.isEmpty ? nil : note
                         )
                     },
                     onRunningChanged: { chatIsReplying = $0 },

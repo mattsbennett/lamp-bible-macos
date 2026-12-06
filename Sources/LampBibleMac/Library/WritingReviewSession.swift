@@ -397,6 +397,9 @@ final class WritingReviewSession {
     /// How many passages are still to read, places words were taken out
     /// among them.
     private(set) var count = 0
+    /// Whether anything is still to read: all the editor's toolbar asks,
+    /// so marking one passage of several as read draws only the count.
+    private(set) var hasMarks = false
     /// Whether the surface showing the writing has refused the marks.
     ///
     /// The page draws marks by parsing a copy of the Markdown with
@@ -1472,6 +1475,7 @@ final class WritingReviewSession {
             isUnplaceable = false
         }
         if self.count != count { self.count = count }
+        if hasMarks != (count > 0) { hasMarks = count > 0 }
         if self.restorable != restorable { self.restorable = restorable }
         if agentNote != note { agentNote = note }
         if sendsMarks {

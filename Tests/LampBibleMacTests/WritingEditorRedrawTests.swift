@@ -672,6 +672,56 @@ struct WritingEditorRedrawTests {
         }
     }
 
+    @MainActor @Observable
+    final class Tab {
+        var selected = "A.md"
+    }
+
+    /// One Markdown view handed whichever document is selected, as the
+    /// editor's is.
+    struct TabsHost: View {
+        let workspace: WritingWorkspaceDocuments
+        let tab: Tab
+
+        var body: some View {
+            let _ = workspace.hostRevision
+            let id = tab.selected
+            MarkdownTextEditor(
+                text: workspace.surfaceTextBinding(id) { tab.selected == id },
+                selection: workspace.surfaceSelectionBinding(id) { tab.selected == id }
+            )
+        }
+    }
+
+    /// The Markdown view hands its typing on a turn after the key. A key in
+    /// one document, and the view handed another before that turn: the
+    /// text goes to the document it was typed in, and the one now shown,
+    /// saved from what the store holds, keeps its own. Written through the
+    /// binding the view held by then, the first document's text went
+    /// quietly into the second's, which the view went on showing
+    /// unchanged, so its save wrote the first's text over it.
+    @Test func typingHandedOnAfterTheTabChangedStaysInItsDocument() async throws {
+        let workspace = WritingWorkspaceDocuments()
+        workspace.set([document("A.md", "Alpha"), document("B.md", "Beta")])
+        let tab = Tab()
+        let window = window(showing: TabsHost(workspace: workspace, tab: tab))
+        defer { window.close() }
+        try await waitUntil(window) { window.contentView.flatMap { textView(in: $0) }?.string == "Alpha" }
+        let view = try #require(window.contentView.flatMap { textView(in: $0) })
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        view.insertText("x", replacementRange: view.selectedRange())
+        tab.selected = "B.md"
+        window.contentView?.layoutSubtreeIfNeeded()
+        func text(_ id: String) -> String? { workspace.all.first { $0.id == id }?.text }
+        // The key has reached one document or the other.
+        try await waitUntil(window) { text("A.md") == "Alphax" || text("B.md") != "Beta" }
+        #expect(text("A.md") == "Alphax")
+        #expect(text("B.md") == "Beta")
+        #expect(workspace.dirty == ["A.md"])
+        guard text("B.md") == "Beta" else { return }
+        try await waitUntil(window) { view.string == "Beta" }
+    }
+
     /// A document's surfaces, its page and its Markdown view, report its
     /// typing as the writing's do: what follows the document's text is
     /// drawn, and the editor is not, while the surface is shown; its
@@ -837,6 +887,11 @@ struct WritingEditorRedrawTests {
         #expect(editor.contains("text: markdownTextBinding,"), "the Markdown view is not given the binding that leaves the editor alone")
         #expect(editor.contains("markdownContent: pageTextBinding,"))
         #expect(editor.contains("editorFocus: focusFeed.focus,"), "the assistant's pane works out the focus itself, reading the text")
+        #expect(editor.contains("currentFocus: { editorFocus },"), "a message would be sent with the focus the pane was last drawn with")
+        #expect(editor.contains("if showingAgentWorkspace {\n                WritingFocusFollower("),
+                "the focus is worked out on every key with the assistant closed")
+        #expect(editor.contains("guard selection.length > 0 else {\n            return WritingEditorFocus(documentPath: path, documentName: name, isVisual: false)\n        }\n        return .markdown("),
+                "the focus reads the whole text with nothing selected")
         let bare = editor
             .replacingOccurrences(of: #"//[^\n]*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #""(?:[^"\\\n]|\\.)*""#, with: "\"\"", options: .regularExpression)
@@ -888,6 +943,11 @@ struct WritingEditorRedrawTests {
             of: "DevotionalAgentWorkspaceView", in: try source("DevotionalAgentWorkspaceView.swift")
         ))
         #expect(pane.contains("    let draft: WritingProse\n"), "the pane is handed the text again")
+        // A queued message goes in the update a reply ends, perhaps the one
+        // the writer moved to another document in, which reaches the pane's
+        // `editorFocus` an update later.
+        #expect(pane.contains("preparePrompt: { [currentFocus, dismissed = $dismissedFocus,"), "a message is sent with the focus the pane was last drawn with")
+        #expect(!pane.contains("focus: sentFocus"))
         let code = pane
             .replacingOccurrences(of: #"//[^\n]*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #""(?:[^"\\\n]|\\.)*""#, with: "\"\"", options: .regularExpression)
