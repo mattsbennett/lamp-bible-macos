@@ -60,24 +60,13 @@ struct WritingImportSheet: View {
         onlyWithNotes ? items.filter(Self.hasNotes) : items
     }
 
-    private var summary: String {
-        let parts: [(LampWritingImportItem.Action, String)] = [
-            (.create, "new"), (.update, "updated"), (.conflict, "changed in Lamp"),
-            (.unchanged, "unchanged"), (.rejected, "can’t be imported"),
-        ]
-        return parts.compactMap { action, label in
-            let count = pending.plan.count(action)
-            return count == 0 ? nil : "\(count) \(label)"
-        }.joined(separator: " · ")
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Import Writing from \(pending.sourceName)")
                     .font(.title2.bold())
                     .lineLimit(2)
-                Text(summary)
+                Text(pending.plan.reviewSummary)
                     .foregroundStyle(.secondary)
                 if pending.requestID != nil {
                     Label(
@@ -110,6 +99,12 @@ struct WritingImportSheet: View {
             HStack(spacing: 12) {
                 Button("Tick New and Updated") {
                     selection = Set(items.filter(\.importsByDefault).map(\.id))
+                }
+                if !pending.plan.detailsOnlyItemIDs.isEmpty {
+                    Button("Tick Details-Only Changes") {
+                        selection.formUnion(pending.plan.detailsOnlyItemIDs)
+                    }
+                    .help("Tick every writing whose text is the same as Lamp’s, and only its details differ")
                 }
                 Button("Untick All") { selection = [] }
                 Spacer()
@@ -212,7 +207,8 @@ private struct WritingImportRow: View {
         switch item.action {
         case .create: item.kind == .deck ? "New Deck" : "New"
         case .update: "Update"
-        case .conflict: item.kind == .deck ? "Changed in Slide Studio" : "Changed in Lamp"
+        case .conflict where item.kind == .deck: "Changed in Slide Studio"
+        case .conflict: item.differsInDetailsOnly ? "Details Differ" : "Changed in Lamp"
         case .unchanged: "Unchanged"
         case .rejected: "Can’t import"
         }
@@ -222,11 +218,8 @@ private struct WritingImportRow: View {
         var lines = item.errors.map { ($0, true) }
         if item.action == .conflict, item.kind == .deck {
             lines.append(("The deck in Lamp differs from this file, and may hold changes made in Slide Studio. Tick it to replace it with the file.", false))
-        } else if item.action == .conflict {
-            let when = item.libraryModified.map {
-                " on \($0.formatted(date: .abbreviated, time: .shortened))"
-            } ?? ""
-            lines.append(("Lamp’s copy, last changed\(when), may hold edits made in Lamp. Tick it to replace Lamp’s copy with the file.", false))
+        } else if let note = item.conflictNote {
+            lines.append((note, false))
         }
         if item.action == .update || item.action == .conflict, !item.changes.isEmpty {
             lines.append(("Differs in: \(item.changes.joined(separator: ", ")).", false))
