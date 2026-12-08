@@ -6,12 +6,12 @@ import MCP
 import Testing
 
 /// The import skill's "After the review", run against what
-/// `writing_import_status` returns.
+/// what Lamp's import status tool returns.
 ///
 /// The skill tells an agent to report each writing part by part from the
 /// status's lists, and what each list, and a path in none of them, means.
 /// Those meanings are claims about Lamp, so each is produced here the way
-/// the Mac produces it: a request written as `import_writings` writes it,
+/// the Mac produces it: a request written as the import tool writes it,
 /// planned from the request's own copies, applied, and decided through the
 /// same outcome the Mac records.
 struct ImportSkillAfterReviewTests {
@@ -139,9 +139,9 @@ struct ImportSkillAfterReviewTests {
 
         let skill = try skill()
         #expect(skill.contains("in `imported`: it arrived."))
-        #expect(skill.contains("in `failed`: it was chosen and is not in the library. Give the reason Lamp gives."))
-        #expect(skill.contains("in `refused`: it changed in Lamp while the person was choosing, and was left as it was."))
-        #expect(skill.contains("in none of them: the person left it unticked, or it could not be imported."))
+        #expect(skill.contains("in `failed`: it was chosen and not imported; Lamp's copy, if it had one, is as it was. Give the reason Lamp gives."))
+        #expect(skill.contains("in `refused`: Lamp left it as it was, because it changed in Lamp while the person was choosing"))
+        #expect(skill.contains("in none of them: the person left it unticked, it could not be imported, or Lamp already had it as the file has it (`unchanged`)."))
         #expect(skill.contains("its deck, which is a part of its own with its own path"))
         #expect(skill.contains("Pictures and recordings come with their writing and have no line of their own."))
         #expect(skill.contains("`state` `waiting`: not reviewed yet."))

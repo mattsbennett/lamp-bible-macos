@@ -37,7 +37,7 @@ A talk, a class or a study usually comes as several files: a manuscript, the sli
 | Left out | everything else, by name | nothing, and why |
 
 - **The presented file is the authority.** Where a folder holds several versions of the slides (`talk.key`, `talk v2.pptx`, a PDF export), the one shown is the one that becomes the deck. When the folder does not say which was presented, ask; never choose by the newest date or the most finished look.
-- **No manuscript:** when the slides are all there is, the main prose is the presenter notes, slide by slide in slide order, adding nothing: no connecting sentences, no headings or summaries of your own. Say in the `note` that the text was taken from the notes.
+- **No manuscript:** when the slides are all there is, the main prose is the presenter notes, slide by slide in slide order, adding nothing: no connecting sentences, no headings or summaries of your own. Say in the `note` that the text was taken from the notes. Where the slides have no notes either, there is no text for a writing: ask the person what to do, since Lamp rejects a writing with no text, and its deck with it.
 - **Both a manuscript and the slides:** the manuscript is the text, and the slides are the deck. Compare them, and list in the `note`, under that writing's title, the slides whose words differ from the manuscript's, by number, so the person can see where what was said and what was shown parted.
 - **Documents** that are writing in their own right, such as a handout given out, can be writings of their own when the person says so. A document that belongs to one writing's preparation (an outline, notes for a leader) and a folder of sources are workspace files, which Lamp does not import yet: name them in the `note` as left out, and leave them where they are.
 
@@ -70,14 +70,14 @@ Say in the `import_writings` `note` which fields you could not fill and why, whe
 
 - `date` is the day the writing was given or written, as the source states it. A file's saved time is not that day: a talk saved on Tuesday may have been given on Sunday, or retyped a year later. Fill `date` from a file's saved or created time only when the person asks you to, and then say in the `note` which file each date came from and the time zone you read it in, since the same moment is a different day in another zone.
 - `created` and `lastModified` are when the writing was made and last changed, and a file's own times are the right source for them.
-- To change details of writings already in Lamp by importing again (new dates, a corrected category), each file's `lastModified` must be later than Lamp's copy's, by at least a second, so the row reads as an `update`. Lamp's copy's time is the row's `libraryModified` in the plan: the `lastModified` it was imported with, unless the person has since edited it in Lamp or imported the file's copy over a conflict, which dates it then. With the same `lastModified` as before, every row ties and reads as a `conflict`. A plan not compared with the library (Lamp not sharing personal writing with agents) has no `libraryModified`; Lamp's review compares, and shows what it finds.
+- To change details of writings already in Lamp by importing again (new dates, a corrected category), each file's `lastModified` must be later than Lamp's copy's, by at least a second, so the row reads as an `update`; a row Lamp found only by a path from an earlier import stays a `conflict` whatever its time, for the person to confirm. Lamp's copy's time is the row's `libraryModified` in the plan: the `lastModified` it was imported with, unless the person has since edited it in Lamp or imported the file's copy over a conflict, which dates it then. With the same `lastModified` as before, every row ties and reads as a `conflict`. A plan not compared with the library (Lamp not sharing personal writing with agents) has no `libraryModified`; Lamp's review compares, and shows what it finds.
 - Raise `lastModified` only on a row whose `changes` name nothing but the details you were asked to change. An update replaces Lamp's copy: on a row whose `changes` also name `text`, `footnotes` or another field, a later time would put the file's version over an edit the person made in Lamp. Leave such a row as it reads, and tell the person.
 - A `conflict` whose `changes` name neither `text` nor `footnotes` is a details-only change: Lamp's copy has the file's text, and only its details differ. Lamp's review says so on the row, counts those rows apart, and offers **Tick Details-Only Changes** to tick them all; ticked, one takes the file's details and keeps Lamp's text.
 
 ## Categories and series
 
 - Spell a category or a series as the library already does: where Lamp has "Bible class", write "Bible class", not "Bible Class". Lamp lists, filters and groups two spellings of one kind or one series as one, named by the spelling more of its writings use, but stores each as written, so a second spelling still shows on the writings that carry it.
-- Ask the person which names they use. Where the plan is compared with the library, a file spelling a kind or a series another way than Lamp does is warned, with Lamp's spelling: `Lamp spells this kind “Bible class”; …`. For a writing already in Lamp, the plan also names `category` or `series` among its `changes` when your spelling differs from Lamp's copy, case alone included. Use Lamp's spelling, unless the person asked for the change.
+- Ask the person which names they use. Where the plan is compared with the library, a file spelling a kind or a series another way than Lamp does is warned, with Lamp's spelling: `Your writing in Lamp spells this kind “Bible class”; …`. For a writing already in Lamp, the plan also names `category` or `series` among its `changes` when your spelling differs from Lamp's copy, case alone included. Use Lamp's spelling, unless the person asked for the change.
 
 ## After the review
 
@@ -87,9 +87,9 @@ When the person says they have reviewed it, call `writing_import_status` with th
 - `state` `cancelled`: the person cancelled the review, and nothing was imported.
 - `state` `reviewed`: check each part you sent — each writing's `.md`, and its deck, which is a part of its own with its own path — against the lists:
   - in `imported`: it arrived.
-  - in `failed`: it was chosen and is not in the library. Give the reason Lamp gives.
-  - in `refused`: it changed in Lamp while the person was choosing, and was left as it was. Importing again shows it.
-  - in none of them: the person left it unticked, or it could not be imported.
+  - in `failed`: it was chosen and not imported; Lamp's copy, if it had one, is as it was. Give the reason Lamp gives.
+  - in `refused`: Lamp left it as it was, because it changed in Lamp while the person was choosing or, for a deck, because its writing was not imported with it. Importing again shows it.
+  - in none of them: the person left it unticked, it could not be imported, or Lamp already had it as the file has it (`unchanged`).
 - Report each writing with each of its parts: "The Days of Noah: the text arrived; the deck failed (…)". Never call a writing imported when one of its parts failed or did not arrive; say which arrived and which did not. Pictures and recordings come with their writing and have no line of their own.
 
 ## Faithful, not invented

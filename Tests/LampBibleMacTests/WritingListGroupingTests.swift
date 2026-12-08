@@ -16,10 +16,14 @@ struct WritingListGroupingTests {
         )
     }
 
+    /// The writings in each group, by its title. Grouped by the whole group,
+    /// id and title, so two sections under one title would show as a
+    /// failure rather than be merged here.
     private func groups(_ by: WritingGroupBy, _ library: [LampDevotional]) -> [String: [String]] {
         let grouping = WritingListGrouping(by: by, library: library)
-        return Dictionary(grouping: library, by: { grouping.group(of: $0).title })
-            .mapValues { $0.map(\.id).sorted() }
+        let sections = Dictionary(grouping: library, by: grouping.group(of:))
+        #expect(Set(sections.keys.map(\.title)).count == sections.count, "two sections share a title: \(sections.keys)")
+        return Dictionary(sections.map { ($0.key.title, $0.value.map(\.id).sorted()) }, uniquingKeysWith: { $0 + $1 })
     }
 
     @Test func twoSpellingsOfAkindAreOneGroupUnderTheSpellingMostUse() {

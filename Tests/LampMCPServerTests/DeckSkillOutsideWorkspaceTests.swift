@@ -10,7 +10,7 @@ import Testing
 /// The import skill tells an agent converting a talk to deliver its deck
 /// beside the writing, built to `build-lamp-deck`'s format. That agent works
 /// outside Lamp's library, so the deck skill has to reach it through
-/// `read_skill`'s catalog, and the skill's preface for it has to be true of
+/// Lamp's skill catalog, and the skill's preface for it has to be true of
 /// the tools such a session is given. Each claim the preface makes about them
 /// is run here.
 struct DeckSkillOutsideWorkspaceTests {
@@ -46,6 +46,15 @@ struct DeckSkillOutsideWorkspaceTests {
         )
         #expect(format.isError != true, "the deck format was refused: \(text(format))")
         #expect(text(format).contains("# Lamp presentation deck format"))
+
+        // Only a skill's Markdown is served, so the sample deck is not.
+        await #expect(throws: (any Error).self) {
+            try await handler.call(
+                name: "read_skill",
+                arguments: ["name": .string("build-lamp-deck"), "file": .string("references/example.lampdeck")]
+            )
+        }
+        #expect(text(skill).contains("`read_skill` serves a skill's Markdown files only, so `references/example.lampdeck` is out of reach here"))
     }
 
     /// Turned off in Settings, it is refused here as everywhere.
@@ -93,7 +102,7 @@ struct DeckSkillOutsideWorkspaceTests {
     }
 
     /// Given as text, a deck's pictures are not looked for: a picture named
-    /// and missing is no error to `validate_deck`. The import is what checks
+    /// and missing is no error to the deck validator. The import is what checks
     /// them, which the preface sends the agent to.
     @Test func adeckGivenAsTextIsNotCheckedForItsPictures() async throws {
         let (handler, root) = outsideAworkspace()

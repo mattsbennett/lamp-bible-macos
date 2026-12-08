@@ -383,7 +383,7 @@ struct ImportSkillFormatTests {
         )])
         try await library.applyWritingImport(other, selecting: Set(other.items.map(\.id)))
         #expect(try #require(other.items.first).warnings.contains(
-            "Lamp spells this kind \u{201C}Bible class\u{201D}; this file\u{2019}s \u{201C}Bible Class\u{201D} is kept as written."
+            "Your writing in Lamp spells this kind \u{201C}Bible class\u{201D}; this file\u{2019}s \u{201C}Bible Class\u{201D} is kept as written."
         ))
         let categories = try await library.personalDevotionals().map(\.category)
         #expect(Set(categories.compactMap { $0 }) == ["Bible class", "Bible Class"])
@@ -394,7 +394,7 @@ struct ImportSkillFormatTests {
         let skill = try skillFile("SKILL.md")
         #expect(skill.contains("the plan also names `category` or `series` among its `changes` when your spelling differs from Lamp's copy, case alone included"))
         #expect(skill.contains("Lamp lists, filters and groups two spellings of one kind or one series as one, named by the spelling more of its writings use, but stores each as written"))
-        #expect(skill.contains("a file spelling a kind or a series another way than Lamp does is warned, with Lamp's spelling: `Lamp spells this kind “Bible class”; …`"))
+        #expect(skill.contains("a file spelling a kind or a series another way than Lamp does is warned, with Lamp's spelling: `Your writing in Lamp spells this kind “Bible class”; …`"))
     }
 
     /// A deck rebuilt as editable slides imports beside its writing as a part
@@ -524,6 +524,8 @@ struct ImportSkillFormatTests {
         let plan = try await library.planWritingImport(LampWritingImport.files(at: folder))
         #expect(plan.items.map(\.kind) == [.writing, .deck])
         #expect(plan.items.map(\.action) == [.create, .create], "\(plan.items.map(\.errors))")
+        // Its path is where it is, so the status lists it as itself.
+        #expect(plan.items.map(\.path) == ["bundle/noah.md", "bundle/slides/given.lampdeck"])
         #expect(try skillFile("references/decks.md").contains("or a deck the manifest names in `deck`"))
     }
 
@@ -564,5 +566,78 @@ struct ImportSkillFormatTests {
         let skill = try skillFile("SKILL.md")
         #expect(skill.contains("Do not read or write Lamp's library folder or its database"))
         #expect(skill.contains("Do not drive Lamp's windows — clicking, scripting or keystrokes — to press Import, tick rows or answer the review, unless the person explicitly asks you to in this conversation."))
+    }
+
+    /// A deck goes in only beside its writing: ticked with its new writing
+    /// left unticked, it is refused. Rebuilt with a new `id`, a deck is a
+    /// second deck, not a conflict with the first. A writing already in Lamp
+    /// as the file has it cannot be ticked at all.
+    @Test func adeckIsKnownByItsIDAndComesOnlyWithItsWriting() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try talk().write(to: folder.appendingPathComponent("noah.md"), atomically: true, encoding: .utf8)
+        func deck(_ id: String) -> String {
+            """
+            {"schemaVersion": 1, "id": "\(id)", "title": "The Days of Noah",
+             "source": {"kind": "writing", "id": "days-of-noah"}, "aspectRatio": "widescreen",
+             "theme": {"id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"},
+             "slides": [{"id": "s1", "layout": "title", "speakerNotes": "", "isHidden": false,
+               "blocks": [{"id": "b1", "kind": "title", "text": "The Days of Noah"}]}]}
+            """
+        }
+        try deck("noah-deck").write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+
+        let alone = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        let deckRow = try #require(alone.items.first { $0.kind == .deck })
+        let lonely = try await library.applyWritingImport(alone, selecting: [deckRow.id])
+        #expect(lonely.refused.map(\.path) == ["bundle/noah.lampdeck"])
+        #expect(lonely.imported.isEmpty)
+
+        let both = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        try await library.applyWritingImport(both, selecting: Set(both.items.map(\.id)))
+        try deck("noah-deck-rebuilt").write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+        let rebuilt = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        let writingRow = try #require(rebuilt.items.first { $0.kind == .writing })
+        #expect(writingRow.action == .unchanged)
+        #expect(!writingRow.canImport)
+        #expect(rebuilt.items.first { $0.kind == .deck }?.action == .create)
+        try await library.applyWritingImport(rebuilt, selecting: Set(rebuilt.items.filter(\.canImport).map(\.id)))
+        let decks = try await library.importableDecks().filter { $0.source?.id == "days-of-noah" }
+        #expect(Set(decks.map(\.id)) == ["noah-deck", "noah-deck-rebuilt"])
+
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("or, for a deck, because its writing was not imported with it"))
+        #expect(try skillFile("references/decks.md").contains("a deck rebuilt with a new one arrives as a second deck beside the writing, not as a conflict with the first"))
+    }
+
+    /// Slides with no notes give a writing no text, which Lamp rejects with
+    /// its deck; and a row found only by an earlier path stays a conflict
+    /// whatever its time.
+    @Test func awritingWithNoTextIsRejectedWithItsDeck() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try talk(text: "").write(to: folder.appendingPathComponent("noah.md"), atomically: true, encoding: .utf8)
+        try """
+            {"schemaVersion": 1, "id": "noah-deck", "title": "Noah", "source": {"kind": "writing", "id": "x"},
+             "aspectRatio": "widescreen",
+             "theme": {"id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"},
+             "slides": [{"id": "s1", "layout": "title", "speakerNotes": "", "isHidden": false,
+               "blocks": [{"id": "b1", "kind": "title", "text": "Noah"}]}]}
+            """.write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let plan = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        // Nothing of it can be imported: the writing is rejected, and its
+        // deck with it.
+        #expect(!plan.items.isEmpty && plan.items.allSatisfy { $0.action == .rejected })
+        #expect(plan.items.first?.errors.contains("The writing has no text.") == true)
+
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("Where the slides have no notes either, there is no text for a writing: ask the person what to do, since Lamp rejects a writing with no text, and its deck with it."))
+        #expect(skill.contains("a row Lamp found only by a path from an earlier import stays a `conflict` whatever its time"))
     }
 }

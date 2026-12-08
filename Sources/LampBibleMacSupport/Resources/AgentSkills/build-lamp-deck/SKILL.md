@@ -15,6 +15,7 @@ Building a deck to hand to Lamp's writing import (the `import-lamp-writing` skil
 - Pass the deck's text as `deck` to `validate_deck`, `build_deck` and `render_deck`; `path` is for a workspace's file. For a talk, pass the writing's text, without its front matter, as `manuscript`.
 - Follow steps 2, 3 and 5 to 9 below with the deck's text in place of its path, and write the deck `build_deck` returns back to your file. Steps 1, 4 and 10, and the rules about `draft.md`, `presentation-import.json` and `studioEdits`, are about a workspace.
 - Given as text, a deck's pictures are not where these tools can see them: `validate_deck` does not check that they exist, and `render_deck` does not look in your folder for them, drawing each it cannot find as a placeholder. `plan_writing_import` checks them, and rejects a deck that names a picture missing from its `Assets`.
+- `read_skill` serves a skill's Markdown files only, so `references/example.lampdeck` is out of reach here; `references/deck-format.md` holds the format, with an example of each part.
 - `render_design`, `render_animation` and `prepare_video` are offered only in a writing's workspace, so a deck built here uses Lamp's layouts and pictures you bring.
 
 ## Workflow
