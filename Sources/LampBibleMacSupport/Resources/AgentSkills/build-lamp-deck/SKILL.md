@@ -1,11 +1,21 @@
 ---
 name: build-lamp-deck
-description: Build or revise an accessible Lamp Bible presentation deck from a devotional, writing draft, scripture study, or supplied source material. Use when an agent is asked to create slides, a sermon or teaching deck, presentation notes, a shorter or audience-specific deck variant, or a presentation.lampdeck artifact for Lamp Slide Studio.
+description: Build or revise an accessible Lamp Bible presentation deck from a devotional, writing draft, scripture study, or supplied source material. Use when an agent is asked to create slides, a sermon or teaching deck, presentation notes, a shorter or audience-specific deck variant, a presentation.lampdeck artifact for Lamp Slide Studio, or a deck to bring into Lamp beside a writing it imports.
 ---
 
 # Build Lamp Deck
 
 Create or revise `presentation.lampdeck` in the current devotional workspace. Treat the deck as an accompaniment to `draft.md`, not a replacement for it.
+
+## Outside a writing's workspace
+
+Building a deck to hand to Lamp's writing import (the `import-lamp-writing` skill), you have no workspace: no `draft.md`, no `DEVOTIONAL_ID`, no `presentation-import.json`, and Lamp does not pick the deck up by itself. The import brings it in beside its writing once the person ticks it. The format, the rules, the design and the review below all hold; this is what changes.
+
+- Write the deck as `name.lampdeck` beside the writing's `name.md` in the import's folder, with the pictures its slides name in an `Assets` folder beside the deck. Give `source` as `{"kind": "writing", "id": "…"}` with the writing's `id`; Lamp sets it to the writing the deck arrives beside, whatever the file says.
+- Pass the deck's text as `deck` to `validate_deck`, `build_deck` and `render_deck`; `path` is for a workspace's file. For a talk, pass the writing's text, without its front matter, as `manuscript`.
+- Follow steps 2, 3 and 5 to 9 below with the deck's text in place of its path, and write the deck `build_deck` returns back to your file. Steps 1, 4 and 10, and the rules about `draft.md`, `presentation-import.json` and `studioEdits`, are about a workspace.
+- Given as text, a deck's pictures are not where these tools can see them: `validate_deck` does not check that they exist, and `render_deck` draws each as a placeholder. `plan_writing_import` checks them, and rejects a deck that names a picture missing from its `Assets`.
+- `render_design`, `render_animation` and `prepare_video` are offered only in a writing's workspace, so a deck built here uses Lamp's layouts and pictures you bring.
 
 ## Workflow
 

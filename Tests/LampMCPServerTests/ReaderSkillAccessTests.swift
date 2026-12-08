@@ -285,7 +285,9 @@ struct ReaderSkillAccessTests {
             name: "read_skill", arguments: ["name": .string("sola-scriptura")]
         )
         #expect(text(installed).contains("The procedure."))
-        // A bundled skill that is not served outside a workspace stays unserved.
+        // A skill a writing holds is read from its folders, never the
+        // catalog: one this workspace has not got (turned off for it) stays
+        // unserved.
         #expect(!text(listing).contains("build-lamp-deck"))
     }
 

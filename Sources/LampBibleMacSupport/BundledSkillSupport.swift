@@ -17,7 +17,7 @@ public enum LampBundledSkills {
     public static let table: [LampBundledSkill] = [
         LampBundledSkill(
             name: "build-lamp-deck", title: "Build a slide deck",
-            writesFiles: true, installsInWorkspace: true, readableOutside: false, canBeTurnedOff: true
+            writesFiles: true, installsInWorkspace: true, readableOutside: true, canBeTurnedOff: true
         ),
         LampBundledSkill(
             name: "import-lamp-writing", title: "Import writings",
@@ -53,8 +53,8 @@ public enum LampBundledSkills {
     }
 
     /// What an app outside Lamp can read with `read_skill`: the study skills,
-    /// and the writing import's format, which such an app needs to build an
-    /// import and has no workspace to find it in.
+    /// the writing import's format, and the deck format an import's decks are
+    /// built to, which such an app needs and has no workspace to find them in.
     public static var externalSkillNames: Set<String> {
         names(for: .connectedApp)
     }

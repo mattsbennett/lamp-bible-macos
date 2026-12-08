@@ -230,12 +230,13 @@ struct BundledSkillInstallTests {
             .isSubset(of: WorkspaceSkillStore.bundledSkillNames))
     }
 
-    /// An app outside Lamp reads the study skills and the import's format:
-    /// the deck skill's shell steps are no use to it, and it has its own
-    /// prompt for that.
-    @Test func aConnectedAppReadsTheStudySkillsAndTheImport() {
+    /// An app outside Lamp reads the study skills, the import's format, and
+    /// the deck format the import's decks are built to: an agent converting a
+    /// talk delivers its deck beside the writing, and has no workspace to
+    /// find the deck skill in.
+    @Test func aConnectedAppReadsTheStudySkillsTheImportAndTheDeckFormat() {
         #expect(WorkspaceSkillStore.bundledSkillNames(for: .connectedApp)
-            == ["import-lamp-writing", "original-languages", "sola-scriptura"])
+            == ["build-lamp-deck", "import-lamp-writing", "original-languages", "sola-scriptura"])
         #expect(LampBundledSkills.externalSkillNames
             == WorkspaceSkillStore.bundledSkillNames(for: .connectedApp))
     }

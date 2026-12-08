@@ -14,8 +14,9 @@ public enum LampMCPToolCatalog {
             "read_skill",
             """
             Read a skill installed for this session, or one Lamp ships — the \
-            study skills, and the writing import's. Call it with no arguments \
-            to list them, with `name` for that skill's SKILL.md, and with \
+            study skills, the deck format, and the writing import's. Call it \
+            with no arguments to list them, with `name` for that skill's \
+            SKILL.md, and with \
             `name` and `file` for a Markdown file the skill refers to, such as \
             `references/worked-example.md`. These hold the procedure to follow \
             for the kinds of question they cover, and are worth reading before \
