@@ -18,7 +18,7 @@ private enum WritingSortOrder: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-private enum WritingGroupBy: String, CaseIterable, Identifiable {
+enum WritingGroupBy: String, CaseIterable, Identifiable {
     case none = "None"
     case category = "Category"
     case collection = "Collection"
@@ -136,6 +136,57 @@ private struct WritingListSection: Identifiable {
     let id: String
     let title: String?
     let devotionals: [LampDevotional]
+}
+
+/// Which group of the writing list a writing is in, and what the group is
+/// called.
+///
+/// A kind or a series is one group whatever case each writing spells it in,
+/// told apart by its folded key as the category chips filter, and titled in
+/// the spelling the library uses most. Grouped by the spelling instead,
+/// "Bible class" and "Bible Class" were two groups under one chip that
+/// counted them together.
+struct WritingListGrouping {
+    struct Group: Hashable {
+        let id: String
+        let title: String
+    }
+
+    let by: WritingGroupBy
+    private let kinds: [String: String]
+    private let series: [String: String]
+
+    /// `library` is every writing, not only those shown, so a group keeps its
+    /// title while a search narrows the list.
+    init(by: WritingGroupBy, library: [LampDevotional]) {
+        self.by = by
+        kinds = by == .category ? LampWritingCategory.spellingsHeld(library.map(\.category)) : [:]
+        series = by == .series ? LampWritingSeries.spellingsHeld(library.map(\.seriesName)) : [:]
+    }
+
+    func group(of devotional: LampDevotional) -> Group {
+        switch by {
+        case .none:
+            return Group(id: "all-writing", title: "Writing")
+        case .category:
+            guard let key = LampWritingCategory.foldedKey(devotional.category),
+                  let title = LampWritingCategory.displayName(kinds[key] ?? devotional.category)
+            else { return Group(id: "uncategorized", title: "Uncategorized") }
+            return Group(id: "category:" + key, title: title)
+        case .collection:
+            let name = Self.collectionName(of: devotional)
+            return Group(id: "collection:" + name, title: name)
+        case .series:
+            guard let key = LampWritingSeries.foldedKey(devotional.seriesName),
+                  let title = series[key] ?? LampWritingSeries.name(devotional.seriesName)
+            else { return Group(id: "no-series", title: "No Series") }
+            return Group(id: "series:" + key, title: title)
+        }
+    }
+
+    static func collectionName(of devotional: LampDevotional) -> String {
+        devotional.moduleID == "personal-devotionals" ? "My Writing" : devotional.moduleName
+    }
 }
 
 struct DevotionalPresentationRequest: Codable, Hashable {
@@ -279,7 +330,9 @@ struct DevotionalsView: View {
                     || LampWritingCategory.foldedKey(devotional.category)
                         == LampWritingCategory.foldedKey(categoryFilter),
                   moduleFilter == nil || devotional.moduleID == moduleFilter,
-                  seriesFilter == nil || Self.series(of: devotional) == seriesFilter else { return false }
+                  seriesFilter == nil
+                    || LampWritingSeries.foldedKey(devotional.seriesName)
+                        == LampWritingSeries.foldedKey(seriesFilter) else { return false }
             guard !needle.isEmpty else { return true }
             return matchesWhatTheRowShows(devotional, needle)
                 || bodies?.contains(devotional.id) == true
@@ -467,7 +520,11 @@ struct DevotionalsView: View {
         // A series renamed or emptied away takes its filter with it, or the
         // list would stand empty under a menu with nothing to untick.
         .onChange(of: devotionalSeries) { _, series in
-            if let seriesFilter, !series.contains(seriesFilter) { self.seriesFilter = nil }
+            // Kept, under the spelling now shown, where the series is still
+            // there in another case.
+            guard let key = LampWritingSeries.foldedKey(seriesFilter) else { return }
+            let held = series.first { LampWritingSeries.foldedKey($0) == key }
+            if held != seriesFilter { self.seriesFilter = held }
         }
         .task { await monitorLinkedPresentationDecks() }
         // Writings an agent in another app asked for turn up here, which is
@@ -1026,7 +1083,7 @@ struct DevotionalsView: View {
     /// What kind of writing this is, over its title, as "Chapter 2" is over
     /// a book section's: its series where it has one, else its category.
     private func previewEyebrow(_ devotional: LampDevotional) -> String? {
-        if let series = Self.series(of: devotional) { return series }
+        if let series = LampWritingSeries.name(devotional.seriesName) { return series }
         return LampWritingCategory.displayName(devotional.category)
     }
 
@@ -1431,12 +1488,14 @@ struct DevotionalsView: View {
                 devotionals: visibleDevotionals
             )]
         }
-        return Dictionary(grouping: visibleDevotionals, by: writingGroupTitle)
-            .map { title, devotionals in
-                WritingListSection(id: title, title: title, devotionals: devotionals)
+        let grouping = WritingListGrouping(by: groupBy, library: model.devotionals)
+        return Dictionary(grouping: visibleDevotionals, by: grouping.group(of:))
+            .map { group, devotionals in
+                WritingListSection(id: group.id, title: group.title, devotionals: devotionals)
             }
             .sorted { lhs, rhs in
-                (lhs.title ?? "").localizedStandardCompare(rhs.title ?? "") == .orderedAscending
+                let order = (lhs.title ?? "").localizedStandardCompare(rhs.title ?? "")
+                return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
             }
     }
 
@@ -1487,34 +1546,15 @@ struct DevotionalsView: View {
         return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
     }
 
-    private func writingGroupTitle(for devotional: LampDevotional) -> String {
-        switch groupBy {
-        case .none:
-            return "Writing"
-        case .category:
-            return LampWritingCategory.displayName(devotional.category) ?? "Uncategorized"
-        case .collection:
-            return collectionName(for: devotional)
-        case .series:
-            return Self.series(of: devotional) ?? "No Series"
-        }
-    }
-
-    /// A writing's series as the list groups and filters by it, or nil for
-    /// none.
-    private static func series(of devotional: LampDevotional) -> String? {
-        let series = devotional.seriesName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return series.isEmpty ? nil : series
-    }
-
-    /// Every series a writing is in, by name, in order.
+    /// Every series a writing is in, each once whatever its case, by name,
+    /// in order.
     private var devotionalSeries: [String] {
-        Set(model.devotionals.compactMap(Self.series(of:)))
+        LampWritingSeries.spellingsHeld(model.devotionals.map(\.seriesName)).values
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     private func collectionName(for devotional: LampDevotional) -> String {
-        devotional.moduleID == "personal-devotionals" ? "My Writing" : devotional.moduleName
+        WritingListGrouping.collectionName(of: devotional)
     }
 
     private func beginEditing(_ devotional: LampDevotional?) {
