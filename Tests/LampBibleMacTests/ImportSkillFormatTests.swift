@@ -1,4 +1,5 @@
 import Foundation
+import LampBibleMacSupport
 import LampCore
 import Testing
 
@@ -132,7 +133,7 @@ struct ImportSkillFormatTests {
         let item = try #require(plan.items.first)
         #expect(item.normalized.contains { $0.contains("exhortation") })
         try await library.applyWritingImport(plan, selecting: [item.id])
-        let writing = try #require(await library.personalDevotional(id: item.writingID))
+        let writing = try #require(try await library.personalDevotional(id: item.writingID))
         #expect(writing.category == "exhortation")
 
         #expect(try reference().contains("`sermon` is filed as `exhortation`"))
@@ -153,7 +154,7 @@ struct ImportSkillFormatTests {
         let item = try #require(plan.items.first)
         #expect(item.warnings.isEmpty)
         try await library.applyWritingImport(plan, selecting: [item.id])
-        let writing = try #require(await library.personalDevotional(id: item.writingID))
+        let writing = try #require(try await library.personalDevotional(id: item.writingID))
         #expect(writing.tags == ["Matthew", "readiness"])
     }
 
@@ -173,7 +174,7 @@ struct ImportSkillFormatTests {
         let item = try #require(plan.items.first)
         #expect(item.warnings.isEmpty, "the drop is silent, which is why it is written down")
         try await library.applyWritingImport(plan, selecting: [item.id])
-        let writing = try #require(await library.personalDevotional(id: item.writingID))
+        let writing = try #require(try await library.personalDevotional(id: item.writingID))
         #expect(writing.seriesName == nil)
 
         #expect(try reference().contains("a value written on the `series:` line itself is dropped"))
@@ -201,5 +202,367 @@ struct ImportSkillFormatTests {
                 "\(field) is documented in the format reference and never named in the skill"
             )
         }
+    }
+
+    // MARK: - The skill's claims about importing again, spellings, decks and the status
+
+    private func skillFile(_ name: String) throws -> String {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                "Sources/LampBibleMacSupport/Resources/AgentSkills/import-lamp-writing/\(name)"
+            )
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    private static let saved = "2026-01-18T11:30:00Z"
+
+    private func talk(
+        date: String = "2026-01-18", category: String = "Bible class", series: String = "Parables",
+        lastModified: String = saved, text: String = "The days of Noah."
+    ) -> String {
+        """
+        ---
+        id: "days-of-noah"
+        title: "The Days of Noah"
+        date: "\(date)"
+        category: "\(category)"
+        series:
+          name: "\(series)"
+        lastModified: "\(lastModified)"
+        ---
+
+        \(text)
+        """
+    }
+
+    private func plan(_ library: LampLibrary, _ markdown: String) async throws -> LampWritingImportPlan {
+        try await library.planWritingImport([LampWritingImportFile(path: "talks/noah.md", markdown: markdown)])
+    }
+
+    /// Importing again to correct details: with the `lastModified` it was
+    /// imported with, every row ties and is a conflict, which differs in
+    /// details only; at least a second later than the row's
+    /// `libraryModified`, it is an update. A conflict ticked in a review is
+    /// dated then, so a later import has to be later than that.
+    @Test func changingDetailsByImportingAgainNeedsAlaterLastModified() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let first = try await plan(library, talk())
+        try await library.applyWritingImport(first, selecting: Set(first.items.map(\.id)))
+        let imported = try #require(ISO8601DateFormatter().date(from: Self.saved))
+
+        let tie = try #require(try await plan(library, talk(date: "2026-01-19")).items.first)
+        #expect(tie.action == .conflict)
+        #expect(tie.differsInDetailsOnly)
+        #expect(tie.libraryModified == imported)
+
+        let later = try #require(try await plan(
+            library, talk(date: "2026-01-19", lastModified: "2026-01-18T11:30:01Z")
+        ).items.first)
+        #expect(later.action == .update)
+        #expect(later.changes == ["date"])
+
+        // Ticked as a conflict, Lamp's copy is dated after both copies.
+        let conflict = try await plan(library, talk(date: "2026-01-20"))
+        try await library.applyWritingImport(conflict, selecting: Set(conflict.items.map(\.id)))
+        let ticked = try #require(try await plan(library, talk(date: "2026-01-21")).items.first)
+        #expect(try #require(ticked.libraryModified) > imported)
+        #expect(ticked.action == .conflict)
+
+        // Not compared with the library, a plan has nothing to date.
+        let blind = try await library.planWritingImport(
+            [LampWritingImportFile(path: "talks/noah.md", markdown: talk(date: "2026-01-22"))],
+            comparingWithLibrary: false
+        )
+        #expect(blind.items.first?.action == .create)
+        #expect(blind.items.first?.libraryModified == nil)
+
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("A plan not compared with the library (Lamp not sharing personal writing with agents) has no `libraryModified`"))
+        #expect(skill.contains("each file's `lastModified` must be later than Lamp's copy's, by at least a second"))
+        #expect(skill.contains("With the same `lastModified` as before, every row ties and reads as a `conflict`"))
+        #expect(skill.contains("unless the person has since edited it in Lamp or imported the file's copy over a conflict, which dates it then"))
+        #expect(try skillFile("references/report.md").contains("`libraryModified`"))
+    }
+
+    /// Why the skill says to raise `lastModified` only on a row whose text is
+    /// Lamp's: an update replaces Lamp's copy, edit and all.
+    @Test func alaterLastModifiedPutsTheFilesTextOverAnEditMadeInLamp() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let first = try await plan(library, talk())
+        try await library.applyWritingImport(first, selecting: Set(first.items.map(\.id)))
+        let local = try #require(try await library.personalDevotional(id: "days-of-noah"))
+        try await library.savePersonalDevotional(LampDevotional(
+            id: local.id, moduleID: local.moduleID, moduleName: local.moduleName, title: local.title,
+            date: local.date, category: local.category, seriesName: local.seriesName,
+            content: "Edited in Lamp.", created: local.created,
+            lastModified: try #require(ISO8601DateFormatter().date(from: "2026-02-01T09:00:00Z"))
+        ))
+
+        let raised = try await plan(library, talk(date: "2026-01-19", lastModified: "2099-01-01T00:00:00Z"))
+        let row = try #require(raised.items.first)
+        #expect(row.action == .update)
+        #expect(row.changes.contains("text"))
+        #expect(!row.differsInDetailsOnly)
+        try await library.applyWritingImport(raised, selecting: Set(raised.items.map(\.id)))
+        #expect(try await library.personalDevotional(id: "days-of-noah")?.content == "The days of Noah.")
+
+        // A detail edited in Lamp goes the same way: the title the person
+        // gave it is put back to the file's.
+        let current = try #require(try await library.personalDevotional(id: "days-of-noah"))
+        try await library.savePersonalDevotional(LampDevotional(
+            id: current.id, moduleID: current.moduleID, moduleName: current.moduleName,
+            title: "Noah, retitled in Lamp", date: current.date, category: current.category,
+            seriesName: current.seriesName, content: current.content, created: current.created,
+            lastModified: try #require(ISO8601DateFormatter().date(from: "2099-02-01T09:00:00Z"))
+        ))
+        let detail = try await plan(library, talk(date: "2026-01-20", lastModified: "2099-03-01T00:00:00Z"))
+        #expect(detail.items.first?.action == .update)
+        #expect(detail.items.first?.changes == ["title", "date"])
+        try await library.applyWritingImport(detail, selecting: Set(detail.items.map(\.id)))
+        #expect(try await library.personalDevotional(id: "days-of-noah")?.title == "The Days of Noah")
+
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("Raise `lastModified` only on a row whose `changes` name nothing but the details you were asked to change"))
+        #expect(skill.contains("on a row whose `changes` also name `text`, `footnotes` or another field, a later time would put the file's version over an edit the person made in Lamp"))
+    }
+
+    /// A tie whose text is Lamp's is a details-only conflict: still a
+    /// conflict, worded as one that differs only in details, offered with
+    /// the others like it to tick at once, and, ticked, taking the file's
+    /// details and keeping Lamp's text.
+    @Test func adetailsOnlyConflictIsOfferedToTickAndKeepsLampsText() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let first = try await plan(library, talk())
+        try await library.applyWritingImport(first, selecting: Set(first.items.map(\.id)))
+
+        let again = try await plan(library, talk(date: "2026-01-19", category: "Study notes"))
+        let row = try #require(again.items.first)
+        #expect(row.action == .conflict)
+        #expect(!row.importsByDefault)
+        #expect(row.differsInDetailsOnly)
+        #expect(again.detailsOnlyItemIDs == [row.id])
+        #expect(try #require(row.conflictNote).contains("only its details differ"))
+        #expect(again.reviewSummary == "1 differing only in details")
+        try await library.applyWritingImport(again, selecting: again.detailsOnlyItemIDs)
+        let writing = try #require(try await library.personalDevotional(id: "days-of-noah"))
+        #expect(writing.date == "2026-01-19")
+        #expect(writing.category == "Study notes")
+        #expect(writing.content == "The days of Noah.")
+
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("A `conflict` whose `changes` name neither `text` nor `footnotes` is a details-only change"))
+        #expect(skill.contains("offers **Tick Details-Only Changes** to tick them all; ticked, one takes the file's details and keeps Lamp's text"))
+    }
+
+    /// A spelling that differs from Lamp's copy in case alone is a change the
+    /// plan names; two spellings are stored as written and listed as one kind,
+    /// under the one more writings use.
+    @Test func acategoryOrSeriesSpeltInAnotherCaseIsAchange() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let first = try await plan(library, talk())
+        try await library.applyWritingImport(first, selecting: Set(first.items.map(\.id)))
+
+        let respelt = try #require(try await plan(library, talk(category: "Bible Class", series: "parables")).items.first)
+        #expect(respelt.changes == ["category", "series"])
+        #expect(respelt.differsInDetailsOnly)
+
+        let other = try await library.planWritingImport([LampWritingImportFile(
+            path: "talks/lot.md",
+            markdown: "---\ntitle: \"The Days of Lot\"\ncategory: \"Bible Class\"\nlastModified: \"\(Self.saved)\"\n---\n\nLot."
+        )])
+        try await library.applyWritingImport(other, selecting: Set(other.items.map(\.id)))
+        #expect(try #require(other.items.first).warnings.contains(
+            "Lamp spells this kind \u{201C}Bible class\u{201D}; this file\u{2019}s \u{201C}Bible Class\u{201D} is kept as written."
+        ))
+        let categories = try await library.personalDevotionals().map(\.category)
+        #expect(Set(categories.compactMap { $0 }) == ["Bible class", "Bible Class"])
+        #expect(Set(categories.map(LampWritingCategory.foldedKey)).count == 1)
+        #expect(LampWritingCategory.kindsHeld(categories + ["Bible class"]) == ["Bible class"])
+        #expect(LampWritingSeries.spellingsHeld(["Parables", "Parables", "parables"]).values.sorted() == ["Parables"])
+
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("the plan also names `category` or `series` among its `changes` when your spelling differs from Lamp's copy, case alone included"))
+        #expect(skill.contains("Lamp lists, filters and groups two spellings of one kind or one series as one, named by the spelling more of its writings use, but stores each as written"))
+        #expect(skill.contains("a file spelling a kind or a series another way than Lamp does is warned, with Lamp's spelling: `Lamp spells this kind “Bible class”; …`"))
+    }
+
+    /// A deck rebuilt as editable slides imports beside its writing as a part
+    /// of its own: hidden slides stay hidden, its emphasis and highlights are
+    /// the format's, Lamp sets which writing it belongs to whatever the file
+    /// says, and its path is listed apart from its writing's in what an
+    /// import reports. A picture missing from its `Assets` rejects it.
+    @Test func adeckIsAnEditablePartOfItsOwn() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("Assets", isDirectory: true), withIntermediateDirectories: true
+        )
+        try talk().write(to: folder.appendingPathComponent("noah.md"), atomically: true, encoding: .utf8)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: folder.appendingPathComponent("Assets/chart.png"))
+        try Data([0xFF, 0xD8, 0xFF, 0xE0]).write(to: folder.appendingPathComponent("Assets/dawn.jpg"))
+        let deck = """
+            {"schemaVersion": 1, "id": "noah-deck", "title": "The Days of Noah",
+             "source": {"kind": "writing", "id": "not-this-writing"}, "aspectRatio": "widescreen",
+             "theme": {"id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB",
+                       "accentColor": "#F59E0B", "highlights": {"grace": "#60A5FA", "law": "#F87171"}},
+             "slides": [
+               {"id": "s1", "layout": "title-and-body", "speakerNotes": "", "isHidden": false,
+                "blocks": [{"id": "b1", "kind": "title", "text": "Law and grace"},
+                           {"id": "b2", "kind": "body",
+                            "text": "For the law was given through Moses; grace and truth came through Jesus Christ.",
+                            "emphasis": [{"text": "law", "highlight": "law"},
+                                         {"text": "grace and truth", "highlight": "grace"},
+                                         {"text": "Jesus Christ"}]}]},
+               {"id": "s2", "layout": "image", "speakerNotes": "", "isHidden": true,
+                "blocks": [{"id": "b3", "kind": "title", "text": "The ages of the patriarchs"},
+                           {"id": "b4", "kind": "image", "text": "", "assetPath": "Assets/chart.png",
+                            "altText": "A chart of the patriarchs' ages, from Adam at 930 to Noah at 950"}]},
+               {"id": "s3", "layout": "title-and-body", "speakerNotes": "Three things remain.", "isHidden": false,
+                "blocks": [{"id": "b5", "kind": "title", "text": "What remains"},
+                           {"id": "b6", "kind": "body", "text": "Faith\\nHope\\nLove", "listStyle": "unordered"}]},
+               {"id": "s4", "layout": "quotation", "speakerNotes": "", "isHidden": false,
+                "blocks": [{"id": "b7", "kind": "quotation", "text": "Noah was a just man and perfect in his generations."},
+                           {"id": "b8", "kind": "citation", "text": "Genesis 6:9"}]},
+               {"id": "s5", "layout": "title", "speakerNotes": "", "isHidden": false,
+                "blocks": [{"id": "b9", "kind": "title", "text": "After the flood"},
+                           {"id": "b10", "kind": "image", "text": "", "assetPath": "Assets/dawn.jpg",
+                            "altText": "Dawn over the hills of Ararat", "placement": "background"}]}]}
+            """
+        try deck.write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+
+        let validated = LampDeckTools.validate(deckJSON: Data(deck.utf8))
+        #expect(validated.errorCount == 0, "\(validated.issues)")
+
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let plan = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        #expect(plan.items.map(\.kind) == [.writing, .deck])
+        #expect(plan.items.map(\.action) == [.create, .create], "\(plan.items.map(\.errors))")
+        let result = try await library.applyWritingImport(plan, selecting: Set(plan.items.map(\.id)))
+        #expect(result.imported.map(\.path) == ["bundle/noah.md", "bundle/noah.lampdeck"])
+        #expect(result.failed.isEmpty)
+
+        let stored = try #require(try await library.importableDecks().first { $0.id == "noah-deck" })
+        #expect(stored.source?.id == "days-of-noah")
+        #expect(stored.slides.map(\.isHidden) == [false, true, false, false, false])
+        #expect(stored.slides[0].blocks[1].emphasis?.map(\.highlight) == ["law", "grace", nil])
+        #expect(stored.slides[2].blocks[1].listStyle != nil)
+        #expect(stored.slides[3].blocks.map(\.kind.rawValue) == ["quotation", "citation"])
+        #expect(stored.slides[4].blocks[1].placement?.rawValue == "background")
+        #expect(stored.slides[2].speakerNotes == "Three things remain.")
+
+        // A deck in Lamp that differs from the file is a conflict.
+        try deck.replacingOccurrences(of: "What remains", with: "What abides")
+            .write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+        let changed = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        #expect(changed.items.first { $0.kind == .deck }?.action == .conflict)
+
+        // One that is not a valid Lamp deck is rejected.
+        try deck.replacingOccurrences(of: "\"text\": \"What remains\"", with: "\"text\": \"\"")
+            .write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+        let invalid = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        let invalidRow = try #require(invalid.items.first { $0.kind == .deck })
+        #expect(invalidRow.action == .rejected)
+        #expect(!invalidRow.errors.isEmpty)
+        try deck.write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Assets/chart.png"))
+        let missing = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        let row = try #require(missing.items.first { $0.kind == .deck })
+        #expect(row.action == .rejected)
+        #expect(row.errors.contains { $0.contains("Assets/chart.png") })
+
+        let decks = try skillFile("references/decks.md")
+        #expect(decks.contains("A deck already in Lamp that differs from your file is a conflict"))
+        #expect(decks.contains("The import rejects a deck that is not a valid Lamp deck."))
+        #expect(decks.contains("a bulleted or numbered list a `body` block with `listStyle`"))
+        #expect(decks.contains("a `quotation` or `scripture` block with its `citation` block after it"))
+        #expect(decks.contains("behind the slide (`\"placement\": \"background\"`)"))
+        #expect(decks.contains("One key detail takes the theme's accent."))
+        #expect(decks.contains("A slide hidden in the source is `\"isHidden\": true`"))
+        #expect(decks.contains("rejects a deck that names a picture missing from its `Assets`"))
+        #expect(decks.contains("Lamp sets which writing the deck belongs to"))
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("its deck, which is a part of its own with its own path"))
+        #expect(try skillFile("references/report.md").contains("A deck's path is listed on its own, apart from its writing's."))
+    }
+
+    /// A deck the manifest names, rather than one named after its writing,
+    /// comes with that writing, its pictures from an `Assets` folder beside
+    /// it.
+    @Test func adeckTheManifestNamesComesWithItsWriting() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("slides/Assets", isDirectory: true), withIntermediateDirectories: true
+        )
+        try talk().write(to: folder.appendingPathComponent("noah.md"), atomically: true, encoding: .utf8)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: folder.appendingPathComponent("slides/Assets/ark.png"))
+        try """
+            {"schemaVersion": 1, "id": "talk-deck", "title": "Talk",
+             "source": {"kind": "writing", "id": "talk"}, "aspectRatio": "widescreen",
+             "theme": {"id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"},
+             "slides": [{"id": "s1", "layout": "image", "speakerNotes": "", "isHidden": false,
+               "blocks": [{"id": "b1", "kind": "image", "text": "", "assetPath": "Assets/ark.png", "altText": "The ark"}]}]}
+            """.write(to: folder.appendingPathComponent("slides/given.lampdeck"), atomically: true, encoding: .utf8)
+        try #"{"writings": [{"file": "noah.md", "deck": "slides/given.lampdeck"}]}"#
+            .write(to: folder.appendingPathComponent("lamp-import.json"), atomically: true, encoding: .utf8)
+
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let plan = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        #expect(plan.items.map(\.kind) == [.writing, .deck])
+        #expect(plan.items.map(\.action) == [.create, .create], "\(plan.items.map(\.errors))")
+        #expect(try skillFile("references/decks.md").contains("or a deck the manifest names in `deck`"))
+    }
+
+    /// Workspace files are not importable yet: a folder's outline, notes and
+    /// sources are no row of the plan, whether left beside the writing or
+    /// named in the manifest under a key of their own, which is ignored. The
+    /// skill tells the agent to name them as left out, and leave them.
+    @Test func workspaceFilesAreNotImportedYet() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("sources", isDirectory: true), withIntermediateDirectories: true
+        )
+        try talk().write(to: folder.appendingPathComponent("noah.md"), atomically: true, encoding: .utf8)
+        try "# Outline\n\n1. Noah".write(to: folder.appendingPathComponent("outline.md"), atomically: true, encoding: .utf8)
+        try Data("%PDF-1.4".utf8).write(to: folder.appendingPathComponent("sources/commentary.pdf"))
+        try """
+            {"writings": [{"file": "noah.md"}],
+             "documents": [{"file": "outline.md"}],
+             "sources": [{"file": "sources/commentary.pdf"}]}
+            """.write(to: folder.appendingPathComponent("lamp-import.json"), atomically: true, encoding: .utf8)
+
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let plan = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        #expect(plan.items.map(\.path) == ["bundle/noah.md"])
+
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("are workspace files, which Lamp does not import yet: name them in the `note` as left out, and leave them where they are"))
+        #expect(skill.contains("Do not copy workspace files (outlines, notes for a leader, folders of sources) into the library or a writing's folders by hand."))
+    }
+
+    /// The rules the owner set for an import agent, there in the skill's own
+    /// words: the library is never read or written directly, and Lamp's
+    /// windows are never driven to answer the review unless the person asks
+    /// in that conversation.
+    @Test func theskillKeepsTheAgentOutOfTheLibraryAndTheReview() throws {
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("Do not read or write Lamp's library folder or its database"))
+        #expect(skill.contains("Do not drive Lamp's windows — clicking, scripting or keystrokes — to press Import, tick rows or answer the review, unless the person explicitly asks you to in this conversation."))
     }
 }

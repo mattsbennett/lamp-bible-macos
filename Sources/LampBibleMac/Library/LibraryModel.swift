@@ -921,13 +921,7 @@ final class LibraryModel: ObservableObject {
                     pending.plan, selecting: itemIDs, to: LampMacWritingImportStore(library: library)
                 )
                 decideWritingImportRequest(pending, outcome: .init(
-                    requestID: pending.requestID ?? "",
-                    imported: result.imported.map(\.path),
-                    refused: result.refused.map(\.path),
-                    cancelled: false,
-                    failed: Dictionary(
-                        result.failed.map { ($0.item.path, $0.reason) }, uniquingKeysWith: { first, _ in first }
-                    )
+                    requestID: pending.requestID ?? "", result: result
                 ))
                 if let applicationSupportURL = LampAgentDescriptorStore.defaultApplicationSupportURL() {
                     try? LampWritingImportUndoHistory.record(

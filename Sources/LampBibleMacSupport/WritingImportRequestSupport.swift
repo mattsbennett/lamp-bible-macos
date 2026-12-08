@@ -122,6 +122,21 @@ public enum LampWritingImportRequests {
             self.cancelled = cancelled
             self.failed = failed
         }
+
+        /// What the person chose, from what importing it did: each part by
+        /// its own path, a deck's apart from its writing's, and pictures and
+        /// recordings with their writing rather than on a line of their own.
+        public init(requestID: String, decidedAt: Date = Date(), result: LampWritingImportResult) {
+            self.init(
+                requestID: requestID, decidedAt: decidedAt,
+                imported: result.imported.map(\.path),
+                refused: result.refused.map(\.path),
+                cancelled: false,
+                failed: Dictionary(
+                    result.failed.map { ($0.item.path, $0.reason) }, uniquingKeysWith: { first, _ in first }
+                )
+            )
+        }
     }
 
     public enum RequestError: Error, LocalizedError, Equatable {

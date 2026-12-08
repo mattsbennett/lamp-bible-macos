@@ -8,6 +8,7 @@
   "items": [
     {
       "id": "bible-studies/exhortations/2026JAN18.md",
+      "kind": "writing",
       "path": "bible-studies/exhortations/2026JAN18.md",
       "writingID": "6F1C…",
       "idDerived": true,
@@ -28,11 +29,12 @@
   - `create`: not in the library yet.
   - `update`: in the library, and the file is newer. `changes` names the fields that differ (`title`, `text`, `tags`, …).
   - `unchanged`: in the library exactly as the file has it. Nothing will be written.
-  - `conflict`: Lamp's copy may hold edits the person made there: it changed after this file was saved, or the file gives no time to tell (see `lastModified`), or Lamp found the writing only by a path from an earlier import. Lamp keeps their copy unless they choose the file's. Tell them; do not try to get around it.
+  - `conflict`: Lamp's copy may hold edits the person made there: it changed after this file was saved, or at the same second, or the file gives no time to tell (see `lastModified`), or Lamp found the writing only by a path from an earlier import. Lamp keeps their copy unless they choose the file's. Tell them; do not try to get around it. Where `changes` names neither `text` nor `footnotes`, Lamp's copy has the file's text and only its details differ: Lamp's review says so, and offers to tick every such row at once (**Dates** in the skill).
   - `rejected`: cannot be imported as it is. `errors` says why. Fix the file, or leave it out on purpose and say so.
-- `warnings`: imported, but something will not come through as written. Fix what you can (HTML, links to other files, missing footnote definitions) and tell the person about the rest.
+- `libraryModified`: for a writing already in Lamp, when Lamp's copy last changed (ISO 8601). A changed file whose `lastModified` is at least a second later reads as an `update`, unless Lamp found the writing only by a path from an earlier import.
+- `warnings`: imported, but something will not come through as written, or will not match what Lamp holds. Fix what you can (HTML, links to other files, missing footnote definitions, a kind or a series spelt otherwise than Lamp spells it) and tell the person about the rest.
 - `normalized`: what Lamp tidied on the way in, such as a category filed under its usual name or an opening heading used as the title. Check these are what the writer meant.
 
 When Lamp is not sharing personal writing with agents, the plan cannot see the library: every file reads as `create`, with a warning saying it was not compared. Lamp compares when it shows the import for review, so updates and conflicts appear there.
 
-`import_writings` also returns `requestID`, which `writing_import_status` takes as `request_id`. `writing_import_status` returns `state` (`waiting`, `reviewed` or `cancelled`), and once reviewed, `imported`: the paths of the files whose writings are now in the library. A path missing from it was left out by the person, or changed in Lamp while they were choosing (listed in `refused`).
+`import_writings` also returns `requestID`, which `writing_import_status` takes as `request_id`. `writing_import_status` returns `state` (`waiting`, `reviewed` or `cancelled`), and once reviewed, the paths of the files in three lists: `imported`, now in the library; `refused`, changed in Lamp while the person was choosing, and left as they were; and `failed`, chosen but not imported, each with the reason. A deck's path is listed on its own, apart from its writing's. A path in none of them was left out by the person.

@@ -7,7 +7,7 @@ A folder of Markdown files (`.md` or `.markdown`), one writing per file, in any 
 Beside the Markdown:
 
 - **Pictures and recordings** the text links to by a path inside the folder — a Markdown image whose path is `images/map.png`, say, or a link to `audio/reading.m4a`. They are copied into the writing, and the image's text becomes the picture's description. Pictures: PNG, JPEG, GIF, HEIC, WebP, TIFF, BMP. Recordings: M4A, MP3, WAV, AAC, AIFF, CAF, FLAC. A link to one that is not there, or that lies outside the folder chosen, rejects the file.
-- **A deck**: `talk.lampdeck` beside `talk.md` becomes that writing's presentation, with the pictures its slides name in an `Assets` folder beside the deck (`"assetPath": "Assets/cover.jpg"`). Build it with the build-lamp-deck skill's format; Lamp sets which writing it belongs to. It is a row of its own in the report.
+- **A deck**: `talk.lampdeck` beside `talk.md` becomes that writing's presentation, with the pictures its slides name in an `Assets` folder beside the deck (`"assetPath": "Assets/cover.jpg"`). Build it with the build-lamp-deck skill's format, as [decks.md](decks.md) says; Lamp sets which writing it belongs to. It is a row of its own in the report.
 
 To import only some files, put `lamp-import.json` at the top of the folder:
 
@@ -71,7 +71,7 @@ Front matter is optional. Without it, a file that opens with `# Heading` takes t
 | `subtitle` | A line under the title. | Optional. |
 | `author` | Who wrote it. | Only if the source says. |
 | `date` | When it was given or written. | `YYYY-MM-DD`. Other text is kept as written, with a warning. Only if the source says. |
-| `category` | What kind of writing. | The vocabulary is open: any word, kept as you spell it, capitals and all. Lamp's own are `devotional`, `exhortation`, `reflection`, `study`, `prayer`; `sermon` is filed as `exhortation`, and the report says so. Use the person's word — `Handout`, `Bible class`, `Q&A` — rather than forcing one of the five. Two spellings of one word are one kind. |
+| `category` | What kind of writing. | The vocabulary is open: any word, kept as you spell it, capitals and all. Lamp's own are `devotional`, `exhortation`, `reflection`, `study`, `prayer`; `sermon` is filed as `exhortation`, and the report says so. Use the person's word — `Handout`, `Bible class`, `Q&A` — rather than forcing one of the five, spelt as the library already spells it. Two spellings of one word are one kind. |
 | `tags` | Topics. | A list — `[a, b]` or `["Matthew", "readiness"]` — or one comma-separated line, `tags: Matthew, readiness`. |
 | `series` | A series and its place in it. | Indented `name:` and a whole-number `order:` beneath `series:`. Both go there: a value written on the `series:` line itself is dropped, so a series with no order is still `series:` with `name:` under it. |
 | `keyScriptures` | The passages it is about. | A list of entries. Usually `ref:` alone, a reference as people write it — `Matthew 24:36-44`, `Psalm 23` (a whole chapter), `John 3:16` — which Lamp reads into verses itself. A reference Lamp cannot read is left out, with a warning; where that happens, or where the source names a passage in a form Lamp will not parse, give the verses yourself as `sv:` and optional `ev:` in `BBCCCVVV` (`sv: 40024036`, `ev: 40024044`), and `ref:` is then the label shown. |

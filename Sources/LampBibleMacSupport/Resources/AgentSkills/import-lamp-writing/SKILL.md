@@ -1,27 +1,45 @@
 ---
 name: import-lamp-writing
-description: Bring existing writing (talks, exhortations, studies, handouts, essays) into Lamp Bible as editable writings, one document or a whole folder. Use when asked to import, migrate or move writing into Lamp, or to prepare files so Lamp can import them faithfully.
+description: Bring existing writing (talks, exhortations, studies, handouts, essays) into Lamp Bible as editable writings, with the decks they were presented with, one document or a whole folder. Use when asked to import, migrate or move writing into Lamp, or to prepare files so Lamp can import them faithfully.
 ---
 
 # Import Lamp Writing
 
-Lamp imports writing from Markdown files: one writing per file, its details in YAML front matter, its text in Markdown as Lamp's editors write it. How you get the source there is yours to decide: read Word or Pages exports, plain Markdown, notes apps' folders, whatever the person has. Lamp's part is to check the files, say exactly what it would do with each, and import only what the person accepts.
+Lamp imports writing from Markdown files: one writing per file, its details in YAML front matter, its text in Markdown as Lamp's editors write it, and a deck beside it for a talk that was presented. How you get the source there is yours to decide: read Word or Pages exports, slides, plain Markdown, notes apps' folders, whatever the person has. Lamp's part is to check the files, say exactly what it would do with each, and import only what the person accepts.
 
 ## Workflow
 
 1. Read [references/format.md](references/format.md): the front matter fields, the Markdown Lamp keeps, and the rules a file is checked against.
-2. Look at the source before converting anything. Decide with the person which files are writing and which are working files (status notes, templates, audits, build scripts). Ask rather than guess when it is unclear.
+2. Map the sources, and show the person the map before converting anything (below). Decide with them which files are writing and which are working files (status notes, templates, audits, build scripts). Ask rather than guess when it is unclear.
 3. Go through the fields below for each file and fill every one the source answers. A writing that arrives with a title and nothing else has lost what its source already knew about it, and nobody goes back later to type it in.
 4. Write the files to import into a folder of your own, outside Lamp's library: the bundle. Leave the person's source files as they are. Add `lamp-import.json` if the folder also holds files that are not writing.
-5. Check the bundle with `plan_writing_import`, passing the folder's absolute path. Read [references/report.md](references/report.md) for what it returns. Fix every error in a file you mean to import, and read every warning: each one is something that will not come through as written.
-6. Run it again until no file you mean to import is rejected.
-7. Ask Lamp to import it with `import_writings`, giving the same path and a short `note` for the person: what the files are, and anything you were unsure of.
-8. Tell the person it is waiting for their review in Lamp. Nothing is in the library until they tick it there; never say it has been imported.
-9. Later, `writing_import_status`, given the `requestID` that `import_writings` returned as its `request_id`, says which files' writings they imported.
+5. For a talk that was presented, build its deck as [references/decks.md](references/decks.md) says, and put it beside the writing.
+6. Check the bundle with `plan_writing_import`, passing the folder's absolute path. Read [references/report.md](references/report.md) for what it returns. Fix every error in a file you mean to import, and read every warning: each one is something that will not come through as written, or will not match what Lamp already holds.
+7. Run it again until no file you mean to import is rejected.
+8. Ask Lamp to import it with `import_writings`, giving the same path and a short `note` for the person: what the files are, anything you were unsure of, and what you left out.
+9. Tell the person it is waiting for their review in Lamp. Nothing is in the library until they import it there; never say it has been imported.
+10. Once they have reviewed it, check what arrived (**After the review**, below) and tell them, part by part.
 
 A single document goes the same way: pass its path, or pass it in `documents` with the path it would have in a folder (text only: pictures and decks need a path).
 
 From a shell, `lamp-mcp --plan-writing-import <path>` prints the same report as `plan_writing_import` and exits non-zero when a file would be rejected.
+
+## Map the sources first
+
+A talk, a class or a study usually comes as several files: a manuscript, the slides shown, a handout, an outline, notes for a leader, a folder of sources. Before converting, fill this table for each writing and show it to the person:
+
+| Part | From | Becomes in Lamp |
+|---|---|---|
+| Main prose | the file the writing's text comes from | the writing's text |
+| Presentation given | the slides actually shown, if any | the writing's deck |
+| Documents | handouts, outlines, leader notes | a writing of its own, or left out |
+| Sources | the folder of references, PDFs, notes taken | left out |
+| Left out | everything else, by name | nothing, and why |
+
+- **The presented file is the authority.** Where a folder holds several versions of the slides (`talk.key`, `talk v2.pptx`, a PDF export), the one shown is the one that becomes the deck. When the folder does not say which was presented, ask; never choose by the newest date or the most finished look.
+- **No manuscript:** when the slides are all there is, the main prose is the presenter notes, slide by slide in slide order, adding nothing: no connecting sentences, no headings or summaries of your own. Say in the `note` that the text was taken from the notes.
+- **Both a manuscript and the slides:** the manuscript is the text, and the slides are the deck. Compare them, and list in the `note`, under that writing's title, the slides whose words differ from the manuscript's, by number, so the person can see where what was said and what was shown parted.
+- **Documents** that are writing in their own right, such as a handout given out, can be writings of their own when the person says so. A document that belongs to one writing's preparation (an outline, notes for a leader) and a folder of sources are workspace files, which Lamp does not import yet: name them in the `note` as left out, and leave them where they are.
 
 ## Every field, and where it comes from
 
@@ -32,8 +50,8 @@ Lamp keeps these for a writing. Fill each one the source answers; leave out the 
 | `title` | The opening `#` heading, the document's own title, a subject line, a filename like `2026-01-18 The Days of Noah.md`. | Always. Without one Lamp falls back to the file's name and says so in the report. |
 | `subtitle` | A second line under the title, a dash or colon in a long title (`The Days of Noah — two lessons on readiness`), a strapline. | The source has a second line of title. Do not cut a title in half to make one. |
 | `author` | A byline, a signature at the end, a `by …` line, a speaker named on a handout, consistent authorship across a folder the person has confirmed. | A person is named as having written or given it. One name, as the source spells it. |
-| `date` | A date in the filename, a heading, a byline, "Given at … on …", a folder named by year. | The source dates it. `YYYY-MM-DD`. A year alone is not a date: leave it out and say so in the `note`. |
-| `category` | What the source calls itself — "Exhortation", "Bible class", "Study notes", "Handout" — or the folder it sits in (`exhortations/`, `studies/`). | The source or its folder names a kind. The vocabulary is open: use the person's own word. |
+| `date` | A date in the filename, a heading, a byline, "Given at … on …", a folder named by year. | The source dates it. `YYYY-MM-DD`. A year alone is not a date: leave it out and say so in the `note`. See **Dates**. |
+| `category` | What the source calls itself — "Exhortation", "Bible class", "Study notes", "Handout" — or the folder it sits in (`exhortations/`, `studies/`). | The source or its folder names a kind. The vocabulary is open: use the person's own word, spelt as the library already spells it (see **Categories and series**). |
 | `tags` | Recurring subjects in a heading list, a `Topics:` line, keywords the source itself lists. | The source lists them. Do not read the prose and invent topics. |
 | `series` | A numbered filename (`03-parables.md`), a folder that is plainly one series, a "Part 3 of 5" line, a running title repeated across files. | Several files belong together and the source says so. `order` only when the source gives the place. |
 | `keyScriptures` | The passage read at the start, a reference under the title, the passages the writing is actually about. | The writing names the passages it treats. Not every verse it quotes — the ones it is about. |
@@ -47,6 +65,32 @@ Two more that are not front matter and are worth as much:
 - **Scripture links** on the references the prose names, as `lampbible://verse/…`. These are what make a writing navigable in Lamp, and they are the one thing the person cannot add in bulk afterwards.
 
 Say in the `import_writings` `note` which fields you could not fill and why, where it is not obvious: a folder of talks with no dates anywhere is worth a sentence.
+
+## Dates
+
+- `date` is the day the writing was given or written, as the source states it. A file's saved time is not that day: a talk saved on Tuesday may have been given on Sunday, or retyped a year later. Fill `date` from a file's saved or created time only when the person asks you to, and then say in the `note` which file each date came from and the time zone you read it in, since the same moment is a different day in another zone.
+- `created` and `lastModified` are when the writing was made and last changed, and a file's own times are the right source for them.
+- To change details of writings already in Lamp by importing again (new dates, a corrected category), each file's `lastModified` must be later than Lamp's copy's, by at least a second, so the row reads as an `update`. Lamp's copy's time is the row's `libraryModified` in the plan: the `lastModified` it was imported with, unless the person has since edited it in Lamp or imported the file's copy over a conflict, which dates it then. With the same `lastModified` as before, every row ties and reads as a `conflict`. A plan not compared with the library (Lamp not sharing personal writing with agents) has no `libraryModified`; Lamp's review compares, and shows what it finds.
+- Raise `lastModified` only on a row whose `changes` name nothing but the details you were asked to change. An update replaces Lamp's copy: on a row whose `changes` also name `text`, `footnotes` or another field, a later time would put the file's version over an edit the person made in Lamp. Leave such a row as it reads, and tell the person.
+- A `conflict` whose `changes` name neither `text` nor `footnotes` is a details-only change: Lamp's copy has the file's text, and only its details differ. Lamp's review says so on the row, counts those rows apart, and offers **Tick Details-Only Changes** to tick them all; ticked, one takes the file's details and keeps Lamp's text.
+
+## Categories and series
+
+- Spell a category or a series as the library already does: where Lamp has "Bible class", write "Bible class", not "Bible Class". Lamp lists, filters and groups two spellings of one kind or one series as one, named by the spelling more of its writings use, but stores each as written, so a second spelling still shows on the writings that carry it.
+- Ask the person which names they use. Where the plan is compared with the library, a file spelling a kind or a series another way than Lamp does is warned, with Lamp's spelling: `Lamp spells this kind “Bible class”; …`. For a writing already in Lamp, the plan also names `category` or `series` among its `changes` when your spelling differs from Lamp's copy, case alone included. Use Lamp's spelling, unless the person asked for the change.
+
+## After the review
+
+When the person says they have reviewed it, call `writing_import_status` with the `requestID` that `import_writings` returned, as `request_id`, and report what it returns, part by part. Do not call it over and over while you wait.
+
+- `state` `waiting`: not reviewed yet. Nothing is in the library.
+- `state` `cancelled`: the person cancelled the review, and nothing was imported.
+- `state` `reviewed`: check each part you sent — each writing's `.md`, and its deck, which is a part of its own with its own path — against the lists:
+  - in `imported`: it arrived.
+  - in `failed`: it was chosen and is not in the library. Give the reason Lamp gives.
+  - in `refused`: it changed in Lamp while the person was choosing, and was left as it was. Importing again shows it.
+  - in none of them: the person left it unticked, or it could not be imported.
+- Report each writing with each of its parts: "The Days of Noah: the text arrived; the deck failed (…)". Never call a writing imported when one of its parts failed or did not arrive; say which arrived and which did not. Pictures and recordings come with their writing and have no line of their own.
 
 ## Faithful, not invented
 
@@ -65,7 +109,9 @@ Say in the `import_writings` `note` which fields you could not fill and why, whe
 
 ## Do not
 
-- Do not write into Lamp's library folder or its database. Lamp writes the library; the import is how writing gets there.
+- Do not read or write Lamp's library folder or its database, to look anything up or to put anything there. Lamp writes the library; the import is how writing gets there, and the plan is how you see what Lamp holds.
+- Do not drive Lamp's windows — clicking, scripting or keystrokes — to press Import, tick rows or answer the review, unless the person explicitly asks you to in this conversation. The review is theirs.
+- Do not copy workspace files (outlines, notes for a leader, folders of sources) into the library or a writing's folders by hand. Lamp does not import them yet: tell the person which you are leaving, and leave them.
 - Do not tell the person an import cannot be taken back: Lamp keeps the last few, and they can undo one from the Import window. Undoing leaves anything they have changed since.
 - Do not split one source document into several writings, or join several into one, unless the person asks.
 - Do not import working files, templates or tool output as writing.
