@@ -537,7 +537,8 @@ struct WritingImportResultRow: View {
 /// anywhere on it: each with where it lands, what became of it and why.
 struct WorkspaceFilesDisclosure: View {
     struct File: Identifiable {
-        var id: String { path }
+        /// By where it lands as well: one file can land in two places.
+        var id: String { "\(kind.rawValue)\u{0}\(name ?? "")\u{0}\(path)" }
         let path: String
         let name: String?
         let kind: LampWritingImportWorkspaceFile.Kind

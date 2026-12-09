@@ -2,6 +2,11 @@ import Darwin
 import Foundation
 import LampCore
 
+// Limit: a source that grows, within its own limit, between the helper's
+// plan and the request being written can carry a row past its total and
+// still be staged. Lamp's own plan refuses that row again, and the copy at
+// Import stops one byte past a file's limit and calls it too large.
+
 /// Writing imports an agent has asked Lamp to review.
 ///
 /// `import_writings` runs in `lamp-mcp`, a process of its own, and Lamp has

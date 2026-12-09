@@ -4,6 +4,14 @@ import Foundation
 import LampCore
 import LampModuleKit
 
+// Limits:
+// - Undo compares a file's data only: Finder tags or a resource fork added
+//   since it was imported are not kept when it is taken back.
+// - Undo prunes a source's shared object through the pane's path-based
+//   pruner, which a process of the same user could point elsewhere by
+//   making the objects folder a link. Placing never does: it opens that
+//   folder with no link followed.
+
 /// This Mac's writing workspaces, as a writing import's place for the
 /// documents and sources a manifest names.
 ///
@@ -169,7 +177,14 @@ public enum WritingImportWorkspaceFiles {
             let context = workspace.appendingPathComponent("context", isDirectory: true)
             guard let name = spelled, LampWorkspaceSync.isHere(name, inContextOf: workspace) else {
                 if let act, act != .leaving { return .notHere }
-                return spelled == nil ? .gone : .changed
+                guard spelled == nil else { return .changed }
+                // Gone, while sync last saw it published and no removal is
+                // recorded: an earlier undo's unlink that could not record
+                // the removal. Recorded now, so it does not come back.
+                guard let key = WorkspaceFileLedger.publishedKey(folding: file.name, in: ledger) else { return .gone }
+                try recordRemoval(of: String(key.dropFirst(WorkspaceFileLedger.contextKey("").count)),
+                                  in: workspace, ledger: &ledger, libraryRootURL: libraryRootURL)
+                return .removed
             }
             guard let verified = VerifiedSource.verify(relativePath: name, inContext: context),
                   verified.digest == file.digest
@@ -182,20 +197,25 @@ public enum WritingImportWorkspaceFiles {
                 // must still be recorded, or sync brings it back.
                 if LampWorkspaceSync.isHere(name, inContextOf: workspace) { throw error }
             }
-            // The act that means "delete it everywhere", as the pane's
-            // removal records it: without it, a source already published
-            // comes back at the next pass.
-            if let member = try? LampWritingWorkspaceLayout.contextPath(
-                folder: workspace.lastPathComponent, relativePath: name
-            ) {
-                let now = WorkspaceFileLedger.milliseconds(Date())
-                try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL) { $0.record(member, at: now) }
-            }
-            ledger.recordDeletion(of: WorkspaceFileLedger.contextKey(name))
-            try ledger.save(in: workspace)
             removeEmptyFolders(above: name, in: context)
+            try recordRemoval(of: name, in: workspace, ledger: &ledger, libraryRootURL: libraryRootURL)
             return .removed
         }
+    }
+
+    /// The act that means "delete it everywhere", as the pane's removal
+    /// records it: without it, a source already published comes back at the
+    /// next pass. A failure throws, and the undo keeps its record to ask
+    /// again.
+    private static func recordRemoval(
+        of name: String, in workspace: URL, ledger: inout WorkspaceFileLedger, libraryRootURL: URL
+    ) throws {
+        if let member = try? LampWritingWorkspaceLayout.contextPath(folder: workspace.lastPathComponent, relativePath: name) {
+            let now = WorkspaceFileLedger.milliseconds(Date())
+            try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL) { $0.record(member, at: now) }
+        }
+        ledger.recordDeletion(of: WorkspaceFileLedger.contextKey(name))
+        try ledger.save(in: workspace)
     }
 
     /// A plain file's bytes in `folder`, opened with no link followed, if it
@@ -224,7 +244,12 @@ public enum WritingImportWorkspaceFiles {
     public static func holdsFiles(writingID: String, libraryRootURL: URL) -> Bool {
         let workspace = LampWritingWorkspace.url(libraryRootURL: libraryRootURL, writingID: writingID)
         let fileManager = FileManager.default
-        guard let names = try? fileManager.contentsOfDirectory(atPath: workspace.path) else { return false }
+        // A workspace that is there and cannot be read could hold anything:
+        // it holds, and the writing is kept.
+        guard let names = try? fileManager.contentsOfDirectory(atPath: workspace.path) else {
+            var info = stat()
+            return !(lstat(workspace.path, &info) != 0 && errno == ENOENT)
+        }
         for name in names where LampWritingWorkspaceLayout.isDocumentName(name) {
             var info = stat()
             if lstat(workspace.appendingPathComponent(name).path, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
@@ -237,17 +262,19 @@ public enum WritingImportWorkspaceFiles {
         if ledger.contextActs().values.contains(where: { $0 != .leaving }) { return true }
         let context = workspace.appendingPathComponent("context", isDirectory: true)
         var info = stat()
-        guard lstat(context.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-              let walk = fileManager.enumerator(
-                at: context, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-              )
-        else { return false }
+        guard lstat(context.path, &info) == 0 else { return errno != ENOENT }
+        guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+        var unreadable = false
+        guard let walk = fileManager.enumerator(
+            at: context, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [], errorHandler: { _, _ in unreadable = true; return false }
+        ) else { return true }
         for case let url as URL in walk {
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             if values?.isSymbolicLink == true { walk.skipDescendants(); continue }
             if values?.isRegularFile == true { return true }
         }
-        return false
+        return unreadable
     }
 
     // MARK: - Placing
@@ -372,7 +399,7 @@ public enum WritingImportWorkspaceFiles {
         )
         guard copied else { return tooLarge }
         // The copy is what is checked, so what is checked is what is linked.
-        let check = openat(objects, temporary, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let check = openat(objects, temporary, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard check >= 0 else { throw refusal("Lamp couldn\u{2019}t read back its copy of \(file.path).") }
         let copiedDigest = try WritingImportWorkspaceState.digest(of: check, limit: file.byteLimit)
         fchmod(check, 0o444)
@@ -385,9 +412,15 @@ public enum WritingImportWorkspaceFiles {
         // One object per bytes, shared by every workspace holding them.
         if renameatx_np(objects, temporary, objects, digest, UInt32(RENAME_EXCL)) != 0 {
             guard errno == EEXIST else { throw refusal("Lamp couldn\u{2019}t keep \(file.path) in the library.") }
-            let existing = openat(objects, digest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            // Not blocking, and a regular file before any read: anything
+            // else there must not hold the workspaces' owner.
+            let existing = openat(objects, digest, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard existing >= 0 else { throw refusal("A shared copy of \(file.path) could not be read.") }
             defer { close(existing) }
+            var kind = stat()
+            guard fstat(existing, &kind) == 0, kind.st_mode & S_IFMT == S_IFREG else {
+                throw refusal("A shared context object is not a plain file.")
+            }
             guard try WritingImportWorkspaceState.digest(of: existing, limit: .max) == digest else {
                 throw refusal("A shared context object failed its integrity check.")
             }
@@ -422,9 +455,13 @@ public enum WritingImportWorkspaceFiles {
         // A volume without hard links: a read-only copy of its own, placed
         // as exclusively.
         let draft = ".lamp-context-\(UUID().uuidString)"
-        let source = openat(objects, digest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let source = openat(objects, digest, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard source >= 0 else { throw refusal("Lamp couldn\u{2019}t add \(file.name) to the writing\u{2019}s sources.") }
         defer { close(source) }
+        var kind = stat()
+        guard fstat(source, &kind) == 0, kind.st_mode & S_IFMT == S_IFREG else {
+            throw refusal("A shared context object is not a plain file.")
+        }
         let out = openat(folder, draft, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o444)
         guard out >= 0 else { throw refusal("Lamp couldn\u{2019}t add \(file.name) to the writing\u{2019}s sources.") }
         let copiedOut = fcopyfile(source, out, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR)) == 0
@@ -449,6 +486,17 @@ public enum WritingImportWorkspaceFiles {
             guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
                   rmdir(folder.path) == 0 else { return }
             parts.removeLast()
+        }
+    }
+}
+
+extension WorkspaceFileLedger {
+    /// The ledger's key for a source sync last saw published, its path
+    /// compared as the disk compares names, with no removal recorded since.
+    static func publishedKey(folding name: String, in ledger: WorkspaceFileLedger) -> String? {
+        let wanted = WritingImportWorkspaceState.fold(contextKey(name))
+        return (ledger.synced ?? [:]).keys.sorted().first {
+            WritingImportWorkspaceState.fold($0) == wanted && ledger.deletedAt[$0] == nil
         }
     }
 }

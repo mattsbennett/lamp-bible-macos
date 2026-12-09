@@ -987,7 +987,11 @@ final class LibraryModel: ObservableObject {
                     entry.undo, in: LampMacWritingImportStore(library: library),
                     workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
                 )
-                LampWritingImportUndoHistory.forget(id: entry.id, inApplicationSupport: applicationSupportURL)
+                // Kept while a file's taking back failed part way, so the
+                // undo can be asked again and finish it.
+                if result.failedFiles.isEmpty {
+                    LampWritingImportUndoHistory.forget(id: entry.id, inApplicationSupport: applicationSupportURL)
+                }
                 try? LampWritingImportUndoHistory.carry(
                     restored: result.restored, inApplicationSupport: applicationSupportURL
                 )
@@ -1002,6 +1006,9 @@ final class LibraryModel: ObservableObject {
                 }
                 if !result.keptFiles.isEmpty {
                     message += " " + result.keptFiles.joined(separator: " ")
+                }
+                if !result.failedFiles.isEmpty {
+                    message += " " + result.failedFiles.joined(separator: " ") + " Undo it again to finish."
                 }
                 studyImportMessage = message
             } catch {

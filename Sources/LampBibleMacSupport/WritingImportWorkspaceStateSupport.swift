@@ -47,7 +47,9 @@ public enum WritingImportWorkspaceState {
         var found: [String] = []
         let parts = LampWritingImportWorkspaceFiles.pathParts(name)
         for (index, part) in parts.enumerated() {
-            guard let there = entry(foldingTo: part, in: folder) else { return nil }
+            // The name as written first: on a volume that does not fold
+            // case, `research` beside `Research` is the one the import made.
+            guard let there = entry(exactly: part, in: folder) ?? entry(foldingTo: part, in: folder) else { return nil }
             found.append(there)
             if index == parts.count - 1 { break }
             let next = openat(folder, there, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -56,6 +58,26 @@ public enum WritingImportWorkspaceState {
             folder = next
         }
         return found.joined(separator: "/")
+    }
+
+    /// The entry in `folder` named exactly `name`, if any.
+    static func entry(exactly name: String, in folder: Int32) -> String? {
+        let copy = dup(folder)
+        guard copy >= 0, let directory = fdopendir(copy) else {
+            if copy >= 0 { close(copy) }
+            return nil
+        }
+        defer { closedir(directory) }
+        // A duplicate shares the folder's read position: from the start,
+        // whatever an earlier listing of the same folder left.
+        rewinddir(directory)
+        while let item = readdir(directory) {
+            let found = withUnsafePointer(to: item.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(item.pointee.d_namlen) + 1) { String(cString: $0) }
+            }
+            if found == name { return found }
+        }
+        return nil
     }
 
     /// The entry in `folder` whose name folds to `name`'s, if any.
@@ -67,6 +89,9 @@ public enum WritingImportWorkspaceState {
             return nil
         }
         defer { closedir(directory) }
+        // A duplicate shares the folder's read position: from the start,
+        // whatever an earlier listing of the same folder left.
+        rewinddir(directory)
         while let item = readdir(directory) {
             let found = withUnsafePointer(to: item.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(item.pointee.d_namlen) + 1) { String(cString: $0) }

@@ -403,19 +403,77 @@ struct WritingImportWorkspaceTests {
     @Test func undoRecordsASourceAsTheDiskSpellsItsFolder() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
-        // An existing `Research` folder, which the import's `research` lands in.
+        // An existing `Research` folder. On a volume that folds case the
+        // import's `research` lands in it; on one that does not, the import
+        // makes `research` beside it. Either way undo names what is there.
         try write("Mine.", to: "context/Research/mine.txt", in: f.workspaceURL)
         let result = try await importAll(f, try await plan(f))
-        let landed = f.workspaceURL.appendingPathComponent("context/Research/flood.txt")
-        // Only where the volume folds case, as Macs' usually do.
-        guard FileManager.default.fileExists(atPath: landed.path),
-              (try? FileManager.default.contentsOfDirectory(atPath: f.workspaceURL.appendingPathComponent("context").path)) == ["Research"]
-        else { return }
-        _ = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        let context = f.workspaceURL.appendingPathComponent("context")
+        let spelling = try FileManager.default.contentsOfDirectory(atPath: context.path)
+            .first { FileManager.default.fileExists(atPath: context.appendingPathComponent("\($0)/flood.txt").path) }
+        let folderName = try #require(spelling, "the imported source landed nowhere")
+        let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(!FileManager.default.fileExists(atPath: context.appendingPathComponent("\(folderName)/flood.txt").path),
+                "\(undone.removedFiles) \(undone.keptFiles) \(undone.failedFiles) \(folderName)")
+        #expect(FileManager.default.fileExists(atPath: context.appendingPathComponent("Research/mine.txt").path))
         let removed = LampSyncRemovedModules.load(fromLibraryAt: f.libraryRoot).removedAt.keys
         let folder = f.workspaceURL.lastPathComponent
-        #expect(removed.contains(try LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: "Research/flood.txt")))
-        #expect(!removed.contains(try LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: "research/flood.txt")))
+        #expect(removed.contains(try LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: "\(folderName)/flood.txt")))
+        if folderName != "research" {
+            #expect(!removed.contains(try LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: "research/flood.txt")))
+        }
+    }
+
+    @Test func aWorkspaceThatCannotBeReadHoldsItsWriting() async throws {
+        let f = try fixture()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.workspaceURL.path)
+            try? FileManager.default.removeItem(at: f.root)
+        }
+        let plan = try await plan(f)
+        // The writing alone, then its workspace made unreadable.
+        let result = try await LampWritingImport.apply(plan, selecting: [plan.items[0].id], to: f.store, workspace: f.workspace)
+        try FileManager.default.createDirectory(at: f.workspaceURL, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.workspaceURL.path)
+        #expect(try await f.workspace.workspaceHoldsFiles(writingID: "days-of-noah"))
+        let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(undone.kept == ["The Days of Noah"])
+        #expect(try await f.library.importableWritings().map(\.id) == ["days-of-noah"])
+    }
+
+    @Test func undoRecordsTheRemovalOfAPublishedSourceAnEarlierUndoUnlinked() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let result = try await importAll(f, try await plan(f))
+        // Sync saw the source published; an earlier undo unlinked it and
+        // could not record the removal.
+        var ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
+        ledger.synced = [WorkspaceFileLedger.contextKey("research/flood.txt"): 1]
+        try ledger.save(in: f.workspaceURL)
+        try FileManager.default.removeItem(at: f.workspaceURL.appendingPathComponent("context/research/flood.txt"))
+        let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(undone.removedFiles.contains("research/flood.txt"))
+        let member = try LampWritingWorkspaceLayout.contextPath(folder: f.workspaceURL.lastPathComponent, relativePath: "research/flood.txt")
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: f.libraryRoot).removedAt[member] != nil)
+    }
+
+    @Test func aSharedObjectThatIsNotAFileDoesNotHoldTheOwner() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let plan = try await plan(f)
+        let objects = f.libraryRoot.appendingPathComponent("AgentWorkspaces/.ContextObjects")
+        try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
+        let fifo = objects.appendingPathComponent(sha256(Data("Flood narratives compared.".utf8))).path
+        #expect(mkfifo(fifo, 0o644) == 0)
+        // Its other end held open, so an open that regressed to blocking
+        // returns rather than waiting for ever: the type check is what must
+        // turn it away.
+        let held = open(fifo, O_RDWR | O_NONBLOCK)
+        #expect(held >= 0)
+        defer { close(held) }
+        let result = try await importAll(f, plan)
+        #expect(result.outcomes.last?.workspace?.map(\.state) == [.added, .failed, .added])
+        #expect(result.outcomes.last?.workspace?[1].reason?.contains("not a plain file") == true)
     }
 
     @Test func aRequestCopiesNothingOfARowRefusedWhole() async throws {
