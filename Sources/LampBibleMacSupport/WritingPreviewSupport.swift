@@ -357,47 +357,96 @@ public struct WritingStatistics: Equatable, Sendable {
 /// Whether Writing shows its list beside a writing.
 ///
 /// The reader's choice is saved (`saved`), and holds whatever is in the
-/// pane. The assistant folds the list each time it opens, so the text keeps
-/// a readable width beside the conversation, and the list's button asks it
-/// back for as long as the assistant stays open.
+/// pane. Two things fold the list for a while, and the list's button asks
+/// it back over either: the assistant, each time it opens, so the text
+/// keeps a readable width beside the conversation; and a window with no
+/// room for the list beside an editor (`WritingPaneRoom`), each time it
+/// runs out, so opening a writing never makes the window grow.
 public struct WritingInPlaceLayout: Equatable, Sendable {
     public private(set) var assistantIsOpen = false
-    private var listAskedBackOverAssistant = false
-    /// Whether asking the list back over the assistant also set the saved
-    /// choice, which was to hide it: hiding it again then puts that back.
+    public private(set) var hasRoomForList = true
+    private var listAskedBack = false
+    /// Whether asking the list back also set the saved choice, which was to
+    /// hide it: hiding it again then puts that back.
     private var askingBackSetTheSavedChoice = false
 
     public init() {}
 
+    /// Whether something other than the reader has folded the list.
+    public var foldsList: Bool { assistantIsOpen || !hasRoomForList }
+
     public func showsList(saved: Bool) -> Bool {
-        saved && (!assistantIsOpen || listAskedBackOverAssistant)
+        saved && (!foldsList || listAskedBack)
     }
 
     /// Each opening of the assistant folds the list again.
     public mutating func setAssistantOpen(_ open: Bool) {
+        guard open != assistantIsOpen else { return }
         assistantIsOpen = open
-        listAskedBackOverAssistant = false
+        if open { forgetAskingBack() }
+    }
+
+    /// Each time the room runs out, the list folds again.
+    public mutating func setHasRoomForList(_ room: Bool) {
+        guard room != hasRoomForList else { return }
+        hasRoomForList = room
+        if !room { forgetAskingBack() }
+    }
+
+    private mutating func forgetAskingBack() {
+        listAskedBack = false
         askingBackSetTheSavedChoice = false
     }
 
     /// The list's button: hides the list if it is shown, shows it if not.
-    /// Under the assistant, hiding it again undoes the asking back, and
+    /// While the list is folded, hiding it again undoes the asking back, and
     /// whatever that did to the saved choice.
     public mutating func toggleList(saved: inout Bool) {
         if showsList(saved: saved) {
-            if assistantIsOpen {
-                listAskedBackOverAssistant = false
+            if foldsList {
                 if askingBackSetTheSavedChoice { saved = false }
-                askingBackSetTheSavedChoice = false
+                forgetAskingBack()
             } else {
                 saved = false
             }
         } else {
-            if assistantIsOpen {
-                listAskedBackOverAssistant = true
+            if foldsList {
+                listAskedBack = true
                 askingBackSetTheSavedChoice = !saved
             }
             saved = true
         }
+    }
+}
+
+/// How wide the editor beside Writing's list may be made, and so whether
+/// the list fits beside it.
+///
+/// The editor's own least width is comfortable; in Writing's pane it gives
+/// way rather than push the window past the screen's edge, as far as the
+/// narrowest. The owner, 2026-12-09: opening the list must never grow the
+/// window past the screen.
+public enum WritingPaneRoom {
+    /// The width an editor asks for when it has the room.
+    public static let comfortableEditorWidth: Double = 640
+    /// The least it is squeezed to before the window has to grow.
+    public static let narrowestEditorWidth: Double = 360
+
+    /// Whether the pane holds the list, its one-point divider and a
+    /// comfortable editor side by side.
+    public static func fitsList(paneWidth: Double, listWidth: Double) -> Bool {
+        paneWidth - listWidth - 1 >= comfortableEditorWidth
+    }
+
+    /// The editor's least width, `listWidth` (0 when the list is folded)
+    /// beside it in a pane `paneWidth` wide, whose window could grow by
+    /// `windowGrowth` before it reached the screen's edge: comfortable if
+    /// growing that far makes room for it, and no wider than that room
+    /// otherwise, down to the narrowest.
+    public static func editorMinimumWidth(
+        paneWidth: Double, listWidth: Double, windowGrowth: Double
+    ) -> Double {
+        let room = paneWidth - (listWidth > 0 ? listWidth + 1 : 0) + max(0, windowGrowth)
+        return max(narrowestEditorWidth, min(comfortableEditorWidth, room))
     }
 }

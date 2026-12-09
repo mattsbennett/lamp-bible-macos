@@ -964,6 +964,7 @@ struct DevotionalEditorView: View, Equatable {
     @State private var agentChatTurn: UUID?
     /// Done, where the host gives one: the way back from editing.
     @Environment(\.writingEditorDone) private var done
+    @Environment(\.writingEditorMinimumWidth) private var minimumWidth
     /// Whether AI features are shown (`AIFeatures`): off, the editor has no
     /// Agent button and no agent pane. The workspace on disk is kept.
     @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
@@ -1605,7 +1606,7 @@ struct DevotionalEditorView: View, Equatable {
             .preference(key: WritingAssistantOpenKey.self, value: showingAgentWorkspace)
             .clipped()
         }
-        .frame(minWidth: 640, minHeight: 540)
+        .frame(minWidth: minimumWidth, minHeight: 540)
         // The save state is said once, in the status bar beneath the
         // writing, where its conflict buttons sit. The title bar carried it
         // too, so a quiet document said "Up to date" twice.
@@ -7880,6 +7881,10 @@ struct WritingAssistantOpenKey: PreferenceKey {
 
 extension EnvironmentValues {
     @Entry var writingEditorDone: WritingEditorDone?
+    /// The editor's least width: comfortable in a window of its own, less
+    /// beside Writing's list where the screen has no more room
+    /// (`WritingPaneRoom`).
+    @Entry var writingEditorMinimumWidth = CGFloat(WritingPaneRoom.comfortableEditorWidth)
 }
 
 /// Said when a restore is in the writing but no save has recorded it: its

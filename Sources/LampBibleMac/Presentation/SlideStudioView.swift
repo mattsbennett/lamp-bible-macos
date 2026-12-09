@@ -151,7 +151,7 @@ final class HostWindowBox {
 
 /// Records its window in a box as it moves into one. Nothing happens on an
 /// update, which runs on every redraw of the view it backs.
-private struct HostWindowReader: NSViewRepresentable {
+struct HostWindowReader: NSViewRepresentable {
     let box: HostWindowBox
 
     func makeNSView(context: Context) -> NSView { Reader(box: box) }
