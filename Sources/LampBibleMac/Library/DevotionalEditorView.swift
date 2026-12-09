@@ -1196,6 +1196,8 @@ struct DevotionalEditorView: View, Equatable {
     /// the list changed again while it ran.
     @State private var isLookingForTheWritingGone = false
     @State private var owesALookForTheWritingGone = false
+    /// Saves the way out has queued behind one in flight, not yet made.
+    @State private var savesQueuedOnTheWayOut = 0
     /// The writer's edits, kept as a writing of their own when a newer
     /// version came in over them, for the status bar to say so.
     @State private var keptEdits: LampDevotional?
@@ -1713,8 +1715,14 @@ struct DevotionalEditorView: View, Equatable {
                 whenPageTextIsIn: { afterPageText($0) },
                 saveWhatArrived: {
                     await saveWhatArrived()
+                    // And after the save queued behind one in flight
+                    // (`flushPendingSaves`), which reads the hold's mark of
+                    // a Delete here as every save does. Given up, the hold
+                    // keeps that mark for any save still to come.
+                    for _ in 0..<1_200 where savesQueuedOnTheWayOut > 0 || status.saveState == .saving {
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
                     writingHold?.release()
-                    writingHold = nil
                 }
             )
         }
@@ -6217,8 +6225,12 @@ struct DevotionalEditorView: View, Equatable {
                 // and the window is going. Queued behind it, and counted,
                 // so quitting waits for this too.
                 LampPendingWrites.shared.begin()
+                savesQueuedOnTheWayOut += 1
                 Task {
-                    defer { LampPendingWrites.shared.end() }
+                    defer {
+                        savesQueuedOnTheWayOut -= 1
+                        LampPendingWrites.shared.end()
+                    }
                     // Until it is done, not for a fixed while: giving up
                     // early left the last sentence in no file at all, and
                     // the view is going, so nothing else will write it.

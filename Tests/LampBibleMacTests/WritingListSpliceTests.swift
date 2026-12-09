@@ -357,23 +357,77 @@ struct WritingListSpliceTests {
         #expect(try await model.library.personalDevotional(id: id)?.title == "Altar, from the phone")
     }
 
-    /// A Delete being made here: a save it refuses is not put back.
-    @Test func aSaveRefusedByADeleteBeingMadeHereIsNotPutBack() async throws {
+    /// A Delete being made here: a save it refuses waits for its answer,
+    /// and, the Delete made, is not put back; failed, it is.
+    @Test func aSaveRefusedByADeleteBeingMadeHereFollowsItsAnswer() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for deleteLands in [true, false] {
+            let id = freshID()
+            let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+            defer { held.release() }
+            let asked = WritingChatTurns.markHolds(of: id, .asked)
+            try await model.library.deletePersonalDevotional(id: id)
+
+            async let saving = model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
+            await Task.yield()
+            if deleteLands { WritingChatTurns.markHolds(of: id, .done) } else { WritingChatTurns.unmarkHolds(asked) }
+            let outcome = try await saving
+
+            if deleteLands {
+                #expect(outcome == .deletedHere)
+                #expect(try await model.library.personalDevotional(id: id) == nil)
+            } else {
+                guard case .saved(_, putBack: true) = outcome else { Issue.record("not put back: \(outcome)"); continue }
+            }
+        }
+    }
+
+    /// A Delete that failed takes its marks back; one made stays made.
+    @Test func aDeleteMadeStaysMade() throws {
+        let id = freshID()
+        let held = WritingChatTurns.hold(id, revision: Date(), digest: nil)
+        defer { held.release() }
+        WritingChatTurns.unmarkHolds(WritingChatTurns.markHolds(of: id, .asked))
+        #expect(held.localDelete == .notAsked)
+        WritingChatTurns.markHolds(of: id, .done)
+        WritingChatTurns.markHolds(of: id, .asked)
+        #expect(held.localDelete == .done)
+    }
+
+    /// A hold given up keeps a Delete's mark: the way out's last save,
+    /// after the hold went, writes nothing back.
+    @Test func aHoldGivenUpKeepsTheDeletesMark() async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
         let id = freshID()
         let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
-        defer { held.release() }
-        let asked = WritingChatTurns.markHolds(of: id, .asked)
-        try await model.library.deletePersonalDevotional(id: id)
+        try await model.deletePersonalDevotional(id: id)
+        held.release()
 
+        #expect(held.localDelete == .done)
         #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held) == .deletedHere)
         #expect(try await model.library.personalDevotional(id: id) == nil)
-        // And a Delete that failed takes its marks back; one made stays made.
-        WritingChatTurns.unmarkHolds(asked)
+    }
+
+    /// An import's undo is a deletion here: it marks the writing's holds as
+    /// a Delete does, and takes them back when it deletes nothing.
+    @Test func anImportsUndoMarksTheHoldsAsADeleteDoes() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        let (held, _) = try hold(try await model.savePersonalDevotional(writing(id, title: "Imported")))
+        defer { held.release() }
+        let store = LampMacWritingImportStore(library: model.library) { id, delete in
+            try await model.deletingHeldWriting(id: id, delete)
+        }
+        let current = try #require(try await model.library.personalDevotional(id: id))
+
+        // Edited since the import: not deleted, so not marked.
+        #expect(try await store.deleteImportedWriting(id: id, expecting: writing(id, title: "Not as imported")) == false)
         #expect(held.localDelete == .notAsked)
-        WritingChatTurns.markHolds(of: id, .done)
-        WritingChatTurns.markHolds(of: id, .asked)
+
+        #expect(try await store.deleteImportedWriting(id: id, expecting: current))
         #expect(held.localDelete == .done)
     }
 

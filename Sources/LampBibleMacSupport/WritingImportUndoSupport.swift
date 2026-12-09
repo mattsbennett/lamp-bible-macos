@@ -89,9 +89,19 @@ public enum LampWritingImportUndoHistory {
 /// bring it back; the library alone does not keep that record.
 public struct LampMacWritingImportStore: LampWritingImportStore {
     public let library: LampLibrary
+    /// Runs each deletion of an imported writing, given its id and the
+    /// deletion, which says whether it deleted: the app marks the writing's
+    /// open editors around it, as a Delete does, so an editor's next save
+    /// does not take the undo for a deletion on another device and put the
+    /// writing back.
+    public var aroundDelete: (@Sendable (_ id: String, _ delete: @Sendable () async throws -> Bool) async throws -> Bool)?
 
-    public init(library: LampLibrary) {
+    public init(
+        library: LampLibrary,
+        aroundDelete: (@Sendable (_ id: String, _ delete: @Sendable () async throws -> Bool) async throws -> Bool)? = nil
+    ) {
         self.library = library
+        self.aroundDelete = aroundDelete
     }
 
     public func importableWritings() async throws -> [LampDevotional] {
@@ -117,7 +127,12 @@ public struct LampMacWritingImportStore: LampWritingImportStore {
     }
 
     public func deleteImportedWriting(id: String, expecting current: LampDevotional) async throws -> Bool {
-        try await library.deleteImportedWriting(id: id, expecting: current)
+        let library = library
+        let delete: @Sendable () async throws -> Bool = {
+            try await library.deleteImportedWriting(id: id, expecting: current)
+        }
+        guard let aroundDelete else { return try await delete() }
+        return try await aroundDelete(id, delete)
     }
 
     public func storeImportedMedia(from url: URL, writingID: String) async throws -> String {

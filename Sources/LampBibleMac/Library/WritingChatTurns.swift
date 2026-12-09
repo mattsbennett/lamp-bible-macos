@@ -441,6 +441,7 @@ enum WritingChatTurns {
     static func hold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
         let hold = WritingHold()
         holds[ObjectIdentifier(hold)] = (writingID, revision, digest)
+        live[ObjectIdentifier(hold)] = hold
         return hold
     }
 
@@ -451,15 +452,12 @@ enum WritingChatTurns {
 
     fileprivate static func release(_ hold: WritingHold) {
         holds[ObjectIdentifier(hold)] = nil
-        localDeletes[ObjectIdentifier(hold)] = nil
+        live[ObjectIdentifier(hold)] = nil
     }
 
-    /// The holds whose writing the owner has deleted here, or is deleting.
-    private static var localDeletes: [ObjectIdentifier: WritingLocalDelete] = [:]
-
-    fileprivate static func localDelete(of hold: WritingHold) -> WritingLocalDelete {
-        localDeletes[ObjectIdentifier(hold)] ?? .notAsked
-    }
+    /// The holds themselves, which a Delete marks. A hold given up keeps
+    /// the mark it had: the way out's last saves read it.
+    private static var live: [ObjectIdentifier: WritingHold] = [:]
 
     /// Marks every hold of the writing, by its exact id, as the owner's
     /// Delete of it goes: `.asked` before the deletion is awaited, `.done`
@@ -470,8 +468,9 @@ enum WritingChatTurns {
         let key = LampExactID(writingID)
         var marked = Set<ObjectIdentifier>()
         for (hold, held) in holds where LampExactID(held.writingID) == key {
-            if mark == .asked, localDeletes[hold] == .done { continue }
-            localDeletes[hold] = mark
+            guard let object = live[hold] else { continue }
+            if mark == .asked, object.localDelete == .done { continue }
+            object.localDelete = mark
             marked.insert(hold)
         }
         return marked
@@ -480,7 +479,10 @@ enum WritingChatTurns {
     /// A Delete that failed: the holds it marked, still marked asked, are
     /// unmarked.
     static func unmarkHolds(_ marked: Set<ObjectIdentifier>) {
-        for hold in marked where localDeletes[hold] == .asked { localDeletes[hold] = nil }
+        for hold in marked {
+            guard let object = live[hold], object.localDelete == .asked else { continue }
+            object.localDelete = .notAsked
+        }
     }
 
     /// The oldest copy of a writing any open editor holds, or nil where none
@@ -725,7 +727,7 @@ final class WritingWatch {
 final class WritingHold {
     /// Whether the owner has deleted the writing here since this hold was
     /// taken (`WritingChatTurns.markHolds`).
-    var localDelete: WritingLocalDelete { WritingChatTurns.localDelete(of: self) }
+    fileprivate(set) var localDelete: WritingLocalDelete = .notAsked
 
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)

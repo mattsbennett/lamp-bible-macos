@@ -984,7 +984,11 @@ final class LibraryModel: ObservableObject {
         Task {
             do {
                 let result = try await LampWritingImport.undo(
-                    entry.undo, in: LampMacWritingImportStore(library: library),
+                    entry.undo,
+                    in: LampMacWritingImportStore(library: library) { [weak self] id, delete in
+                        guard let self else { return try await delete() }
+                        return try await self.deletingHeldWriting(id: id, delete)
+                    },
                     workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
                 )
                 // Kept while a file's taking back failed part way, so the
@@ -1942,7 +1946,13 @@ final class LibraryModel: ObservableObject {
             // written (`deletePersonalDevotional`), so the two go one after
             // the other: either the put-back sees the Delete and writes
             // nothing, or the Delete deletes what it wrote.
-            guard held == .notStored, (hold?.localDelete ?? .notAsked) == .notAsked else { return held }
+            guard held == .notStored else { return held }
+            // A Delete here being made answers first: made, it stays gone;
+            // failed, the edits are put back as if it had not been asked.
+            for _ in 0..<1_500 where hold?.localDelete == .asked {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard (hold?.localDelete ?? .notAsked) == .notAsked else { return held }
             self.putBacksBeingWritten[key, default: 0] += 1
             defer { self.endPutBack(of: key) }
             guard let restored = try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
@@ -2214,25 +2224,36 @@ final class LibraryModel: ObservableObject {
         for waiting in waitingOnPutBacks.removeValue(forKey: key) ?? [] { waiting.resume() }
     }
 
-    func deletePersonalDevotional(id: String) async throws {
-        // Every editor holding it is told, before the deletion is awaited, so
-        // a save of one refused by it finds it marked, and again once it is
-        // made, so an editor that took a hold meanwhile is told too
-        // (`saveHeldWriting`).
+    /// A deletion of one of the writer's writings made here, by the owner:
+    /// a Delete, or an import's undo. Every editor holding it is told before
+    /// the deletion is awaited, so a save of one refused by it finds it
+    /// marked, and again once it is made, so an editor that took a hold
+    /// meanwhile is told too (`saveHeldWriting`); a deletion that fails or
+    /// deletes nothing takes the marks back. A put-back already being
+    /// written lands first, and is deleted with the rest: deleted after, it
+    /// would stay.
+    func deletingHeldWriting(id: String, _ delete: () async throws -> Bool) async throws -> Bool {
         let asked = WritingChatTurns.markHolds(of: id, .asked)
-        // A put-back already being written lands first, and is deleted with
-        // the rest: deleted after, it would stay.
         let key = LampExactID(id)
         if putBacksBeingWritten[key] != nil {
             await withCheckedContinuation { waitingOnPutBacks[key, default: []].append($0) }
         }
+        let deleted: Bool
         do {
-            try await library.deletePersonalDevotional(id: id)
+            deleted = try await delete()
         } catch {
             WritingChatTurns.unmarkHolds(asked)
             throw error
         }
-        WritingChatTurns.markHolds(of: id, .done)
+        if deleted { WritingChatTurns.markHolds(of: id, .done) } else { WritingChatTurns.unmarkHolds(asked) }
+        return deleted
+    }
+
+    func deletePersonalDevotional(id: String) async throws {
+        _ = try await deletingHeldWriting(id: id) {
+            try await library.deletePersonalDevotional(id: id)
+            return true
+        }
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at
