@@ -81,19 +81,8 @@ struct WritingInPlaceLayoutTests {
         #expect(layout.showsList(saved: saved))
     }
 
-    @Test func theEditorGivesWayRatherThanPushTheWindowPastTheScreen() {
-        typealias Room = WritingPaneRoom
-        #expect(Room.fitsList(paneWidth: 981, listWidth: 340))
-        #expect(!Room.fitsList(paneWidth: 980, listWidth: 340))
-        // Room to grow to the screen's edge: the editor keeps its width.
-        #expect(Room.editorMinimumWidth(paneWidth: 765, listWidth: 340, windowGrowth: 300) == 640)
-        // Less room: as wide as growing to the edge allows.
-        #expect(Room.editorMinimumWidth(paneWidth: 765, listWidth: 340, windowGrowth: 100) == 524)
-        // None, and a window already past the edge: the pane as it is.
-        #expect(Room.editorMinimumWidth(paneWidth: 765, listWidth: 340, windowGrowth: -50) == 424)
-        // Never below the narrowest.
-        #expect(Room.editorMinimumWidth(paneWidth: 500, listWidth: 340, windowGrowth: 0) == 360)
-        // The list folded: the whole pane.
-        #expect(Room.editorMinimumWidth(paneWidth: 765, listWidth: 0, windowGrowth: 0) == 640)
+    @Test func theListFitsWhereItLeavesAnEditorItsComfortableWidth() {
+        #expect(WritingPaneRoom.fitsList(paneWidth: 881, listWidth: 240))
+        #expect(!WritingPaneRoom.fitsList(paneWidth: 880, listWidth: 240))
     }
 }

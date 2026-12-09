@@ -419,34 +419,19 @@ public struct WritingInPlaceLayout: Equatable, Sendable {
     }
 }
 
-/// How wide the editor beside Writing's list may be made, and so whether
-/// the list fits beside it.
+/// Whether Writing's list fits beside an editor.
 ///
-/// The editor's own least width is comfortable; in Writing's pane it gives
-/// way rather than push the window past the screen's edge, as far as the
-/// narrowest. The owner, 2026-12-09: opening the list must never grow the
-/// window past the screen.
+/// An editor asks for 640 points in a window of its own. Beside the list it
+/// asks for nothing: the list narrows first, then folds, and asked back it
+/// squeezes the editor, so Writing never makes the window grow (owner,
+/// 2026-12-09: opening the list must never grow the window past the screen).
 public enum WritingPaneRoom {
     /// The width an editor asks for when it has the room.
     public static let comfortableEditorWidth: Double = 640
-    /// The least it is squeezed to before the window has to grow.
-    public static let narrowestEditorWidth: Double = 360
 
     /// Whether the pane holds the list, its one-point divider and a
     /// comfortable editor side by side.
     public static func fitsList(paneWidth: Double, listWidth: Double) -> Bool {
         paneWidth - listWidth - 1 >= comfortableEditorWidth
-    }
-
-    /// The editor's least width, `listWidth` (0 when the list is folded)
-    /// beside it in a pane `paneWidth` wide, whose window could grow by
-    /// `windowGrowth` before it reached the screen's edge: comfortable if
-    /// growing that far makes room for it, and no wider than that room
-    /// otherwise, down to the narrowest.
-    public static func editorMinimumWidth(
-        paneWidth: Double, listWidth: Double, windowGrowth: Double
-    ) -> Double {
-        let room = paneWidth - (listWidth > 0 ? listWidth + 1 : 0) + max(0, windowGrowth)
-        return max(narrowestEditorWidth, min(comfortableEditorWidth, room))
     }
 }

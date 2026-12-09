@@ -229,13 +229,11 @@ struct DevotionalsView: View {
     private var devotionalTypeface = ProseTypeface.readerDefault
     @State private var selection: String?
     @AppStorage("writing.showsList") private var showsWritingList = true
-    /// The width of the list and the pane beside it, and how far the window
-    /// could grow before it reached the screen's edge, as last measured:
-    /// what decides whether the list fits beside an editor
-    /// (`WritingPaneRoom`).
+    /// The width of the list and the pane beside it, as last measured: what
+    /// decides whether the list fits beside an editor (`WritingPaneRoom`).
+    /// Nothing in it has a least width beside the list, so this is the
+    /// window's to give, never the content's to ask for.
     @State private var paneWidth = 0.0
-    @State private var windowGrowth = 0.0
-    @State private var hostWindow = HostWindowBox()
     /// The list's width, as the reader dragged it.
     @State private var preferredWritingListWidth = 340.0
     @State private var query = ""
@@ -394,7 +392,7 @@ struct DevotionalsView: View {
                             // other side does.
                             .background(Color.lampPaneGround)
                         LampColumnResizeHandle(
-                            preferredWidth: $preferredWritingListWidth,
+                            preferredWidth: listWidthAsDragged,
                             displayedWidth: Double(shownListWidth),
                             minimumWidth: 240,
                             maximumWidth: 420,
@@ -411,7 +409,7 @@ struct DevotionalsView: View {
                         InPlaceWritingEditor(request: request, editing: $editing)
                             .id(request.editorIdentity)
                             .environment(editorChrome)
-                            .environment(\.writingEditorMinimumWidth, CGFloat(editorMinimumWidth))
+                            .environment(\.writingEditorMinimumWidth, nil)
                             .onPreferenceChange(WritingAssistantOpenKey.self) { open in
                                 withAnimation(.lampPaneReveal) { layout.setAssistantOpen(open) }
                             }
@@ -441,7 +439,6 @@ struct DevotionalsView: View {
                     paneWidth = width
                     measureRoom()
                 }
-                .background(HostWindowReader(box: hostWindow))
                 // `showsWritingList` is kept in defaults, and a defaults
                 // change is published outside the `withAnimation` that made
                 // it — so the list appeared and vanished without moving,
@@ -568,9 +565,6 @@ struct DevotionalsView: View {
     private var listToggle: some View {
         let shown = layout.showsList(saved: showsWritingList)
         return Button {
-            // The window may have moved since the pane last changed width,
-            // and asking the list back may grow it.
-            measureRoom()
             withAnimation(.lampPaneReveal) {
                 layout.toggleList(saved: &showsWritingList)
             }
@@ -583,29 +577,39 @@ struct DevotionalsView: View {
         .accessibilityValue(shown ? "Shown" : "Hidden")
     }
 
-    /// Looks again at whether the list fits beside an editor, and at how far
-    /// the window could grow. Reading needs no room: only an editor has a
-    /// least width.
+    /// Looks again at whether the list fits beside an editor. Reading needs
+    /// no room: only an editor asks for a width.
     private func measureRoom() {
-        if let window = hostWindow.window, let screen = window.screen {
-            windowGrowth = Double(screen.visibleFrame.maxX - window.frame.maxX)
-        }
         layout.setHasRoomForList(
             editing == nil || paneWidth == 0
                 || WritingPaneRoom.fitsList(paneWidth: paneWidth, listWidth: Self.narrowestListWidth)
         )
     }
 
-    /// The editor's least width beside the list as it is now shown.
-    private var editorMinimumWidth: Double {
-        WritingPaneRoom.editorMinimumWidth(
-            paneWidth: paneWidth,
-            listWidth: layout.showsList(saved: showsWritingList) ? Double(shownListWidth) : 0,
-            windowGrowth: windowGrowth
+    private static let narrowestListWidth = 240.0
+
+    /// The reader's width for the list, as the resize handle sets it: beside
+    /// an editor it widens only as far as the list can be drawn, so a drag
+    /// the editor's room holds back is not kept over the width the reader
+    /// had chosen. Found by a Codex review.
+    private var listWidthAsDragged: Binding<Double> {
+        Binding(
+            get: { preferredWritingListWidth },
+            set: { width in
+                let shown = Double(shownListWidth)
+                guard width > shown else {
+                    preferredWritingListWidth = width
+                    return
+                }
+                let room = editing != nil && paneWidth > 0
+                    ? paneWidth - 1 - WritingPaneRoom.comfortableEditorWidth
+                    : .infinity
+                let reachable = min(width, room)
+                guard reachable > shown else { return }
+                preferredWritingListWidth = reachable
+            }
         )
     }
-
-    private static let narrowestListWidth = 240.0
 
     /// The list's width as drawn: the reader's, but beside an editor no
     /// wider than leaves the editor its comfortable width, down to the

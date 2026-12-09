@@ -7881,10 +7881,9 @@ struct WritingAssistantOpenKey: PreferenceKey {
 
 extension EnvironmentValues {
     @Entry var writingEditorDone: WritingEditorDone?
-    /// The editor's least width: comfortable in a window of its own, less
-    /// beside Writing's list where the screen has no more room
-    /// (`WritingPaneRoom`).
-    @Entry var writingEditorMinimumWidth = CGFloat(WritingPaneRoom.comfortableEditorWidth)
+    /// The editor's least width: comfortable in a window of its own, none
+    /// beside Writing's list, which gives way instead (`WritingPaneRoom`).
+    @Entry var writingEditorMinimumWidth: CGFloat? = CGFloat(WritingPaneRoom.comfortableEditorWidth)
 }
 
 /// Said when a restore is in the writing but no save has recorded it: its
