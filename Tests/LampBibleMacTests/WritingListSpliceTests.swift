@@ -307,4 +307,22 @@ struct WritingListSpliceTests {
         #expect(model.wasDeletedHere(composed, since: opened))
         #expect(!model.wasDeletedHere(decomposed, since: opened), "another writing's id")
     }
+
+    /// A writing found gone leaves the list alone, not another whose id is
+    /// spelled the same in another Unicode form.
+    @Test func aGoneWritingTakesOnlyItsOwnRow() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let composed = "\u{AC00}", decomposed = "\u{1100}\u{1161}"
+        let gone = try await model.savePersonalDevotional(writing(composed, title: "Gone"))
+        _ = try await model.savePersonalDevotional(writing(decomposed, title: "Kept"))
+
+        try await model.library.deletePersonalDevotional(id: composed)
+        let outcome = try await model.savePersonalDevotional(
+            writing(composed, title: "Gone, edited"), overCopySavedAt: try #require(gone.lastModified)
+        )
+
+        #expect(outcome == .notStored)
+        #expect(model.devotionals.map(\.title) == ["Kept"])
+    }
 }

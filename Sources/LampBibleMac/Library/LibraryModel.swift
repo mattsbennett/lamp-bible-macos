@@ -2001,11 +2001,17 @@ final class LibraryModel: ObservableObject {
             current = fallback
         }
         var updated = devotionals
+        // This writing's own row: one of the writer's, by its exact id. An
+        // installed writing can share the id, and two of the writer's can
+        // differ only in their Unicode spelling, which Swift's compare takes
+        // for the same. Found by a Codex review.
+        let key = LampExactID(id)
+        let isThisWriting = { (listed: LampDevotional) in listed.isEditable && LampExactID(listed.id) == key }
         guard let current else {
-            publishDevotionals(updated.filter { $0.id != id })
+            publishDevotionals(updated.filter { !isThisWriting($0) })
             return nil
         }
-        if let at = updated.firstIndex(where: { $0.id == id }) {
+        if let at = updated.firstIndex(where: isThisWriting) {
             updated[at] = current
             // Its place can move: a title, a date or a series changes where
             // the library would have put it.

@@ -5681,7 +5681,12 @@ struct DevotionalEditorView: View, Equatable {
         else { return }
         isWeighingNewerCopy = true
         Task {
-            defer { isWeighingNewerCopy = false }
+            // And then whether the writing went while this was weighed: that
+            // look stands back while this one runs. Found by a Codex review.
+            defer {
+                isWeighingNewerCopy = false
+                lookForTheWritingGone(in: model.devotionals)
+            }
             // What the visual page holds now: it reports typing only after a
             // pause, and an editor that looks clean may not be.
             await readPage()
@@ -5722,35 +5727,56 @@ struct DevotionalEditorView: View, Equatable {
         guard writingGone == nil else { return }
         let deletedHere = model.wasDeletedHere(identifier, since: deletionCountAtLoad)
         writingGone = deletedHere ? .deletedHere : .deletedElsewhere
+        // Edits already being kept over a newer version: that keep is the one
+        // writer of the copy, and tells the host as it ends (`keepEditsNow`).
+        if newerCopy != nil { return }
         // What the page holds now, which may be typing it has not reported.
         // Not on the way out, whose page text is taken already.
         if !deletedHere, !isLeaving { await readPage() }
         switch WritingGoneResponse.of(deletedHere: deletedHere, hasUnsavedEdits: isDirty && hasSavableContent) {
-        // An editor already leaving has no host waiting on it.
+        // An editor already leaving has no host waiting on it, and decides
+        // again once the page's last text is in (`saveWhatArrived`).
         case .close: if !isLeaving { done?.gone?(nil) }
         case .keepEdits: keepGoneEdits()
         }
+    }
+
+    /// On the way out, a writing deleted elsewhere: a keep that failed is
+    /// tried once more, and typing no keep has taken is kept. Deleted here,
+    /// nothing is.
+    private func keepGoneEditsOnTheWayOut() {
+        guard writingGone == .deletedElsewhere, !isKeepingGoneEdits else { return }
+        if keepingFailed != nil || (keptEdits == nil && isDirty && hasSavableContent) { keepGoneEdits() }
     }
 
     /// Keeps the edits of a writing deleted elsewhere as a copy, then hands
     /// the copy to the host. A keep that fails stays here, saves held, with
     /// Try Again; closing or quitting tries once more.
     private func keepGoneEdits() {
-        guard !isKeepingGoneEdits else { return }
+        // A keep over a newer version is already the copy's one writer.
+        if isKeepingGoneEdits || newerCopy != nil { return }
         keepingFailed = nil
         isKeepingGoneEdits = true
         LampPendingWrites.shared.begin()
         Task {
             defer { LampPendingWrites.shared.end() }
-            // With the writing gone there is no newer copy to show after it.
+            // With the writing gone there is no newer copy to show after it;
+            // the keep tells the host.
             await keepEditsNow()
             isKeepingGoneEdits = false
-            guard keepingFailed == nil, let kept = keptEdits else { return }
+        }
+    }
+
+    /// A keep of the edits has ended with the writing gone: the host shows
+    /// the copy, or, deleted here, moves on, the copy having been made over
+    /// a newer version before the deletion.
+    private func keptAfterTheWritingWent(_ kept: LampDevotional) {
+        if writingGone == .deletedElsewhere {
             // Said in the library window, where the writing was listed.
             model.startedWritingMessage = "\u{201C}\(title)\u{201D} was deleted on another device. "
                 + "Your unsaved edits are kept as \u{201C}\(kept.title)\u{201D}."
-            if !isLeaving { done?.gone?(kept.id) }
         }
+        if !isLeaving { done?.gone?(writingGone == .deletedHere ? nil : kept.id) }
     }
 
     /// Takes the visual page's text into its document now, rather than after
@@ -5934,7 +5960,11 @@ struct DevotionalEditorView: View, Equatable {
             // that set this off.
             let latest = model.devotionals.first(where: { $0.id == identifier }) ?? newerCopy
             newerCopy = nil
-            if let latest { takeIn(latest) }
+            if writingGone != nil {
+                if let kept { keptAfterTheWritingWent(kept) }
+            } else if let latest {
+                takeIn(latest)
+            }
         } catch {
             keepingFailed = error.localizedDescription
         }
@@ -6141,10 +6171,8 @@ struct DevotionalEditorView: View, Equatable {
             // Their edits are being kept, or could not be: try once more on
             // the way out, rather than leave them only in this window.
             if keepingFailed != nil { keepEdits(over: newer) }
-        } else if let writingGone {
-            // Deleted here, nothing is kept; elsewhere, a keep that failed
-            // is tried once more.
-            if writingGone == .deletedElsewhere, keepingFailed != nil { keepGoneEdits() }
+        } else if writingGone != nil {
+            keepGoneEditsOnTheWayOut()
         } else if isDirty, hasSavableContent {
             if status.saveState == .saving {
                 // A save already has its copy of the writing, taken before
@@ -6204,8 +6232,10 @@ struct DevotionalEditorView: View, Equatable {
         }
         if let newer = newerCopy {
             if keepingFailed != nil { keepEdits(over: newer) }
-        } else if let writingGone {
-            if writingGone == .deletedElsewhere, keepingFailed != nil { keepGoneEdits() }
+        } else if writingGone != nil {
+            // After the page's last read: typing it brought is kept even when
+            // the writing went with the editor already closing.
+            keepGoneEditsOnTheWayOut()
         } else {
             // Again while the writing is still dirty after a save that landed:
             // a report can come in while the save is writing, and no autosave

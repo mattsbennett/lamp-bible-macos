@@ -2502,14 +2502,20 @@ private struct WritingColumns<ListContent: View, Pane: View>: View {
         min(max(preferredListWidth, Self.narrowestListWidth), Self.widestListWidth)
     }
 
+    /// The widest the list may be drawn beside an editor: what leaves the
+    /// editor its comfortable width, or, floating over it, what leaves some
+    /// of it in view. Nil with no editor.
+    private var listRoom: Double? {
+        guard isEditing, width > 0 else { return nil }
+        return listFloats ? width - 120 : width - 1 - WritingPaneRoom.comfortableEditorWidth
+    }
+
     /// The list's width as drawn: the reader's, but beside an editor no
-    /// wider than leaves the editor its comfortable width, down to the
-    /// list's narrowest. So the list gives way first, and folds only when
-    /// even its narrowest leaves no room.
+    /// wider than its room, down to the list's narrowest. So the list gives
+    /// way first, and folds only when even its narrowest leaves no room.
     private var shownListWidth: Double {
-        guard isEditing, width > 0 else { return preferredWidth }
-        let room = width - 1 - WritingPaneRoom.comfortableEditorWidth
-        return max(Self.narrowestListWidth, min(preferredWidth, room))
+        guard let listRoom else { return preferredWidth }
+        return max(Self.narrowestListWidth, min(preferredWidth, listRoom))
     }
 
     /// The reader's width for the list, as the resize handle sets it: beside
@@ -2526,10 +2532,7 @@ private struct WritingColumns<ListContent: View, Pane: View>: View {
                     preferredListWidth = asked
                     return
                 }
-                let room = isEditing && width > 0
-                    ? width - 1 - WritingPaneRoom.comfortableEditorWidth
-                    : .infinity
-                let reachable = min(asked, room)
+                let reachable = min(asked, listRoom ?? .infinity)
                 guard reachable > shown else { return }
                 preferredListWidth = reachable
             }
