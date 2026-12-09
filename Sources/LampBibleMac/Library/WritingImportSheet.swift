@@ -150,15 +150,26 @@ struct WritingImportSheet: View {
     }
 
     private var importLabel: String {
-        let decks = items.filter { $0.kind == .deck && selection.contains($0.id) }.count
-        let writings = selection.count - decks
-        let writing = writings == 1 ? "1 Writing" : "\(writings) Writings"
-        guard decks > 0 else { return "Import \(writing)" }
-        return "Import \(writing) and \(decks == 1 ? "1 Deck" : "\(decks) Decks")"
+        Self.importLabel(items.filter { selection.contains($0.id) })
+    }
+
+    /// What Import does, in its button: the writings, decks and workspace
+    /// rows ticked, each counted as what it is.
+    static func importLabel(_ chosen: [LampWritingImportItem]) -> String {
+        let decks = chosen.filter { $0.kind == .deck }.count
+        let files = chosen.contains { $0.kind == .workspace }
+        let writings = chosen.filter { $0.kind == .writing }.count
+        var parts: [String] = []
+        if writings > 0 || (decks == 0 && !files) { parts.append(writings == 1 ? "1 Writing" : "\(writings) Writings") }
+        if decks > 0 { parts.append(decks == 1 ? "1 Deck" : "\(decks) Decks") }
+        if files { parts.append("Documents and Sources") }
+        let list = parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1] : parts[0]
+        return "Import \(list)"
     }
 
     static func hasNotes(_ item: LampWritingImportItem) -> Bool {
         !item.errors.isEmpty || !item.warnings.isEmpty || item.action == .conflict
+            || item.workspace?.files.contains { $0.plan != .add } == true
     }
 }
 
@@ -177,18 +188,22 @@ private struct WritingImportRow: View {
                     .labelsHidden()
                     .disabled(!canImport)
                 VStack(alignment: .leading, spacing: 1) {
-                    if item.kind == .deck {
+                    switch item.kind {
+                    case .deck:
                         Label(item.title, systemImage: "rectangle.on.rectangle")
                             .lineLimit(1)
-                    } else {
+                    case .workspace:
+                        Label("Documents and Sources", systemImage: "folder")
+                            .lineLimit(1)
+                    case .writing:
                         Text(item.title)
                             .lineLimit(1)
                     }
-                    Text(item.path)
+                    Text(item.workspace?.line ?? item.path)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .truncationMode(.head)
+                        .truncationMode(item.kind == .workspace ? .tail : .head)
                     if let facts = Self.deckFacts(item.deck) {
                         Text(facts)
                             .font(.caption)
@@ -212,9 +227,27 @@ private struct WritingImportRow: View {
                 .font(.caption)
                 .padding(.leading, 26)
             }
+            if let summary = item.workspace {
+                WorkspaceFilesDisclosure(files: summary.files.map {
+                    .init(path: $0.path, name: $0.name, kind: $0.kind, word: Self.planWord($0.plan), reason: $0.reason, isProblem: [.nameTaken, .tooLarge, .unreadable].contains($0.plan))
+                })
+                .padding(.leading, 26)
+            }
         }
         .padding(.vertical, 2)
         .opacity(canImport || item.action == .rejected ? 1 : 0.6)
+    }
+
+    /// What the import would do with one workspace file, in a word.
+    static func planWord(_ plan: LampWritingImportWorkspaceSummary.File.Plan) -> String {
+        switch plan {
+        case .add: "Add"
+        case .alreadyThere: "Already there"
+        case .nameTaken: "Name taken"
+        case .tooLarge: "Too large"
+        case .skipped: "Passed over"
+        case .unreadable: "Can\u{2019}t read"
+        }
     }
 
     /// A deck row's slides in a line: how many, how many hidden, and the
@@ -229,11 +262,14 @@ private struct WritingImportRow: View {
 
     private var actionLabel: String {
         switch item.action {
+        case .create where item.kind == .workspace: "Add Files"
         case .create: item.kind == .deck ? "New Deck" : "New"
         case .update: "Update"
         case .conflict where item.kind == .deck: "Changed in Slide Studio"
         case .conflict: item.differsInDetailsOnly ? "Details Differ" : "Changed in Lamp"
+        case .unchanged where item.kind == .workspace: "All There"
         case .unchanged: "Unchanged"
+        case .rejected where item.kind == .workspace: "Can’t add"
         case .rejected: "Can’t import"
         }
     }
@@ -362,7 +398,7 @@ struct WritingImportResultSheet: View {
     }
 }
 
-private struct WritingImportResultRow: View {
+struct WritingImportResultRow: View {
     let writing: LampWritingImportRequests.WritingParts
     let openWriting: () -> Void
     let openDeck: (() -> Void)?
@@ -375,6 +411,25 @@ private struct WritingImportResultRow: View {
                 partLine("Text", writing.manuscript, facts: mediaFacts)
                 if let deck = writing.deck {
                     partLine("Deck", deck, facts: slideFacts(deck))
+                }
+                if let workspace = writing.workspace {
+                    Label {
+                        Text("Documents and sources: " + (workspace.arrived
+                            ? Self.workspaceFacts(workspace) + "." : workspace.reason))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        let (symbol, colour) = workspace.complete || workspace.state == .notChosen
+                            ? Self.status(workspace.state) : ("exclamationmark.triangle.fill", Color.orange)
+                        Image(systemName: symbol).foregroundStyle(colour)
+                            .accessibilityLabel(Self.statusWord(workspace.state))
+                    }
+                    .font(.caption)
+                    if !workspace.notInLamp.isEmpty {
+                        WorkspaceFilesDisclosure(files: workspace.notInLamp.map {
+                            .init(path: $0.path, name: $0.name, kind: $0.kind, word: Self.fileWord($0.state), reason: $0.reason, isProblem: $0.countsAgainstComplete)
+                        }, title: "Not in Lamp")
+                        .padding(.leading, 20)
+                    }
                 }
                 if let assets = writing.deckAssets, assets.present < assets.expected {
                     Label {
@@ -401,6 +456,34 @@ private struct WritingImportResultRow: View {
             .controlSize(.small)
         }
         .padding(.vertical, 3)
+    }
+
+    /// A workspace row's files in a few words: "1 document and 2 sources
+    /// added, 1 already there, 2 not added".
+    static func workspaceFacts(_ part: LampWritingImportRequests.WritingParts.WorkspacePart) -> String {
+        var added: [String] = []
+        if part.documents.added > 0 { added.append("\(part.documents.added) document\(part.documents.added == 1 ? "" : "s")") }
+        if part.sources.added > 0 { added.append("\(part.sources.added) source\(part.sources.added == 1 ? "" : "s")") }
+        var parts: [String] = []
+        if !added.isEmpty { parts.append(added.joined(separator: " and ") + " added") }
+        let there = part.documents.alreadyThere + part.sources.alreadyThere
+        if there > 0 { parts.append("\(there) already there") }
+        let left = part.documents.notAdded + part.sources.notAdded
+        if left > 0 { parts.append("\(left) not added") }
+        return parts.isEmpty ? "none added" : parts.joined(separator: ", ")
+    }
+
+    /// What became of one workspace file, in a word.
+    static func fileWord(_ state: LampWritingImportWorkspaceFileOutcome.State) -> String {
+        switch state {
+        case .added: "Added"
+        case .alreadyThere: "Already there"
+        case .nameTaken: "Name taken"
+        case .tooLarge: "Too large"
+        case .skipped: "Passed over"
+        case .failed: "Failed"
+        case .notAdded: "Not added"
+        }
     }
 
     private var mediaFacts: String? {
@@ -447,5 +530,70 @@ private struct WritingImportResultRow: View {
         case .rejected: "Could not be imported"
         case .notChosen: "Left unticked"
         }
+    }
+}
+
+/// A workspace row's files, folded under one heading that opens on a click
+/// anywhere on it: each with where it lands, what became of it and why.
+struct WorkspaceFilesDisclosure: View {
+    struct File: Identifiable {
+        var id: String { path }
+        let path: String
+        let name: String?
+        let kind: LampWritingImportWorkspaceFile.Kind
+        let word: String
+        let reason: String?
+        let isProblem: Bool
+    }
+
+    let files: [File]
+    var title = "Files"
+    @Environment(\.writingImportFilesStartOpen) private var startsOpen
+    @State private var isOpen = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isOpen) {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(files) { file in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: file.kind == .document ? "doc.text" : "paperclip")
+                                .foregroundStyle(.secondary)
+                            Text(file.name ?? (file.path as NSString).lastPathComponent)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 6)
+                            Text(file.word)
+                                .foregroundStyle(file.isProblem ? Color.orange : .secondary)
+                        }
+                        if let reason = file.reason {
+                            Text(reason)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, 20)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 2)
+        } label: {
+            Text("\(title) (\(files.count))")
+        }
+        .disclosureGroupStyle(LampDisclosureStyle())
+        .font(.caption)
+        .onAppear { if startsOpen { isOpen = true } }
+    }
+}
+
+private struct WritingImportFilesStartOpen: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether a workspace row's file list starts open: for an off-screen
+    /// capture, which cannot click.
+    var writingImportFilesStartOpen: Bool {
+        get { self[WritingImportFilesStartOpen.self] }
+        set { self[WritingImportFilesStartOpen.self] = newValue }
     }
 }
