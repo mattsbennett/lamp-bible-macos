@@ -44,4 +44,16 @@ struct WritingInPlaceLayoutTests {
         layout.setAssistantOpen(false)
         #expect(layout.showsList(saved: saved), "asked for, it stays when the assistant closes")
     }
+
+    @Test func hidingItAgainOverTheAssistantPutsTheSavedChoiceBack() {
+        var layout = WritingInPlaceLayout()
+        var saved = false
+        layout.setAssistantOpen(true)
+        layout.toggleList(saved: &saved)
+        layout.toggleList(saved: &saved)
+        #expect(!layout.showsList(saved: saved))
+        #expect(!saved, "Hide was the last thing asked")
+        layout.setAssistantOpen(false)
+        #expect(!layout.showsList(saved: saved))
+    }
 }

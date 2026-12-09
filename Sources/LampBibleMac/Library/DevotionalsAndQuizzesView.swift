@@ -503,8 +503,13 @@ struct DevotionalsView: View {
         // Found by a Codex review.
         .onChange(of: bodyMatches) { _, _ in selectFirstIfNeeded() }
         // Nothing else says the assistant has gone when its editor goes.
+        // And the selection is looked at again: a search or filter changed
+        // while editing leaves it alone (`selectFirstIfNeeded`). Found by a
+        // Codex review.
         .onChange(of: editing == nil) { _, reading in
-            if reading { layout.setAssistantOpen(false) }
+            guard reading else { return }
+            layout.setAssistantOpen(false)
+            selectFirstIfNeeded()
         }
         .onDisappear {
             editing = nil
@@ -570,10 +575,10 @@ struct DevotionalsView: View {
     /// were the widest pills in a crowded toolbar. Each part is offered only
     /// where there is a choice to make; the line beside it names what is
     /// shown.
-    private var filterMenu: some View {
-        let collections = devotionalCollections
-        let series = devotionalSeries
-        return Menu {
+    private func filterMenu(
+        collections: [(id: String, name: String)], series: [String]
+    ) -> some View {
+        Menu {
             if collections.count > 1 {
                 Picker("Collection", selection: $moduleFilter) {
                     Text("All Collections").tag(String?.none)
@@ -612,9 +617,9 @@ struct DevotionalsView: View {
 
     /// The collection and the series being shown, or nil when the filter
     /// shows everything.
-    private var filterSummary: String? {
+    private func filterSummary(collections: [(id: String, name: String)]) -> String? {
         var parts: [String] = []
-        if let moduleFilter, let collection = devotionalCollections.first(where: { $0.id == moduleFilter }) {
+        if let moduleFilter, let collection = collections.first(where: { $0.id == moduleFilter }) {
             parts.append(collection.name)
         }
         if let seriesFilter { parts.append(seriesFilter) }
@@ -736,15 +741,19 @@ struct DevotionalsView: View {
                     }
                 )
             }
+            // Each grouped once here, for the menu and the line beside it:
+            // the header is drawn again at every save.
+            let collections = devotionalCollections
+            let series = devotionalSeries
             HStack(spacing: 10) {
-                Text(countLine(shown: shown))
+                Text(countLine(shown: shown, filtered: filterSummary(collections: collections)))
                     .font(.system(size: LampMetrics.listCaptionSize))
                     .foregroundStyle(Color.lampSecondaryText)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                if devotionalCollections.count > 1 || !devotionalSeries.isEmpty {
-                    filterMenu
+                if collections.count > 1 || !series.isEmpty {
+                    filterMenu(collections: collections, series: series)
                         .labelStyle(.iconOnly)
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
@@ -767,10 +776,10 @@ struct DevotionalsView: View {
     }
 
     /// How many writings are shown, and from what the filter keeps.
-    private func countLine(shown: Int) -> String {
+    private func countLine(shown: Int, filtered: String?) -> String {
         let count = shown == 1 ? "1 writing" : "\(shown) writings"
-        guard let filterSummary else { return count }
-        return "\(count) · \(filterSummary)"
+        guard let filtered else { return count }
+        return "\(count) · \(filtered)"
     }
 
     /// Over the list it searches. In the window's toolbar, far to the right,

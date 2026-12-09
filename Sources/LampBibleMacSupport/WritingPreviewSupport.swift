@@ -363,6 +363,9 @@ public struct WritingStatistics: Equatable, Sendable {
 public struct WritingInPlaceLayout: Equatable, Sendable {
     public private(set) var assistantIsOpen = false
     private var listAskedBackOverAssistant = false
+    /// Whether asking the list back over the assistant also set the saved
+    /// choice, which was to hide it: hiding it again then puts that back.
+    private var askingBackSetTheSavedChoice = false
 
     public init() {}
 
@@ -374,21 +377,27 @@ public struct WritingInPlaceLayout: Equatable, Sendable {
     public mutating func setAssistantOpen(_ open: Bool) {
         assistantIsOpen = open
         listAskedBackOverAssistant = false
+        askingBackSetTheSavedChoice = false
     }
 
     /// The list's button: hides the list if it is shown, shows it if not.
-    /// Under the assistant it neither hides nor shows the list for good: the
-    /// saved choice is left for when the assistant closes.
+    /// Under the assistant, hiding it again undoes the asking back, and
+    /// whatever that did to the saved choice.
     public mutating func toggleList(saved: inout Bool) {
         if showsList(saved: saved) {
             if assistantIsOpen {
                 listAskedBackOverAssistant = false
+                if askingBackSetTheSavedChoice { saved = false }
+                askingBackSetTheSavedChoice = false
             } else {
                 saved = false
             }
         } else {
+            if assistantIsOpen {
+                listAskedBackOverAssistant = true
+                askingBackSetTheSavedChoice = !saved
+            }
             saved = true
-            if assistantIsOpen { listAskedBackOverAssistant = true }
         }
     }
 }
