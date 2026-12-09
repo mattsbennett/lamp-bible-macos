@@ -37,29 +37,6 @@ public enum WritingImportWorkspaceState {
 
     enum Refusal: Error { case notAPlainFolder }
 
-    /// The source's path under the context folder as the disk spells it,
-    /// each part found by folding as the disk does, so a source that landed
-    /// under an existing `Research` folder is named `Research/…`, as sync
-    /// names it. Nil where a part is missing or not a plain folder.
-    static func spelling(ofSource name: String, inContext context: Int32) -> String? {
-        var folder = dup(context)
-        defer { close(folder) }
-        var found: [String] = []
-        let parts = LampWritingImportWorkspaceFiles.pathParts(name)
-        for (index, part) in parts.enumerated() {
-            // The name as written first: on a volume that does not fold
-            // case, `research` beside `Research` is the one the import made.
-            guard let there = entry(exactly: part, in: folder) ?? entry(foldingTo: part, in: folder) else { return nil }
-            found.append(there)
-            if index == parts.count - 1 { break }
-            let next = openat(folder, there, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard next >= 0 else { return nil }
-            close(folder)
-            folder = next
-        }
-        return found.joined(separator: "/")
-    }
-
     /// The entry in `folder` named exactly `name`, if any.
     static func entry(exactly name: String, in folder: Int32) -> String? {
         let copy = dup(folder)

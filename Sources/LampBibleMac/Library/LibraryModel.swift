@@ -1007,6 +1007,9 @@ final class LibraryModel: ObservableObject {
                 if !result.keptFiles.isEmpty {
                     message += " " + result.keptFiles.joined(separator: " ")
                 }
+                if !result.goneFiles.isEmpty {
+                    message += " No longer in the writing\u{2019}s workspace, so not taken back: \(result.goneFiles.joined(separator: ", "))."
+                }
                 if !result.failedFiles.isEmpty {
                     message += " " + result.failedFiles.joined(separator: " ") + " Undo it again to finish."
                 }

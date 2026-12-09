@@ -11,6 +11,14 @@ import Testing
 /// workspace and store, onto the disk. Every fixture is made up, and every
 /// library is in a scratch folder.
 struct WritingImportWorkspaceTests {
+    /// Whether a stand-in Trash was asked.
+    final class Trashed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked = false
+        func mark() { lock.withLock { asked = true } }
+        var done: Bool { lock.withLock { asked } }
+    }
+
     private let talk = "---\nid: days-of-noah\ntitle: The Days of Noah\nlastModified: 2026-01-02T10:00:00Z\n---\n\nAs it was in the days of Noah.\n"
 
     private struct Fixture {
@@ -153,7 +161,7 @@ struct WritingImportWorkspaceTests {
         let viaGeneric = try await generic(concrete)
         #expect(viaGeneric.0 == nil && viaGeneric.1 == .free && viaGeneric.2 == false)
 
-        #expect(try await concrete.addImportedWorkspaceFile(read, writingID: "days-of-noah") == .added)
+        #expect(try await concrete.addImportedWorkspaceFile(read, writingID: "days-of-noah") == .added(placedAs: "outline.md"))
         #expect(try await concrete.workspaceHoldsFiles(writingID: "days-of-noah"))
         let any: any LampWritingImportWorkspace = concrete
         #expect(try await any.addImportedWorkspaceFile(read, writingID: "days-of-noah") == .alreadyThere)
@@ -254,7 +262,8 @@ struct WritingImportWorkspaceTests {
         // as removed, so sync takes it away everywhere.
         #expect(FileManager.default.fileExists(atPath: f.trashFolder.appendingPathComponent("outline.md").path))
         #expect(!FileManager.default.fileExists(atPath: f.workspaceURL.appendingPathComponent("outline.md").path))
-        #expect(!FileManager.default.fileExists(atPath: f.workspaceURL.appendingPathComponent("context/research/maps").path))
+        // Its folder is left, empty: it may as well have been the writer's.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.workspaceURL.appendingPathComponent("context/research/maps").path).isEmpty)
         let member = try LampWritingWorkspaceLayout.contextPath(
             folder: f.workspaceURL.lastPathComponent, relativePath: "research/maps/ararat.pdf"
         )
@@ -412,6 +421,8 @@ struct WritingImportWorkspaceTests {
         let spelling = try FileManager.default.contentsOfDirectory(atPath: context.path)
             .first { FileManager.default.fileExists(atPath: context.appendingPathComponent("\($0)/flood.txt").path) }
         let folderName = try #require(spelling, "the imported source landed nowhere")
+        // The undo record holds the folder as the disk spells it.
+        #expect(result.undo.workspaceFiles?.map(\.name).contains("\(folderName)/flood.txt") == true)
         let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
         #expect(!FileManager.default.fileExists(atPath: context.appendingPathComponent("\(folderName)/flood.txt").path),
                 "\(undone.removedFiles) \(undone.keptFiles) \(undone.failedFiles) \(folderName)")
@@ -441,20 +452,69 @@ struct WritingImportWorkspaceTests {
         #expect(try await f.library.importableWritings().map(\.id) == ["days-of-noah"])
     }
 
-    @Test func undoRecordsTheRemovalOfAPublishedSourceAnEarlierUndoUnlinked() async throws {
+    @Test func aSourceMissingBeforeUndoIsSaidGoneAndNeverRecordedAsDeleted() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
         let result = try await importAll(f, try await plan(f))
-        // Sync saw the source published; an earlier undo unlinked it and
-        // could not record the removal.
+        // Published, then gone from this Mac by other means.
         var ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
         ledger.synced = [WorkspaceFileLedger.contextKey("research/flood.txt"): 1]
         try ledger.save(in: f.workspaceURL)
         try FileManager.default.removeItem(at: f.workspaceURL.appendingPathComponent("context/research/flood.txt"))
         let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
-        #expect(undone.removedFiles.contains("research/flood.txt"))
+        #expect(undone.goneFiles == ["research/flood.txt"])
+        #expect(!undone.removedFiles.contains("research/flood.txt"))
         let member = try LampWritingWorkspaceLayout.contextPath(folder: f.workspaceURL.lastPathComponent, relativePath: "research/flood.txt")
-        #expect(LampSyncRemovedModules.load(fromLibraryAt: f.libraryRoot).removedAt[member] != nil)
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: f.libraryRoot).removedAt[member] == nil)
+    }
+
+    @Test func aRemovalThatCannotBeRecordedFailsTheUndoAndARetryRecordsNothing() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let result = try await importAll(f, try await plan(f))
+        // The removal queue cannot be written: a folder where its file goes.
+        let queue = LampSyncRemovedModules.url(inLibraryAt: f.libraryRoot)
+        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
+        let first = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(first.failedFiles.count == 2)
+        #expect(first.failedFiles.allSatisfy { $0.contains("could not be taken back") })
+        // Asked again: the sources are gone, said, and nothing is recorded.
+        try FileManager.default.removeItem(at: queue)
+        let again = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(Set(again.goneFiles) == ["outline.md", "research/flood.txt", "research/maps/ararat.pdf"])
+        #expect(again.failedFiles.isEmpty)
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: f.libraryRoot).removedAt.isEmpty)
+    }
+
+    @Test func aDocumentIsTrashedOnlyByteForByte() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-trash-bytes-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        let workspace = root.appendingPathComponent("AgentWorkspaces/Writing/noah", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let file = workspace.appendingPathComponent("notes.md")
+        // Decomposed on disk; the same text precomposed is another file.
+        try Data("Cafe\u{301}".utf8).write(to: file)
+        await #expect(throws: WorkspaceTextFileStore.TrashRefusal.self) {
+            try await WorkspaceTextFileStore.moveToTrash(file, in: workspace, expectingBytes: Data("Caf\u{E9}".utf8), trash: { _ in })
+        }
+        let trashed = Trashed()
+        try await WorkspaceTextFileStore.moveToTrash(file, in: workspace, expectingBytes: Data("Cafe\u{301}".utf8), trash: { _ in trashed.mark() })
+        #expect(trashed.done)
+    }
+
+    @Test func aWritableSharedObjectIsMadeReadOnlyBeforeItIsLinked() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let plan = try await plan(f)
+        let objects = f.libraryRoot.appendingPathComponent("AgentWorkspaces/.ContextObjects")
+        try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
+        let object = objects.appendingPathComponent(sha256(Data("Flood narratives compared.".utf8)))
+        try Data("Flood narratives compared.".utf8).write(to: object)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: object.path)
+        let result = try await importAll(f, plan)
+        #expect(result.outcomes.last?.workspace?.map(\.state) == [.added, .added, .added])
+        #expect(try #require(stat(object)).st_mode & 0o777 == 0o444)
     }
 
     @Test func aSharedObjectThatIsNotAFileDoesNotHoldTheOwner() async throws {

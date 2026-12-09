@@ -256,6 +256,8 @@ public enum WorkspaceTextFileStore {
     /// document present could otherwise copy it back after it went, and the
     /// deletion would never be noticed.
     ///
+    /// `expectingBytes`, where given, must be the file's bytes exactly.
+    ///
     /// `expecting` is the text the caller saw in the file and planned the
     /// document's history on. If the file holds anything else by now, or no
     /// longer reads as text, it is left where it is (`TrashRefusal`), for the
@@ -265,6 +267,7 @@ public enum WorkspaceTextFileStore {
         _ fileURL: URL,
         in workspaceURL: URL,
         expecting expected: String? = nil,
+        expectingBytes expectedBytes: Data? = nil,
         trash: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     ) throws {
         let name = fileURL.lastPathComponent
@@ -285,6 +288,13 @@ public enum WorkspaceTextFileStore {
         // a change.
         if let expected {
             guard let held = try? String(contentsOf: fileURL, encoding: .utf8), held == expected else {
+                throw TrashRefusal.fileChanged(name)
+            }
+        }
+        // Or byte for byte, for a caller that holds the bytes: two spellings
+        // of one text are one `String`, and not one file.
+        if let expectedBytes {
+            guard let held = try? Data(contentsOf: fileURL), held == expectedBytes else {
                 throw TrashRefusal.fileChanged(name)
             }
         }

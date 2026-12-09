@@ -141,16 +141,18 @@ public enum WritingImportWorkspaceFiles {
         case .document:
             guard let folder = opened else { return .gone }
             defer { close(folder) }
-            guard let there = WritingImportWorkspaceState.entry(foldingTo: file.name, in: folder) else { return .gone }
+            guard let there = WritingImportWorkspaceState.entry(exactly: file.name, in: folder) else {
+                return WritingImportWorkspaceState.entry(foldingTo: file.name, in: folder) == nil ? .gone : .changed
+            }
             // One read: the digest and the text the Trash is asked to expect
             // are of the same bytes, so an edit saved meanwhile is kept.
             guard there == file.name, let data = contents(named: there, in: folder, atMost: file.bytes),
                   LampWritingImport.fingerprint(data) == file.digest,
-                  let text = String(data: data, encoding: .utf8)
+                  String(data: data, encoding: .utf8) != nil
             else { return .changed }
             do {
                 try WorkspaceTextFileStore.moveToTrash(
-                    workspace.appendingPathComponent(there), in: workspace, expecting: text, trash: trash
+                    workspace.appendingPathComponent(there), in: workspace, expectingBytes: data, trash: trash
                 )
             } catch is WorkspaceTextFileStore.TrashRefusal {
                 return .changed
@@ -169,24 +171,22 @@ public enum WritingImportWorkspaceFiles {
                 return act.map { $0 == .leaving ? .gone : .notHere } ?? .gone
             }
             guard info.st_mode & S_IFMT == S_IFDIR else { return .changed }
-            let contextFolder = openat(folder, "context", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard contextFolder >= 0 else { return .changed }
-            // As the disk spells it, which is how sync names it.
-            let spelled = WritingImportWorkspaceState.spelling(ofSource: file.name, inContext: contextFolder)
-            close(contextFolder)
             let context = workspace.appendingPathComponent("context", isDirectory: true)
-            guard let name = spelled, LampWorkspaceSync.isHere(name, inContextOf: workspace) else {
+            // Exactly where it was placed, as the disk spelled it then:
+            // nothing is looked for by folding, so a file of another
+            // spelling is never taken for it.
+            let name = file.name
+            let path = context.appendingPathComponent(name).path
+            var probe = stat()
+            guard LampWorkspaceSync.isHere(name, inContextOf: workspace) else {
+                // A source not here is never recorded as deleted: what is on
+                // the server stays, and comes back if it was published.
                 if let act, act != .leaving { return .notHere }
-                guard spelled == nil else { return .changed }
-                // Gone, while sync last saw it published and no removal is
-                // recorded: an earlier undo's unlink that could not record
-                // the removal. Recorded now, so it does not come back.
-                guard let key = WorkspaceFileLedger.publishedKey(folding: file.name, in: ledger) else { return .gone }
-                try recordRemoval(of: String(key.dropFirst(WorkspaceFileLedger.contextKey("").count)),
-                                  in: workspace, ledger: &ledger, libraryRootURL: libraryRootURL)
-                return .removed
+                return lstat(path, &probe) == 0 ? .changed : .gone
             }
-            guard let verified = VerifiedSource.verify(relativePath: name, inContext: context),
+            // Read only a file of the size added: anything else has changed.
+            guard lstat(path, &probe) == 0, Int64(probe.st_size) == file.bytes,
+                  let verified = VerifiedSource.verify(relativePath: name, inContext: context),
                   verified.digest == file.digest
             else { return .changed }
             do {
@@ -194,10 +194,11 @@ public enum WritingImportWorkspaceFiles {
             } catch {
                 // The unlink comes before pruning the shared object: a
                 // failure after it leaves the source gone, and its removal
-                // must still be recorded, or sync brings it back.
+                // is still recorded.
                 if LampWorkspaceSync.isHere(name, inContextOf: workspace) { throw error }
             }
-            removeEmptyFolders(above: name, in: context)
+            // Empty folders are left where they are: they may be the
+            // writer's own.
             try recordRemoval(of: name, in: workspace, ledger: &ledger, libraryRootURL: libraryRootURL)
             return .removed
         }
@@ -205,8 +206,9 @@ public enum WritingImportWorkspaceFiles {
 
     /// The act that means "delete it everywhere", as the pane's removal
     /// records it: without it, a source already published comes back at the
-    /// next pass. A failure throws, and the undo keeps its record to ask
-    /// again.
+    /// next pass. A failure throws, and the undo keeps its record and says
+    /// so; asked again, it finds the source gone and records nothing, so a
+    /// published source comes back on the next pass rather than be lost.
     private static func recordRemoval(
         of name: String, in workspace: URL, ledger: inout WorkspaceFileLedger, libraryRootURL: URL
     ) throws {
@@ -342,7 +344,7 @@ public enum WritingImportWorkspaceFiles {
             guard failure == EEXIST else { throw refusal("Lamp couldn\u{2019}t put \(file.name) in this writing.") }
             return held(file, digest: digest, in: folder, named: file.name)
         }
-        return .added
+        return .added(placedAs: file.name)
     }
 
     /// What holds a name that turned out taken as the file was placed.
@@ -402,8 +404,9 @@ public enum WritingImportWorkspaceFiles {
         let check = openat(objects, temporary, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard check >= 0 else { throw refusal("Lamp couldn\u{2019}t read back its copy of \(file.path).") }
         let copiedDigest = try WritingImportWorkspaceState.digest(of: check, limit: file.byteLimit)
-        fchmod(check, 0o444)
+        let readOnly = fchmod(check, 0o444) == 0
         close(check)
+        guard readOnly else { throw refusal("Lamp couldn\u{2019}t make its copy of \(file.path) read-only.") }
         guard let copiedDigest else { return tooLarge }
         guard copiedDigest == digest else {
             throw refusal("\(file.path) changed after the import was planned, so Lamp did not add it.")
@@ -421,8 +424,16 @@ public enum WritingImportWorkspaceFiles {
             guard fstat(existing, &kind) == 0, kind.st_mode & S_IFMT == S_IFREG else {
                 throw refusal("A shared context object is not a plain file.")
             }
-            guard try WritingImportWorkspaceState.digest(of: existing, limit: .max) == digest else {
+            // Read no more than the file's own size: the object holds these
+            // bytes, or it is not the one to link.
+            guard try WritingImportWorkspaceState.digest(of: existing, limit: file.bytes) == digest else {
                 throw refusal("A shared context object failed its integrity check.")
+            }
+            // Read-only before it is linked again, as the pane's add makes
+            // it: a writable object would let an edit through one workspace
+            // change every workspace that holds it.
+            guard kind.st_mode & 0o222 == 0 || fchmod(existing, 0o444) == 0 else {
+                throw refusal("Lamp couldn\u{2019}t make a shared copy of \(file.path) read-only.")
             }
         }
 
@@ -436,8 +447,13 @@ public enum WritingImportWorkspaceFiles {
         case .success(let opened): folder = opened
         case .failure: throw refusal("Lamp couldn\u{2019}t open the writing\u{2019}s folder, so it added nothing.")
         }
+        // Each folder as the disk spells it, found or made: where undo will
+        // look, exactly.
+        var spelled: [String] = []
         for part in parts {
             guard part != ".", part != ".." else { close(folder); throw refusal("\(file.name) is not a path Lamp places.") }
+            spelled.append(WritingImportWorkspaceState.entry(exactly: part, in: folder)
+                ?? WritingImportWorkspaceState.entry(foldingTo: part, in: folder) ?? part)
             var next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             if next < 0, errno == ENOENT, mkdirat(folder, part, 0o755) == 0 || errno == EEXIST {
                 next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -449,7 +465,8 @@ public enum WritingImportWorkspaceFiles {
             folder = next
         }
         defer { close(folder) }
-        if linkat(objects, digest, folder, name, 0) == 0 { return .added }
+        let placed = (spelled.dropFirst() + [name]).joined(separator: "/")
+        if linkat(objects, digest, folder, name, 0) == 0 { return .added(placedAs: placed) }
         let failure = errno
         if failure == EEXIST { return held(file, digest: digest, in: folder, named: name) }
         // A volume without hard links: a read-only copy of its own, placed
@@ -472,31 +489,8 @@ public enum WritingImportWorkspaceFiles {
             if copiedOut, renameFailure == EEXIST { return held(file, digest: digest, in: folder, named: name) }
             throw refusal("Lamp couldn\u{2019}t add \(file.name) to the writing\u{2019}s sources.")
         }
-        return .added
+        return .added(placedAs: placed)
     }
 
-    /// Removes the folders above a source taken back, from the deepest, as
-    /// long as each is empty; never the context folder itself.
-    private static func removeEmptyFolders(above relativePath: String, in context: URL) {
-        var parts = relativePath.split(separator: "/").map(String.init)
-        parts.removeLast()
-        while !parts.isEmpty {
-            let folder = context.appendingPathComponent(parts.joined(separator: "/"), isDirectory: true)
-            var info = stat()
-            guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-                  rmdir(folder.path) == 0 else { return }
-            parts.removeLast()
-        }
-    }
 }
 
-extension WorkspaceFileLedger {
-    /// The ledger's key for a source sync last saw published, its path
-    /// compared as the disk compares names, with no removal recorded since.
-    static func publishedKey(folding name: String, in ledger: WorkspaceFileLedger) -> String? {
-        let wanted = WritingImportWorkspaceState.fold(contextKey(name))
-        return (ledger.synced ?? [:]).keys.sorted().first {
-            WritingImportWorkspaceState.fold($0) == wanted && ledger.deletedAt[$0] == nil
-        }
-    }
-}
