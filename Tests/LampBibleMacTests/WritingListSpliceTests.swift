@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import LampCore
 import LampModuleKit
@@ -410,6 +411,27 @@ struct WritingListSpliceTests {
         WritingChatTurns.endDelete(WritingChatTurns.beginDelete(of: id), of: id, deleted: true)
         WritingChatTurns.endDelete(WritingChatTurns.beginDelete(of: id), of: id, deleted: false)
         #expect(held.localDelete == .done)
+    }
+
+    /// An editor opened on the row in the moment the Delete takes it out of
+    /// the list is marked with the rest: the list goes first, the marks
+    /// after.
+    @Test func anEditorOpenedAsTheRowLeavesTheListIsMarked() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        _ = try await model.savePersonalDevotional(writing(id, title: "Altar"))
+        var late: WritingHold?
+        let watching = model.writings.changes.dropFirst().sink { list in
+            if late == nil, !list.contains(where: { $0.id == id }) {
+                late = WritingChatTurns.hold(id, revision: Date(), digest: nil)
+            }
+        }
+        defer { watching.cancel(); late?.release() }
+
+        try await model.deletePersonalDevotional(id: id)
+
+        #expect(try #require(late).localDelete == .done)
     }
 
     /// A hold given up keeps a Delete's mark: the way out's last save,

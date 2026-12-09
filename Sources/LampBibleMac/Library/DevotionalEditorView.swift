@@ -5742,7 +5742,13 @@ struct DevotionalEditorView: View, Equatable {
                     deletedHere: deletedHere, isStored: isStored,
                     hasUnsavedEdits: isDirty && hasSavableContent, isBusy: isBusyForTheGoneLook
                 ) {
-                case .close: done?.gone?()
+                case .close:
+                    // A keep over a newer version that failed is not tried
+                    // again on the way out: its writing is gone, and with no
+                    // edits unsaved there is nothing it would keep.
+                    newerCopy = nil
+                    keepingFailed = nil
+                    done?.gone?()
                 case .save:
                     // Edits that could not be kept over a newer version,
                     // which is gone with the writing: nothing is kept over
@@ -6213,9 +6219,16 @@ struct DevotionalEditorView: View, Equatable {
         // The first pass makes the copy. Later ones write over it only while
         // it is the copy this editor wrote: edited elsewhere since, or
         // deleted, it is left, and a new copy is made.
-        guard let revision else { return .written(try await model.savePersonalDevotional(copy)) }
-        guard case .saved(let saved) = try await model.savePersonalDevotional(copy, overCopySavedAt: revision)
-        else { return .editedElsewhere }
+        // Written as one a Delete of the writing waits for: either this saw
+        // the Delete, or the copy is stored before the Delete is made.
+        guard let revision else {
+            return .written(try await model.writingBeforeADeleteHere(of: originalID) {
+                try await model.savePersonalDevotional(copy)
+            })
+        }
+        guard case .saved(let saved) = try await model.writingBeforeADeleteHere(of: originalID, {
+            try await model.savePersonalDevotional(copy, overCopySavedAt: revision)
+        }) else { return .editedElsewhere }
         return .written(saved)
     }
 

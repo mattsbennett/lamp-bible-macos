@@ -1936,7 +1936,6 @@ final class LibraryModel: ObservableObject {
         }
         // One save, so the review marks are carried once, from the copy
         // held, whichever write lands.
-        let key = LampExactID(devotional.id)
         var putBack = false
         let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
             let held = try await self.library.savePersonalDevotional(devotional, overCopySavedAt: revision)
@@ -1954,10 +1953,9 @@ final class LibraryModel: ObservableObject {
             // a Delete that then failed would lose the edits.
             while hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
             guard (hold?.localDelete ?? .notAsked) == .notAsked else { return held }
-            self.putBacksBeingWritten[key, default: 0] += 1
-            defer { self.endPutBack(of: key) }
-            guard let restored = try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
-            else { return .newer }
+            guard let restored = try await self.writingBeforeADeleteHere(of: devotional.id, {
+                try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
+            }) else { return .newer }
             putBack = true
             return .saved(restored)
         }
@@ -2217,16 +2215,27 @@ final class LibraryModel: ObservableObject {
     /// being made: for tests, which must know the wait began.
     var heldSaveWaitsOnADeleteHere: (() -> Void)?
 
-    /// Put-backs being written (`saveHeldWriting`), by exact id, and those
-    /// waiting on them to end.
-    private var putBacksBeingWritten: [LampExactID: Int] = [:]
-    private var waitingOnPutBacks: [LampExactID: [CheckedContinuation<Void, Never>]] = [:]
+    /// Writes a Delete here waits for (`writingBeforeADeleteHere`), by the
+    /// exact id of the writing they are of, and the Deletes waiting.
+    private var writesBeforeADeleteHere: [LampExactID: Int] = [:]
+    private var waitingOnWritesBeforeADeleteHere: [LampExactID: [CheckedContinuation<Void, Never>]] = [:]
 
-    private func endPutBack(of key: LampExactID) {
-        let left = (putBacksBeingWritten[key] ?? 1) - 1
-        putBacksBeingWritten[key] = left > 0 ? left : nil
+    /// Runs a write a Delete here of the writing `id` waits for: a put-back
+    /// of it, or a copy of its edits. Started with nothing awaited after the
+    /// caller's look at the Delete's mark, so either the caller saw the
+    /// Delete, or the Delete comes after the write and deletes what it must.
+    func writingBeforeADeleteHere<T>(of id: String, _ write: () async throws -> T) async throws -> T {
+        let key = LampExactID(id)
+        writesBeforeADeleteHere[key, default: 0] += 1
+        defer { endWriteBeforeADeleteHere(of: key) }
+        return try await write()
+    }
+
+    private func endWriteBeforeADeleteHere(of key: LampExactID) {
+        let left = (writesBeforeADeleteHere[key] ?? 1) - 1
+        writesBeforeADeleteHere[key] = left > 0 ? left : nil
         guard left <= 0 else { return }
-        for waiting in waitingOnPutBacks.removeValue(forKey: key) ?? [] { waiting.resume() }
+        for waiting in waitingOnWritesBeforeADeleteHere.removeValue(forKey: key) ?? [] { waiting.resume() }
     }
 
     /// A deletion of one of the writer's writings made here, by the owner:
@@ -2234,14 +2243,14 @@ final class LibraryModel: ObservableObject {
     /// the deletion is awaited, so a save of one refused by it finds it
     /// marked, and again once it is made, so an editor that took a hold
     /// meanwhile is told too (`saveHeldWriting`); a deletion that fails or
-    /// deletes nothing takes the marks back. A put-back already being
-    /// written lands first, and is deleted with the rest: deleted after, it
-    /// would stay.
+    /// deletes nothing takes the marks back. A put-back or a copy
+    /// already being written lands first: a put-back is then deleted with
+    /// the rest, which, written after, would stay.
     func deletingHeldWriting(id: String, _ delete: () async throws -> Bool) async throws -> Bool {
         let marked = WritingChatTurns.beginDelete(of: id)
         let key = LampExactID(id)
-        if putBacksBeingWritten[key] != nil {
-            await withCheckedContinuation { waitingOnPutBacks[key, default: []].append($0) }
+        if writesBeforeADeleteHere[key] != nil {
+            await withCheckedContinuation { waitingOnWritesBeforeADeleteHere[key, default: []].append($0) }
         }
         let deleted: Bool
         do {
@@ -2250,11 +2259,13 @@ final class LibraryModel: ObservableObject {
             WritingChatTurns.endDelete(marked, of: id, deleted: false)
             throw error
         }
-        WritingChatTurns.endDelete(marked, of: id, deleted: deleted)
         // Out of the list at once, not when whatever made it is done: an
         // import's undo deletes many, and a row still listed can be opened
-        // in another window by an editor no Delete has marked.
+        // in another window by an editor no Delete has marked. Before the
+        // holds are marked made, so one an editor took while the row was
+        // still listed is marked with the rest.
         if deleted { await absorbDevotional(id: id, orElse: nil) }
+        WritingChatTurns.endDelete(marked, of: id, deleted: deleted)
         return deleted
     }
 
