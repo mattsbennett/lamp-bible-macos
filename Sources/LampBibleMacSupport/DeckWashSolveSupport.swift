@@ -292,7 +292,12 @@ public struct LampWashSolve: Codable, Sendable, Equatable {
         let width: CGFloat = deck.aspectRatio == .widescreen ? 1_600 : 1_200
         let renderer = ImageRenderer(content: canvas.frame(width: width, height: 900))
         renderer.scale = 1
-        _ = renderer.cgImage
+        // Drawn from its files as the disk has them now, as its reading
+        // is: on the main thread core takes each file as a slide last read
+        // it, until it reads it again a second after the next look, so the
+        // words were judged over a replaced picture as it was, and over
+        // another picture than the one read.
+        _ = LampPresentationSlideCanvas.drawingFilesAsTheyAreNow { renderer.cgImage }
         return Probe(
             judged: judged, frames: frames, layout: probed.composedPlan == nil ? layout : nil,
             reading: canvas.washReading(), theme: canvas.judgingTheme, fits: fits

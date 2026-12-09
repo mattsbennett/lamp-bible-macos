@@ -5,6 +5,7 @@ import LampCore
 import PDFKit
 import Testing
 @testable import LampBibleMacSupport
+@testable import LampPresentationUI
 
 /// Exporting a deck as a PDF.
 ///
@@ -357,6 +358,59 @@ struct PresentationPDFExportTests {
         #expect(try #require(pdf.page(at: 0)).bounds(for: .mediaBox).size
             == CGSize(width: 960, height: 540))
         #expect(flattened(pdf).contains("Notes here.") == false, "notes are not on a slide")
+    }
+
+    /// A picture replaced since its slide was last drawn is exported as the
+    /// new one. On the main thread core takes a file as a slide last drew
+    /// it, and reads it again a second after the next look, drawing the
+    /// slides on screen again where it changed; a page is drawn once. The
+    /// kept revision lives an hour here, so a page drawn from it would show
+    /// the old picture however slowly the test runs.
+    @Test func aPictureReplacedSinceItsSlideWasDrawnIsExportedAsTheNewOne() async throws {
+        try await LampPresentationAssetRevisions.$lifetimeForTests.withValue(3_600) {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = LampPresentationDeckStore(rootURL: root)
+            try FileManager.default.createDirectory(at: store.assetsDirectoryURL, withIntermediateDirectories: true)
+            let file = store.assetsDirectoryURL.appendingPathComponent("bg.png")
+            var deck = LampPresentationDeck.starter(title: "Replaced")
+            deck.slides = [LampPresentationSlide(layout: .blank, blocks: [
+                .init(kind: .image, assetPath: "Assets/bg.png", altText: "P", placement: .background),
+            ])]
+            try flat(.systemRed, side: 24).write(to: file)
+            let before = try centre(try await export(deck, in: root))
+            #expect(before.r > 180 && before.b < 120, "exported red: \(before)")
+
+            try flat(.systemBlue, side: 48).write(to: file)
+            let after = try centre(try await export(deck, in: root))
+            #expect(after.b > 180 && after.r < 120, "exported blue: \(after)")
+        }
+    }
+
+    private func flat(_ colour: NSColor, side: Int) throws -> Data {
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            colour.setFill()
+            rect.fill()
+            return true
+        }
+        return try #require(image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?
+            .representation(using: .png, properties: [:]))
+    }
+
+    /// The first page's colour at its centre.
+    private func centre(_ pdf: PDFDocument) throws -> (r: Int, b: Int) {
+        let url = try #require(pdf.documentURL)
+        let page = try #require(CGPDFDocument(url as CFURL)?.page(at: 1))
+        let box = page.getBoxRect(.mediaBox)
+        let width = Int(box.width), height = Int(box.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let context = try #require(CGContext(
+            data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.drawPDFPage(page)
+        let offset = ((height / 2) * width + width / 2) * 4
+        return (Int(bytes[offset]), Int(bytes[offset + 2]))
     }
 
     @Test func everyPageIsReportedAsItIsFinished() async throws {

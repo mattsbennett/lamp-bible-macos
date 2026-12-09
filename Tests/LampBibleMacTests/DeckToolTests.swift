@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import LampCore
-import LampPresentationUI
+@testable import LampPresentationUI
 import Testing
 @testable import LampBibleMacSupport
 
@@ -1562,6 +1562,119 @@ struct DeckToolTests {
         stored.slides[0].blocks[0].wash = 0.525
         #expect(!LampWashSolve.probe(slide: stored.slides[0], wash: nil, deck: stored, assetURL: resolve).passes)
         #expect(LampWashSolve.probe(slide: stored.slides[0], wash: 0.525, deck: stored, assetURL: resolve).passes)
+    }
+
+    // A picture replaced since a slide was last drawn, drawn or read once
+    // more: by a preview, a wash solve's drawing and a survey. On the main
+    // thread core takes a file as a slide last drew it, and reads it again
+    // a second after the next look, drawing the slides on screen again
+    // where it changed; none of these is drawn again. In a lamp-mcp
+    // process, where nothing else looks between two calls, the next call
+    // drew a library's replaced picture as it was. The kept revision lives
+    // an hour here, so one drawn from it would show the old picture however
+    // slowly the test runs.
+
+    /// A preview draws a picture replaced since its last drawing as the new
+    /// one.
+    @MainActor
+    @Test func aPreviewDrawsAPictureReplacedSinceItsLastDrawing() async throws {
+        try await LampPresentationAssetRevisions.$lifetimeForTests.withValue(3_600) {
+            let folder = try greyWorkspace(0.9)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let deckURL = folder.appendingPathComponent("presentation.lampdeck")
+            let slide = LampPresentationSlide(layout: .blank, blocks: [
+                .init(kind: .image, assetPath: "Assets/grey.png", altText: "Grey", placement: .background),
+            ])
+            try JSONEncoder().encode(LampPresentationDeck(title: "D", slides: [slide])).write(to: deckURL)
+            @MainActor func centre() async throws -> Double {
+                let output = folder.appendingPathComponent("preview-\(UUID().uuidString)")
+                let report = try await LampDeckPreview.render(
+                    deckURL: deckURL, outputDirectory: output, overviewURL: nil, libraryRoot: nil,
+                    manuscriptURL: nil, slideNumbers: nil, width: 320
+                )
+                let file = try #require(report.slides.first?.file)
+                let bitmap = try #require(NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: file))))
+                let colour = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                return colour.redComponent
+            }
+            let light = try await centre()
+            #expect(light > 0.8, "drawn light: \(light)")
+            try replaceGrey(in: folder, with: 0.1)
+            let dark = try await centre()
+            #expect(dark < 0.2, "drawn dark: \(dark)")
+        }
+    }
+
+    /// A wash solve's drawing judges a picture replaced since its last
+    /// drawing as the new one: the judge scanning the picture it reads and
+    /// the slide drawn agree.
+    @MainActor
+    @Test func aWashProbeJudgesAPictureReplacedSinceItsLastDrawing() throws {
+        try LampPresentationAssetRevisions.$lifetimeForTests.withValue(3_600) {
+            let folder = try greyWorkspace(0.9)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let deck = washDeck()
+            let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { folder.appendingPathComponent($0) } }
+            @MainActor func agrees() throws -> Bool {
+                let drawn = LampWashSolve.probe(slide: deck.slides[0], wash: 0, deck: deck, assetURL: resolve)
+                let reading = try #require(drawn.reading)
+                let asks = drawn.asks.filter(\.washable).compactMap(\.ask)
+                #expect(!asks.isEmpty)
+                let scanned = asks.map { reading.backdrop(washed: 0).judge($0, theme: drawn.theme).uncovered }
+                let rendered = asks.map { ask in drawn.asks.first { $0.name == ask.name }?.uncovered }
+                return scanned == rendered
+            }
+            #expect(try agrees(), "over the light picture")
+            try replaceGrey(in: folder, with: 0.1)
+            #expect(try agrees(), "over the dark picture that replaced it")
+        }
+    }
+
+    /// A survey reads a library's picture replaced since its last survey as
+    /// the new one, as a slide in a folder of its own reads it.
+    @MainActor
+    @Test func aSurveyReadsAPictureReplacedSinceItsLastSurvey() async throws {
+        try await LampPresentationAssetRevisions.$lifetimeForTests.withValue(3_600) {
+            let library = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: library) }
+            let assets = LampPresentationDeckStore(rootURL: library).assetsDirectoryURL
+            try FileManager.default.createDirectory(at: assets.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let light = try greyWorkspace(0.9)
+            defer { try? FileManager.default.removeItem(at: light) }
+            try FileManager.default.copyItem(at: light.appendingPathComponent("Assets"), to: assets)
+            let deck = washDeck()
+            @MainActor func covers() async throws -> [[[Double]]] {
+                let report = try await LampDeckTools.surveyBackdrop(
+                    deckJSON: try JSONEncoder().encode(deck), slideNumber: 1, libraryRoot: library, workspace: nil
+                )
+                return report.inks.map(\.cover)
+            }
+            @MainActor func alone(_ folder: URL) throws -> [[Double]] {
+                let canvas = LampPresentationSlideCanvas(
+                    slide: deck.slides[0], style: .init(deck: deck),
+                    assetURL: { $0.assetPath.map { folder.appendingPathComponent($0) } }
+                )
+                return try canvas.survey().survey.inks.map(\.cover)
+            }
+            let before = try await covers()
+            #expect(before.map { $0.flatMap { $0 } } == (try alone(light)))
+            let dark = try greyWorkspace(0.1)
+            defer { try? FileManager.default.removeItem(at: dark) }
+            try FileManager.default.removeItem(at: assets.appendingPathComponent("grey.png"))
+            try FileManager.default.copyItem(at: dark.appendingPathComponent("Assets/grey.png"), to: assets.appendingPathComponent("grey.png"))
+            let after = try await covers()
+            #expect(after != before, "the dark picture surveys differently")
+            #expect(after.map { $0.flatMap { $0 } } == (try alone(dark)))
+        }
+    }
+
+    /// Writes a picture of one grey over the workspace's grey picture.
+    private func replaceGrey(in folder: URL, with grey: Double) throws {
+        let replacement = try greyWorkspace(grey)
+        defer { try? FileManager.default.removeItem(at: replacement) }
+        let file = folder.appendingPathComponent("Assets/grey.png")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.copyItem(at: replacement.appendingPathComponent("Assets/grey.png"), to: file)
     }
 
     /// The judge scanned at a wash and the slide drawn at it agree, frame

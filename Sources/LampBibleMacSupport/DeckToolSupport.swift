@@ -609,7 +609,14 @@ public enum LampDeckTools {
                       FileManager.default.fileExists(atPath: inLibrary.path) else { return nil }
                 return inLibrary
             }
-            let surveyed = try LampPresentationSlideCanvas(slide: slide, style: .init(deck: deck), assetURL: resolve).survey()
+            // Read from its file as the disk has it now, as the wash solve
+            // below draws it: on the main thread core takes a file as a
+            // slide last read it, until it reads it again a second after the
+            // next look, so a library's picture replaced since the last call
+            // was surveyed as it was.
+            let surveyed = try LampPresentationSlideCanvas.drawingFilesAsTheyAreNow {
+                try LampPresentationSlideCanvas(slide: slide, style: .init(deck: deck), assetURL: resolve).survey()
+            }
             let wash = await LampWashSolve.solve(slide: slide, deck: deck, assetURL: resolve)
             let survey = surveyed.survey
             let moving: String? = {

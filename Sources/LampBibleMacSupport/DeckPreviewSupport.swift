@@ -396,7 +396,12 @@ enum LampDeckPreview {
             .frame(width: width, height: height)
             let renderer = ImageRenderer(content: canvas)
             renderer.scale = 1
-            guard let image = renderer.cgImage else { continue }
+            // Drawn from its files as the disk has them now: on the main
+            // thread core takes each file as a slide last read it, until it
+            // reads it again a second after the next look, and nothing draws
+            // this picture again. In a lamp-mcp process, where nothing looks
+            // between two calls, the next drew a replaced picture as it was.
+            guard let image = LampPresentationSlideCanvas.drawingFilesAsTheyAreNow({ renderer.cgImage }) else { continue }
 
             let filename = String(format: "slide-%02d.png", number)
             let destination = outputDirectory.appendingPathComponent(filename)
@@ -419,7 +424,7 @@ enum LampDeckPreview {
                     .frame(width: width, height: height)
                 )
                 plain.scale = 1
-                measured = plain.cgImage ?? image
+                measured = LampPresentationSlideCanvas.drawingFilesAsTheyAreNow { plain.cgImage } ?? image
             }
             // Measured against the ground the slide is drawn on: its own,
             // where it sets one, or every pixel of it would count as ink.

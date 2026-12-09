@@ -116,30 +116,37 @@ public enum LampPresentationPDFExport {
         else { throw ExportError.destinationUnwritable(destination) }
 
         for (offset, slide) in slides.enumerated() {
-            let canvas = LampPresentationSlideCanvas(slide: slide, deck: deck, store: store)
-                .frame(width: slideSize.width, height: slideSize.height)
-            let renderer = ImageRenderer(content: canvas)
-            let overPicture = backgroundPicture(for: slide, store: store) != nil
+            // Drawn from its files as the disk has them now. On the main
+            // thread core takes each file as a slide last read it, until it
+            // reads it again a second after the next look; a page is drawn
+            // once, so drawn from what core kept it showed a picture
+            // replaced since as it was.
+            LampPresentationSlideCanvas.drawingFilesAsTheyAreNow {
+                let canvas = LampPresentationSlideCanvas(slide: slide, deck: deck, store: store)
+                    .frame(width: slideSize.width, height: slideSize.height)
+                let renderer = ImageRenderer(content: canvas)
+                let overPicture = backgroundPicture(for: slide, store: store) != nil
 
-            if options.includesSpeakerNotes {
-                writeNotesPages(
-                    for: slide,
-                    number: offset + 1,
-                    renderer: renderer,
-                    overPicture: overPicture,
-                    slideSize: slideSize,
-                    into: context
-                )
-            } else {
-                context.beginPDFPage(nil)
-                draw(
-                    renderer,
-                    overPicture: overPicture,
-                    in: CGRect(origin: .zero, size: slideSize),
-                    slideSize: slideSize,
-                    into: context
-                )
-                context.endPDFPage()
+                if options.includesSpeakerNotes {
+                    writeNotesPages(
+                        for: slide,
+                        number: offset + 1,
+                        renderer: renderer,
+                        overPicture: overPicture,
+                        slideSize: slideSize,
+                        into: context
+                    )
+                } else {
+                    context.beginPDFPage(nil)
+                    draw(
+                        renderer,
+                        overPicture: overPicture,
+                        in: CGRect(origin: .zero, size: slideSize),
+                        slideSize: slideSize,
+                        into: context
+                    )
+                    context.endPDFPage()
+                }
             }
 
             // Numbered as they are presented, so slide 3 in the PDF is slide 3
