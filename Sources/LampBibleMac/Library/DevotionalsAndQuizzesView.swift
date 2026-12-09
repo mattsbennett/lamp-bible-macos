@@ -229,11 +229,10 @@ struct DevotionalsView: View {
     private var devotionalTypeface = ProseTypeface.readerDefault
     @State private var selection: String?
     @AppStorage("writing.showsList") private var showsWritingList = true
-    /// The width of the list and the pane beside it, as last measured: what
-    /// decides whether the list fits beside an editor (`WritingPaneRoom`).
-    /// Nothing in it has a least width beside the list, so this is the
-    /// window's to give, never the content's to ask for.
-    @State private var paneWidth = 0.0
+    /// Whether the list, at its narrowest, fits beside an editor at its
+    /// comfortable width, as `WritingColumns` last measured it
+    /// (`WritingPaneRoom`).
+    @State private var listFitsBesideAnEditor = true
     /// The list's width, as the reader dragged it.
     @State private var preferredWritingListWidth = 340.0
     @State private var query = ""
@@ -380,33 +379,20 @@ struct DevotionalsView: View {
                 // reader set, kept, beside the page. In an HSplitView the list
                 // shrank when a click on its empty space cleared the
                 // selection and the page beside it changed.
-                HStack(spacing: 0) {
-                    // The list and its divider leave together, by width, so
-                    // the page beside them moves rather than jumping: see
-                    // `LampPaneWidth`. The divider is the one point.
-                    HStack(spacing: 0) {
-                        writingList(listSections, shown: visibleDevotionals.count)
-                            .frame(width: shownListWidth)
-                            // A side pane, so it recedes one step from the
-                            // writing beside it, as the details pane on the
-                            // other side does.
-                            .background(Color.lampPaneGround)
-                        LampColumnResizeHandle(
-                            preferredWidth: listWidthAsDragged,
-                            displayedWidth: Double(shownListWidth),
-                            minimumWidth: 240,
-                            maximumWidth: 420,
-                            label: "Resize Writing List"
-                        )
+                WritingColumns(
+                    preferredListWidth: $preferredWritingListWidth,
+                    showsList: layout.showsList(saved: showsWritingList),
+                    isEditing: editing != nil,
+                    listFloats: editing != nil && !layout.hasRoomForList,
+                    roomChanged: { fits in
+                        listFitsBesideAnEditor = fits
+                        measureRoom()
                     }
-                    .lampPaneWidth(
-                        layout.showsList(saved: showsWritingList)
-                            ? Double(shownListWidth) + 1
-                            : 0
-                    )
-
+                ) {
+                    writingList(listSections, shown: visibleDevotionals.count)
+                } pane: {
                     if let request = editing {
-                        InPlaceWritingEditor(request: request, editing: $editing)
+                        InPlaceWritingEditor(request: request, editing: $editing, selection: $selection)
                             .id(request.editorIdentity)
                             .environment(editorChrome)
                             .environment(\.writingEditorMinimumWidth, nil)
@@ -435,10 +421,6 @@ struct DevotionalsView: View {
                 // The list's search and the editor's rows meet across it
                 // (`WritingPaneRows`).
                 .sharesWritingPaneRows()
-                .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width in
-                    paneWidth = width
-                    measureRoom()
-                }
                 // `showsWritingList` is kept in defaults, and a defaults
                 // change is published outside the `withAnimation` that made
                 // it — so the list appeared and vanished without moving,
@@ -580,49 +562,10 @@ struct DevotionalsView: View {
     /// Looks again at whether the list fits beside an editor. Reading needs
     /// no room: only an editor asks for a width.
     private func measureRoom() {
-        layout.setHasRoomForList(
-            editing == nil || paneWidth == 0
-                || WritingPaneRoom.fitsList(paneWidth: paneWidth, listWidth: Self.narrowestListWidth)
-        )
-    }
-
-    private static let narrowestListWidth = 240.0
-
-    /// The reader's width for the list, as the resize handle sets it: beside
-    /// an editor it widens only as far as the list can be drawn, so a drag
-    /// the editor's room holds back is not kept over the width the reader
-    /// had chosen. Found by a Codex review.
-    private var listWidthAsDragged: Binding<Double> {
-        Binding(
-            get: { preferredWritingListWidth },
-            set: { width in
-                let shown = Double(shownListWidth)
-                guard width > shown else {
-                    preferredWritingListWidth = width
-                    return
-                }
-                let room = editing != nil && paneWidth > 0
-                    ? paneWidth - 1 - WritingPaneRoom.comfortableEditorWidth
-                    : .infinity
-                let reachable = min(width, room)
-                guard reachable > shown else { return }
-                preferredWritingListWidth = reachable
-            }
-        )
-    }
-
-    /// The list's width as drawn: the reader's, but beside an editor no
-    /// wider than leaves the editor its comfortable width, down to the
-    /// list's narrowest. So the list gives way first, and folds only when
-    /// even its narrowest leaves no room (`measureRoom`).
-    private var shownListWidth: CGFloat {
-        guard editing != nil, paneWidth > 0 else { return writingListWidth }
-        let room = paneWidth - 1 - WritingPaneRoom.comfortableEditorWidth
-        return CGFloat(max(Self.narrowestListWidth, min(Double(writingListWidth), room)))
-    }
-
-    private var writingListWidth: CGFloat {
-        CGFloat(min(max(preferredWritingListWidth, 240), 420))
+        let room = editing == nil || listFitsBesideAnEditor
+        // Written only when it changes: this view filters and groups the
+        // whole library each time it is drawn.
+        if room != layout.hasRoomForList { layout.setHasRoomForList(room) }
     }
 
     /// Collection and series filters in one menu, over the list it narrows.
@@ -2485,6 +2428,115 @@ private struct StartedWritingNotice: View {
     }
 }
 
+/// Writing's list beside the pane, as Books lays out its own: a list of a
+/// width the reader set, kept, beside the page. In an HSplitView the list
+/// shrank when a click on its empty space cleared the selection and the page
+/// beside it changed.
+///
+/// Its own view, holding the width it is given: a window being resized
+/// changes it at every step, and the section that makes the list filters
+/// and groups the whole library each time it is drawn. Only whether the list
+/// fits beside an editor is handed back, as it changes (`WritingPaneRoom`).
+///
+/// One list, drawn over the pane's leading edge: beside an editor that has
+/// room, the pane is moved over by its width; where there is none and the
+/// list is asked back, it floats over the editor instead, which asks for no
+/// width, so the window is never made to grow. Hidden, it slides away and
+/// takes no clicks.
+private struct WritingColumns<ListContent: View, Pane: View>: View {
+    @Binding var preferredListWidth: Double
+    let showsList: Bool
+    let isEditing: Bool
+    let listFloats: Bool
+    let roomChanged: (Bool) -> Void
+    @ViewBuilder let list: ListContent
+    @ViewBuilder let pane: Pane
+
+    @State private var width = 0.0
+    @State private var fits: Bool?
+
+    private static var narrowestListWidth: Double { 240 }
+    private static var widestListWidth: Double { 420 }
+
+    var body: some View {
+        let listWidth = shownListWidth
+        let inline = showsList && !listFloats
+        ZStack(alignment: .leading) {
+            HStack(spacing: 0) {
+                // The list's room, by width, so the page beside it moves
+                // rather than jumping: see `LampPaneWidth`.
+                Color.clear.lampPaneWidth(inline ? listWidth + 1 : 0)
+                pane
+            }
+            // The list and its divider. The divider is the one point.
+            HStack(spacing: 0) {
+                list
+                    .frame(width: listWidth)
+                    // A side pane, so it recedes one step from the writing
+                    // beside it, as the details pane on the other side does.
+                    .background(Color.lampPaneGround)
+                LampColumnResizeHandle(
+                    preferredWidth: widthAsDragged,
+                    displayedWidth: listWidth,
+                    minimumWidth: Self.narrowestListWidth,
+                    maximumWidth: Self.widestListWidth,
+                    label: "Resize Writing List"
+                )
+            }
+            .shadow(color: .black.opacity(showsList && listFloats ? 0.18 : 0), radius: 8)
+            .offset(x: showsList ? 0 : -(listWidth + 9))
+            .allowsHitTesting(showsList)
+            .accessibilityHidden(!showsList)
+        }
+        .clipped()
+        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { measured in
+            width = measured
+            let now = WritingPaneRoom.fitsList(paneWidth: measured, listWidth: Self.narrowestListWidth)
+            guard now != fits else { return }
+            fits = now
+            roomChanged(now)
+        }
+    }
+
+    private var preferredWidth: Double {
+        min(max(preferredListWidth, Self.narrowestListWidth), Self.widestListWidth)
+    }
+
+    /// The list's width as drawn: the reader's, but beside an editor no
+    /// wider than leaves the editor its comfortable width, down to the
+    /// list's narrowest. So the list gives way first, and folds only when
+    /// even its narrowest leaves no room.
+    private var shownListWidth: Double {
+        guard isEditing, width > 0 else { return preferredWidth }
+        let room = width - 1 - WritingPaneRoom.comfortableEditorWidth
+        return max(Self.narrowestListWidth, min(preferredWidth, room))
+    }
+
+    /// The reader's width for the list, as the resize handle sets it: beside
+    /// an editor it widens only as far as the list can be drawn, and a step
+    /// that cannot move the divider is not kept, so the width the editor's
+    /// room holds back is not written over the one the reader chose. Found
+    /// by a Codex review.
+    private var widthAsDragged: Binding<Double> {
+        Binding(
+            get: { preferredListWidth },
+            set: { asked in
+                let shown = shownListWidth
+                if asked < shown {
+                    preferredListWidth = asked
+                    return
+                }
+                let room = isEditing && width > 0
+                    ? width - 1 - WritingPaneRoom.comfortableEditorWidth
+                    : .infinity
+                let reachable = min(asked, room)
+                guard reachable > shown else { return }
+                preferredListWidth = reachable
+            }
+        )
+    }
+}
+
 /// The writing editor in place of the writing it edits, with Done back to
 /// reading it.
 ///
@@ -2496,14 +2548,35 @@ private struct StartedWritingNotice: View {
 private struct InPlaceWritingEditor: View {
     let request: DevotionalEditorRequest
     @Binding var editing: DevotionalEditorRequest?
+    @Binding var selection: String?
 
     var body: some View {
         WritingEditor(request: request)
             // For an editor turned away because another has the writing,
             // which goes at once. Done in the toolbar is the section's own
             // (`WritingEditorToolbar`).
-            .environment(\.writingEditorDone, WritingEditorDone(help: "Stop editing and read the writing") {
+            .environment(\.writingEditorDone, done)
+    }
+
+    private var done: WritingEditorDone {
+        let shown = request.editorIdentity
+        var done = WritingEditorDone(help: "Stop editing and read the writing") {
+            editing = nil
+        }
+        // The writing deleted while open: the copy its unsaved edits were
+        // kept in is opened in its place, or the pane moves on. Only for the
+        // editor still in the pane. Made here, from bindings: a closure
+        // handed down by the section would be a new one at every save, and
+        // draw the editor again with it.
+        done.gone = { keptAs in
+            guard editing?.editorIdentity == shown else { return }
+            if let keptAs {
+                editing = DevotionalEditorRequest(devotionalID: keptAs)
+                selection = keptAs
+            } else {
                 editing = nil
-            })
+            }
+        }
+        return done
     }
 }

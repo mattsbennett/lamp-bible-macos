@@ -177,6 +177,15 @@ struct WritingEditorRedrawTests {
         #expect(editor.contains("OwnObservationScope { visualFormattingToolbar }"))
     }
 
+    /// Every gate that holds the writing's saves holds them while it is gone
+    /// as well as while a newer copy waits: one testing only for the newer
+    /// copy would save a deleted writing back.
+    @Test func everySaveGateHoldsWhileTheWritingIsGone() throws {
+        let editor = try source("DevotionalEditorView.swift")
+        #expect(!editor.contains("newerCopy == nil"))
+        #expect(editor.contains("private var savesAreHeld: Bool { newerCopy != nil || writingGone != nil }"))
+    }
+
     /// Each host makes the editor's Done, a new closure each time, in a view
     /// the library's changes do not draw. Made in a view that watches the
     /// library, it drew the whole editor again on every save of the writing.
@@ -185,7 +194,10 @@ struct WritingEditorRedrawTests {
     @Test func eachHostMakesDoneWhereTheLibraryDoesNotDrawIt() throws {
         let section = try source("DevotionalsAndQuizzesView.swift")
         let host = try declaration(of: "InPlaceWritingEditor", in: section)
-        #expect(host.contains(".environment(\\.writingEditorDone, WritingEditorDone("))
+        #expect(host.contains(".environment(\\.writingEditorDone, ") && host.contains("WritingEditorDone("))
+        // Given bindings and values only, which SwiftUI compares: a closure
+        // from the section is a new one at every save.
+        #expect(!host.contains("-> Void\n"), "the host is handed a closure")
         #expect(!host.contains("@EnvironmentObject") && !host.contains("@ObservedObject"))
         #expect(
             section.components(separatedBy: ".environment(\\.writingEditorDone").count == 2,

@@ -254,4 +254,57 @@ struct WritingListSpliceTests {
         #expect(model.devotionals.first?.content == "A second body, saved in the same second.")
         #expect(try await matchesTheLibrary(model))
     }
+
+    /// Sync deletes a writing in the library, behind the model: an editor's
+    /// save of it afterwards writes nothing, and the row leaves the list.
+    @Test func aHeldSaveOfAWritingSyncDeletedWritesNothing() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = try await model.savePersonalDevotional(writing("a", title: "Altar"))
+        let held = try #require(saved.lastModified)
+
+        try await model.library.deletePersonalDevotional(id: "a")
+        let outcome = try await model.savePersonalDevotional(writing("a", title: "Altar, edited"), overCopySavedAt: held)
+
+        #expect(outcome == .notStored)
+        #expect(model.devotionals.isEmpty)
+        #expect(try await model.library.personalDevotional(id: "a") == nil)
+    }
+
+    /// A writing deleted and then put back from an older copy saves again
+    /// from that copy's revision.
+    @Test func aWritingPutBackSavesFromItsRevision() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let older = try await model.savePersonalDevotional(writing("a", title: "Altar"))
+        try await model.deletePersonalDevotional(id: "a")
+        _ = try await model.library.savePersonalDevotional(older, preserveLastModified: true)
+        await model.refreshNow()
+        let held = try #require(model.devotionals.first?.lastModified)
+
+        let outcome = try await model.savePersonalDevotional(writing("a", title: "Altar, again"), overCopySavedAt: held)
+
+        guard case .saved = outcome else { Issue.record("refused: \(outcome)"); return }
+        #expect(model.devotionals.map(\.title) == ["Altar, again"])
+    }
+
+    /// Deleted here is said only of a deletion made through the model after
+    /// the editor noted the count, and only of that exact id.
+    @Test func deletedHereIsOnlyTheOwnersDeletionSinceTheEditorOpened() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let composed = "\u{AC00}", decomposed = "\u{1100}\u{1161}"
+        for id in ["a", "b", composed] { _ = try await model.savePersonalDevotional(writing(id, title: id)) }
+
+        let opened = model.personalDeletionCount
+        try await model.deletePersonalDevotional(id: "a")
+        try await model.library.deletePersonalDevotional(id: "b")
+        try await model.deletePersonalDevotional(id: composed)
+
+        #expect(model.wasDeletedHere("a", since: opened))
+        #expect(!model.wasDeletedHere("a", since: model.personalDeletionCount), "opened after it went")
+        #expect(!model.wasDeletedHere("b", since: opened), "deleted by sync")
+        #expect(model.wasDeletedHere(composed, since: opened))
+        #expect(!model.wasDeletedHere(decomposed, since: opened), "another writing's id")
+    }
 }

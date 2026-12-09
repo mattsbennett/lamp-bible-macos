@@ -435,3 +435,20 @@ public enum WritingPaneRoom {
         paneWidth - listWidth - 1 >= comfortableEditorWidth
     }
 }
+
+/// What an editor does once the writing it holds is no longer stored:
+/// deleted while it was open, here or on another device.
+public enum WritingGoneResponse: Equatable, Sendable {
+    /// Saves and keeps nothing, and gives the writing up.
+    case close
+    /// Keeps the unsaved edits as a copy, then gives the writing up.
+    case keepEdits
+
+    /// Deleted here, by the owner's own hand after being asked, nothing is
+    /// kept: a copy of what they had just deleted would undo their choice.
+    /// Deleted on another device over typing made here, the typing is kept,
+    /// since nothing else holds it.
+    public static func of(deletedHere: Bool, hasUnsavedEdits: Bool) -> WritingGoneResponse {
+        !deletedHere && hasUnsavedEdits ? .keepEdits : .close
+    }
+}

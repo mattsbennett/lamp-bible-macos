@@ -85,4 +85,11 @@ struct WritingInPlaceLayoutTests {
         #expect(WritingPaneRoom.fitsList(paneWidth: 881, listWidth: 240))
         #expect(!WritingPaneRoom.fitsList(paneWidth: 880, listWidth: 240))
     }
+
+    @Test func aWritingGoneKeepsOnlyTypingNothingElseHolds() {
+        #expect(WritingGoneResponse.of(deletedHere: true, hasUnsavedEdits: true) == .close)
+        #expect(WritingGoneResponse.of(deletedHere: true, hasUnsavedEdits: false) == .close)
+        #expect(WritingGoneResponse.of(deletedHere: false, hasUnsavedEdits: true) == .keepEdits)
+        #expect(WritingGoneResponse.of(deletedHere: false, hasUnsavedEdits: false) == .close)
+    }
 }

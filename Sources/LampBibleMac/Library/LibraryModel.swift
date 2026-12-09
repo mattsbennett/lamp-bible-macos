@@ -1882,9 +1882,11 @@ final class LibraryModel: ObservableObject {
     /// `WritingReviewTexts`.
     @discardableResult
     func savePersonalDevotional(_ devotional: LampDevotional, reviewTexts: [String] = []) async throws -> LampDevotional {
-        try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
-            try await self.library.savePersonalDevotional(devotional)
-        }!
+        let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
+            .saved(try await self.library.savePersonalDevotional(devotional))
+        }
+        guard case .saved(let saved) = outcome else { preconditionFailure("an unconditional save is never refused") }
+        return saved
     }
 
     /// The same, unless the stored copy was saved after `revision`, the one
@@ -1894,32 +1896,52 @@ final class LibraryModel: ObservableObject {
     func savePersonalDevotional(
         _ devotional: LampDevotional, reviewTexts: [String] = [], ifNotNewerThan revision: Date
     ) async throws -> LampDevotional? {
+        let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
+            try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision).map { .saved($0) } ?? .newer
+        }
+        guard case .saved(let saved) = outcome else { return nil }
+        return saved
+    }
+
+    /// An edit of a writing the saver holds, saved over the copy it holds
+    /// (`LampLibrary.savePersonalDevotional(_:overCopySavedAt:)`): `.newer`
+    /// with the writings read again so the saver can see the newer copy,
+    /// and `.notStored` with the writing taken out of the list, since it was
+    /// deleted while held, here or by sync. Neither writes anything.
+    func savePersonalDevotional(
+        _ devotional: LampDevotional, reviewTexts: [String] = [], overCopySavedAt revision: Date?
+    ) async throws -> LampHeldWritingSave {
         try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
-            try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
+            try await self.library.savePersonalDevotional(devotional, overCopySavedAt: revision)
         }
     }
 
     private func savingPersonalDevotional(
-        _ devotional: LampDevotional, reviewTexts: [String], write: () async throws -> LampDevotional?
-    ) async throws -> LampDevotional? {
+        _ devotional: LampDevotional, reviewTexts: [String], write: () async throws -> LampHeldWritingSave
+    ) async throws -> LampHeldWritingSave {
         // The carry's place in line, and its generation, taken before the
         // save waits on the database: a turn's draft taken in meanwhile is
         // then marked after this carry, which cannot take its marks back.
         let carry = reviewCarry(for: devotional.id)
         let slot = carry.map { _ in reserveReviewCarry(for: devotional.id) }
-        let written: LampDevotional?
+        let outcome: LampHeldWritingSave
         do {
-            written = try await write()
+            outcome = try await write()
         } catch {
             slot?.reservation.giveUp()
             throw error
         }
-        guard let saved = written else {
+        guard case .saved(let saved) = outcome else {
             // Refused: nothing was written, so nothing is carried, and the
             // place in line is given up rather than left to time out.
             slot?.reservation.giveUp()
-            publishDevotionals(try await library.devotionals())
-            return nil
+            if outcome == .notStored {
+                // Gone: one row out of the list, not every writing read again.
+                await absorbDevotional(id: devotional.id, orElse: nil)
+            } else {
+                publishDevotionals(try await library.devotionals())
+            }
+            return outcome
         }
         if let carry, let slot { carryReviewMarks(carry, to: saved, from: reviewTexts, in: slot) }
         // The writing is written, and the copy read back is what the list
@@ -1940,7 +1962,7 @@ final class LibraryModel: ObservableObject {
         // copy would have been the older.
         let listed = await absorbDevotional(id: saved.id, orElse: saved)
         await refreshManuscriptNotes(for: listed ?? saved)
-        return saved
+        return .saved(saved)
     }
 
     /// Puts one writing in its place in the list, as the library now holds
@@ -2110,8 +2132,35 @@ final class LibraryModel: ObservableObject {
         )
     }
 
+    /// Writings deleted on this Mac since launch, each against the count of
+    /// deletions made here when it went: what tells an editor whose writing
+    /// is gone that it went here, by the owner's own hand, rather than by
+    /// sync (`wasDeletedHere(_:since:)`). Exact ids, as the library keys
+    /// them.
+    private var personalDeletionsHere: [LampExactID: Int] = [:]
+    /// How many deletions of writings have been made here since launch.
+    private(set) var personalDeletionCount = 0
+
+    /// Whether the writing was deleted here after `count`, the deletion count
+    /// as an editor noted it when it opened: a writing deleted and then put
+    /// back is not taken for deleted by an editor opened on it afterwards.
+    func wasDeletedHere(_ id: String, since count: Int) -> Bool {
+        (personalDeletionsHere[LampExactID(id)] ?? .min) > count
+    }
+
     func deletePersonalDevotional(id: String) async throws {
-        try await library.deletePersonalDevotional(id: id)
+        // Before the deletion is awaited: an editor's save refused by it
+        // must find it marked.
+        let key = LampExactID(id)
+        let earlier = personalDeletionsHere[key]
+        personalDeletionCount += 1
+        personalDeletionsHere[key] = personalDeletionCount
+        do {
+            try await library.deletePersonalDevotional(id: id)
+        } catch {
+            personalDeletionsHere[key] = earlier
+            throw error
+        }
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at

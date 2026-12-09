@@ -568,7 +568,14 @@ enum WritingChatTurns {
             originalPlainContent: writing.content, bodyChanged: true
         )
         // Its marks are anchored in the draft, so they are carried from it.
-        try await libraryModel.savePersonalDevotional(writing.replacingBody(body), reviewTexts: [draft])
+        // Over whatever copy is stored, so long as one is: a writing deleted
+        // while the turn ran is not brought back by its draft.
+        let outcome = try await libraryModel.savePersonalDevotional(
+            writing.replacingBody(body), reviewTexts: [draft], overCopySavedAt: nil
+        )
+        if outcome == .notStored {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "That writing isn't on this Mac."])
+        }
     }
 
     // MARK: - The writing's brief and body
