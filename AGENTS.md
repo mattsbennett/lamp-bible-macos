@@ -62,6 +62,14 @@ specific to the Mac.
 - `swift test` here runs two targets, `LampBibleMacTests` and
   `LampMCPServerTests`. Judge a run by its exit code and every
   `Test run with` line in the full log, never a tail.
+- Run the full suite with core's runner, not a bare `swift test`:
+  `anybuild … --repo lamp-bible-macos -- ../lamp-bible-core/Scripts/lampsuite`.
+  It builds once and runs the suite in shards side by side, each with a main
+  thread of its own, and keeps every test that encodes video in one shard:
+  encodes run beside each other once panicked this Mac. Its exit status
+  covers every shard; it prints each shard's `Test run with` lines and a
+  failed shard's issues. A suite split across shards is named in its plan,
+  so a test renamed there runs in the last shard until the plan follows.
 - Tests never touch the owner's real `~/Library/Application Support`. Many
   Mac APIs default to it, so pass a temporary directory, or nil, for every
   `applicationSupportURL` and `agentApplicationSupportURL` parameter.
