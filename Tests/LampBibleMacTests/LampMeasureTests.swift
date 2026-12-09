@@ -86,8 +86,11 @@ struct LampMeasureTests {
             return parts.count >= 2 ? String(parts[1]) : nil
         }
         let names = LampMeasure.measures.map(\.name) + LampMeasure.writingMeasures.map(\.name)
+            + LampMeasure.browseMeasures.map(\.name)
         #expect(Set(names).count == names.count)
-        #expect(named == names)
+        // In the script's own order, which runs those that write into the
+        // clone after those that must find it as it was.
+        #expect(named.sorted() == names.sorted())
     }
 }
 #endif

@@ -180,14 +180,32 @@ struct WritingEditorRedrawTests {
     /// Each host makes the editor's Done, a new closure each time, in a view
     /// the library's changes do not draw. Made in a view that watches the
     /// library, it drew the whole editor again on every save of the writing.
+    /// The toolbar's Done is the section's to make: it draws the toolbar,
+    /// not the editor.
     @Test func eachHostMakesDoneWhereTheLibraryDoesNotDrawIt() throws {
         let section = try source("DevotionalsAndQuizzesView.swift")
         let host = try declaration(of: "InPlaceWritingEditor", in: section)
-        #expect(host.contains("WritingEditorDone("))
+        #expect(host.contains(".environment(\\.writingEditorDone, WritingEditorDone("))
         #expect(!host.contains("@EnvironmentObject") && !host.contains("@ObservedObject"))
-        #expect(section.components(separatedBy: "WritingEditorDone(").count == 2, "Done is made outside its host")
+        #expect(
+            section.components(separatedBy: ".environment(\\.writingEditorDone").count == 2,
+            "the editor's Done is made outside its host"
+        )
         let window = try declaration(of: "WritingEditorWindow", in: try source("DevotionalEditorView.swift"))
         #expect(window.contains("WritingEditorDone("))
+    }
+
+    /// SwiftUI makes every toolbar item declared inside an editor again with
+    /// each writing's editor, so the toolbar is declared by the views that
+    /// host it (`WritingEditorChrome`), and opening a writing doesn't pay for
+    /// a new one.
+    @Test func theHostsDeclareTheEditorsToolbar() throws {
+        let editorSource = try source("DevotionalEditorView.swift")
+        let editor = try declaration(of: "DevotionalEditorView", in: editorSource)
+        #expect(!editor.contains(".toolbar {") && !editor.contains(".toolbar(id:"), "the editor declares a toolbar")
+        #expect(try declaration(of: "WritingEditorWindow", in: editorSource).contains("WritingEditorToolbar(chrome:"))
+        #expect(try declaration(of: "DevotionalsView", in: try source("DevotionalsAndQuizzesView.swift"))
+            .contains("WritingEditorToolbar("))
     }
 
     // MARK: The writings, published apart from the library

@@ -632,6 +632,14 @@ struct WritingEditorWindow: View {
 
     private var shown: DevotionalEditorRequest { request ?? blank }
     @Environment(\.dismissWindow) private var dismissWindow
+    /// The editor's toolbar, kept from one writing to the next.
+    @State private var chrome = WritingEditorChrome()
+
+    /// The way back, named: the writing is saved as it is typed, so being
+    /// done is closing the window, back to the library.
+    private var done: WritingEditorDone {
+        WritingEditorDone(help: "Close the editor and go back to Writing") { dismissWindow() }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -648,14 +656,11 @@ struct WritingEditorWindow: View {
             .lampPaneWidth(showsLibrary ? 305 : 0)
             // A new editor for each writing: the one going saves what it has
             // as it goes (`flushPendingSaves`), and nothing of it is carried
-            // into the next.
-            // The way back, named: the writing is saved as it is typed, so
-            // being done is closing the window, back to the library.
+            // into the next. Its toolbar is kept (`WritingEditorChrome`).
             WritingEditor(request: shown)
                 .id(shown.editorIdentity)
-                .environment(\.writingEditorDone, WritingEditorDone(help: "Close the editor and go back to Writing") {
-                    dismissWindow()
-                })
+                .environment(chrome)
+                .environment(\.writingEditorDone, done)
         }
         .sharesWritingPaneRows()
         // Attached to the value, not left to the toggle's `withAnimation`:
@@ -676,6 +681,7 @@ struct WritingEditorWindow: View {
                 }
                 .help(showsLibrary ? "Hide the list of writing" : "Show the list of writing")
             }
+            WritingEditorToolbar(chrome: chrome, done: done)
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.writingEditor)
     }
@@ -1094,6 +1100,10 @@ struct DevotionalEditorView: View, Equatable {
     /// Another editor has this writing: this one is going, and loads nothing
     /// (`OpenWritingEditorRegistration`).
     @State private var isTurnedAway = false
+    /// The toolbar's, kept by the view hosting this editor
+    /// (`WritingEditorChrome`), and this editor's claim on it.
+    @Environment(WritingEditorChrome.self) private var chrome: WritingEditorChrome?
+    @State private var chromeToken = UUID()
     /// This editor's part of its pages' keys (`pageKey`).
     @State private var pageScope = UUID().uuidString
     /// Moved by every navigation — a tab chosen, a chat link followed — so a
@@ -1600,7 +1610,9 @@ struct DevotionalEditorView: View, Equatable {
         // writing, where its conflict buttons sit. The title bar carried it
         // too, so a quiet document said "Up to date" twice.
         .navigationTitle(title.isEmpty ? "New Writing" : title)
-        .toolbar { editorToolbar }
+        // The toolbar is the host's, kept across writings: a toolbar made
+        // again for each writing was most of what opening one cost.
+        .modifier(WritingEditorChromeFeed(chrome: chrome, token: chromeToken, state: toolbarState))
         // One editor per writing: asked for while another editor has it, this
         // one goes, before anything is loaded or typed into it, and that one
         // is brought forward, with its assistant if this was asked to show
@@ -1616,6 +1628,7 @@ struct DevotionalEditorView: View, Equatable {
         })
         .task(id: request) {
             guard !isTurnedAway else { return }
+            chrome?.claim(chromeToken, state: toolbarState, actions: toolbarActions, review: reviewSession)
             editorMode = .visual
             load()
         }
@@ -1661,6 +1674,9 @@ struct DevotionalEditorView: View, Equatable {
         .onDisappear {
             // The closure holds this view's state, which holds the opener.
             chatPlaceOpener.open = nil
+            // The toolbar's closures hold it too; the next editor may have
+            // claimed the toolbar already, and keeps it.
+            chrome?.release(chromeToken)
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
             // What the page has reported is saved at once, so it never waits
@@ -1679,6 +1695,8 @@ struct DevotionalEditorView: View, Equatable {
         #if DEBUG || LAMP_MEASURE
         .onAppear {
             LampMeasure.writingEditorAppeared(LampMeasure.EditorControls(
+                pageScope: pageScope,
+                writingID: request.devotionalID,
                 documentIDs: { workspaceDocuments.map(\.id) },
                 select: { selectWorkspaceDocument($0) },
                 showMarkdown: { switchEditorMode(to: .markdown) }
@@ -2037,39 +2055,8 @@ struct DevotionalEditorView: View, Equatable {
     /// the ways to add one. Shared by the tab bar's menu and the toolbar's,
     /// so the two cannot drift apart. The Finder panel and Reveal come last:
     /// they reach the whole workspace, which is seldom what is wanted.
-    @ViewBuilder
     private var workspaceFilesMenuItems: some View {
-        let rows = WritingWorkspaceTabs.menuRows(
-            documents: workspaceDocuments.map(\.id),
-            titles: workspaceDocumentTitles,
-            shown: shownTabs,
-            changedWhileClosed: changedWhileClosed
-        )
-        Section("This Writing’s Files") {
-            ForEach(rows) { row in
-                // A checkmark on the tabs shown; choosing any row brings it
-                // to the front, opening its tab if it was closed.
-                Toggle(isOn: Binding(get: { row.isShown }, set: { _ in selectWorkspaceDocument(row.tab) })) {
-                    Text(row.changedWhileClosed ? "\(row.title) — changed" : row.title)
-                }
-            }
-        }
-        Divider()
-        Button("New Markdown File…", systemImage: "doc.badge.plus") {
-            showingNewWorkspaceDocument = true
-        }
-        if canTrash(selectedWorkspaceDocumentID), let id = selectedWorkspaceDocumentID {
-            Button("Move “\(tabTitle(id))” to Trash…", systemImage: "trash") { trashRequest = id }
-        }
-        Divider()
-        Button("Open Other File…", systemImage: "folder.badge.plus") {
-            openWorkspaceFile()
-        }
-        .disabled(!workspaceIsAvailable)
-        Button("Reveal Workspace in Finder", systemImage: "folder") {
-            NSWorkspace.shared.activateFileViewerSelecting([workspaceURL])
-        }
-        .disabled(!workspaceIsAvailable)
+        WritingWorkspaceFilesMenuItems(state: workspaceMenuState) { toolbarActions }
     }
 
     /// What ⌘W does here, while more than one tab is shown.
@@ -3198,119 +3185,90 @@ struct DevotionalEditorView: View, Equatable {
             .accessibilityHidden(true)
     }
 
-    @ToolbarContentBuilder
-    private var editorToolbar: some ToolbarContent {
-        // No Save button. The writing saves itself 1.5 seconds after a
-        // change, a workspace file 900ms after one, and everything on the
-        // way out; the status bar under the writing says which of those
-        // states it is in, and the conflict buttons live there too. ⌘S is
-        // kept as a File menu command (`writingSave`), because the shortcut
-        // is a reflex and one that beeps reads as work not saved.
-        ToolbarItem(placement: .navigation) {
-            Button {
-                showActiveRevisionHistory()
-            } label: {
-                Label("History", systemImage: "clock.arrow.circlepath")
-            }
-            .fittingToolbarLabel()
-            .accessibilityLabel("Revision History")
-            .disabled(activeRevisionDocumentPath == nil)
-            .help(activeRevisionDocumentPath == nil
-                ? "Revision history is available for Markdown workspace files"
-                : "Review or restore revisions for this Markdown file")
-        }
+    /// What the toolbar shows of this editor. The toolbar is the host's,
+    /// which outlives each editor (`WritingEditorChrome`), so this is handed
+    /// to it rather than drawn here. Worked out in `body`, where the toolbar's
+    /// reads were made before, so it draws nothing more often.
+    private var toolbarState: WritingEditorToolbarState {
+        WritingEditorToolbarState(
+            historyEnabled: activeRevisionDocumentPath != nil,
+            workspace: workspaceMenuState,
+            surface: activeEditorMode,
+            supportsVisual: activeDocumentSupportsVisual,
+            showsDetails: showsDetails && !showingAgentWorkspace,
+            showingAssistant: showingAgentWorkspace,
+            decks: linkedPresentationDecks.map { .init(id: $0.id, title: $0.title) },
+            canBuildDeck: hasSavableContent && !isOpeningPresentation,
+            hasSavableContent: hasSavableContent,
+            showsReview: showsReviewMarks && reviewSession.hasMarks,
+            isEditingVisually: isEditingVisually,
+            isEditingPrimaryDocument: isEditingPrimaryDocument,
+            canMarkSelectionAsReviewed: canMarkSelectionAsReviewed
+        )
+    }
 
-        ToolbarItem(placement: .navigation) {
-            Menu("Workspace", systemImage: "folder") {
-                workspaceFilesMenuItems
-            }
-            .fittingToolbarLabel()
-            .help("Companion files in this writing's workspace")
-        }
-
-        ToolbarItem {
-            LampSegmentedPicker(
-                "Writing Surface",
-                selection: editorSurfaceSelection,
-                items: DevotionalEditorMode.allCases.map { .init(id: $0, title: $0.title) }
-            )
-            .controlSize(.small)
-            .disabled(!activeDocumentSupportsVisual)
-            .help(activeDocumentSupportsVisual
-                ? "Choose the writing surface"
-                : "Plain text files use the Markdown editor")
-        }
-
-        // The side pane's two kinds, named, together: two small unlabelled
-        // icons were hunted for. One pressed shows its pane; pressed again,
-        // it closes.
-        ToolbarItem {
-            ControlGroup {
-                Toggle(isOn: Binding(
-                    get: { showsDetails && !showingAgentWorkspace },
-                    set: { isShowing in
-                        withAnimation(.lampPaneReveal) {
-                            showingAgentWorkspace = false
-                            showsDetails = isShowing
-                        }
-                    }
-                )) {
-                    Label("Details", systemImage: "info.circle")
+    /// What the toolbar's controls do, here. Each reads this editor's state
+    /// as it is pressed.
+    private var toolbarActions: WritingEditorToolbarActions {
+        WritingEditorToolbarActions(
+            showHistory: { showActiveRevisionHistory() },
+            selectTab: { selectWorkspaceDocument($0) },
+            newFile: { showingNewWorkspaceDocument = true },
+            trash: { trashRequest = $0 },
+            openOtherFile: { openWorkspaceFile() },
+            revealWorkspace: { NSWorkspace.shared.activateFileViewerSelecting([workspaceURL]) },
+            setSurface: { switchEditorMode(to: $0) },
+            setDetails: { isShowing in
+                withAnimation(.lampPaneReveal) {
+                    showingAgentWorkspace = false
+                    showsDetails = isShowing
                 }
-                .tint(Color.lampAccentMuted)
-                .help(showsDetails && !showingAgentWorkspace ? "Hide details" : "Show details")
-                if aiFeaturesEnabled {
-                    Toggle(isOn: Binding(
-                        get: { showingAgentWorkspace },
-                        set: { isShowing in
-                            // The assistant covers the details rather than
-                            // closing them: closed again, it leaves the side
-                            // as it found it, details open or not.
-                            withAnimation(.lampPaneReveal) {
-                                showingAgentWorkspace = isShowing
-                            }
-                        }
-                    )) {
-                        Label("Assistant", systemImage: "sparkles")
-                    }
-                    .tint(Color.lampAccentMuted)
-                    .help(showingAgentWorkspace ? "Hide the assistant" : "Show the assistant")
-                }
-            }
-            .fittingToolbarLabel()
-            // Shown on as a neutral pressed state, as Pages and Notes show
-            // their inspectors, not in the accent: a red disc in the title
-            // bar outshouted the writing beneath it. Strong enough to read
-            // as on in dark mode, where the secondary grey did not.
-            .tint(Color.primary.opacity(0.55))
-        }
-
-        if showsReviewMarks, reviewSession.hasMarks {
-            ToolbarItem {
-                // Drawn in a scope of its own, which is all a change of the
-                // marks drawn draws again (`WritingReviewSession`).
-                OwnObservationScope { reviewToolbarControl }
-            }
-        }
-
-        ToolbarItem {
-            presentationToolbarControl
-        }
-
-        // The way out where the way in was, at the right; its shortcut is
-        // Edit's (⇧⌘E: ⌘↩ is the editor's, ⌘E is Use Selection for Find).
-        if let done {
-            // The page read before the editor goes, while its document can
-            // still take the text: after, a write to it may be dropped.
-            WritingDoneToolbarItem(done: WritingEditorDone(help: done.help) {
+            },
+            setAssistant: { isShowing in
+                // The assistant covers the details rather than closing them:
+                // closed again, it leaves the side as it found it, details
+                // open or not.
+                withAnimation(.lampPaneReveal) { showingAgentWorkspace = isShowing }
+            },
+            openDeck: { id in
+                guard let id else { return openPresentationDeck(nil) }
+                // A deck unlinked while the menu still showed it: nothing,
+                // not the build that a nil deck asks for. The menu redraws
+                // with the decks as they are.
+                guard let deck = linkedPresentationDecks.first(where: { $0.id == id }) else { return }
+                openPresentationDeck(deck)
+            },
+            markSelectionAsReviewed: { markSelectionAsReviewed() },
+            markAllAsReviewed: { reviewSession.clearAll() },
+            restoreOriginalWording: { offerRestoreForSelection() },
+            stepToChange: { stepToMarkedPassage(forward: $0) },
+            done: { action in
+                // The page read before the editor goes, while its document
+                // can still take the text: after, a write to it may be
+                // dropped.
                 afterPageText {
                     // Gone another way meanwhile: Done now would close
                     // whichever writing took its place.
                     guard !editorIsGone else { return }
-                    done.action()
+                    action()
                 }
-            })
-        }
+            }
+        )
+    }
+
+    /// The Workspace menu's rows, and what it may do.
+    private var workspaceMenuState: WritingWorkspaceMenuState {
+        let trashable = canTrash(selectedWorkspaceDocumentID) ? selectedWorkspaceDocumentID : nil
+        return WritingWorkspaceMenuState(
+            rows: WritingWorkspaceTabs.menuRows(
+                documents: workspaceDocuments.map(\.id),
+                titles: workspaceDocumentTitles,
+                shown: shownTabs,
+                changedWhileClosed: changedWhileClosed
+            ),
+            trashable: trashable.map { .init(id: $0, title: tabTitle($0)) },
+            isAvailable: workspaceIsAvailable
+        )
     }
 
     // MARK: - Review marks
@@ -3432,83 +3390,6 @@ struct DevotionalEditorView: View, Equatable {
         } else {
             coordinator.setReviewMarks(nil, changes: [])
         }
-    }
-
-    /// How much is still to read, and the clears that do not need a
-    /// paragraph: the selection, or everything.
-    private var reviewToolbarControl: some View {
-        Menu {
-            Button("Mark Selection as Reviewed") { markSelectionAsReviewed() }
-                .disabled(!canMarkSelectionAsReviewed)
-            Button("Mark All as Reviewed") { reviewSession.clearAll() }
-            Divider()
-            // Enabled by what was last drawn, which says whether anything
-            // can come back; which passages, and whether this selection
-            // holds one that cannot, is the record's to answer when pressed.
-            Button("Restore Original Wording…") { offerRestoreForSelection() }
-                .disabled(reviewSession.restorable.isEmpty)
-            Divider()
-            // Both step by the page's own marks while it is showing, so
-            // neither can go anywhere when it has refused them all; with
-            // some drawn, they step through those.
-            Button("Next Change") { stepToMarkedPassage(forward: true) }
-                .disabled(reviewSession.ranges.isEmpty || reviewMarksNoneShown)
-            Button("Previous Change") { stepToMarkedPassage(forward: false) }
-                .disabled(reviewSession.ranges.isEmpty || reviewMarksNoneShown)
-        } label: {
-            // Named for what it counts, and marked when none of it can
-            // be drawn where it belongs: a document that looks unchanged
-            // tells the writer the opposite of the truth.
-            Label(
-                reviewSession.count == 1 ? "1 to Review" : "\(reviewSession.count) to Review",
-                systemImage: reviewMarksUnshown
-                    ? "exclamationmark.circle" : "checkmark.circle"
-            )
-        }
-        .fittingToolbarLabel()
-        .help(reviewHelp)
-        // Named for what it counts, so a writer moving between the
-        // writing and a document can see the count is a different one.
-    }
-
-    /// Whether the warning applies: only where the page is what is
-    /// drawing the marks. In the Markdown editor they are drawn from
-    /// ranges, with no Markdown to parse and nothing to refuse, so an
-    /// answer the hidden page gave about its own copy says nothing
-    /// about what the writer is looking at.
-    private var reviewMarksUnshown: Bool {
-        reviewSession.isUnshown && isEditingVisually
-    }
-
-    /// Unshown, and none of them drawn either.
-    private var reviewMarksNoneShown: Bool {
-        reviewMarksUnshown && !reviewSession.isPartlyShown
-    }
-
-    private var reviewHelp: String {
-        if reviewMarksUnshown, reviewSession.isPartlyShown {
-            // Next Change steps through those that are drawn; the rest are
-            // in the Markdown, where the record draws them all.
-            return """
-                Passages the assistant changed. Some of them this editor cannot mark \
-                in place, so what is marked here is not all of it: write in Markdown \
-                to see every one.
-                """
-        }
-        if reviewMarksUnshown {
-            // Not "use Next Change": that asks the page where its next
-            // mark is, and the page has none — it is why this is being
-            // said at all. Markdown draws them from the record itself,
-            // which is where they can be read and cleared.
-            return """
-                \(reviewSession.count == 1 ? "A passage" : "Passages") the assistant changed \
-                that this editor cannot mark in place. Write in Markdown to see \
-                \(reviewSession.count == 1 ? "it" : "them") in the text.
-                """
-        }
-        return isEditingPrimaryDocument
-            ? "Passages the assistant changed that you have not read yet"
-            : "Passages the assistant changed in this document that you have not read yet"
     }
 
     /// What a restore would do, shown before it does it.
@@ -4309,31 +4190,6 @@ struct DevotionalEditorView: View, Equatable {
     /// Whether there is a selection to clear by: see `markSelectionAsReviewed`.
     private var canMarkSelectionAsReviewed: Bool {
         activeEditorMode != .visual || tipTapCoordinator != nil
-    }
-
-    @ViewBuilder
-    private var presentationToolbarControl: some View {
-        if linkedPresentationDecks.count > 1 {
-            Menu("Presentation Decks", systemImage: LinkedPresentationDeckLookup.systemImage) {
-                ForEach(linkedPresentationDecks) { deck in
-                    Button(deck.title) { openPresentationDeck(deck) }
-                }
-            }
-            .help("Open a presentation deck linked to this writing")
-        } else if let deck = linkedPresentationDecks.first {
-            Button("Open Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
-                openPresentationDeck(deck)
-            }
-            .help("Open the presentation deck linked to this writing")
-        } else {
-            Button("Build Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
-                openPresentationDeck(nil)
-            }
-            .disabled(!hasSavableContent || isOpeningPresentation)
-            .help(hasSavableContent
-                ? "Build a presentation deck accompanying this writing"
-                : "Add writing content before building a presentation deck")
-        }
     }
 
     /// Whether ⌘S has something to write in this document, or in the writing
@@ -6752,6 +6608,464 @@ private struct WritingDateField: View {
     }
 }
 
+
+// MARK: - The toolbar, kept across writings
+
+/// What the writing editor's toolbar shows, as the editor in front last
+/// worked it out.
+fileprivate struct WritingEditorToolbarState: Equatable {
+    struct Deck: Equatable, Identifiable {
+        let id: String
+        let title: String
+    }
+
+    var historyEnabled = false
+    var workspace = WritingWorkspaceMenuState()
+    var surface: DevotionalEditorMode = .visual
+    var supportsVisual = true
+    var showsDetails = false
+    var showingAssistant = false
+    var decks: [Deck] = []
+    var canBuildDeck = false
+    var hasSavableContent = false
+    var showsReview = false
+    var isEditingVisually = true
+    var isEditingPrimaryDocument = true
+    var canMarkSelectionAsReviewed = false
+
+    // What each control reads of it, compared apart, so a change draws only
+    // the controls it concerns (`WritingEditorChrome`).
+    struct Surface: Equatable {
+        var surface: DevotionalEditorMode = .visual
+        var supportsVisual = true
+    }
+    struct SidePanes: Equatable {
+        var showsDetails = false
+        var showingAssistant = false
+    }
+    struct Decks: Equatable {
+        var decks: [Deck] = []
+        var canBuildDeck = false
+        var hasSavableContent = false
+    }
+    struct Review: Equatable {
+        var isEditingVisually = true
+        var isEditingPrimaryDocument = true
+        var canMarkSelectionAsReviewed = false
+    }
+
+    var surfaceState: Surface { Surface(surface: surface, supportsVisual: supportsVisual) }
+    var sidePanes: SidePanes { SidePanes(showsDetails: showsDetails, showingAssistant: showingAssistant) }
+    var deckState: Decks { Decks(decks: decks, canBuildDeck: canBuildDeck, hasSavableContent: hasSavableContent) }
+    var reviewState: Review {
+        Review(
+            isEditingVisually: isEditingVisually, isEditingPrimaryDocument: isEditingPrimaryDocument,
+            canMarkSelectionAsReviewed: canMarkSelectionAsReviewed
+        )
+    }
+}
+
+/// The Workspace menu's rows, and what it may do: shared by the toolbar's
+/// menu and the tab bar's, so the two cannot drift apart.
+fileprivate struct WritingWorkspaceMenuState: Equatable {
+    struct Trashable: Equatable {
+        let id: String
+        let title: String
+    }
+
+    var rows: [WritingWorkspaceTabs.MenuRow] = []
+    var trashable: Trashable?
+    var isAvailable = false
+}
+
+/// What the toolbar's controls do in the editor in front. Empty while no
+/// editor holds the toolbar.
+fileprivate struct WritingEditorToolbarActions {
+    var showHistory: () -> Void = {}
+    var selectTab: (String?) -> Void = { _ in }
+    var newFile: () -> Void = {}
+    var trash: (String) -> Void = { _ in }
+    var openOtherFile: () -> Void = {}
+    var revealWorkspace: () -> Void = {}
+    var setSurface: (DevotionalEditorMode) -> Void = { _ in }
+    var setDetails: (Bool) -> Void = { _ in }
+    var setAssistant: (Bool) -> Void = { _ in }
+    /// A linked deck by id, or nil to build one.
+    var openDeck: (String?) -> Void = { _ in }
+    var markSelectionAsReviewed: () -> Void = {}
+    var markAllAsReviewed: () -> Void = {}
+    var restoreOriginalWording: () -> Void = {}
+    /// Forward, or back.
+    var stepToChange: (Bool) -> Void = { _ in }
+    /// Runs the host's Done once the editor has let its page go.
+    var done: (@escaping () -> Void) -> Void = { $0() }
+}
+
+/// The writing editor's toolbar, its state and its actions, kept by the view
+/// that hosts the editor and handed to the editor in front, which claims it
+/// as it loads and gives it up as it goes.
+///
+/// Each writing gets an editor of its own (`editorIdentity`), and SwiftUI
+/// makes every toolbar item declared inside that editor again with it,
+/// whoever declares it and whatever it shows, explicit ids or not: about
+/// 64 ms of the 155 ms that opening a writing took. Items the host declares
+/// are kept. So the host declares the toolbar (`WritingEditorToolbar`), and
+/// the editor hands it what to show and what to do.
+///
+/// Claimed by token: the editor going can disappear after the next has
+/// appeared and claimed it, and must not take it back from that one.
+@MainActor @Observable
+final class WritingEditorChrome {
+    /// What the editor in front last published, whole, to compare the next
+    /// with. Not watched: each control watches only its part of it, below,
+    /// so a Details toggle draws the side-pane toggles and nothing else.
+    @ObservationIgnored private var state = WritingEditorToolbarState()
+    fileprivate private(set) var historyEnabled = false
+    fileprivate private(set) var workspace = WritingWorkspaceMenuState()
+    fileprivate private(set) var surface = WritingEditorToolbarState.Surface()
+    fileprivate private(set) var sidePanes = WritingEditorToolbarState.SidePanes()
+    fileprivate private(set) var decks = WritingEditorToolbarState.Decks()
+    fileprivate private(set) var reviewState = WritingEditorToolbarState.Review()
+    /// Adds or removes an item, so the toolbar is declared again only when
+    /// it changes.
+    fileprivate private(set) var showsReview = false
+    fileprivate private(set) var review: WritingReviewSession?
+    fileprivate private(set) var isHeld = false
+    @ObservationIgnored fileprivate private(set) var actions = WritingEditorToolbarActions()
+    @ObservationIgnored private var holder: UUID?
+
+    init() {}
+
+    fileprivate func claim(
+        _ token: UUID, state: WritingEditorToolbarState,
+        actions: WritingEditorToolbarActions, review: WritingReviewSession
+    ) {
+        holder = token
+        self.actions = actions
+        if self.review !== review { self.review = review }
+        if !isHeld { isHeld = true }
+        publish(state, from: token)
+    }
+
+    fileprivate func publish(_ state: WritingEditorToolbarState, from token: UUID) {
+        guard holder == token, state != self.state else { return }
+        self.state = state
+        update(\.historyEnabled, state.historyEnabled)
+        update(\.workspace, state.workspace)
+        update(\.surface, state.surfaceState)
+        update(\.sidePanes, state.sidePanes)
+        update(\.decks, state.deckState)
+        update(\.reviewState, state.reviewState)
+        update(\.showsReview, state.showsReview)
+    }
+
+    /// Set only when it differs: a set of an equal value still draws every
+    /// view that watches it.
+    private func update<Value: Equatable>(_ key: ReferenceWritableKeyPath<WritingEditorChrome, Value>, _ value: Value) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
+    }
+
+    /// The items stay, disabled, until the next editor claims them, so the
+    /// toolbar keeps the same items throughout.
+    fileprivate func release(_ token: UUID) {
+        guard holder == token else { return }
+        holder = nil
+        actions = WritingEditorToolbarActions()
+        review = nil
+        isHeld = false
+    }
+
+    /// The host's Done, run once the editor in front has let its page go.
+    func done(_ action: @escaping () -> Void) {
+        if holder == nil { action() } else { actions.done(action) }
+    }
+}
+
+/// Hands the frame's toolbar this editor's state as it changes.
+fileprivate struct WritingEditorChromeFeed: ViewModifier {
+    let chrome: WritingEditorChrome?
+    let token: UUID
+    let state: WritingEditorToolbarState
+
+    func body(content: Content) -> some View {
+        content.onChange(of: state, initial: true) { _, state in
+            chrome?.publish(state, from: token)
+        }
+    }
+}
+
+/// The writing editor's toolbar. No Save button: the writing saves itself
+/// 1.5 seconds after a change, a workspace file 900 ms after one, and
+/// everything on the way out; the status bar under the writing says which
+/// of those states it is in, and the conflict buttons live there too. ⌘S is
+/// kept as a File menu command (`writingSave`), because the shortcut is a
+/// reflex and one that beeps reads as work not saved.
+///
+/// Declared by the view that hosts the editor, never inside the editor
+/// (`WritingEditorChrome`). Each item's content is a view of its own that
+/// reads the chrome, so a change draws that item alone.
+struct WritingEditorToolbar: ToolbarContent {
+    let chrome: WritingEditorChrome
+    /// The way back from editing, where the host offers one.
+    let done: WritingEditorDone?
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigation) { WritingHistoryButton(chrome: chrome) }
+        ToolbarItem(placement: .navigation) { WritingWorkspaceToolbarMenu(chrome: chrome) }
+        ToolbarItem { WritingSurfacePicker(chrome: chrome) }
+        // The side pane's two kinds, named, together: two small unlabelled
+        // icons were hunted for. One pressed shows its pane; pressed again,
+        // it closes.
+        ToolbarItem { WritingSidePaneToggles(chrome: chrome) }
+        if chrome.showsReview {
+            ToolbarItem { WritingReviewToolbarControl(chrome: chrome) }
+        }
+        ToolbarItem { WritingDeckToolbarControl(chrome: chrome) }
+        // The way out where the way in was, at the right; its shortcut is
+        // Edit's (⇧⌘E: ⌘↩ is the editor's, ⌘E is Use Selection for Find).
+        if let done {
+            WritingDoneToolbarItem(done: WritingEditorDone(help: done.help) { chrome.done(done.action) })
+        }
+    }
+}
+
+fileprivate struct WritingHistoryButton: View {
+    let chrome: WritingEditorChrome
+
+    var body: some View {
+        let enabled = chrome.isHeld && chrome.historyEnabled
+        Button {
+            chrome.actions.showHistory()
+        } label: {
+            Label("History", systemImage: "clock.arrow.circlepath")
+        }
+        .fittingToolbarLabel()
+        .accessibilityLabel("Revision History")
+        .disabled(!enabled)
+        .help(chrome.historyEnabled
+            ? "Review or restore revisions for this Markdown file"
+            : "Revision history is available for Markdown workspace files")
+    }
+}
+
+fileprivate struct WritingWorkspaceToolbarMenu: View {
+    let chrome: WritingEditorChrome
+
+    var body: some View {
+        Menu("Workspace", systemImage: "folder") {
+            WritingWorkspaceFilesMenuItems(state: chrome.workspace) { chrome.actions }
+        }
+        .fittingToolbarLabel()
+        .disabled(!chrome.isHeld)
+        .help("Companion files in this writing's workspace")
+    }
+}
+
+/// The writing's files as its tabs name them, closed ones included, then
+/// the ways to add one. The Finder panel and Reveal come last: they reach
+/// the whole workspace, which is seldom what is wanted.
+fileprivate struct WritingWorkspaceFilesMenuItems: View {
+    let state: WritingWorkspaceMenuState
+    /// Asked as an item is chosen, not as the menu is drawn: in the toolbar,
+    /// the next editor can take it over with the same rows, which draws
+    /// nothing again, and a menu holding the last editor's actions would act
+    /// on the editor that just went.
+    let actions: () -> WritingEditorToolbarActions
+
+    var body: some View {
+        Section("This Writing’s Files") {
+            ForEach(state.rows) { row in
+                // A checkmark on the tabs shown; choosing any row brings it
+                // to the front, opening its tab if it was closed.
+                Toggle(isOn: Binding(get: { row.isShown }, set: { _ in actions().selectTab(row.tab) })) {
+                    Text(row.changedWhileClosed ? "\(row.title) — changed" : row.title)
+                }
+            }
+        }
+        Divider()
+        Button("New Markdown File…", systemImage: "doc.badge.plus") {
+            actions().newFile()
+        }
+        if let trashable = state.trashable {
+            Button("Move “\(trashable.title)” to Trash…", systemImage: "trash") { actions().trash(trashable.id) }
+        }
+        Divider()
+        Button("Open Other File…", systemImage: "folder.badge.plus") {
+            actions().openOtherFile()
+        }
+        .disabled(!state.isAvailable)
+        Button("Reveal Workspace in Finder", systemImage: "folder") {
+            actions().revealWorkspace()
+        }
+        .disabled(!state.isAvailable)
+    }
+}
+
+fileprivate struct WritingSurfacePicker: View {
+    let chrome: WritingEditorChrome
+
+    var body: some View {
+        let supportsVisual = chrome.surface.supportsVisual
+        LampSegmentedPicker(
+            "Writing Surface",
+            selection: Binding(get: { chrome.surface.surface }, set: { chrome.actions.setSurface($0) }),
+            items: DevotionalEditorMode.allCases.map { .init(id: $0, title: $0.title) }
+        )
+        .controlSize(.small)
+        .disabled(!chrome.isHeld || !supportsVisual)
+        .help(supportsVisual
+            ? "Choose the writing surface"
+            : "Plain text files use the Markdown editor")
+    }
+}
+
+fileprivate struct WritingSidePaneToggles: View {
+    let chrome: WritingEditorChrome
+    @AppStorage(AIFeatures.key) private var aiFeaturesEnabled = AIFeatures.defaultValue
+
+    var body: some View {
+        let state = chrome.sidePanes
+        ControlGroup {
+            Toggle(isOn: Binding(get: { state.showsDetails }, set: { chrome.actions.setDetails($0) })) {
+                Label("Details", systemImage: "info.circle")
+            }
+            .tint(Color.lampAccentMuted)
+            .help(state.showsDetails ? "Hide details" : "Show details")
+            if aiFeaturesEnabled {
+                Toggle(isOn: Binding(get: { state.showingAssistant }, set: { chrome.actions.setAssistant($0) })) {
+                    Label("Assistant", systemImage: "sparkles")
+                }
+                .tint(Color.lampAccentMuted)
+                .help(state.showingAssistant ? "Hide the assistant" : "Show the assistant")
+            }
+        }
+        .fittingToolbarLabel()
+        .disabled(!chrome.isHeld)
+        // Shown on as a neutral pressed state, as Pages and Notes show
+        // their inspectors, not in the accent: a red disc in the title
+        // bar outshouted the writing beneath it. Strong enough to read
+        // as on in dark mode, where the secondary grey did not.
+        .tint(Color.primary.opacity(0.55))
+    }
+}
+
+/// How much is still to read, and the clears that do not need a paragraph:
+/// the selection, or everything. A view of its own, which is all a change of
+/// the marks drawn draws again (`WritingReviewSession`).
+fileprivate struct WritingReviewToolbarControl: View {
+    let chrome: WritingEditorChrome
+
+    var body: some View {
+        if let session = chrome.review {
+            control(session, chrome.reviewState) { chrome.actions }
+        }
+    }
+
+    /// `actions` is asked as an item is chosen (`WritingWorkspaceFilesMenuItems`).
+    private func control(
+        _ session: WritingReviewSession, _ state: WritingEditorToolbarState.Review,
+        _ actions: @escaping () -> WritingEditorToolbarActions
+    ) -> some View {
+        // Whether the warning applies: only where the page is what is
+        // drawing the marks. In the Markdown editor they are drawn from
+        // ranges, with no Markdown to parse and nothing to refuse, so an
+        // answer the hidden page gave about its own copy says nothing about
+        // what the writer is looking at.
+        let unshown = session.isUnshown && state.isEditingVisually
+        // Unshown, and none of them drawn either.
+        let noneShown = unshown && !session.isPartlyShown
+        return Menu {
+            Button("Mark Selection as Reviewed") { actions().markSelectionAsReviewed() }
+                .disabled(!state.canMarkSelectionAsReviewed)
+            Button("Mark All as Reviewed") { actions().markAllAsReviewed() }
+            Divider()
+            // Enabled by what was last drawn, which says whether anything
+            // can come back; which passages, and whether this selection
+            // holds one that cannot, is the record's to answer when pressed.
+            Button("Restore Original Wording…") { actions().restoreOriginalWording() }
+                .disabled(session.restorable.isEmpty)
+            Divider()
+            // Both step by the page's own marks while it is showing, so
+            // neither can go anywhere when it has refused them all; with
+            // some drawn, they step through those.
+            Button("Next Change") { actions().stepToChange(true) }
+                .disabled(session.ranges.isEmpty || noneShown)
+            Button("Previous Change") { actions().stepToChange(false) }
+                .disabled(session.ranges.isEmpty || noneShown)
+        } label: {
+            // Named for what it counts, and marked when none of it can
+            // be drawn where it belongs: a document that looks unchanged
+            // tells the writer the opposite of the truth.
+            Label(
+                session.count == 1 ? "1 to Review" : "\(session.count) to Review",
+                systemImage: unshown ? "exclamationmark.circle" : "checkmark.circle"
+            )
+        }
+        .fittingToolbarLabel()
+        .disabled(!chrome.isHeld)
+        // Named for what it counts, so a writer moving between the writing
+        // and a document can see the count is a different one.
+        .help(Self.help(session, unshown: unshown, isEditingPrimaryDocument: state.isEditingPrimaryDocument))
+    }
+
+    private static func help(_ session: WritingReviewSession, unshown: Bool, isEditingPrimaryDocument: Bool) -> String {
+        if unshown, session.isPartlyShown {
+            // Next Change steps through those that are drawn; the rest are
+            // in the Markdown, where the record draws them all.
+            return """
+                Passages the assistant changed. Some of them this editor cannot mark \
+                in place, so what is marked here is not all of it: write in Markdown \
+                to see every one.
+                """
+        }
+        if unshown {
+            // Not "use Next Change": that asks the page where its next
+            // mark is, and the page has none — it is why this is being
+            // said at all. Markdown draws them from the record itself,
+            // which is where they can be read and cleared.
+            return """
+                \(session.count == 1 ? "A passage" : "Passages") the assistant changed \
+                that this editor cannot mark in place. Write in Markdown to see \
+                \(session.count == 1 ? "it" : "them") in the text.
+                """
+        }
+        return isEditingPrimaryDocument
+            ? "Passages the assistant changed that you have not read yet"
+            : "Passages the assistant changed in this document that you have not read yet"
+    }
+}
+
+fileprivate struct WritingDeckToolbarControl: View {
+    let chrome: WritingEditorChrome
+
+    var body: some View {
+        let state = chrome.decks
+        Group {
+            if state.decks.count > 1 {
+                Menu("Presentation Decks", systemImage: LinkedPresentationDeckLookup.systemImage) {
+                    ForEach(state.decks) { deck in
+                        Button(deck.title) { chrome.actions.openDeck(deck.id) }
+                    }
+                }
+                .help("Open a presentation deck linked to this writing")
+            } else if let deck = state.decks.first {
+                Button("Open Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
+                    chrome.actions.openDeck(deck.id)
+                }
+                .help("Open the presentation deck linked to this writing")
+            } else {
+                Button("Build Presentation Deck", systemImage: LinkedPresentationDeckLookup.systemImage) {
+                    chrome.actions.openDeck(nil)
+                }
+                .disabled(!state.canBuildDeck)
+                .help(state.hasSavableContent
+                    ? "Build a presentation deck accompanying this writing"
+                    : "Add writing content before building a presentation deck")
+            }
+        }
+        .disabled(!chrome.isHeld)
+    }
+}
 
 /// Done, last in the toolbar and in a group of its own.
 struct WritingDoneToolbarItem: ToolbarContent {

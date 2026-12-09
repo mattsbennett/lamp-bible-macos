@@ -217,6 +217,9 @@ struct DevotionalsView: View {
     /// a window of its own (owner, Nov 2026).
     @State private var editing: DevotionalEditorRequest?
     @State private var layout = WritingInPlaceLayout()
+    /// The editor's toolbar, declared here and kept from one writing to the
+    /// next (`WritingEditorChrome`).
+    @State private var editorChrome = WritingEditorChrome()
     @EnvironmentObject private var model: LibraryModel
     @AppStorage("devotional.fontSize")
     private var devotionalFontSize = LampTextScale.writingReadingText.defaultValue
@@ -403,6 +406,7 @@ struct DevotionalsView: View {
                     if let request = editing {
                         InPlaceWritingEditor(request: request, editing: $editing)
                             .id(request.editorIdentity)
+                            .environment(editorChrome)
                             .onPreferenceChange(WritingAssistantOpenKey.self) { open in
                                 withAnimation(.lampPaneReveal) { layout.setAssistantOpen(open) }
                             }
@@ -448,6 +452,10 @@ struct DevotionalsView: View {
                 ToolbarItem(placement: .navigation) {
                     listToggle(systemImage: "sidebar.left")
                 }
+                WritingEditorToolbar(
+                    chrome: editorChrome,
+                    done: WritingEditorDone(help: "Stop editing and read the writing") { editing = nil }
+                )
             } else {
                 ToolbarItemGroup {
                     if showsWritingList, devotionalCollections.count > 1 || !devotionalSeries.isEmpty {
@@ -481,6 +489,22 @@ struct DevotionalsView: View {
             takeRequestedDevotional()
             selectFirstIfNeeded()
         }
+        #if DEBUG || LAMP_MEASURE
+        .onAppear {
+            LampMeasure.writingListAppeared(LampMeasure.ListControls(
+                editableIDs: {
+                    writingListSections(from: filteredDevotionals)
+                        .flatMap(\.devotionals).filter(\.isEditable).map(\.id)
+                },
+                select: { selection = $0 },
+                edit: { id in beginEditing(model.devotionals.first { $0.id == id }) },
+                // Through Done, which reads the page's text before closing.
+                stopEditing: { editorChrome.done { editing = nil } },
+                isEditing: { editing != nil },
+                revision: { model.devotionalsRevision }
+            ))
+        }
+        #endif
         .onChange(of: initialDevotionalID) { _, _ in takeRequestedDevotional() }
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
         .onChange(of: model.devotionals) { _, _ in selectFirstIfNeeded() }
@@ -2405,7 +2429,9 @@ private struct InPlaceWritingEditor: View {
 
     var body: some View {
         WritingEditor(request: request)
-            // The editor puts Done last in its toolbar.
+            // For an editor turned away because another has the writing,
+            // which goes at once. Done in the toolbar is the section's own
+            // (`WritingEditorToolbar`).
             .environment(\.writingEditorDone, WritingEditorDone(help: "Stop editing and read the writing") {
                 editing = nil
             })

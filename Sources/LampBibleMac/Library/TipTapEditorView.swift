@@ -755,12 +755,24 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
     /// load, and a page let go then is not read (`detach`), so a formatting
     /// command followed at once by a tab switch would be lost. Reporting ready
     /// only now leaves the host nothing to send in that time.
-    private func contentDidLoad() {
+    /// `succeeded`: the text went in, as against a load given up on.
+    private func contentDidLoad(succeeded: Bool) {
         let isFirst = !hasLoadedContent
         hasLoadedContent = true
         if isFirst, documentKey != nil { reportReady() }
         #if DEBUG || LAMP_MEASURE
-        if isFirst, let documentKey, let webView { LampMeasure.writingPageLoaded(webView, documentKey: documentKey) }
+        // As the text goes in, not as the page is shown: the measures' windows
+        // are see-through, where WebKit sends no first paint and a page shows
+        // only by its fallback (`scheduleRevealFallback`), so a time to the
+        // showing would time the fallback. Every load that went in, with
+        // whether it carried text: a page can take an empty document before
+        // the writing's own arrives. A load given up on is not reported.
+        if succeeded, let documentKey, let webView {
+            LampMeasure.writingPageLoaded(
+                webView, documentKey: documentKey, isFirst: isFirst,
+                hasText: !(markdownAsLoaded ?? "").isEmpty
+            )
+        }
         #endif
     }
 
@@ -922,7 +934,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
                 return
             }
             self.markdownAsLoaded = Self.nativeText(editorMarkdown)
-            self.contentDidLoad()
+            self.contentDidLoad(succeeded: true)
             self.loadAttempts = 0
             self.applyReviewMarks()
             self.applyPendingReveal()
@@ -939,7 +951,7 @@ final class TipTapEditorCoordinator: NSObject, WKScriptMessageHandler, WKNavigat
         loadAttempts += 1
         page?.markUnfitForReuse()
         guard loadAttempts <= 1 else {
-            contentDidLoad()
+            contentDidLoad(succeeded: false)
             updateVisibility()
             return
         }

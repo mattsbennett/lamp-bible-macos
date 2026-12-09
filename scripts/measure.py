@@ -34,7 +34,8 @@ n, median, p90, min and max, in milliseconds.
 - --work must be outside ~/Documents (a copy reading there asks for access
   at every launch), and is kept between runs for its derived data.
 
-Adding a measure: an entry in `LampMeasure.measures` and a line in MEASURES.
+Adding a measure: an entry in `LampMeasure.measures` (or its writing or browse
+lists) and a line in MEASURES.
 """
 
 import argparse
@@ -56,6 +57,13 @@ MEASURES = [
     ("studio-drag", 1),
     ("studio-first-draw", 6),
     ("studio-first-draw-later", 6),
+    # Stepping through the writing list (`LampMeasure.browseMeasures`). They
+    # write nothing, and those that edit fail if anything was written; before
+    # the measures that type or write into the clone, so they step through the
+    # writings as the library has them.
+    ("writing-browse-reading", 1),
+    ("writing-browse", 1),
+    ("writing-browse-held", 1),
     ("writing-typing", 1),
     ("writing-typing-varied", 1),
     ("writing-typing-unmarked", 1),

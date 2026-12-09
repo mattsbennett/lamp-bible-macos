@@ -369,10 +369,10 @@ enum LampMeasure {
 
     /// Called once the library has been read and its window shows it: the
     /// first call of a measuring launch runs its measure.
-    static func libraryLoaded(root: URL, openWindow: OpenWindowAction) {
+    static func libraryLoaded(root: URL, openWindow: OpenWindowAction, showWriting: @escaping @MainActor () -> Void) {
         guard let launch, !started else { return }
         started = true
-        Task { @MainActor in await run(launch, root: root, openWindow: openWindow) }
+        Task { @MainActor in await run(launch, root: root, openWindow: openWindow, showWriting: showWriting) }
     }
 
     /// Called by Studio whenever its deck or designer changes: Studio is
@@ -395,7 +395,9 @@ enum LampMeasure {
         syncingMeasures.contains(launch?.measure ?? "") ? .seconds(420) : .seconds(120)
     }
 
-    private static func run(_ launch: Launch, root: URL, openWindow: OpenWindowAction) async {
+    private static func run(
+        _ launch: Launch, root: URL, openWindow: OpenWindowAction, showWriting: @MainActor () -> Void
+    ) async {
         // None once the run has finished: a window showed before the library
         // was read.
         guard let recorder else { return }
@@ -420,6 +422,13 @@ enum LampMeasure {
                 root, fixedHome: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"], realHome: realHome()
             ) else {
                 throw MeasureError("the library \(root.path) isn't inside CFFIXED_USER_HOME: measures run only on a clone")
+            }
+            if let measure = browseMeasures.first(where: { $0.name == launch.measure }) {
+                try await pause(.seconds(3))
+                try await browse(measure, root: root, showWriting: showWriting, recorder: recorder)
+                watchdog.cancel()
+                finish(failed: nil)
+                return
             }
             if let measure = writingMeasures.first(where: { $0.name == launch.measure }) {
                 try await pause(.seconds(3))
@@ -516,6 +525,21 @@ enum LampMeasure {
         }
     }
 
+    /// Runs `body` once, as the main run loop next goes to sleep: after the
+    /// turn in which it is asked, and after SwiftUI and Core Animation have
+    /// committed what that turn changed (their observers run before this
+    /// one's, at `Int.max`). A block queued on the main queue instead can run
+    /// in the same turn, before the commit.
+    static func onNextIdle(_ body: @escaping @MainActor (ContinuousClock.Instant) -> Void) {
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.beforeWaiting.rawValue, false, Int.max
+        ) { _, _ in
+            let now = ContinuousClock.now
+            MainActor.assumeIsolated { body(now) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
     nonisolated static func milliseconds(_ duration: Duration) -> Double {
         Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
     }
@@ -558,21 +582,31 @@ extension LampMeasure {
         /// A sample begun now: each stage it reaches is written as the time
         /// since.
         func begin() -> Sample {
+            begin(at: .now)
+        }
+
+        /// A sample timed from `start`, which may be past: a step that was
+        /// due then, and ran late because the main thread was busy.
+        func begin(at start: ContinuousClock.Instant) -> Sample {
             count += 1
             let id = signposter.makeSignpostID()
             let state = signposter.beginInterval("sample", id: id, "\(self.measure, privacy: .public) \(self.count)")
-            return Sample(recorder: self, number: count, id: id, state: state)
+            return Sample(recorder: self, number: count, id: id, state: state, start: start)
         }
 
         @MainActor
         final class Sample {
-            let start = ContinuousClock.now
+            let start: ContinuousClock.Instant
             private let recorder: Recorder
             private let number: Int
             private let id: OSSignpostID
             private var state: OSSignpostIntervalState?
 
-            fileprivate init(recorder: Recorder, number: Int, id: OSSignpostID, state: OSSignpostIntervalState) {
+            fileprivate init(
+                recorder: Recorder, number: Int, id: OSSignpostID, state: OSSignpostIntervalState,
+                start: ContinuousClock.Instant
+            ) {
+                self.start = start
                 self.recorder = recorder
                 self.number = number
                 self.id = id
@@ -802,12 +836,289 @@ extension LampMeasure {
     }
 }
 
+// MARK: - Browsing writings
+
+extension LampMeasure {
+    /// Stepping through the writing list in the library window: rows chosen
+    /// one after another, as a reader clicks down the list or holds an arrow
+    /// key, with the first row's editor open (`edits`) or not.
+    struct BrowseMeasure {
+        let name: String
+        let edits: Bool
+        /// The pause before each row is chosen.
+        let gap: Duration
+    }
+
+    static let browseMeasures: [BrowseMeasure] = [
+        // Twelve rows, 600 ms apart, read: each timed from its choosing to the
+        // main thread next going idle ("drawn").
+        BrowseMeasure(name: "writing-browse-reading", edits: false, gap: .milliseconds(600)),
+        // The same with the first row being edited, so each row chosen opens
+        // an editor of its own: "drawn", then "text", its page showing the
+        // writing. Nothing may be written to the clone (`LibraryState`).
+        BrowseMeasure(name: "writing-browse", edits: true, gap: .milliseconds(600)),
+        // Twelve rows 40 ms apart, as a held arrow key would choose them, but
+        // chosen directly, not through the list's arrow-key handling or its
+        // scrolling; editing, timed as one:
+        // from the last row being due to its "drawn", and to "settled", its
+        // page showing its text; the pages loaded are noted. Nothing may be
+        // written.
+        BrowseMeasure(name: "writing-browse-held", edits: true, gap: .milliseconds(40)),
+    ]
+
+    /// What the harness may do in the library window's writing list, handed
+    /// over as the list appears.
+    struct ListControls {
+        /// The writings that can be edited, in the list's order.
+        let editableIDs: @MainActor () -> [String]
+        /// Chooses a row, as a click does.
+        let select: @MainActor (String) -> Void
+        /// Edits a writing in place, as Edit does.
+        let edit: @MainActor (String) -> Void
+        /// Stops editing, as Done does.
+        let stopEditing: @MainActor () -> Void
+        /// Whether a writing is being edited in place.
+        let isEditing: @MainActor () -> Bool
+        /// The library model's count of writing changes.
+        let revision: @MainActor () -> Int
+    }
+
+    private static var listControls: ListControls?
+    private static var listWaiter: CheckedContinuation<ListControls, Never>?
+
+    /// Called by the library window's writing list as it appears.
+    static func writingListAppeared(_ controls: ListControls) {
+        guard launch != nil else { return }
+        listControls = controls
+        if let waiter = listWaiter {
+            listWaiter = nil
+            waiter.resume(returning: controls)
+        }
+    }
+
+    private static func browse(
+        _ measure: BrowseMeasure, root: URL, showWriting: () -> Void, recorder: Recorder
+    ) async throws {
+        // The list's controls as last registered, if Writing is already
+        // showing: choosing it again would not make it appear again.
+        showWriting()
+        let list: ListControls
+        if let registered = listControls {
+            list = registered
+        } else {
+            list = await withCheckedContinuation { continuation in listWaiter = continuation }
+        }
+        // The writings are read after the reader is ready, and may not be
+        // listed yet.
+        var editable = list.editableIDs()
+        let listDeadline = ContinuousClock.now + .seconds(30)
+        while editable.count < 4, ContinuousClock.now < listDeadline {
+            try await pause(.milliseconds(250))
+            editable = list.editableIDs()
+        }
+        guard editable.count >= 4 else {
+            throw MeasureError("the clone's list has \(editable.count) writings to edit; it needs four")
+        }
+        // The first thirteen with text in the list's order, with the longest
+        // writing among them: the first is where the stepping starts. Not an
+        // empty one, whose page has no text to wait for (`writingPageLoaded`).
+        let writings = try await LampLibrary(rootURL: root).personalDevotionals()
+        // By its text, not its bytes: a body of white space loads as an
+        // empty document.
+        let withText = Set(writings.filter {
+            !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.map(\.id))
+        editable = editable.filter(withText.contains)
+        guard editable.count >= 4 else {
+            throw MeasureError("the clone's list has \(editable.count) writings with text to edit; it needs four")
+        }
+        var rows = Array(editable.prefix(13))
+        if let longest = writings.filter({ editable.contains($0.id) })
+            .max(by: { $0.content.utf8.count < $1.content.utf8.count }), !rows.contains(longest.id) {
+            rows[rows.count - 1] = longest.id
+        }
+        recorder.note([
+            "rows": rows.count - 1,
+            "longest bytes": writings.map(\.content.utf8.count).max() ?? 0,
+            "gap ms": milliseconds(measure.gap),
+        ])
+
+        // Taken before the first editor opens, so a write made by opening a
+        // writing is caught for the first row too.
+        let before = try LibraryState(root: root, revision: list.revision())
+        list.select(rows[0])
+        var window: NSWindow?
+        if measure.edits {
+            window = await page(for: nil, writing: rows[0]) { list.edit(rows[0]) }.window
+        }
+        // The toolbar's items, kept from one writing to the next. The items
+        // themselves, held until compared: an item freed in a switch could
+        // leave its address to its replacement.
+        func toolbarItems() -> [NSToolbarItem] {
+            window?.toolbar?.items ?? []
+        }
+        var itemsKept: [Int] = []
+        var itemsShown: [Int] = []
+        try await pause(.seconds(2))
+        let pagesBefore = pagesLoaded
+
+        let steps = rows.dropFirst()
+        // Each row is due a gap after the last was due, not after it was
+        // drawn: a held key repeats at its own rate, and repeats that arrive
+        // while the main thread is busy run back to back once it is free.
+        // Each is timed from when it was due, so the sleep is asked to wake
+        // on time: the system's default slack, counted in every sample, added
+        // about 10 ms to each.
+        let clock = ContinuousClock()
+        var due = clock.now
+        for (index, id) in steps.enumerated() {
+            due += measure.gap
+            try await clock.sleep(until: due, tolerance: .zero)
+            let isLast = index == steps.count - 1
+            // Held, the rows before the last are chosen and not timed: rows
+            // chosen while the main thread is busy are drawn together, if at
+            // all, so a time for each would count rows never drawn.
+            if measure.gap < .milliseconds(300), !isLast {
+                list.select(id)
+                // A turn of its own, as AppKit gives each key event: rows
+                // chosen back to back in one turn never reached the list's
+                // handler, which saw only a selection the table wrote back.
+                await mainQueueTurn()
+                continue
+            }
+            let sample = recorder.begin(at: due)
+            if measure.edits, measure.gap >= .milliseconds(300) || isLast {
+                let itemsBefore = toolbarItems()
+                // The page's load is waited on from before the choosing, so a
+                // page that loads at once is not missed; and only this
+                // writing's, so a page still loading for the last is not
+                // taken for it.
+                // Ended once both stages are in, in whichever order they come:
+                // the page can report its text before the main thread goes
+                // idle.
+                var stagesLeft = 2
+                let reached = { (stage: String, at: ContinuousClock.Instant) in
+                    sample.reach(stage, at: at)
+                    stagesLeft -= 1
+                    if stagesLeft == 0 { sample.end() }
+                }
+                _ = await page(for: nil, writing: id) {
+                    onNextIdle { reached("drawn", $0) }
+                    list.select(id)
+                }
+                reached(measure.gap >= .milliseconds(300) ? "text" : "settled", .now)
+                let itemsAfter = toolbarItems()
+                itemsKept.append(itemsAfter.filter { item in itemsBefore.contains { $0 === item } }.count)
+                itemsShown.append(itemsAfter.count)
+                // Paced, the next row is due a gap after this one's page
+                // showed: a page slower than the gap would otherwise charge
+                // its wait to the next row.
+                if measure.gap >= .milliseconds(300) { due = clock.now }
+            } else {
+                // Not awaited: the next row is due on its own time.
+                onNextIdle {
+                    sample.reach("drawn", at: $0)
+                    sample.end()
+                }
+                list.select(id)
+            }
+        }
+        // The last row's "drawn", made as the main thread next goes idle,
+        // before the samples are counted.
+        try await pause(.milliseconds(200))
+        recorder.note([
+            "pages loaded": pagesLoaded - pagesBefore,
+            "toolbar items kept": itemsKept,
+            "toolbar items shown": itemsShown,
+        ])
+
+        guard measure.edits else { return }
+        // Then the last editor closed, as Done closes it, and the editors'
+        // leaving saves given time to land: a save made only on leaving is
+        // caught for the last row too.
+        list.stopEditing()
+        // Done reads the page before it closes the editor, and the editor's
+        // closing save is counted only as it goes: wait for it to go.
+        let closeDeadline = ContinuousClock.now + .seconds(10)
+        while list.isEditing() {
+            guard ContinuousClock.now < closeDeadline else {
+                throw MeasureError("the last editor was still open ten seconds after Done")
+            }
+            try await pause(.milliseconds(50))
+        }
+        await mainQueueTurn()
+        try await pause(.seconds(3))
+        guard LampPendingWrites.shared.isQuiet else {
+            throw MeasureError("writes were still in flight three seconds after the last row")
+        }
+        let after = try LibraryState(root: root, revision: list.revision())
+        let changes = before.changes(to: after)
+        guard changes.isEmpty else {
+            throw MeasureError("stepping through writings wrote to the library: \(changes.joined(separator: "; "))")
+        }
+        recorder.note(["library unchanged": true])
+    }
+
+    /// What a browse must leave as it was: the library model's count of
+    /// writing changes, and the path, size and date of every file under the
+    /// library root but SQLite's shared-memory index.
+    struct LibraryState {
+        let revision: Int
+        let files: [String: String]
+
+        init(root: URL, revision: Int) throws {
+            self.revision = revision
+            var files: [String: String] = [:]
+            let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+            guard let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else {
+                throw MeasureError("can't list \(root.path)")
+            }
+            let prefix = root.standardizedFileURL.path + "/"
+            // Not the derived indexes: a Strong's index rebuilt in the
+            // background after launch is no writing's doing.
+            for case let url as URL in walk where !url.lastPathComponent.hasSuffix("-shm")
+                && !url.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/Indexes/") {
+                // A URL caches its values; each walk makes new ones.
+                let values = try url.resourceValues(forKeys: Set(keys))
+                guard values.isRegularFile == true else { continue }
+                let path = url.standardizedFileURL.path.replacingOccurrences(of: prefix, with: "")
+                let date = values.contentModificationDate?.timeIntervalSince1970 ?? 0
+                files[path] = "\(values.fileSize ?? -1) bytes, \(date)"
+            }
+            self.files = files
+        }
+
+        func changes(to after: LibraryState) -> [String] {
+            var found: [String] = []
+            if after.revision != revision { found.append("writing revision \(revision) → \(after.revision)") }
+            for path in Set(files.keys).union(after.files.keys).sorted() where files[path] != after.files[path] {
+                found.append("\(path): \(files[path] ?? "absent") → \(after.files[path] ?? "absent")")
+            }
+            return found
+        }
+    }
+}
+
 // MARK: - Writing
 
 extension LampMeasure {
-    private static var writingWaiter: (document: String, continuation: CheckedContinuation<WKWebView, Never>)?
+    private static var writingWaiter: (
+        document: String, writing: String?, continuation: CheckedContinuation<WKWebView, Never>
+    )?
+    /// The writing each editor holds, by its part of its pages' keys
+    /// (`DevotionalEditorView.pageScope`), as each editor appears.
+    private static var editorWritings: [String: String] = [:]
+    /// The writing pages that have shown their text while a waiter for a
+    /// writing was not yet answered, by their editor's part of their keys: a
+    /// pooled page can load before its editor has appeared and said which
+    /// writing it holds. Let go once the waiter is answered, so no page is
+    /// kept alive past its editor.
+    private static var writingPages: [String: WKWebView] = [:]
     private static var markdownWaiter: CheckedContinuation<NSTextView, Never>?
     private static var editorControls: EditorControls?
+    /// Pages that have shown their text in this launch, the writing's own and
+    /// its documents', counted as `writingPageLoaded` hears of them.
+    private static var pagesLoaded = 0
 
     /// The name of the measure's document beside the writing, and of the
     /// second it is given so the tab rank holds more than one.
@@ -817,6 +1128,10 @@ extension LampMeasure {
     /// What the harness may do in the writing editor it opened, handed over
     /// as the editor appears.
     struct EditorControls {
+        /// The editor's part of its pages' keys, and the writing it was
+        /// asked for, if one that exists.
+        var pageScope = ""
+        var writingID: String?
         /// The documents beside the writing the editor holds, by id.
         let documentIDs: @MainActor () -> [String]
         /// Brings a document to the front, as its tab does; nil is the
@@ -830,14 +1145,35 @@ extension LampMeasure {
     static func writingEditorAppeared(_ controls: EditorControls) {
         guard launch != nil else { return }
         editorControls = controls
+        guard let writing = controls.writingID else { return }
+        editorWritings[controls.pageScope] = writing
+        if let waiter = writingWaiter, waiter.document == "#writing", waiter.writing == writing,
+           let webView = writingPages[controls.pageScope] {
+            writingWaiter = nil
+            writingPages = [:]
+            waiter.continuation.resume(returning: webView)
+        }
     }
 
-    /// Called by a writing editor's page once it first shows its document's
-    /// text: the page for the document the harness is waiting on, by the
-    /// end of its key (`DevotionalEditorView.pageKey`), is open and loaded.
-    static func writingPageLoaded(_ webView: WKWebView, documentKey: String) {
-        guard launch != nil, let waiter = writingWaiter, documentKey.hasSuffix("/" + waiter.document) else { return }
+    /// Called by a writing editor's page once its document's text has gone
+    /// in (a load given up on is not reported): the page for the document
+    /// the harness is waiting on, by the end of its key
+    /// (`DevotionalEditorView.pageKey`), is open and loaded.
+    static func writingPageLoaded(_ webView: WKWebView, documentKey: String, isFirst: Bool, hasText: Bool) {
+        guard launch != nil else { return }
+        if isFirst { pagesLoaded += 1 }
+        // Only a page holding text: an empty document taken before the
+        // writing's own is not its text shown. The harness opens no empty one.
+        guard hasText, let waiter = writingWaiter, documentKey.hasSuffix("/" + waiter.document) else { return }
+        if let writing = waiter.writing {
+            let scope = String(documentKey.dropLast(waiter.document.count + 1))
+            guard editorWritings[scope] == writing else {
+                writingPages[scope] = webView
+                return
+            }
+        }
         writingWaiter = nil
+        writingPages = [:]
         waiter.continuation.resume(returning: webView)
     }
 
@@ -850,10 +1186,13 @@ extension LampMeasure {
     }
 
     /// The page made for `document` (nil: the writing's own) once it shows
-    /// its text, after `ask` asks for it.
-    private static func page(for document: String?, _ ask: () -> Void) async -> WKWebView {
+    /// its text, after `ask` asks for it; only an editor of `writing`'s, if
+    /// one is named.
+    private static func page(
+        for document: String?, writing: String? = nil, _ ask: () -> Void
+    ) async -> WKWebView {
         await withCheckedContinuation { continuation in
-            writingWaiter = (document ?? "#writing", continuation)
+            writingWaiter = (document ?? "#writing", writing, continuation)
             ask()
         }
     }
@@ -862,8 +1201,11 @@ extension LampMeasure {
     /// once its page shows its text; then made ready for `surface`.
     static func openWriting(root: URL, openWindow: OpenWindowAction, surface: WritingSurface) async throws -> any TypingProbe {
         let writings = try await LampLibrary(rootURL: root).personalDevotionals()
-        guard let longest = writings.max(by: { $0.content.utf8.count < $1.content.utf8.count }) else {
-            throw MeasureError("the library has no writing to type in")
+        guard let longest = writings.max(by: { $0.content.utf8.count < $1.content.utf8.count }),
+              !longest.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // Not left to the watchdog: an empty page is never reported loaded
+            // (`writingPageLoaded`).
+            throw MeasureError("the library has no writing with text to type in")
         }
         var seeded: [String: Any] = [:]
         switch surface {
