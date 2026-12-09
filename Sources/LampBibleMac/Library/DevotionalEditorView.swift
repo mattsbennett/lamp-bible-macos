@@ -6002,14 +6002,15 @@ struct DevotionalEditorView: View, Equatable {
     /// has deleted the writing here, and, while that Delete is being made,
     /// not until it is done or has failed (`WritingKeepGate`).
     private func keepMayGoOn() async -> Bool {
-        for _ in 0..<300 {
+        // For the Delete's own answer, however long: taken as made before
+        // it is, a Delete that then failed would lose the edits.
+        while true {
             switch WritingKeepGate.of(writingHold?.localDelete ?? .notAsked) {
             case .goOn: return true
             case .stop: return false
             case .wait: try? await Task.sleep(for: .milliseconds(100))
             }
         }
-        return WritingKeepGate.of(writingHold?.localDelete ?? .notAsked) == .goOn
     }
 
     /// The writing's marks, carried into the text kept and filed under the
@@ -6201,7 +6202,14 @@ struct DevotionalEditorView: View, Equatable {
         // Asked again after the media and the body, which take time, and
         // with nothing awaited between the answer and the write: a Delete
         // here made while they were prepared writes no copy of its edits.
-        guard await keepMayGoOn() else { return .stopped }
+        guard await keepMayGoOn() else {
+            // No copy written yet, so nothing owns the media copied for it.
+            if revision == nil,
+               let to = LampPortableDevotionalMedia.folderURL(rootURL: root, scope: .devotional, ownerID: copyID) {
+                try? FileManager.default.removeItem(at: to)
+            }
+            return .stopped
+        }
         // The first pass makes the copy. Later ones write over it only while
         // it is the copy this editor wrote: edited elsewhere since, or
         // deleted, it is left, and a new copy is made.

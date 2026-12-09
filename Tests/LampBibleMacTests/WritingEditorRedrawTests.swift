@@ -192,7 +192,7 @@ struct WritingEditorRedrawTests {
         // Asked last thing before the copy is written, after the media and
         // the body are made ready, which take time.
         let copying = try #require(editor.range(of: "private func saveEditsAsCopy("))
-        let gate = try #require(editor.range(of: "guard await keepMayGoOn() else { return .stopped }", range: copying.upperBound..<editor.endIndex))
+        let gate = try #require(editor.range(of: "guard await keepMayGoOn() else {", range: copying.upperBound..<editor.endIndex))
         let write = try #require(editor.range(of: "try await model.savePersonalDevotional(copy", range: copying.upperBound..<editor.endIndex))
         let body = try #require(editor.range(of: "storedBody(", range: copying.upperBound..<editor.endIndex))
         #expect(body.lowerBound < gate.lowerBound && gate.lowerBound < write.lowerBound,

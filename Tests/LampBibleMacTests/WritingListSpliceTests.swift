@@ -446,6 +446,9 @@ struct WritingListSpliceTests {
 
         #expect(try await store.deleteImportedWriting(id: id, expecting: current))
         #expect(held.localDelete == .done)
+        // And out of the list at once, before the undo is over, so no other
+        // window opens it by an editor the undo has not marked.
+        #expect(!model.devotionals.contains { $0.id == id })
     }
 
     /// A Delete marks the holds of its own writing, by the id's exact bytes.

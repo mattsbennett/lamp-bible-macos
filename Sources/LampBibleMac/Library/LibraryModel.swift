@@ -1950,9 +1950,9 @@ final class LibraryModel: ObservableObject {
             // A Delete here being made answers first: made, it stays gone;
             // failed, the edits are put back as if it had not been asked.
             if hold?.localDelete == .asked { self.heldSaveWaitsOnADeleteHere?() }
-            for _ in 0..<1_500 where hold?.localDelete == .asked {
-                try? await Task.sleep(for: .milliseconds(20))
-            }
+            // For its own answer, however long: taken as made before it is,
+            // a Delete that then failed would lose the edits.
+            while hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
             guard (hold?.localDelete ?? .notAsked) == .notAsked else { return held }
             self.putBacksBeingWritten[key, default: 0] += 1
             defer { self.endPutBack(of: key) }
@@ -1969,7 +1969,7 @@ final class LibraryModel: ObservableObject {
         }
         // A Delete here asked for while the put-back wrote deletes it next,
         // or fails and leaves it: its answer decides what this save says.
-        for _ in 0..<1_500 where hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
+        while hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
         guard case .saved(let restored) = outcome else { return .newer }
         if let hold, hold.localDelete != .notAsked { return .deletedHere }
         // Said in the library window, where the writing is listed again.
@@ -2251,6 +2251,10 @@ final class LibraryModel: ObservableObject {
             throw error
         }
         WritingChatTurns.endDelete(marked, of: id, deleted: deleted)
+        // Out of the list at once, not when whatever made it is done: an
+        // import's undo deletes many, and a row still listed can be opened
+        // in another window by an editor no Delete has marked.
+        if deleted { await absorbDevotional(id: id, orElse: nil) }
         return deleted
     }
 
