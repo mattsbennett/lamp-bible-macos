@@ -5743,7 +5743,15 @@ struct DevotionalEditorView: View, Equatable {
                     hasUnsavedEdits: isDirty && hasSavableContent, isBusy: isBusyForTheGoneLook
                 ) {
                 case .close: done?.gone?()
-                case .save: save()
+                case .save:
+                    // Edits that could not be kept over a newer version,
+                    // which is gone with the writing: nothing is kept over
+                    // now, and the save puts the writing back.
+                    if newerCopy != nil, keepingFailed != nil {
+                        newerCopy = nil
+                        keepingFailed = nil
+                    }
+                    save()
                 case .leave: break
                 }
             } while owesALookForTheWritingGone
@@ -6413,7 +6421,9 @@ struct DevotionalEditorView: View, Equatable {
             // A draft's first save: its hold is taken before the row is
             // written, so a Delete here made while the save finishes marks
             // it. Found by a Codex review.
-            if heldRevision == nil, writingHold == nil, !editorIsGone {
+            // Closing too: a first save the way out makes is a row a Delete
+            // from another window can take before the way out's last save.
+            if heldRevision == nil, writingHold == nil {
                 writingHold = WritingChatTurns.hold(identifier, revision: .distantPast, digest: nil)
             }
             do {

@@ -366,13 +366,25 @@ struct WritingListSpliceTests {
             let id = freshID()
             let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
             defer { held.release() }
-            let asked = WritingChatTurns.markHolds(of: id, .asked)
+            let marked = WritingChatTurns.beginDelete(of: id)
             try await model.library.deletePersonalDevotional(id: id)
 
-            async let saving = model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
-            await Task.yield()
-            if deleteLands { WritingChatTurns.markHolds(of: id, .done) } else { WritingChatTurns.unmarkHolds(asked) }
-            let outcome = try await saving
+            // Answered only once the save is known to wait on it; a save that
+            // never waits ends the wait for the answer too, and is caught.
+            let signal = WaitSignal()
+            model.heldSaveWaitsOnADeleteHere = { signal.waited = true; signal.fire() }
+            var saving: Task<LibraryModel.HeldWritingSave, Error>!
+            await withCheckedContinuation { continuation in
+                signal.continuation = continuation
+                saving = Task {
+                    defer { signal.fire() }
+                    return try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
+                }
+            }
+            let waited = signal.waited
+            #expect(waited, "the save did not wait on the Delete")
+            WritingChatTurns.endDelete(marked, of: id, deleted: deleteLands)
+            let outcome = try await saving.value
 
             if deleteLands {
                 #expect(outcome == .deletedHere)
@@ -383,15 +395,20 @@ struct WritingListSpliceTests {
         }
     }
 
-    /// A Delete that failed takes its marks back; one made stays made.
-    @Test func aDeleteMadeStaysMade() throws {
+    /// Deletions here are counted apart: one that deletes nothing leaves
+    /// another's mark, and one made stays made.
+    @Test func aDeleteHereIsMarkedApartFromAnother() throws {
         let id = freshID()
         let held = WritingChatTurns.hold(id, revision: Date(), digest: nil)
         defer { held.release() }
-        WritingChatTurns.unmarkHolds(WritingChatTurns.markHolds(of: id, .asked))
+        let delete = WritingChatTurns.beginDelete(of: id)
+        let undo = WritingChatTurns.beginDelete(of: id)
+        WritingChatTurns.endDelete(undo, of: id, deleted: false)
+        #expect(held.localDelete == .asked)
+        WritingChatTurns.endDelete(delete, of: id, deleted: false)
         #expect(held.localDelete == .notAsked)
-        WritingChatTurns.markHolds(of: id, .done)
-        WritingChatTurns.markHolds(of: id, .asked)
+        WritingChatTurns.endDelete(WritingChatTurns.beginDelete(of: id), of: id, deleted: true)
+        WritingChatTurns.endDelete(WritingChatTurns.beginDelete(of: id), of: id, deleted: false)
         #expect(held.localDelete == .done)
     }
 
@@ -464,5 +481,17 @@ struct WritingListSpliceTests {
 
         #expect(outcome == .notStored)
         #expect(model.devotionals.map(\.title) == ["Kept"])
+    }
+}
+
+/// One resume of a waiting test, from whichever comes first.
+@MainActor
+private final class WaitSignal {
+    var waited = false
+    var continuation: CheckedContinuation<Void, Never>?
+
+    func fire() {
+        continuation?.resume()
+        continuation = nil
     }
 }

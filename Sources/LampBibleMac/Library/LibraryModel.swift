@@ -1949,6 +1949,7 @@ final class LibraryModel: ObservableObject {
             guard held == .notStored else { return held }
             // A Delete here being made answers first: made, it stays gone;
             // failed, the edits are put back as if it had not been asked.
+            if hold?.localDelete == .asked { self.heldSaveWaitsOnADeleteHere?() }
             for _ in 0..<1_500 where hold?.localDelete == .asked {
                 try? await Task.sleep(for: .milliseconds(20))
             }
@@ -2212,6 +2213,10 @@ final class LibraryModel: ObservableObject {
         )
     }
 
+    /// Told when a held save refused as not stored waits on a Delete here
+    /// being made: for tests, which must know the wait began.
+    var heldSaveWaitsOnADeleteHere: (() -> Void)?
+
     /// Put-backs being written (`saveHeldWriting`), by exact id, and those
     /// waiting on them to end.
     private var putBacksBeingWritten: [LampExactID: Int] = [:]
@@ -2233,7 +2238,7 @@ final class LibraryModel: ObservableObject {
     /// written lands first, and is deleted with the rest: deleted after, it
     /// would stay.
     func deletingHeldWriting(id: String, _ delete: () async throws -> Bool) async throws -> Bool {
-        let asked = WritingChatTurns.markHolds(of: id, .asked)
+        let marked = WritingChatTurns.beginDelete(of: id)
         let key = LampExactID(id)
         if putBacksBeingWritten[key] != nil {
             await withCheckedContinuation { waitingOnPutBacks[key, default: []].append($0) }
@@ -2242,10 +2247,10 @@ final class LibraryModel: ObservableObject {
         do {
             deleted = try await delete()
         } catch {
-            WritingChatTurns.unmarkHolds(asked)
+            WritingChatTurns.endDelete(marked, of: id, deleted: false)
             throw error
         }
-        if deleted { WritingChatTurns.markHolds(of: id, .done) } else { WritingChatTurns.unmarkHolds(asked) }
+        WritingChatTurns.endDelete(marked, of: id, deleted: deleted)
         return deleted
     }
 
