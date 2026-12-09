@@ -225,18 +225,24 @@ struct AgentToolApprovalSupportTests {
 
         /// Ends the hook if it is still waiting, and the command it waits
         /// on: Foundation starts each process in a group of its own, so
-        /// the group is the shell and its sleep. Returns once the group is
-        /// gone: the sleep can outlast the shell a moment, killed but not
-        /// yet collected (Codex, round 1). Counted, not timed, and given up
-        /// on after a few seconds, so a group that never goes fails the
-        /// test that asks rather than holding it.
-        func end() {
+        /// the group is the shell and its sleep. Returns once the shell is
+        /// collected and the group is gone: the sleep can outlast the shell
+        /// a moment, killed but not yet collected (Codex, round 1).
+        ///
+        /// Looked at between sleeps that let the thread go, and never with
+        /// `waitUntilExit`, which held a run's main thread with the hook
+        /// already gone, and every main-actor test after it. Counted, and
+        /// given up on after a few seconds, so a group that never goes
+        /// fails the test that asks rather than holding it; a cancel only
+        /// cuts the sleeps short.
+        func end() async {
             let group = process.processIdentifier
             if process.isRunning, kill(-group, SIGKILL) != 0 {
                 process.terminate()
             }
-            process.waitUntilExit()
-            for _ in 0..<500 where kill(-group, 0) == 0 { usleep(10_000) }
+            for _ in 0..<500 where process.isRunning || kill(-group, 0) == 0 {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
         }
     }
 
@@ -259,10 +265,16 @@ struct AgentToolApprovalSupportTests {
         hook.process.standardOutput = hook.output
         hook.process.standardError = FileHandle.nullDevice
         try hook.process.run()
-        defer { hook.end() }
-        input.fileHandleForWriting.write(payload)
-        try input.fileHandleForWriting.close()
-        return try await body(hook)
+        let outcome: Result<T, any Error>
+        do {
+            input.fileHandleForWriting.write(payload)
+            try input.fileHandleForWriting.close()
+            outcome = .success(try await body(hook))
+        } catch {
+            outcome = .failure(error)
+        }
+        await hook.end()
+        return try outcome.get()
     }
 
     private func waitForRequest(in channel: AgentToolApprovalChannel) async throws -> AgentToolApprovalRequest {
@@ -282,7 +294,7 @@ struct AgentToolApprovalSupportTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(!hook.process.isRunning, "The hook should have finished")
-        hook.end()
+        await hook.end()
     }
 
     @Test func theHookPrintsTheDecisionLampWrites() async throws {
