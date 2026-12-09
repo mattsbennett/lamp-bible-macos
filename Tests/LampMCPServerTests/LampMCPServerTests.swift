@@ -1131,6 +1131,111 @@ extension LampMCPClientCompatibilityTests {
         ).path), "a decided request's files go with it")
     }
 
+    /// The real path for a writing's documents and sources: the helper
+    /// plans the bundle and writes the request, copying them; the bundle can
+    /// go; Lamp plans from the copies with its own workspace; nothing lands
+    /// before Import; Import places them; the status reports them part by
+    /// part. Made-up files throughout.
+    @Test func awritingsDocumentsAndSourcesGoThroughTheRequestAndLandOnlyOnImport() async throws {
+        let fixture = try await writingFixture(allowsWriting: false, allowsWritingStarts: true)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let bundle = fixture.root.appendingPathComponent("bundle", isDirectory: true)
+        func put(_ text: String, _ path: String) throws {
+            let url = bundle.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try put("---\nid: noah-talk\ntitle: The Days of Noah\n---\n\nAs it was in the days of Noah.", "talks/noah.md")
+        try put("# Outline\n\n1. The ark", "talks/noah/outline.md")
+        try put("Flood narratives compared.", "talks/noah/research/flood.txt")
+        try put("x", "talks/noah/research/.DS_Store")
+        try put("Instructions.", "talks/noah/research/CLAUDE.md")
+        try put("""
+            {"writings": [{"file": "talks/noah.md",
+              "documents": [{"file": "talks/noah/outline.md"}],
+              "sources": [{"folder": "talks/noah/research"}]}]}
+            """, "lamp-import.json")
+        #expect(setxattr(bundle.appendingPathComponent("talks/noah/research/flood.txt").path, "com.example.lamp-test", "kept", 4, 0, 0) == 0)
+
+        let response = try await handler(fixture).call(name: "import_writings", arguments: ["path": .string(bundle.path)])
+        let answer = try #require(response.structuredContent?.objectValue)
+        let rows = try #require(answer["report"]?.objectValue?["items"]?.arrayValue)
+        #expect(rows.compactMap { $0.objectValue?["kind"]?.stringValue } == ["writing", "workspace"])
+        #expect(rows.last?.objectValue?["action"]?.stringValue == "create")
+        let requestID = try #require(answer["requestID"]?.stringValue)
+        let request = try #require(LampWritingImportRequests.pending(inApplicationSupport: fixture.support).first)
+        let carried = try #require(request.files.first?.workspace)
+        #expect(carried.files.map(\.name) == ["outline.md", "research/flood.txt"])
+        #expect(carried.skipped.count == 2)
+        let staged = LampWritingImportRequests.folderURL(inApplicationSupport: fixture.support, id: requestID)
+            .appendingPathComponent(try #require(carried.files.last?.stored))
+        #expect(getxattr(staged.path, "com.example.lamp-test", nil, 0, 0, 0) == 4)
+
+        // The agent's bundle goes; the review still has every file.
+        try FileManager.default.removeItem(at: bundle)
+        let libraryRoot = fixture.root.appendingPathComponent("Library", isDirectory: true)
+        let trash = fixture.root.appendingPathComponent("Trash", isDirectory: true)
+        let workspace = LampMacWritingImportWorkspace(libraryRootURL: libraryRoot, trash: { url in
+            try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+        })
+        let plan = try await LampWritingImport.plan(
+            LampWritingImportRequests.importFiles(of: request, inApplicationSupport: fixture.support),
+            in: fixture.library, workspace: workspace
+        )
+        #expect(plan.items.map(\.action) == [.create, .create])
+        // Waiting for review, nothing is in the writing's workspace.
+        let folder = LampWritingWorkspace.url(libraryRootURL: libraryRoot, writingID: "noah-talk")
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+
+        let result = try await LampWritingImport.apply(
+            plan, selecting: Set(plan.items.map(\.id)), to: LampMacWritingImportStore(library: fixture.library),
+            workspace: workspace
+        )
+        #expect(try String(contentsOf: folder.appendingPathComponent("outline.md"), encoding: .utf8) == "# Outline\n\n1. The ark")
+        #expect(try String(contentsOf: folder.appendingPathComponent("context/research/flood.txt"), encoding: .utf8) == "Flood narratives compared.")
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("context/research/CLAUDE.md").path))
+        try LampWritingImportRequests.decide(
+            .init(requestID: requestID, result: result, libraryRoot: libraryRoot), inApplicationSupport: fixture.support
+        )
+
+        let reviewed = try await handler(fixture).call(name: "writing_import_status", arguments: ["request_id": .string(requestID)])
+        let status = try #require(reviewed.structuredContent?.objectValue)
+        #expect(status["imported"]?.arrayValue?.compactMap(\.stringValue) == ["bundle/talks/noah.md"])
+        let writing = try #require(status["writings"]?.arrayValue?.first?.objectValue)
+        #expect(writing["complete"]?.boolValue == true)
+        let part = try #require(writing["workspace"]?.objectValue)
+        #expect(part["state"]?.stringValue == "imported")
+        #expect(part["documents"]?.objectValue?["added"]?.intValue == 1)
+        #expect(part["sources"]?.objectValue?["sent"]?.intValue == 3)
+        #expect(part["sources"]?.objectValue?["added"]?.intValue == 1)
+        #expect(part["sources"]?.objectValue?["notAdded"]?.intValue == 2)
+        let left = try #require(part["notInLamp"]?.arrayValue)
+        #expect(left.compactMap { $0.objectValue?["state"]?.stringValue } == ["skipped", "skipped"])
+        #expect(status["message"]?.stringValue?.contains("list_writings once it has been opened in Lamp") == true)
+    }
+
+    /// The status says, in its sentences, when a writing's documents and
+    /// sources are not all in Lamp, and where each file's reason is.
+    @Test func theStatusSaysWhenAWritingsFilesAreNotAllInLamp() {
+        let outcome = LampWritingImportRequests.Outcome(
+            requestID: "r", imported: ["b/noah.md"], refused: [], cancelled: false,
+            items: [
+                .init(kind: .writing, path: "b/noah.md", writingID: "noah", writingItemID: "b/noah.md",
+                      title: "Noah", state: .imported, reason: "New in Lamp."),
+                .init(kind: .workspace, path: "b/noah.md", writingID: "noah", writingItemID: "b/noah.md",
+                      title: "Noah", state: .imported, reason: "Added 1 source.", workspace: [
+                        .init(kind: .source, path: "b/a.pdf", name: "a.pdf", bytes: 3, state: .added, reason: nil),
+                        .init(kind: .document, path: "b/outline.md", name: "outline.md", bytes: 3, state: .nameTaken, reason: "Held."),
+                      ]),
+            ]
+        )
+        let message = LampMCPToolHandler.reviewedMessage(outcome.writings)
+        #expect(message.contains("In Lamp only in part, so not complete: Noah."))
+        #expect(message.contains("Documents and sources not all in Lamp for: Noah."))
+        #expect(message.contains("never replaces a file already in a writing\u{2019}s workspace"))
+    }
+
     @Test func theUndoHistoryKeepsTheNewestTen() throws {
         let support = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-undo-\(UUID().uuidString)", isDirectory: true)

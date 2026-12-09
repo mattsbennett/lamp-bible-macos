@@ -289,6 +289,66 @@ struct WritingImportWorkspaceTests {
         #expect(try await f.library.importableWritings().isEmpty)
     }
 
+    /// After the review, a writing whose document was left out is in Lamp
+    /// only in part, and says which file and why; one passed over by rule
+    /// does not count against it.
+    @Test func aWritingWithAFileLeftOutIsInLampOnlyInPart() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try write("Mine.", to: "Outline.md", in: f.workspaceURL)
+        try write("x", to: "talks/noah/research/.DS_Store", in: f.folder)
+        let result = try await importAll(f, try await plan(f))
+        let outcome = LampWritingImportRequests.Outcome(requestID: "r", result: result, libraryRoot: f.libraryRoot)
+        let parts = try #require(outcome.writings.first)
+        let workspace = try #require(parts.workspace)
+        #expect(workspace.state == .imported)
+        #expect(workspace.documents == .init(sent: 1, added: 0, alreadyThere: 0, notAdded: 1))
+        #expect(workspace.sources == .init(sent: 3, added: 2, alreadyThere: 0, notAdded: 1))
+        #expect(workspace.notInLamp.map(\.state) == [.nameTaken, .skipped])
+        #expect(!workspace.complete)
+        #expect(!parts.complete)
+        #expect(parts.isPartial)
+        #expect(parts.isWorthListing)
+        #expect(outcome.imported == ["bundle/talks/noah.md"])
+
+        // Stored and read back as the status tool reads it.
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let back = try decoder.decode(LampWritingImportRequests.Outcome.self, from: encoder.encode(outcome))
+        #expect(back.writings == outcome.writings)
+
+        // Only a file passed over by rule left out: whole.
+        try FileManager.default.removeItem(at: f.workspaceURL.appendingPathComponent("Outline.md"))
+        let g = try await importAll(f, try await plan(f))
+        let again = LampWritingImportRequests.Outcome(requestID: "r", result: g, libraryRoot: f.libraryRoot)
+        #expect(again.writings.first?.workspace?.notInLamp.map(\.state) == [.skipped])
+        #expect(again.writings.first?.complete == true)
+    }
+
+    /// A request carries a walk that stopped short, so Lamp's own plan
+    /// refuses the row whole, as the helper's did, rather than add the
+    /// files the walk happened to reach.
+    @Test func aRequestCarriesAWalkThatStoppedShort() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let found = try #require(try LampWritingImport.files(at: f.folder).first)
+        let workspace = try #require(found.workspace)
+        let stopped = LampWritingImportFile(
+            path: found.path, markdown: found.markdown, modified: found.modified, created: found.created,
+            workspace: LampWritingImportWorkspaceFiles(files: workspace.files, skipped: workspace.skipped, walkStopped: true)
+        )
+        let support = f.root.appendingPathComponent("Support", isDirectory: true)
+        let request = try LampWritingImportRequests.write(
+            sourceName: "bundle", files: [stopped], note: nil, inApplicationSupport: support
+        )
+        let files = LampWritingImportRequests.importFiles(of: request, inApplicationSupport: support)
+        #expect(files.first?.workspace?.walkStopped == true)
+        let plan = try await LampWritingImport.plan(files, in: f.library, workspace: f.workspace)
+        #expect(plan.items.last?.action == .rejected)
+    }
+
     @Test func anUndoRecordKeptBeforeWorkspaceFilesStillReads() throws {
         let support = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-mac-import-undo-\(UUID().uuidString)", isDirectory: true)

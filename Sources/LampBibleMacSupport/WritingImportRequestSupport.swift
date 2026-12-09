@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import LampCore
 
@@ -8,12 +9,14 @@ import LampCore
 /// shows it in its review sheet. Nothing an agent asks for is imported until
 /// the person chooses it there (owner decision, 2026-11-15).
 ///
-/// The files' text, and the pictures, recordings and decks they bring, are
-/// copied into the request when it is made — the text into its JSON, the
-/// files into a folder of the same name — so the agent's folder can change
-/// afterwards without changing what is reviewed. In Application Support
-/// beside the descriptor, outside the library, so a request is never synced
-/// as a side effect of where it was left.
+/// The files' text, and the pictures, recordings, decks, documents and
+/// sources they bring, are copied into the request when it is made — the
+/// text into its JSON, the files into a folder of the same name — so the
+/// agent's folder can change afterwards without changing what is reviewed.
+/// In Application Support beside the descriptor, outside the library, so a
+/// request is never synced as a side effect of where it was left. A
+/// document or source is cloned where the volume can (APFS, the same
+/// volume), so a gigabyte of sources costs no space until it is changed.
 public enum LampWritingImportRequests {
     public static let directoryName = "WritingImports"
 
@@ -32,6 +35,9 @@ public enum LampWritingImportRequests {
         /// Why the file could not be read, carried so Lamp shows the same
         /// reason the helper saw.
         public let readError: String?
+        /// The documents and sources the manifest names for it, each copied
+        /// into the request's folder, and the entries passed over.
+        public let workspace: Workspace?
 
         public struct Deck: Codable, Equatable, Sendable {
             public let path: String
@@ -40,11 +46,31 @@ public enum LampWritingImportRequests {
             public let assets: String
         }
 
+        public struct Workspace: Codable, Equatable, Sendable {
+            public struct Entry: Codable, Equatable, Sendable {
+                public let kind: LampWritingImportWorkspaceFile.Kind
+                public let path: String
+                public let name: String
+                public let bytes: Int64
+                /// Its copy, as a path in the request's folder; nil for one
+                /// too large to copy, which the plan then says.
+                public let stored: String?
+            }
+
+            public let files: [Entry]
+            public let skipped: [LampWritingImportWorkspaceSkip]
+            /// The helper's walk of a folder stopped before it had seen
+            /// everything, which refuses the row whole, as in the helper.
+            public let walkStopped: Bool?
+        }
+
         init(
             path: String, markdown: String, modified: Date?, created: Date?,
-            ancestry: [String]?, attachments: [String: String]?, deck: Deck?, readError: String?
+            ancestry: [String]?, attachments: [String: String]?, deck: Deck?, readError: String?,
+            workspace: Workspace? = nil
         ) {
             self.readError = readError
+            self.workspace = workspace
             self.path = path
             self.markdown = markdown
             self.modified = modified
@@ -67,7 +93,20 @@ public enum LampWritingImportRequests {
                         assetsDirectory: folder.appendingPathComponent($0.assets, isDirectory: true)
                     )
                 },
-                readError: readError
+                readError: readError,
+                workspace: workspace.map { workspace in
+                    let limits = LampWritingImportWorkspaceLimits.standard
+                    return LampWritingImportWorkspaceFiles(
+                        files: workspace.files.map { entry in
+                            LampWritingImportWorkspaceFile(
+                                kind: entry.kind, path: entry.path, name: entry.name, bytes: entry.bytes,
+                                root: folder, relativePath: entry.stored ?? "",
+                                byteLimit: entry.kind == .document ? limits.documentBytes : limits.sourceBytes
+                            )
+                        },
+                        skipped: workspace.skipped, limits: limits, walkStopped: workspace.walkStopped ?? false
+                    )
+                }
             )
         }
     }
@@ -140,12 +179,15 @@ public enum LampWritingImportRequests {
             /// is not in the library as the file has it.
             public let picturesPresent: Int?
             public let missingPictures: [String]?
+            /// A workspace row's files, each with what became of it.
+            public let workspace: [LampWritingImportWorkspaceFileOutcome]?
 
             public init(
                 kind: LampWritingImportItem.Kind, path: String, writingID: String, writingItemID: String,
                 title: String, state: LampWritingImportOutcome.State, reason: String, media: Int? = nil,
                 deckID: String? = nil, slides: Int? = nil, hiddenSlides: Int? = nil,
-                picturesExpected: Int? = nil, picturesPresent: Int? = nil, missingPictures: [String]? = nil
+                picturesExpected: Int? = nil, picturesPresent: Int? = nil, missingPictures: [String]? = nil,
+                workspace: [LampWritingImportWorkspaceFileOutcome]? = nil
             ) {
                 self.kind = kind
                 self.path = path
@@ -161,6 +203,7 @@ public enum LampWritingImportRequests {
                 self.picturesExpected = picturesExpected
                 self.picturesPresent = picturesPresent
                 self.missingPictures = missingPictures
+                self.workspace = workspace
             }
         }
 
@@ -210,7 +253,7 @@ public enum LampWritingImportRequests {
                 kind: row.kind, path: row.path, writingID: row.writingID, writingItemID: outcome.writingItemID,
                 title: row.title, state: outcome.state, reason: outcome.reason, media: outcome.counts?.media,
                 deckID: row.deck?.id, slides: row.deck?.slides, hiddenSlides: row.deck?.hiddenSlides,
-                picturesExpected: row.deck?.pictures
+                picturesExpected: row.deck?.pictures, workspace: outcome.workspace
             )
             // Read back only a deck the library should now hold as the file
             // has it; another copy there (one kept over a refusal) would
@@ -257,19 +300,26 @@ public enum LampWritingImportRequests {
         /// review's order. Empty for an outcome recorded before rows were.
         public var writings: [WritingParts] {
             guard let items else { return [] }
-            let decks = Dictionary(
-                items.filter { $0.kind == .deck }.map { ($0.writingItemID, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
+            func rows(_ kind: LampWritingImportItem.Kind) -> [String: Item] {
+                Dictionary(
+                    items.filter { $0.kind == kind }.map { ($0.writingItemID, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            }
+            let decks = rows(.deck)
+            let workspaces = rows(.workspace)
             return items.filter { $0.kind == .writing }.map { manuscript in
-                WritingParts(manuscript: manuscript, deck: decks[manuscript.writingItemID])
+                WritingParts(
+                    manuscript: manuscript, deck: decks[manuscript.writingItemID],
+                    workspace: workspaces[manuscript.writingItemID]
+                )
             }
         }
     }
 
     /// A writing and its parts after a review: its text and, for a talk, its
-    /// deck and the deck's pictures. The writing's documents and sources
-    /// will be parts beside these.
+    /// deck and the deck's pictures, and the documents and sources its
+    /// manifest named.
     public struct WritingParts: Codable, Equatable, Sendable, Identifiable {
         public struct Part: Codable, Equatable, Sendable {
             public let path: String
@@ -294,6 +344,49 @@ public enum LampWritingImportRequests {
             public let missing: [String]?
         }
 
+        /// A writing's documents and sources: what became of their row, how
+        /// many of each were sent and added, and each file not in the
+        /// workspace, with why.
+        public struct WorkspacePart: Codable, Equatable, Sendable {
+            public struct Counts: Codable, Equatable, Sendable {
+                /// Named in the manifest, or found in a folder it named,
+                /// those passed over by rule included.
+                public let sent: Int
+                public let added: Int
+                public let alreadyThere: Int
+                public let notAdded: Int
+            }
+
+            public let state: LampWritingImportOutcome.State
+            public let reason: String
+            public let documents: Counts
+            public let sources: Counts
+            /// Every file not in the workspace as the bundle has it, with its
+            /// state and reason.
+            public let notInLamp: [LampWritingImportWorkspaceFileOutcome]
+
+            init(_ row: Outcome.Item) {
+                state = row.state
+                reason = row.reason
+                let files = row.workspace ?? []
+                func counts(_ kind: LampWritingImportWorkspaceFile.Kind) -> Counts {
+                    let mine = files.filter { $0.kind == kind }
+                    let added = mine.filter { $0.state == .added }.count
+                    let there = mine.filter { $0.state == .alreadyThere }.count
+                    return Counts(sent: mine.count, added: added, alreadyThere: there, notAdded: mine.count - added - there)
+                }
+                documents = counts(.document)
+                sources = counts(.source)
+                notInLamp = files.filter { !$0.isInWorkspace }
+            }
+
+            /// Whether the row went in, or had nothing to add.
+            public var arrived: Bool { state == .imported || state == .unchanged }
+
+            /// It went in with every file but those passed over by rule.
+            public var complete: Bool { arrived && !notInLamp.contains(where: \.countsAgainstComplete) }
+        }
+
         public var id: String { writingItemID }
         public let writingItemID: String
         public let writingID: String
@@ -304,11 +397,13 @@ public enum LampWritingImportRequests {
         public let deck: Part?
         public let deckID: String?
         public let deckAssets: DeckAssets?
+        public let workspace: WorkspacePart?
         /// The writing is in the library with every part that came with it,
-        /// and every picture its deck names.
+        /// every picture its deck names, and every document and source but
+        /// those passed over by rule.
         public let complete: Bool
 
-        init(manuscript: Outcome.Item, deck: Outcome.Item?) {
+        init(manuscript: Outcome.Item, deck: Outcome.Item?, workspace: Outcome.Item? = nil) {
             writingItemID = manuscript.writingItemID
             writingID = manuscript.writingID
             title = manuscript.title
@@ -326,14 +421,16 @@ public enum LampWritingImportRequests {
             } else {
                 deckAssets = nil
             }
+            self.workspace = workspace.map(WorkspacePart.init)
             link = self.manuscript.arrived ? LampApplicationLink.writingURL(id: manuscript.writingID).absoluteString : nil
             complete = self.manuscript.arrived && (self.deck?.arrived ?? true)
                 && (deckAssets.map { $0.present == $0.expected } ?? true)
+                && (self.workspace?.complete ?? true)
         }
 
         /// Some of it is in the library, and some is not.
         public var isPartial: Bool {
-            !complete && (manuscript.arrived || deck?.arrived == true)
+            !complete && (manuscript.arrived || deck?.arrived == true || workspace?.arrived == true)
         }
 
         /// Whether a result lists it: the import did something to a part of
@@ -342,6 +439,7 @@ public enum LampWritingImportRequests {
         /// missing pictures. Otherwise it was left whole as it was.
         public var isWorthListing: Bool {
             ([manuscript] + [deck].compactMap { $0 }).contains { [.imported, .refused, .failed].contains($0.state) }
+                || [.imported, .refused, .failed].contains(workspace?.state)
                 || (manuscript.arrived && !complete)
         }
 
@@ -355,10 +453,15 @@ public enum LampWritingImportRequests {
 
     public enum RequestError: Error, LocalizedError, Equatable {
         case unusableIdentifier(String)
+        /// A document or source could not be cloned, and the disk has too
+        /// little room to copy it.
+        case notEnoughSpace(String)
 
         public var errorDescription: String? {
             switch self {
             case .unusableIdentifier(let id): "‘\(id)’ cannot name a writing import."
+            case .notEnoughSpace(let path):
+                "There is not enough room on this Mac to copy \(path) for Lamp\u{2019}s review. Free some space, or name fewer sources."
             }
         }
     }
@@ -387,8 +490,10 @@ public enum LampWritingImportRequests {
         directoryURL(inApplicationSupport: root).appendingPathComponent(id, isDirectory: true)
     }
 
-    /// Writes a request down, copying each file's pictures, recordings and
-    /// deck (with the pictures it names) into the request's folder.
+    /// Writes a request down, copying each file's pictures, recordings,
+    /// deck (with the pictures it names), documents and sources into the
+    /// request's folder. Nothing is left of a request that could not be
+    /// written whole.
     @discardableResult
     public static func write(
         sourceName: String,
@@ -410,6 +515,24 @@ public enum LampWritingImportRequests {
             )
             try fileManager.copyItem(at: source, to: destination)
             return relative
+        }
+        do {
+            return try writeEntries(
+                sourceName: sourceName, files: files, note: note, root: root, id: id, folder: folder,
+                fileManager: fileManager, copyFile: copy
+            )
+        } catch {
+            try? fileManager.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    private static func writeEntries(
+        sourceName: String, files: [LampWritingImportFile], note: String?, root: URL, id: String, folder: URL,
+        fileManager: FileManager, copyFile: (URL, String, String?) throws -> String
+    ) throws -> Request {
+        func copy(_ source: URL, into relativeFolder: String, as name: String? = nil) throws -> String {
+            try copyFile(source, relativeFolder, name)
         }
         var entries: [File] = []
         for (index, file) in files.enumerated() {
@@ -440,16 +563,61 @@ public enum LampWritingImportRequests {
                 }
                 deck = File.Deck(path: delivered.path, data: delivered.data, assets: assets)
             }
+            var workspace: File.Workspace?
+            if let found = file.workspace {
+                var staged: [File.Workspace.Entry] = []
+                for (number, item) in found.files.enumerated() {
+                    var stored: String?
+                    if !item.isTooLarge {
+                        let relative = "workspace-\(index + 1)/\(number + 1)"
+                        try stage(item, at: folder.appendingPathComponent(relative), fileManager: fileManager)
+                        stored = relative
+                    }
+                    staged.append(.init(kind: item.kind, path: item.path, name: item.name, bytes: item.bytes, stored: stored))
+                }
+                workspace = File.Workspace(
+                    files: staged, skipped: found.skipped, walkStopped: found.walkStopped ? true : nil
+                )
+            }
             entries.append(File(
                 path: file.path, markdown: file.markdown, modified: file.modified,
                 created: file.created, ancestry: file.ancestry,
                 attachments: attachments.isEmpty ? nil : attachments, deck: deck,
-                readError: file.readError
+                readError: file.readError, workspace: workspace
             ))
         }
         let request = Request(id: id, sourceName: sourceName, files: entries, note: note)
         _ = try save(request, to: requestURL(root, id: id), fileManager: fileManager)
         return request
+    }
+
+    /// Copies a document or source into the request, read with no link
+    /// followed (`LampWritingImportWorkspaceFile.withOpenFile`): cloned
+    /// where the volume can, so it costs no space, else copied, bytes and
+    /// extended attributes, once the disk is seen to have room. One that
+    /// has become something else than a plain file since it was found is
+    /// not copied, and Lamp's plan then says it could not be read.
+    static func stage(_ item: LampWritingImportWorkspaceFile, at destination: URL, fileManager: FileManager) throws {
+        try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do {
+            try item.withOpenFile { source in
+                if fclonefileat(source, AT_FDCWD, destination.path, 0) == 0 { return }
+                let available = (try? destination.deletingLastPathComponent()
+                    .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+                    .volumeAvailableCapacityForImportantUsage
+                if let available, available < item.bytes + (64 << 20) {
+                    throw RequestError.notEnoughSpace(item.path)
+                }
+                let out = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+                guard out >= 0 else { throw CocoaError(.fileWriteUnknown) }
+                defer { close(out) }
+                guard fcopyfile(source, out, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR)) == 0 else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            }
+        } catch is LampWritingImportWorkspaceFiles.ReadError {
+            try? fileManager.removeItem(at: destination)
+        }
     }
 
     /// The request's files as an import reads them.

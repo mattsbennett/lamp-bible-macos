@@ -1070,6 +1070,13 @@ public actor LampMCPToolHandler {
         if writings.contains(where: { $0.deck?.state == .rejected }) {
             lines.append("A rejected deck needs its file fixed first, as its reason says.")
         }
+        let short = writings.filter { $0.workspace.map { !$0.complete } ?? false }
+        if !short.isEmpty {
+            lines.append("Documents and sources not all in Lamp for: \(titles(short)). `workspace.notInLamp` lists each file with its reason. Lamp never replaces a file already in a writing\u{2019}s workspace: rename yours in the bundle and import again, or tell the person.")
+        }
+        if writings.contains(where: { $0.workspace?.arrived == true && $0.workspace?.state == .imported }) {
+            lines.append("A writing given documents or sources shows in list_writings once it has been opened in Lamp.")
+        }
         return lines.joined(separator: " ")
     }
 
