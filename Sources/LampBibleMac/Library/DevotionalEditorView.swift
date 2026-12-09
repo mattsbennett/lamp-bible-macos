@@ -1184,6 +1184,10 @@ struct DevotionalEditorView: View, Equatable {
     /// Edits kept as a copy because the writing was deleted elsewhere are
     /// being written.
     @State private var isKeepingGoneEdits = false
+    /// The fields as a keep made for the writing's going last took them: the
+    /// way out keeps typing that differs from these. A copy kept earlier,
+    /// over a newer version, says nothing about typing since.
+    @State private var fieldsKeptAfterGoing: [String]?
     /// The library's count of deletions made here when this editor opened
     /// its writing (`LibraryModel.wasDeletedHere`).
     @State private var deletionCountAtLoad = 0
@@ -5709,7 +5713,8 @@ struct DevotionalEditorView: View, Equatable {
         let held = LampExactID(identifier)
         guard hasLoaded, heldRevision != nil, writingGone == nil, !isWeighingNewerCopy,
               status.saveState != .saving,
-              !devotionals.contains(where: { LampExactID($0.id) == held })
+              // The writer's own row: an installed writing can share the id.
+              !devotionals.contains(where: { $0.isEditable && LampExactID($0.id) == held })
         else { return }
         isWeighingNewerCopy = true
         Task {
@@ -5727,8 +5732,14 @@ struct DevotionalEditorView: View, Equatable {
         guard writingGone == nil else { return }
         let deletedHere = model.wasDeletedHere(identifier, since: deletionCountAtLoad)
         writingGone = deletedHere ? .deletedHere : .deletedElsewhere
-        // Edits already being kept over a newer version: that keep is the one
-        // writer of the copy, and tells the host as it ends (`keepEditsNow`).
+        // Deleted here, a keep over a newer version that failed is not tried
+        // again: the owner chose to delete those edits with the writing.
+        if deletedHere, newerCopy != nil, keepingFailed != nil {
+            newerCopy = nil
+            keepingFailed = nil
+        }
+        // Edits being kept over a newer version: that keep is the one writer
+        // of the copy, and tells the host as it ends (`keepEditsNow`).
         if newerCopy != nil { return }
         // What the page holds now, which may be typing it has not reported.
         // Not on the way out, whose page text is taken already.
@@ -5746,7 +5757,9 @@ struct DevotionalEditorView: View, Equatable {
     /// nothing is.
     private func keepGoneEditsOnTheWayOut() {
         guard writingGone == .deletedElsewhere, !isKeepingGoneEdits else { return }
-        if keepingFailed != nil || (keptEdits == nil && isDirty && hasSavableContent) { keepGoneEdits() }
+        if keepingFailed != nil || (isDirty && hasSavableContent && editedFields != fieldsKeptAfterGoing) {
+            keepGoneEdits()
+        }
     }
 
     /// Keeps the edits of a writing deleted elsewhere as a copy, then hands
@@ -5771,6 +5784,7 @@ struct DevotionalEditorView: View, Equatable {
     /// the copy, or, deleted here, moves on, the copy having been made over
     /// a newer version before the deletion.
     private func keptAfterTheWritingWent(_ kept: LampDevotional) {
+        fieldsKeptAfterGoing = editedFields
         if writingGone == .deletedElsewhere {
             // Said in the library window, where the writing was listed.
             model.startedWritingMessage = "\u{201C}\(title)\u{201D} was deleted on another device. "
@@ -6246,6 +6260,14 @@ struct DevotionalEditorView: View, Equatable {
             // A save that found a newer stored copy as it landed tries to keep
             // the edits as a copy; one that failed is tried once more.
             if let newer = newerCopy, keepingFailed != nil { keepEdits(over: newer) }
+            // One that found the writing gone keeps them too, and once that
+            // keep is over, one that failed is tried once more.
+            if writingGone != nil {
+                for _ in 0..<1_200 where isKeepingEdits {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                keepGoneEditsOnTheWayOut()
+            }
         }
         // A keep retried in either branch is waited for, since keeping reads
         // the page and may bring text.
@@ -6405,6 +6427,9 @@ struct DevotionalEditorView: View, Equatable {
                         }
                     }
                     status.saveState = .idle
+                    // A deletion published while this save was refused was
+                    // passed over as the save ran. Found by a Codex review.
+                    lookForTheWritingGone(in: model.devotionals)
             return false
                 }
                 heldRevision = saved.lastModified
