@@ -87,6 +87,27 @@ struct WorkspaceFileOwnershipTests {
             outsideTheOwner: [:]
         ),
         Surface(
+            label: "WritingImportWorkspaceFiles",
+            file: "Sources/LampBibleMacSupport/WritingImportWorkspaceSupport.swift",
+            declaration: "enum WritingImportWorkspaceFiles",
+            publicOnly: true,
+            outsideTheOwner: [:]
+        ),
+        Surface(
+            label: "WritingImportWorkspaceState",
+            file: "Sources/LampBibleMacSupport/WritingImportWorkspaceStateSupport.swift",
+            declaration: "enum WritingImportWorkspaceState",
+            publicOnly: true,
+            outsideTheOwner: [
+                "state": """
+                    reads what holds a name and writes nothing. The helper, \
+                    planning an agent's import in a process of its own, calls \
+                    it off the owner; the app calls it from \
+                    `WritingImportWorkspaceFiles.state`, which is on it.
+                    """,
+            ]
+        ),
+        Surface(
             label: "LampWorkspaceSync",
             file: "Sources/LampBibleMacSupport/SyncSupport.swift",
             declaration: "enum LampWorkspaceSync",

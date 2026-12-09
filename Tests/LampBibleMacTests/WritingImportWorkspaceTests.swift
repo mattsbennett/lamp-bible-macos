@@ -1,0 +1,306 @@
+import CryptoKit
+import Darwin
+import Foundation
+import LampCore
+import LampModuleKit
+import Testing
+@testable import LampBibleMacSupport
+
+/// A writing import's documents and sources placed in a writing's workspace
+/// on this Mac: through the real plan, apply and undo, with this Mac's
+/// workspace and store, onto the disk. Every fixture is made up, and every
+/// library is in a scratch folder.
+struct WritingImportWorkspaceTests {
+    private let talk = "---\nid: days-of-noah\ntitle: The Days of Noah\nlastModified: 2026-01-02T10:00:00Z\n---\n\nAs it was in the days of Noah.\n"
+
+    private struct Fixture {
+        let root: URL
+        let folder: URL
+        let library: LampLibrary
+        var libraryRoot: URL { library.rootURL }
+        var workspaceURL: URL { LampWritingWorkspace.url(libraryRootURL: libraryRoot, writingID: "days-of-noah") }
+        /// Where the stand-in Trash puts what an undo trashes.
+        var trashFolder: URL { root.appendingPathComponent("Trash", isDirectory: true) }
+        var workspace: LampMacWritingImportWorkspace {
+            let trash = trashFolder
+            return LampMacWritingImportWorkspace(libraryRootURL: libraryRoot, trash: { url in
+                try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+            })
+        }
+        var store: LampMacWritingImportStore { LampMacWritingImportStore(library: library) }
+    }
+
+    private func write(_ text: String, to path: String, in root: URL) throws {
+        let url = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    private func fixture() throws -> Fixture {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-mac-import-workspace-\(UUID().uuidString)", isDirectory: true)
+            .resolvingSymlinksInPath()
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try write(talk, to: "talks/noah.md", in: folder)
+        try write("# Outline\n\n1. The ark", to: "talks/noah/outline.md", in: folder)
+        try write("Flood narratives compared.", to: "talks/noah/research/flood.txt", in: folder)
+        try write("%PDF made up", to: "talks/noah/research/maps/ararat.pdf", in: folder)
+        try write("""
+            {"writings": [{"file": "talks/noah.md",
+              "documents": [{"file": "talks/noah/outline.md"}],
+              "sources": [{"folder": "talks/noah/research"}]}]}
+            """, to: "lamp-import.json", in: folder)
+        // A quarantine mark, as a downloaded file has, and an attribute of
+        // an app's own.
+        let flood = folder.appendingPathComponent("talks/noah/research/flood.txt").path
+        let mark = "0081;00000000;Safari;"
+        #expect(setxattr(flood, "com.apple.quarantine", mark, mark.utf8.count, 0, 0) == 0)
+        #expect(setxattr(flood, "com.example.lamp-test", "kept", 4, 0, 0) == 0)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Library"), withIntermediateDirectories: true)
+        return Fixture(root: root, folder: folder, library: LampLibrary(rootURL: root.appendingPathComponent("Library", isDirectory: true)))
+    }
+
+    private func plan(_ f: Fixture, limits: LampWritingImportWorkspaceLimits = .standard) async throws -> LampWritingImportPlan {
+        try await LampWritingImport.plan(LampWritingImport.files(at: f.folder, limits: limits), in: f.library, workspace: f.workspace)
+    }
+
+    @discardableResult
+    private func importAll(_ f: Fixture, _ plan: LampWritingImportPlan) async throws -> LampWritingImportResult {
+        try await LampWritingImport.apply(plan, selecting: Set(plan.items.map(\.id)), to: f.store, workspace: f.workspace)
+    }
+
+    /// Every file in a folder, with its bytes and modification time.
+    private func snapshot(_ folder: URL) -> [String: String] {
+        var found: [String: String] = [:]
+        let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)
+        while let url = walk?.nextObject() as? URL {
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard values?.isRegularFile == true, let data = try? Data(contentsOf: url) else { continue }
+            found[url.path] = "\(sha256(data)) \(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+        }
+        return found
+    }
+
+    private func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func stat(_ url: URL) -> Darwin.stat? {
+        var info = Darwin.stat()
+        return lstat(url.path, &info) == 0 ? info : nil
+    }
+
+    @Test func aDocumentAndASourceFolderLandInTheWorkspaceAndTheBundleIsLeftAsItWas() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let before = snapshot(f.folder)
+        let plan = try await plan(f)
+        #expect(plan.items.map(\.action) == [.create, .create])
+        let result = try await importAll(f, plan)
+        #expect(result.outcomes.last?.state == .imported)
+
+        let outline = f.workspaceURL.appendingPathComponent("outline.md")
+        #expect(try String(contentsOf: outline, encoding: .utf8) == "# Outline\n\n1. The ark")
+        let flood = f.workspaceURL.appendingPathComponent("context/research/flood.txt")
+        let ararat = f.workspaceURL.appendingPathComponent("context/research/maps/ararat.pdf")
+        #expect(try String(contentsOf: flood, encoding: .utf8) == "Flood narratives compared.")
+        #expect(FileManager.default.fileExists(atPath: ararat.path))
+        // A read-only hard link into the library's shared objects.
+        let digest = sha256(Data("Flood narratives compared.".utf8))
+        let object = f.libraryRoot.appendingPathComponent("AgentWorkspaces/.ContextObjects/\(digest)")
+        let linked = try #require(stat(flood))
+        let shared = try #require(stat(object))
+        #expect(linked.st_ino == shared.st_ino)
+        #expect(linked.st_nlink == 2)
+        #expect(linked.st_mode & 0o777 == 0o444)
+        // Its extended attributes came with it, the quarantine mark among
+        // them (which the system may rewrite, so only its presence is asked).
+        #expect(getxattr(flood.path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
+        var kept = [UInt8](repeating: 0, count: 8)
+        #expect(getxattr(flood.path, "com.example.lamp-test", &kept, kept.count, 0, 0) == 4)
+        #expect(Array(kept.prefix(4)) == Array("kept".utf8))
+        // Sync was told of the document's bytes before it landed.
+        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "days-of-noah", name: "outline.md")
+        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("# Outline\n\n1. The ark", at: path))
+        // Nothing in the bundle was written.
+        #expect(snapshot(f.folder) == before)
+
+        // Again: every file is there with the same bytes.
+        let again = try await self.plan(f)
+        #expect(again.items.map(\.action) == [.unchanged, .unchanged])
+    }
+
+    /// The trap that refused every deck: a concrete call by name on a
+    /// conformer can reach a protocol default instead of its own method. The
+    /// protocol has none, and this calls each answer both ways.
+    @Test func eachAnswerIsTheWorkspacesOwnCalledConcretelyOrGenerically() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let file = try #require(try LampWritingImport.files(at: f.folder).first?.workspace?.documents.first)
+        let read = LampWritingImportWorkspaceFile(
+            kind: file.kind, path: file.path, name: file.name, bytes: file.bytes, root: file.root,
+            relativePath: file.relativePath, byteLimit: file.byteLimit, digest: try file.readDigest().digest
+        )
+        func generic(_ workspace: some LampWritingImportWorkspace) async throws -> (String?, LampWritingImportWorkspaceState, Bool) {
+            (workspace.workspaceRefusal, try await workspace.workspaceState(of: read, writingID: "days-of-noah"),
+             try await workspace.workspaceHoldsFiles(writingID: "days-of-noah"))
+        }
+        let concrete = f.workspace
+        #expect(concrete.workspaceRefusal == nil)
+        #expect(try await concrete.workspaceState(of: read, writingID: "days-of-noah") == .free)
+        #expect(try await concrete.workspaceHoldsFiles(writingID: "days-of-noah") == false)
+        let viaGeneric = try await generic(concrete)
+        #expect(viaGeneric.0 == nil && viaGeneric.1 == .free && viaGeneric.2 == false)
+
+        #expect(try await concrete.addImportedWorkspaceFile(read, writingID: "days-of-noah") == .added)
+        #expect(try await concrete.workspaceHoldsFiles(writingID: "days-of-noah"))
+        let any: any LampWritingImportWorkspace = concrete
+        #expect(try await any.addImportedWorkspaceFile(read, writingID: "days-of-noah") == .alreadyThere)
+        #expect(try await generic(concrete).1 == .sameBytes)
+        let entry = LampWritingImportUndo.WorkspaceFile(
+            writingID: "days-of-noah", kind: .document, name: read.name, digest: try #require(read.digest), bytes: read.bytes
+        )
+        #expect(try await any.removeImportedWorkspaceFile(entry) == .removed)
+        #expect(try await concrete.removeImportedWorkspaceFile(entry) == .gone)
+        #expect(file.name == read.name)
+    }
+
+    @Test func aDifferentFileOfTheSameNameStaysByteForByteEvenIfMadeAfterThePlan() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        // The writer's own outline, its name in another case, before the plan.
+        try write("Mine.", to: "Outline.md", in: f.workspaceURL)
+        let plan = try await plan(f)
+        #expect(plan.items[1].workspace?.files.map(\.plan) == [.nameTaken, .add, .add])
+        // Their own flood notes, after the plan.
+        try write("My own flood notes.", to: "context/research/flood.txt", in: f.workspaceURL)
+        let result = try await importAll(f, plan)
+        #expect(result.outcomes.last?.workspace?.map(\.state) == [.nameTaken, .nameTaken, .added])
+        #expect(try String(contentsOf: f.workspaceURL.appendingPathComponent("Outline.md"), encoding: .utf8) == "Mine.")
+        #expect(try String(contentsOf: f.workspaceURL.appendingPathComponent("context/research/flood.txt"), encoding: .utf8) == "My own flood notes.")
+        #expect(!(try FileManager.default.contentsOfDirectory(atPath: f.workspaceURL.path)).contains("outline.md"))
+        #expect(result.undo.workspaceFiles?.map(\.name) == ["research/maps/ararat.pdf"])
+    }
+
+    @Test func aSourcesFolderMadeALinkToElsewhereIsNeverWrittenThrough() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let outside = f.root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: f.workspaceURL.appendingPathComponent("context"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: f.workspaceURL.appendingPathComponent("context/research"), withDestinationURL: outside
+        )
+        let plan = try await plan(f)
+        let rows = try #require(plan.items[1].workspace?.files)
+        #expect(rows.map(\.plan) == [.add, .nameTaken, .nameTaken])
+        try await importAll(f, plan)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+
+        // Made a link after the plan saw it free.
+        let g = try fixture()
+        defer { try? FileManager.default.removeItem(at: g.root) }
+        let later = try await self.plan(g)
+        let gOutside = g.root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: gOutside, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: g.workspaceURL.appendingPathComponent("context"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: g.workspaceURL.appendingPathComponent("context/research"), withDestinationURL: gOutside)
+        let result = try await importAll(g, later)
+        #expect(result.outcomes.last?.workspace?.map(\.state) == [.added, .nameTaken, .nameTaken])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: gOutside.path).isEmpty)
+    }
+
+    @Test func aNameAnOffloadedSourceHoldsIsTaken() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        var ledger = WorkspaceFileLedger()
+        ledger.acts[WorkspaceFileLedger.contextKey("research/flood.txt")] = .offloaded
+        try ledger.save(in: f.workspaceURL)
+        let plan = try await plan(f)
+        #expect(plan.items[1].workspace?.files.map(\.plan) == [.add, .nameTaken, .add])
+    }
+
+    @Test func aFileThatGrowsPastItsLimitAfterThePlanIsNotPlaced() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        var limits = LampWritingImportWorkspaceLimits.standard
+        limits.sourceBytes = 26
+        let plan = try await plan(f, limits: limits)
+        #expect(plan.items[1].workspace?.files.map(\.plan) == [.add, .add, .add])
+        try write("Flood narratives compared!!", to: "talks/noah/research/flood.txt", in: f.folder)
+        let result = try await importAll(f, plan)
+        #expect(result.outcomes.last?.workspace?.map(\.state) == [.added, .tooLarge, .added])
+        #expect(!FileManager.default.fileExists(atPath: f.workspaceURL.appendingPathComponent("context/research/flood.txt").path))
+        let leftovers = try FileManager.default.contentsOfDirectory(
+            atPath: f.libraryRoot.appendingPathComponent("AgentWorkspaces/.ContextObjects").path
+        ).filter { $0.hasPrefix(".") }
+        #expect(leftovers.isEmpty)
+    }
+
+    @Test func undoTrashesAnUnchangedDocumentRemovesAnUnchangedSourceEverywhereAndKeepsTheRest() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let result = try await importAll(f, try await plan(f))
+        // The flood notes edited since, by writing a new file in its place.
+        let flood = f.workspaceURL.appendingPathComponent("context/research/flood.txt")
+        try FileManager.default.removeItem(at: flood)
+        try Data("Edited since.".utf8).write(to: flood)
+
+        let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(Set(undone.removedFiles) == ["outline.md", "research/maps/ararat.pdf"])
+        #expect(undone.keptFiles == ["research/flood.txt changed since the import, so it was left as it is."])
+        // The document went to the Trash, the source is gone and recorded
+        // as removed, so sync takes it away everywhere.
+        #expect(FileManager.default.fileExists(atPath: f.trashFolder.appendingPathComponent("outline.md").path))
+        #expect(!FileManager.default.fileExists(atPath: f.workspaceURL.appendingPathComponent("outline.md").path))
+        #expect(!FileManager.default.fileExists(atPath: f.workspaceURL.appendingPathComponent("context/research/maps").path))
+        let member = try LampWritingWorkspaceLayout.contextPath(
+            folder: f.workspaceURL.lastPathComponent, relativePath: "research/maps/ararat.pdf"
+        )
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: f.libraryRoot).removedAt[member] != nil)
+        #expect(WorkspaceFileLedger.load(in: f.workspaceURL).deletedAt[WorkspaceFileLedger.contextKey("research/maps/ararat.pdf")] != nil)
+        // The writing it made stays: its workspace still holds a source.
+        #expect(undone.kept == ["The Days of Noah"])
+        #expect(try await f.library.importableWritings().map(\.id) == ["days-of-noah"])
+    }
+
+    @Test func undoKeepsASourceLetGoToTheServerAndTakesTheWritingOnceNothingIsLeft() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let result = try await importAll(f, try await plan(f))
+        // Ararat let go to the server: not here, its act recorded.
+        try FileManager.default.removeItem(at: f.workspaceURL.appendingPathComponent("context/research/maps/ararat.pdf"))
+        var ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
+        ledger.acts[WorkspaceFileLedger.contextKey("research/maps/ararat.pdf")] = .offloaded
+        try ledger.save(in: f.workspaceURL)
+        let first = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(first.keptFiles == ["research/maps/ararat.pdf was let go to the server since the import, so it was left there."])
+        #expect(first.kept == ["The Days of Noah"])
+
+        // Forgotten from the server, the workspace holds nothing: the
+        // writing goes on the next undo.
+        ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
+        ledger.acts = [:]
+        try ledger.save(in: f.workspaceURL)
+        #expect(try await f.workspace.workspaceHoldsFiles(writingID: "days-of-noah") == false)
+        let second = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(second.undone == ["The Days of Noah"])
+        #expect(try await f.library.importableWritings().isEmpty)
+    }
+
+    @Test func anUndoRecordKeptBeforeWorkspaceFilesStillReads() throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lamp-mac-import-undo-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let directory = LampWritingImportUndoHistory.directoryURL(inApplicationSupport: support)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("""
+            {"sourceName": "talks", "undo": {"id": "6F1C2D3E-0000-4000-8000-000000000001",
+             "importedAt": "2026-12-01T10:00:00Z", "writings": [], "decks": []}}
+            """.utf8).write(to: directory.appendingPathComponent("6F1C2D3E-0000-4000-8000-000000000001.json"))
+        let entries = LampWritingImportUndoHistory.entries(inApplicationSupport: support)
+        #expect(entries.count == 1)
+        #expect(entries.first?.undo.workspaceFiles == nil)
+    }
+}

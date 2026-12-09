@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LampModuleKit
 import UniformTypeIdentifiers
 
 public enum AgentChatWireProvider: String, Sendable {
@@ -2649,11 +2650,13 @@ public enum AgentACPRun {
     /// Whether an edit at `path` would write what a provider is started
     /// from, by name: anything under a hidden name at the top of the
     /// workspace (`.mcp.json`, `.claude/`, `.agents/`, `.codex/`,
-    /// `.opencode/`, Lamp's `.lamp/`), OpenCode's `opencode.json`, or the
-    /// instructions every provider reads, `AGENTS.md` and `CLAUDE.md` at the
-    /// top (in any case, as the disk matches names), judged where the path lands, so `alias/settings.json` with `alias` a
-    /// link to `.claude` counts. Only `.lamp-renders`, the agent's scratch
-    /// folder, is free.
+    /// `.opencode/`, Lamp's `.lamp/`), or an instruction or configuration
+    /// file at the top, as `LampWritingWorkspaceLayout.instructionNames`
+    /// lists them (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, OpenCode's
+    /// `opencode.json`), in any case, as the disk matches names. Judged
+    /// where the path lands, so `alias/settings.json` with `alias` a link to
+    /// `.claude` counts. Only `.lamp-renders`, the agent's scratch folder,
+    /// is free.
     ///
     /// The boundary: this stops Antigravity's edit tool writing launch
     /// configuration. It does not follow links out of a guarded folder to
@@ -2668,9 +2671,7 @@ public enum AgentACPRun {
         if first == ".lamp-renders" { return false }
         // Compared as the disk compares names: case folded (so `ſ` is `s`)
         // and decomposed, not merely lowercased.
-        let folded = first.decomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
-        if parts.count == 1, ["agents.md", "claude.md"].contains(folded) { return true }
-        return first.hasPrefix(".") || ["opencode.json", "opencode.jsonc"].contains(folded)
+        return first.hasPrefix(".") || LampWritingWorkspaceLayout.isInstructionName(first)
     }
 
     /// Whether `path`, as the filesystem will treat it, stays within

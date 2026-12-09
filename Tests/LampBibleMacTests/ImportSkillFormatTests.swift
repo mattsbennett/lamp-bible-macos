@@ -572,10 +572,8 @@ struct ImportSkillFormatTests {
         #expect(try skillFile("references/decks.md").contains("or a deck the manifest names in `deck`"))
     }
 
-    /// Workspace files are not importable yet: a folder's outline, notes and
-    /// sources are no row of the plan, whether left beside the writing or
-    /// named in the manifest under a key of their own, which is ignored. The
-    /// skill tells the agent to name them as left out, and leave them.
+    /// Workspace files left beside a writing, and not named under it in the
+    /// manifest, are no row of the plan.
     @Test func workspaceFilesAreNotImportedYet() async throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -587,9 +585,7 @@ struct ImportSkillFormatTests {
         try "# Outline\n\n1. Noah".write(to: folder.appendingPathComponent("outline.md"), atomically: true, encoding: .utf8)
         try Data("%PDF-1.4".utf8).write(to: folder.appendingPathComponent("sources/commentary.pdf"))
         try """
-            {"writings": [{"file": "noah.md"}],
-             "documents": [{"file": "outline.md"}],
-             "sources": [{"file": "sources/commentary.pdf"}]}
+            {"writings": [{"file": "noah.md"}]}
             """.write(to: folder.appendingPathComponent("lamp-import.json"), atomically: true, encoding: .utf8)
 
         let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))

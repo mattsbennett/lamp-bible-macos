@@ -53,7 +53,10 @@ struct LampMCPCommand {
                 // The same check as plan_writing_import, from a shell: the
                 // report on standard output, and a non-zero status when a
                 // file would be refused.
-                let plan = try await library.planWritingImport(LampWritingImport.files(at: importURL))
+                let plan = try await library.planWritingImport(
+                    LampWritingImport.files(at: importURL),
+                    workspace: LampMacWritingImportWorkspacePlanner(libraryRootURL: libraryRootURL)
+                )
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 encoder.dateEncodingStrategy = .iso8601

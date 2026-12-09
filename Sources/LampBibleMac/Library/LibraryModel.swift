@@ -901,7 +901,9 @@ final class LibraryModel: ObservableObject {
                 guard !files.isEmpty else {
                     throw LampLibraryError.invalidPersonalContent("There are no Markdown files there.")
                 }
-                let plan = try await library.planWritingImport(files)
+                let plan = try await LampWritingImport.plan(
+                    files, in: library, workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
+                )
                 pendingWritingImport = PendingWritingImport(
                     sourceName: urls.count == 1
                         ? urls[0].lastPathComponent
@@ -921,7 +923,8 @@ final class LibraryModel: ObservableObject {
         Task {
             do {
                 let result = try await LampWritingImport.apply(
-                    pending.plan, selecting: itemIDs, to: LampMacWritingImportStore(library: library)
+                    pending.plan, selecting: itemIDs, to: LampMacWritingImportStore(library: library),
+                    workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
                 )
                 // Each deck read back from the library, off the main thread.
                 let libraryRoot = library.rootURL
@@ -981,7 +984,8 @@ final class LibraryModel: ObservableObject {
         Task {
             do {
                 let result = try await LampWritingImport.undo(
-                    entry.undo, in: LampMacWritingImportStore(library: library)
+                    entry.undo, in: LampMacWritingImportStore(library: library),
+                    workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
                 )
                 LampWritingImportUndoHistory.forget(id: entry.id, inApplicationSupport: applicationSupportURL)
                 try? LampWritingImportUndoHistory.carry(
@@ -992,6 +996,12 @@ final class LibraryModel: ObservableObject {
                 var message = "Undid the import from \(entry.sourceName): \(result.undone.count) taken away or put back as before."
                 if !result.kept.isEmpty {
                     message += " Left as \(result.kept.count == 1 ? "it is" : "they are"), changed since: \(result.kept.joined(separator: ", "))."
+                }
+                if !result.removedFiles.isEmpty {
+                    message += " Took back \(result.removedFiles.count) document\(result.removedFiles.count == 1 ? "" : "s") or source\(result.removedFiles.count == 1 ? "" : "s") it added."
+                }
+                if !result.keptFiles.isEmpty {
+                    message += " " + result.keptFiles.joined(separator: " ")
                 }
                 studyImportMessage = message
             } catch {
@@ -1048,9 +1058,10 @@ final class LibraryModel: ObservableObject {
         isTakingInWritingImport = true
         defer { isTakingInWritingImport = false }
         do {
-            let plan = try await library.planWritingImport(LampWritingImportRequests.importFiles(
-                of: request, inApplicationSupport: applicationSupportURL
-            ))
+            let plan = try await LampWritingImport.plan(
+                LampWritingImportRequests.importFiles(of: request, inApplicationSupport: applicationSupportURL),
+                in: library, workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
+            )
             // Asked again after the wait: the switch may have been turned
             // off, the person may have started an import of their own, and
             // the request may have been decided elsewhere.

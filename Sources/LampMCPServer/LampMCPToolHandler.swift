@@ -218,7 +218,7 @@ public actor LampMCPToolHandler {
 
         case "plan_writing_import":
             let files = try writingImportFiles(arguments)
-            return try result(try await library.planWritingImport(files.files).report)
+            return try result(try await planWritingImport(files.files).report)
 
         case "import_writings":
             try refuseInAReaderChat()
@@ -970,6 +970,17 @@ public actor LampMCPToolHandler {
         return (files, files.count == 1 ? (files[0].path as NSString).lastPathComponent : "\(files.count) documents")
     }
 
+    /// A writing import's dry run, a writing's workspace read as it stands
+    /// where there is a library to read it in.
+    private func planWritingImport(_ files: [LampWritingImportFile]) async throws -> LampWritingImportPlan {
+        if let libraryRootURL {
+            return try await library.planWritingImport(
+                files, workspace: LampMacWritingImportWorkspacePlanner(libraryRootURL: libraryRootURL)
+            )
+        }
+        return try await library.planWritingImport(files, workspace: LampWritingImportNoWorkspace())
+    }
+
     /// Writes an import down for Lamp to show for review, and says that this
     /// is what happened. Planned here first, so a request with nothing Lamp
     /// could import is refused while the agent is there to fix it.
@@ -977,7 +988,7 @@ public actor LampMCPToolHandler {
         guard allowsWritingStarts else { throw LampMCPToolError.writingImportsNotAllowed }
         guard let applicationSupportURL else { throw LampMCPToolError.nowhereToLeaveAPlan }
         let (files, sourceName) = try writingImportFiles(arguments)
-        let plan = try await library.planWritingImport(files)
+        let plan = try await planWritingImport(files)
         guard plan.items.contains(where: { $0.action != .rejected }) else {
             throw LampMCPToolError.invalidArgument(
                 "path", "No file here can be imported; plan_writing_import says why for each."

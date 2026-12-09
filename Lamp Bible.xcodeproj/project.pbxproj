@@ -27,6 +27,9 @@
 		A1000000000000000000D701 /* WritingStartSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000D701 /* WritingStartSupport.swift */; };
 		A1000000000000000000E901 /* WritingImportRequestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000E901 /* WritingImportRequestSupport.swift */; };
 		A1000000000000000000E903 /* WritingImportUndoSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000E903 /* WritingImportUndoSupport.swift */; };
+		A1000000000000000000E9A1 /* WritingImportWorkspaceStateSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000E9A1 /* WritingImportWorkspaceStateSupport.swift */; };
+		A1000000000000000000E9A2 /* WritingImportWorkspaceStateSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000E9A1 /* WritingImportWorkspaceStateSupport.swift */; };
+		A1000000000000000000E9A3 /* WritingImportWorkspaceSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000E9A3 /* WritingImportWorkspaceSupport.swift */; };
 		A1000000000000000000D702 /* WritingStartSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000D701 /* WritingStartSupport.swift */; };
 		A1000000000000000000E902 /* WritingImportRequestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000E901 /* WritingImportRequestSupport.swift */; };
 		A1000000000000000000D703 /* ReaderChatWritingCopySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000D702 /* ReaderChatWritingCopySupport.swift */; };
@@ -415,6 +418,8 @@
 		B1000000000000000000D701 /* WritingStartSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingStartSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000E901 /* WritingImportRequestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingImportRequestSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000E903 /* WritingImportUndoSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingImportUndoSupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000E9A1 /* WritingImportWorkspaceStateSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingImportWorkspaceStateSupport.swift; sourceTree = SOURCE_ROOT; };
+		B1000000000000000000E9A3 /* WritingImportWorkspaceSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/WritingImportWorkspaceSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000D702 /* ReaderChatWritingCopySupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/ReaderChatWritingCopySupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000222 /* ReadingPlanGrouping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/ReadingPlanGrouping.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000223 /* ReadingPlanLength.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/ReadingPlanLength.swift; sourceTree = SOURCE_ROOT; };
@@ -599,6 +604,8 @@
 				B1000000000000000000D701 /* WritingStartSupport.swift */,
 				B1000000000000000000E901 /* WritingImportRequestSupport.swift */,
 				B1000000000000000000E903 /* WritingImportUndoSupport.swift */,
+				B1000000000000000000E9A1 /* WritingImportWorkspaceStateSupport.swift */,
+				B1000000000000000000E9A3 /* WritingImportWorkspaceSupport.swift */,
 				B1000000000000000000D702 /* ReaderChatWritingCopySupport.swift */,
 				B10000000000000000000222 /* ReadingPlanGrouping.swift */,
 				B10000000000000000000223 /* ReadingPlanLength.swift */,
@@ -960,6 +967,8 @@
 				A1000000000000000000D701 /* WritingStartSupport.swift in Sources */,
 				A1000000000000000000E901 /* WritingImportRequestSupport.swift in Sources */,
 				A1000000000000000000E903 /* WritingImportUndoSupport.swift in Sources */,
+				A1000000000000000000E9A1 /* WritingImportWorkspaceStateSupport.swift in Sources */,
+				A1000000000000000000E9A3 /* WritingImportWorkspaceSupport.swift in Sources */,
 				A1000000000000000000D703 /* ReaderChatWritingCopySupport.swift in Sources */,
 				A10000000000000000000233 /* ReadingPlanGrouping.swift in Sources */,
 				A10000000000000000000235 /* ReadingPlanLength.swift in Sources */,
@@ -1117,6 +1126,7 @@
 				A10000000000000000000231 /* ReadingPlanRequestSupport.swift in Sources */,
 				A1000000000000000000D702 /* WritingStartSupport.swift in Sources */,
 				A1000000000000000000E902 /* WritingImportRequestSupport.swift in Sources */,
+				A1000000000000000000E9A2 /* WritingImportWorkspaceStateSupport.swift in Sources */,
 				A1000000000000000000022D /* StrongsAnalysisSupport.swift in Sources */,
 				A10000000000000000000229 /* WritingWorkspaceSupport.swift in Sources */,
 				CA4A3BAF86F90F5148D28D66 /* CommandPaletteSupport.swift in Sources */,
