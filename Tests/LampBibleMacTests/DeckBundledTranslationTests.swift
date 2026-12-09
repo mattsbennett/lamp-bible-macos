@@ -405,16 +405,20 @@ struct DeckBundledTranslationTests {
         new.title = "Light, imported again"
         let importing = DispatchSemaphore(value: 0)
         let imported = DispatchSemaphore(value: 0)
+        var importStarted = true
         LampPresentationStudioEdits.sweepMarkers(libraryRootURL: shipped.library) { _ in
             Thread {
                 importing.signal()
                 LampPresentationStudioEdits.recordImported(new, in: workspace)
                 imported.signal()
             }.start()
-            importing.wait()
+            // Bounded, so a thread that never starts fails the test rather
+            // than holding the run.
+            importStarted = importing.wait(timeout: .now() + 60) == .success
             // Long enough for an unserialised import to land here.
             _ = imported.wait(timeout: .now() + 0.3)
         }
+        #expect(importStarted, "the import never started")
         _ = imported.wait(timeout: .now() + 5)
         #expect(LampPresentationStudioEdits.lastWritten(in: workspace) == new.withoutWorkedOutValues)
     }
@@ -537,7 +541,9 @@ struct DeckBundledTranslationTests {
                 LampPresentationImportStatusStore.write(swept, in: workspace)
             }
         }.start()
-        holding.wait()
+        // Bounded, so a lock never taken fails the test rather than holding
+        // the run.
+        try #require(holding.wait(timeout: .now() + 60) == .success, "the sweep never took the lock")
         Thread {
             _ = LampPresentationImportStatusStore.updateSpeakerNotesIfChanged(notes, in: workspace)
             done.signal()

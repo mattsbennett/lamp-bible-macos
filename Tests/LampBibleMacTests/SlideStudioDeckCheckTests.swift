@@ -78,8 +78,12 @@ struct SlideStudioDeckCheckTests {
         var started: Int { lock.withLock { startedCount } }
         var mostAtOnce: Int { lock.withLock { mostRunning } }
         /// Held shut until the test opens it, so the first check is still
-        /// running while later edits arrive.
+        /// running while later edits arrive. A minute at most, so a test
+        /// that never opens it fails rather than holding the run.
         let gate = DispatchSemaphore(value: 0)
+        private var gateTimedOut = false
+        /// Whether the first check gave up waiting for the gate.
+        var gaveUpWaiting: Bool { lock.withLock { gateTimedOut } }
 
         func run() {
             let first = lock.withLock {
@@ -88,7 +92,7 @@ struct SlideStudioDeckCheckTests {
                 mostRunning = max(mostRunning, running)
                 return startedCount == 1
             }
-            if first { gate.wait() }
+            if first, gate.wait(timeout: .now() + 60) == .timedOut { lock.withLock { gateTimedOut = true } }
             lock.withLock { running -= 1 }
         }
     }
@@ -128,6 +132,7 @@ struct SlideStudioDeckCheckTests {
         #expect(answer == [], "the latest edit is checked")
         #expect(runs.started == 2, "the first and the latest; the superseded edit never ran")
         #expect(runs.mostAtOnce == 1)
+        #expect(!runs.gaveUpWaiting)
     }
 
     /// A check for a deck already asked about waits for typing to pause,

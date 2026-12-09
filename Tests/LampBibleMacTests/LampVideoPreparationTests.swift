@@ -164,6 +164,25 @@ struct LampVideoPreparationTests {
         )
     }
 
+    /// How large the video at `path` comes out made smaller to
+    /// `shorterSide`, as its refusal under a limit of a byte says.
+    ///
+    /// A limit for a test to make a video smaller lies halfway between
+    /// this and its size at full size, not a byte under the full size: the
+    /// encoder doesn't make the same bytes twice, and a second full-size
+    /// encode a few bytes smaller than the first came in under that limit
+    /// and was kept at full size.
+    private func bytesMadeSmaller(_ path: String, in root: URL, shorterSide: Int) async throws -> Int64 {
+        do {
+            _ = try await prepare(path, in: root, largestFileBytes: 1, reducedShorterSide: shorterSide)
+        } catch LampVideoPreparation.PreparationError.tooLarge(let bytes, _, _, let triedSmaller) {
+            #expect(triedSmaller)
+            return bytes
+        }
+        Issue.record("\(path) was taken under a limit of a byte")
+        return 0
+    }
+
     private func assets(_ root: URL) throws -> Set<String> {
         Set(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Assets").path))
     }
@@ -200,16 +219,18 @@ struct LampVideoPreparationTests {
         #expect(full.width == 640 && !full.reduced)
         for name in try assets(root) { try FileManager.default.removeItem(at: root.appendingPathComponent("Assets/\(name)")) }
 
-        let smaller = try await prepare("pattern.mp4", in: root, largestFileBytes: full.bytes - 1, reducedShorterSide: 180)
+        // Over even when made smaller: refused, with nothing written.
+        let left = try assets(root)
+        let smallerBytes = try await bytesMadeSmaller("pattern.mp4", in: root, shorterSide: 180)
+        #expect(try assets(root) == left)
+        #expect(smallerBytes < full.bytes)
+
+        let smaller = try await prepare(
+            "pattern.mp4", in: root, largestFileBytes: (full.bytes + smallerBytes) / 2, reducedShorterSide: 180
+        )
         #expect(smaller.reduced)
         #expect(smaller.width == 320 && smaller.height == 180)
         #expect(smaller.bytes < full.bytes)
-
-        let left = try assets(root)
-        await #expect(throws: LampVideoPreparation.PreparationError.self) {
-            try await prepare("pattern.mp4", in: root, largestFileBytes: 1, reducedShorterSide: 180)
-        }
-        #expect(try assets(root) == left)
     }
 
     @Test func aSquareVideoIsMadeSmallerByItsShorterSide() async throws {
@@ -217,7 +238,10 @@ struct LampVideoPreparationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try await makeVideo(at: root.appendingPathComponent("square.mp4"), width: 480, height: 480, frames: 6, pattern: true)
         let full = try await prepare("square.mp4", in: root, reducedShorterSide: 240)
-        let smaller = try await prepare("square.mp4", in: root, largestFileBytes: full.bytes - 1, reducedShorterSide: 240)
+        let smallerBytes = try await bytesMadeSmaller("square.mp4", in: root, shorterSide: 240)
+        let smaller = try await prepare(
+            "square.mp4", in: root, largestFileBytes: (full.bytes + smallerBytes) / 2, reducedShorterSide: 240
+        )
         #expect(smaller.reduced)
         #expect(smaller.width == 240 && smaller.height == 240)
     }
