@@ -2461,13 +2461,15 @@ private struct WritingColumns<ListContent: View, Pane: View>: View {
     var body: some View {
         let listWidth = shownListWidth
         let inline = showsList && !listFloats
-        ZStack(alignment: .leading) {
-            HStack(spacing: 0) {
-                // The list's room, by width, so the page beside it moves
-                // rather than jumping: see `LampPaneWidth`.
-                Color.clear.lampPaneWidth(inline ? listWidth + 1 : 0)
-                pane
-            }
+        HStack(spacing: 0) {
+            // The list's room, by width, so the page beside it moves rather
+            // than jumping: see `LampPaneWidth`. The only width the list
+            // takes in layout: drawn in an overlay, a hidden or floating
+            // list never holds the pane wider than it is offered.
+            Color.clear.lampPaneWidth(inline ? listWidth + 1 : 0)
+            pane
+        }
+        .overlay(alignment: .leading) {
             // The list and its divider. The divider is the one point.
             HStack(spacing: 0) {
                 list
