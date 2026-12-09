@@ -1547,19 +1547,24 @@ struct DevotionalEditorView: View, Equatable {
             let minimumEditorWidth = 360.0
             let preferredSidebarWidth = showingAgentWorkspace ? agentWidth : detailsWidth
             let desiredMinimumSidebarWidth = showingAgentWorkspace ? 360.0 : 240.0
-            let maximumSidebarWidth = max(
-                Double(geometry.size.width) - minimumEditorWidth - dividerWidth,
-                0
-            )
+            let fullWidth = Double(geometry.size.width)
+            // Too narrow for the writing and the pane side by side — beside
+            // Writing's list the editor has no least width, so the window
+            // never grows for it — the pane floats over the writing at its
+            // least width, as the list floats over the editor.
+            let paneFloats = usesSidePane
+                && fullWidth < minimumEditorWidth + desiredMinimumSidebarWidth + dividerWidth
+            let maximumSidebarWidth = paneFloats
+                ? min(desiredMinimumSidebarWidth, fullWidth)
+                : max(fullWidth - minimumEditorWidth - dividerWidth, 0)
             let minimumSidebarWidth = min(desiredMinimumSidebarWidth, maximumSidebarWidth)
             let sidebarWidth = usesSidePane
                 ? min(max(preferredSidebarWidth, minimumSidebarWidth), maximumSidebarWidth)
                 : 0
-            let editorWidth = max(
-                Double(geometry.size.width) - sidebarWidth - (usesSidePane ? dividerWidth : 0),
-                0
-            )
-            HStack(spacing: 0) {
+            let editorWidth = paneFloats
+                ? fullWidth
+                : max(fullWidth - sidebarWidth - (usesSidePane ? dividerWidth : 0), 0)
+            ZStack(alignment: .trailing) {
                 contentColumn
                     // Horizontal editor toolbars have a much wider intrinsic
                     // content size than the document. Give the complete editor
@@ -1568,14 +1573,20 @@ struct DevotionalEditorView: View, Equatable {
                     // the sidebar.
                     .frame(width: editorWidth, height: geometry.size.height)
                     .clipped()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 0) {
                 if usesSidePane {
-                    PaneResizeHandle(
-                        axis: .horizontal,
-                        preferredSize: showingAgentWorkspace ? $agentWidth : $detailsWidth,
-                        displayedSize: sidebarWidth,
-                        minimumSize: minimumSidebarWidth,
-                        maximumSize: maximumSidebarWidth
-                    )
+                    if paneFloats {
+                        Divider()
+                    } else {
+                        PaneResizeHandle(
+                            axis: .horizontal,
+                            preferredSize: showingAgentWorkspace ? $agentWidth : $detailsWidth,
+                            displayedSize: sidebarWidth,
+                            minimumSize: minimumSidebarWidth,
+                            maximumSize: maximumSidebarWidth
+                        )
+                    }
                 }
                 ZStack {
                     if showingAgentWorkspace, !isTurnedAway {
@@ -1607,6 +1618,8 @@ struct DevotionalEditorView: View, Equatable {
                 // clicks meant for the writing's trailing edge, so the tab
                 // bar's workspace buttons did nothing with both panes shut.
                 .allowsHitTesting(usesSidePane)
+                }
+                .shadow(color: .black.opacity(paneFloats ? 0.18 : 0), radius: 8)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
             // The side pane's flags: `showsDetails` is kept in defaults, so
@@ -5672,7 +5685,9 @@ struct DevotionalEditorView: View, Equatable {
     /// and the page and acts (`WritingGoneLook`). It never writes but by the
     /// editor's own save.
     private func lookForTheWritingGone(in devotionals: [LampDevotional]) {
-        guard hasLoaded, heldRevision != nil, !editorIsGone else { return }
+        // A draft is looked for once it has a hold: from its first save,
+        // which takes one before it writes.
+        guard hasLoaded, heldRevision != nil || writingHold != nil, !editorIsGone else { return }
         let held = LampExactID(identifier)
         // The writer's own row: an installed writing can share the id.
         guard writingHold.map({ $0.localDelete != .notAsked }) ?? false
@@ -5693,6 +5708,9 @@ struct DevotionalEditorView: View, Equatable {
                 // Leaving, the way out's own saves decide.
                 guard !editorIsGone, !isLeaving else { return }
                 let deletedHere = writingHold?.localDelete == .done
+                // Never saved, nothing is missing: only a Delete here of a
+                // first save's row says anything.
+                if heldRevision == nil, !deletedHere { continue }
                 var isStored = true
                 if !deletedHere {
                     // Asked of the library, which the list can be a moment
@@ -6456,6 +6474,9 @@ struct DevotionalEditorView: View, Equatable {
                 status.saveState = .saved
                 committed = true
                 lookForNewerCopy(in: model.devotionals)
+                // A Delete here made while the save finished, which a list
+                // change in the meantime may have been passed over for.
+                lookForTheWritingGone(in: model.devotionals)
                 await recordPrimaryUserRevision(
                     before: previouslySavedContent,
                     after: submitted[WritingFieldsBesideText.textIndex]

@@ -1930,27 +1930,36 @@ final class LibraryModel: ObservableObject {
             await absorbDevotional(id: devotional.id, orElse: nil)
             return .deletedHere
         }
-        switch try await savePersonalDevotional(devotional, reviewTexts: reviewTexts, overCopySavedAt: revision) {
-        case .saved(let saved): return .saved(saved, putBack: false)
-        case .newer: return .newer
-        case .notStored: break
-        }
-        // Gone, and taken out of the list. By a Delete here, being made or
-        // made, it stays gone. Checked and the put-back marked as being
-        // written with nothing awaited between, and a Delete here waits for
-        // a put-back being written (`deletePersonalDevotional`), so the two
-        // go one after the other: either the put-back sees the Delete and
-        // writes nothing, or the Delete deletes what it wrote.
-        if let hold, hold.localDelete != .notAsked { return .deletedHere }
+        // One save, so the review marks are carried once, from the copy
+        // held, whichever write lands.
         let key = LampExactID(devotional.id)
-        putBacksBeingWritten[key, default: 0] += 1
-        let restored: LampDevotional?
-        do {
-            defer { endPutBack(of: key) }
-            restored = try await savePersonalDevotional(devotional, reviewTexts: reviewTexts, ifNotNewerThan: revision)
+        var putBack = false
+        let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
+            let held = try await self.library.savePersonalDevotional(devotional, overCopySavedAt: revision)
+            // Gone. By a Delete here, being made or made, it stays gone.
+            // Checked and the put-back marked as being written with nothing
+            // awaited between, and a Delete here waits for a put-back being
+            // written (`deletePersonalDevotional`), so the two go one after
+            // the other: either the put-back sees the Delete and writes
+            // nothing, or the Delete deletes what it wrote.
+            guard held == .notStored, (hold?.localDelete ?? .notAsked) == .notAsked else { return held }
+            self.putBacksBeingWritten[key, default: 0] += 1
+            defer { self.endPutBack(of: key) }
+            guard let restored = try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
+            else { return .newer }
+            putBack = true
+            return .saved(restored)
         }
-        guard let restored else { return .newer }
-        // A Delete here asked for while this wrote, which deletes it next.
+        switch outcome {
+        case .notStored: return .deletedHere
+        case .newer: return .newer
+        case .saved(let saved) where !putBack: return .saved(saved, putBack: false)
+        case .saved: break
+        }
+        // A Delete here asked for while the put-back wrote deletes it next,
+        // or fails and leaves it: its answer decides what this save says.
+        for _ in 0..<1_500 where hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
+        guard case .saved(let restored) = outcome else { return .newer }
         if let hold, hold.localDelete != .notAsked { return .deletedHere }
         // Said in the library window, where the writing is listed again.
         startedWritingMessage = "\u{201C}\(restored.title)\u{201D} was deleted on another device while it was "
