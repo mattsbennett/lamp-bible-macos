@@ -826,7 +826,14 @@ struct DevotionalsView: View {
                 // Always in a section: an inset list draws its row rules
                 // only inside one, and Books' rows have them.
                 if let title = section.title {
-                    Section(title) { devotionalRows(section.devotionals) }
+                    Section {
+                        devotionalRows(section.devotionals)
+                    } header: {
+                        // Unruled: a heading pinned at the top gets the
+                        // system's full-width line, and its own rule drew a
+                        // second just over it (owner, 2026-12-09).
+                        Text(title).listRowSeparator(.hidden)
+                    }
                 } else {
                     Section { devotionalRows(section.devotionals) }
                 }
