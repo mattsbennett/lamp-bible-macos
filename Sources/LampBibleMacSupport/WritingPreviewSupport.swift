@@ -354,42 +354,20 @@ public struct WritingStatistics: Equatable, Sendable {
     }
 }
 
-/// What Writing shows around a writing edited in place, in the main window.
+/// Whether Writing shows its list beside a writing.
 ///
-/// Editing folds the window's sections away, so the list, the writing and
-/// its side pane have the window. The list stays, as the way to another
-/// writing, until the assistant opens: then it folds too, so the text keeps
+/// The reader's choice is saved (`saved`), and holds whatever is in the
+/// pane. The assistant folds the list each time it opens, so the text keeps
 /// a readable width beside the conversation, and the list's button asks it
-/// back. Hiding the list while editing lasts for that editing alone; reading
-/// keeps its own choice, which is saved (`readingShowsList`).
+/// back for as long as the assistant stays open.
 public struct WritingInPlaceLayout: Equatable, Sendable {
-    public private(set) var isEditing = false
     public private(set) var assistantIsOpen = false
-    private var listHiddenWhileEditing = false
     private var listAskedBackOverAssistant = false
 
     public init() {}
 
-    /// Whether the window's sections are folded away.
-    public var foldsSections: Bool { isEditing }
-
-    public func showsList(readingShowsList: Bool) -> Bool {
-        guard isEditing else { return readingShowsList }
-        return !listHiddenWhileEditing && (!assistantIsOpen || listAskedBackOverAssistant)
-    }
-
-    /// Each editing starts with the list, whatever the last one did.
-    public mutating func beginEditing() {
-        isEditing = true
-        listHiddenWhileEditing = false
-        listAskedBackOverAssistant = false
-    }
-
-    public mutating func endEditing() {
-        isEditing = false
-        assistantIsOpen = false
-        listHiddenWhileEditing = false
-        listAskedBackOverAssistant = false
+    public func showsList(saved: Bool) -> Bool {
+        saved && (!assistantIsOpen || listAskedBackOverAssistant)
     }
 
     /// Each opening of the assistant folds the list again.
@@ -399,16 +377,17 @@ public struct WritingInPlaceLayout: Equatable, Sendable {
     }
 
     /// The list's button: hides the list if it is shown, shows it if not.
-    public mutating func toggleList(readingShowsList: inout Bool) {
-        guard isEditing else {
-            readingShowsList.toggle()
-            return
-        }
-        if showsList(readingShowsList: readingShowsList) {
-            listHiddenWhileEditing = true
-            listAskedBackOverAssistant = false
+    /// Under the assistant it neither hides nor shows the list for good: the
+    /// saved choice is left for when the assistant closes.
+    public mutating func toggleList(saved: inout Bool) {
+        if showsList(saved: saved) {
+            if assistantIsOpen {
+                listAskedBackOverAssistant = false
+            } else {
+                saved = false
+            }
         } else {
-            listHiddenWhileEditing = false
+            saved = true
             if assistantIsOpen { listAskedBackOverAssistant = true }
         }
     }

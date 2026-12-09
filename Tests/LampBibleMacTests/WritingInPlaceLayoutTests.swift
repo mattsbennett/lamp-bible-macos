@@ -1,49 +1,47 @@
 import Testing
 @testable import LampBibleMacSupport
 
-/// A writing edited in the main window: what folds, and what the list's
-/// one button does.
+/// Whether Writing shows its list, and what the list's one button does.
 struct WritingInPlaceLayoutTests {
-    @Test func editingFoldsTheSectionsAndKeepsTheList() {
+    @Test func theButtonIsTheSavedChoice() {
         var layout = WritingInPlaceLayout()
-        #expect(!layout.foldsSections)
-        #expect(!layout.showsList(readingShowsList: false), "reading keeps its own choice")
-        layout.beginEditing()
-        #expect(layout.foldsSections)
-        #expect(layout.showsList(readingShowsList: false), "editing starts with the list")
-        layout.endEditing()
-        #expect(!layout.foldsSections)
+        var saved = true
+        #expect(layout.showsList(saved: saved))
+        layout.toggleList(saved: &saved)
+        #expect(!saved, "hiding the list is remembered")
+        #expect(!layout.showsList(saved: saved))
+        layout.toggleList(saved: &saved)
+        #expect(saved)
+        #expect(layout.showsList(saved: saved))
     }
 
     @Test func theAssistantFoldsTheListAndTheButtonAsksItBack() {
         var layout = WritingInPlaceLayout()
-        var reading = true
-        layout.beginEditing()
+        var saved = true
         layout.setAssistantOpen(true)
-        #expect(!layout.showsList(readingShowsList: reading))
-        layout.toggleList(readingShowsList: &reading)
-        #expect(layout.showsList(readingShowsList: reading), "the button is never dead")
-        #expect(reading, "editing's choice is not reading's")
+        #expect(!layout.showsList(saved: saved))
+        layout.toggleList(saved: &saved)
+        #expect(layout.showsList(saved: saved), "the button is never dead")
+        layout.toggleList(saved: &saved)
+        #expect(!layout.showsList(saved: saved))
+        #expect(saved, "hiding it over the assistant leaves the saved choice")
+        layout.toggleList(saved: &saved)
         layout.setAssistantOpen(false)
         layout.setAssistantOpen(true)
-        #expect(!layout.showsList(readingShowsList: reading), "each opening folds it again")
+        #expect(!layout.showsList(saved: saved), "each opening folds it again")
         layout.setAssistantOpen(false)
-        #expect(layout.showsList(readingShowsList: reading))
+        #expect(layout.showsList(saved: saved))
     }
 
-    @Test func hidingTheListWhileEditingLastsForThatEditing() {
+    @Test func aListHiddenBeforeTheAssistantComesBackWhenAskedFor() {
         var layout = WritingInPlaceLayout()
-        var reading = true
-        layout.beginEditing()
-        layout.toggleList(readingShowsList: &reading)
-        #expect(!layout.showsList(readingShowsList: reading))
-        #expect(reading)
-        layout.endEditing()
-        #expect(layout.showsList(readingShowsList: reading))
-        layout.beginEditing()
-        #expect(layout.showsList(readingShowsList: reading), "the next editing starts with it")
-        layout.endEditing()
-        layout.toggleList(readingShowsList: &reading)
-        #expect(!reading, "while reading, the button is reading's saved choice")
+        var saved = false
+        layout.setAssistantOpen(true)
+        #expect(!layout.showsList(saved: saved))
+        layout.toggleList(saved: &saved)
+        #expect(saved)
+        #expect(layout.showsList(saved: saved))
+        layout.setAssistantOpen(false)
+        #expect(layout.showsList(saved: saved), "asked for, it stays when the assistant closes")
     }
 }

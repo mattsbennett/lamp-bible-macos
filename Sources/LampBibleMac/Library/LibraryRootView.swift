@@ -178,23 +178,14 @@ struct LibraryRootView: View {
         )
     }
 
-    /// Whether Writing has a writing open to edit, in this window: the
-    /// sections fold away while it does, and the list, the writing and its
-    /// side pane have the window.
-    @State private var writingIsEditing = false
     /// A new writing asked for from the menu or the palette, for Writing to
     /// take up and edit in place.
     @State private var requestedNewWriting: DevotionalEditorRequest?
-    /// The sections: shown, or folded while a writing is edited. Never kept
-    /// across launches, so the window opens with them even after a quit or a
-    /// crash mid-edit, when AppKit has saved the column folded: this state's
-    /// first value wins over AppKit's, which is observed, not documented, so
-    /// look again after an Xcode update. Kept in @SceneStorage, it would
-    /// outlive a crash and come back folded with nothing being edited. View ▸
-    /// Toggle Sidebar opens the sections whatever happens.
+    /// The sections: shown or folded, as the reader leaves them. Never kept
+    /// across launches, so the window always opens with them: this state's
+    /// first value wins over the column AppKit saved, which is observed, not
+    /// documented, so look again after an Xcode update.
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
-    /// What the sections were before editing folded them, to put back.
-    @State private var sidebarVisibilityBeforeEditing: NavigationSplitViewVisibility = .all
 
     var body: some View {
         // The interface arrives at once, under the splash, and only the splash
@@ -357,28 +348,7 @@ struct LibraryRootView: View {
             }
             .background(Color.lampSidebarTint)
             .navigationTitle("Lamp Bible")
-            // While a writing is edited in place, Writing's list button is
-            // the one on the left, so the window's own goes. View ▸ Toggle
-            // Sidebar stays (SidebarCommands), and opens the sections through
-            // `sidebarVisibility`, which is let be.
-            //
-            // Before the column width, and it must stay there: after it, the
-            // removal hides the width from the split view, which then gives
-            // the sections about 144pt at every launch, removed or not. The
-            // Settings window met the same fault and fixed it with a frame
-            // (LampBibleMacApp), which would take the drag from these.
-            .toolbar(removing: writingIsEditing ? .sidebarToggle : nil)
             .navigationSplitViewColumnWidth(min: 210, ideal: 235, max: 300)
-            // Set only as editing starts and stops: a change here rebuilds
-            // all of this view.
-            .onChange(of: writingIsEditing) { _, editing in
-                if editing {
-                    sidebarVisibilityBeforeEditing = sidebarVisibility
-                    sidebarVisibility = .detailOnly
-                } else {
-                    sidebarVisibility = sidebarVisibilityBeforeEditing
-                }
-            }
         } detail: {
             detail
         }
@@ -1879,7 +1849,6 @@ struct LibraryRootView: View {
         case .section(.devotionals):
             DevotionalsView(
                 initialDevotionalID: $requestedDevotionalID,
-                isEditingInPlace: $writingIsEditing,
                 requestedNewWriting: $requestedNewWriting,
                 showImporter: { showingImporter = true },
                 openReference: { reference in

@@ -267,9 +267,6 @@ struct DevotionalsView: View {
     /// A writing a search result asked for. Cleared once taken, so coming
     /// back to this section later does not jump to it again.
     @Binding var initialDevotionalID: String?
-    /// Whether a writing is being edited here: the window folds its sections
-    /// away while one is.
-    @Binding var isEditingInPlace: Bool
     /// A new writing asked for from the menu or the palette. Taken and
     /// cleared, as a requested writing is.
     @Binding var requestedNewWriting: DevotionalEditorRequest?
@@ -398,7 +395,7 @@ struct DevotionalsView: View {
                         )
                     }
                     .lampPaneWidth(
-                        layout.showsList(readingShowsList: showsWritingList)
+                        layout.showsList(saved: showsWritingList)
                             ? Double(writingListWidth) + 1
                             : 0
                     )
@@ -439,31 +436,22 @@ struct DevotionalsView: View {
                 // `Animation.lampPaneReveal`.
                 .animation(
                     .lampPaneReveal,
-                    value: layout.showsList(readingShowsList: showsWritingList)
+                    value: layout.showsList(saved: showsWritingList)
                 )
             }
         }
         .navigationTitle("Writing")
         .toolbar {
+            // Beside the window's own sidebar button, whatever the pane
+            // shows: the two hide the sections and the list.
+            ToolbarItem(placement: .navigation) {
+                listToggle
+            }
             if editing != nil {
-                // The one button on the left while editing: the window's
-                // own sidebar button is taken away (LibraryRootView), and the
-                // sections come back with Done.
-                ToolbarItem(placement: .navigation) {
-                    listToggle(systemImage: "sidebar.left")
-                }
                 WritingEditorToolbar(
                     chrome: editorChrome,
                     done: WritingEditorDone(help: "Stop editing and read the writing") { editing = nil }
                 )
-            } else {
-                ToolbarItemGroup {
-                    if showsWritingList, devotionalCollections.count > 1 || !devotionalSeries.isEmpty {
-                        filterMenu
-                    }
-                    // As Books' list hides, so this one does, to read wide.
-                    listToggle(systemImage: "sidebar.squares.left")
-                }
             }
         }
         // Outside the toolbar, so its own button sees it as the editor's do.
@@ -514,16 +502,12 @@ struct DevotionalsView: View {
         // rows then arrived with the preview still saying nothing was chosen.
         // Found by a Codex review.
         .onChange(of: bodyMatches) { _, _ in selectFirstIfNeeded() }
-        // Written only as editing starts and stops: a change of the window's
-        // sections rebuilds all of LibraryRootView.
+        // Nothing else says the assistant has gone when its editor goes.
         .onChange(of: editing == nil) { _, reading in
-            if reading { layout.endEditing() } else { layout.beginEditing() }
-            isEditingInPlace = !reading
+            if reading { layout.setAssistantOpen(false) }
         }
-        // Leaving Writing ends the editing, and gives the window its sections.
         .onDisappear {
             editing = nil
-            isEditingInPlace = false
         }
         // Another writing chosen in the list is edited in its place; one
         // that cannot be edited, an installed writing, is read instead. No
@@ -562,14 +546,14 @@ struct DevotionalsView: View {
     }
 
     /// The list's button, named while the toolbar has room.
-    private func listToggle(systemImage: String) -> some View {
-        let shown = layout.showsList(readingShowsList: showsWritingList)
+    private var listToggle: some View {
+        let shown = layout.showsList(saved: showsWritingList)
         return Button {
             withAnimation(.lampPaneReveal) {
-                layout.toggleList(readingShowsList: &showsWritingList)
+                layout.toggleList(saved: &showsWritingList)
             }
         } label: {
-            Label("List", systemImage: systemImage)
+            Label("List", systemImage: "sidebar.squares.left")
         }
         .fittingToolbarLabel()
         .help(shown ? "Hide Writing List" : "Show Writing List")
@@ -581,11 +565,11 @@ struct DevotionalsView: View {
         CGFloat(min(max(preferredWritingListWidth, 240), 420))
     }
 
-    /// Collection and series filters in one menu that says what is shown.
+    /// Collection and series filters in one menu, over the list it narrows.
     /// As two pop-ups reading "All Categories" and "All Collections" they
-    /// were the widest pills in a crowded toolbar, and said nothing at all
-    /// while nothing was filtered. Each part is offered only where there is
-    /// a choice to make.
+    /// were the widest pills in a crowded toolbar. Each part is offered only
+    /// where there is a choice to make; the line beside it names what is
+    /// shown.
     private var filterMenu: some View {
         let collections = devotionalCollections
         let series = devotionalSeries
@@ -612,12 +596,11 @@ struct DevotionalsView: View {
             }
         } label: {
             Label(
-                filterSummary,
+                "Filter",
                 systemImage: moduleFilter == nil && seriesFilter == nil
                     ? "line.3.horizontal.decrease.circle"
                     : "line.3.horizontal.decrease.circle.fill"
             )
-            .labelStyle(.titleAndIcon)
         }
         .lampMenu()
         // Icon alone, in a list header beside a bare +: the compact
@@ -627,15 +610,15 @@ struct DevotionalsView: View {
         .help("Show one collection or series of writing")
     }
 
-    /// What the filter menu says: everything, or the collection and the
-    /// series being shown.
-    private var filterSummary: String {
+    /// The collection and the series being shown, or nil when the filter
+    /// shows everything.
+    private var filterSummary: String? {
         var parts: [String] = []
         if let moduleFilter, let collection = devotionalCollections.first(where: { $0.id == moduleFilter }) {
             parts.append(collection.name)
         }
         if let seriesFilter { parts.append(seriesFilter) }
-        return parts.isEmpty ? "All Writing" : parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Sorting and grouping in one menu: two unlabelled pills beside each
@@ -754,10 +737,19 @@ struct DevotionalsView: View {
                 )
             }
             HStack(spacing: 10) {
-                Text(shown == 1 ? "1 writing" : "\(shown) writings")
+                Text(countLine(shown: shown))
                     .font(.system(size: LampMetrics.listCaptionSize))
                     .foregroundStyle(Color.lampSecondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer()
+                if devotionalCollections.count > 1 || !devotionalSeries.isEmpty {
+                    filterMenu
+                        .labelStyle(.iconOnly)
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                }
                 arrangeMenu
                     .labelStyle(.iconOnly)
                     .menuStyle(.borderlessButton)
@@ -772,6 +764,13 @@ struct DevotionalsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    /// How many writings are shown, and from what the filter keeps.
+    private func countLine(shown: Int) -> String {
+        let count = shown == 1 ? "1 writing" : "\(shown) writings"
+        guard let filterSummary else { return count }
+        return "\(count) · \(filterSummary)"
     }
 
     /// Over the list it searches. In the window's toolbar, far to the right,

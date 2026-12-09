@@ -1138,9 +1138,9 @@ extension View {
 /// window allows was too narrow, the figure is a floor, kept so a name that
 /// grows still gives way before a button does.
 enum ToolbarLabelFit {
-    /// The writing editor's window, or Writing with its sections folded:
-    /// List, History and Workspace on the left; the surface, Details,
-    /// Assistant, the review marks, the deck and Done on the right.
+    /// The writing editor's window, or a writing open in Writing: List,
+    /// History and Workspace on the left; the surface, Details, Assistant,
+    /// the review marks, the deck and Done on the right.
     /// Overflowed below 1,120 — measured while a Save button was still
     /// among them, so with that button gone this is a floor rather than
     /// the width a name gives way at.
