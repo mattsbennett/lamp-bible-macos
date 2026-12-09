@@ -574,7 +574,7 @@ struct ImportSkillFormatTests {
 
     /// Workspace files left beside a writing, and not named under it in the
     /// manifest, are no row of the plan.
-    @Test func workspaceFilesAreNotImportedYet() async throws {
+    @Test func filesLeftBesideAWritingAndNotNamedAreNoRow() async throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = root.appendingPathComponent("bundle", isDirectory: true)
@@ -592,9 +592,71 @@ struct ImportSkillFormatTests {
         let plan = try await library.planWritingImport(LampWritingImport.files(at: folder))
         #expect(plan.items.map(\.path) == ["bundle/noah.md"])
 
+    }
+
+    /// The skill's documents and sources, as Lamp does them: named under
+    /// the writing, a row of their own beside it with this Mac's workspace;
+    /// at the top level, refused with the fix.
+    @Test func documentsAndSourcesNamedUnderAWritingAreItsOwnRowAndAtTheTopLevelAreRefused() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("research", isDirectory: true), withIntermediateDirectories: true)
+        try talk().write(to: folder.appendingPathComponent("noah.md"), atomically: true, encoding: .utf8)
+        try "# Outline\n\n1. Noah".write(to: folder.appendingPathComponent("outline.md"), atomically: true, encoding: .utf8)
+        try Data("%PDF-1.4".utf8).write(to: folder.appendingPathComponent("research/commentary.pdf"))
+        try Data("x".utf8).write(to: folder.appendingPathComponent("research/AGENTS.md"))
+        let libraryRoot = root.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
+        let library = LampLibrary(rootURL: libraryRoot)
+        let workspace = LampMacWritingImportWorkspace(libraryRootURL: libraryRoot, trash: { _ in })
         let skill = try skillFile("SKILL.md")
-        #expect(skill.contains("are workspace files, which Lamp does not import yet: name them in the `note` as left out, and leave them where they are"))
-        #expect(skill.contains("Do not copy workspace files (outlines, notes for a leader, folders of sources) into the library or a writing's folders by hand."))
+
+        try """
+            {"writings": [{"file": "noah.md"}],
+             "documents": [{"file": "outline.md"}],
+             "sources": [{"folder": "research"}]}
+            """.write(to: folder.appendingPathComponent("lamp-import.json"), atomically: true, encoding: .utf8)
+        #expect(throws: LampLibraryError.self) { try LampWritingImport.files(at: folder) }
+        #expect(skill.contains("Name them in `lamp-import.json` under the writing they belong to, never at the top level, where Lamp refuses the manifest"))
+
+        try """
+            {"writings": [{"file": "noah.md",
+              "documents": [{"file": "outline.md"}],
+              "sources": [{"folder": "research"}]}]}
+            """.write(to: folder.appendingPathComponent("lamp-import.json"), atomically: true, encoding: .utf8)
+        let plan = try await LampWritingImport.plan(LampWritingImport.files(at: folder), in: library, workspace: workspace)
+        #expect(plan.items.map(\.kind) == [.writing, .workspace])
+        let row = try #require(plan.items.last)
+        #expect(row.action == .create)
+        #expect(row.workspace?.files.map(\.plan) == [.add, .add, .skipped])
+        #expect(row.workspace?.files.map(\.name) == ["outline.md", "research/commentary.pdf", nil])
+        #expect(skill.contains("A document lands at the top of the writing's workspace under its own name"))
+        #expect(skill.contains("a folder's files beneath the folder's name"))
+        #expect(skill.contains("an agent's instruction or configuration files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `opencode.json`) anywhere"))
+        #expect(skill.contains("They are a row of their own in the report, after the writing and its deck (`kind` `workspace`)"))
+
+        // A name the workspace holds already is left alone, and said.
+        let held = LampWritingWorkspace.url(libraryRootURL: libraryRoot, writingID: plan.items[0].writingID)
+        try FileManager.default.createDirectory(at: held, withIntermediateDirectories: true)
+        try "The writer's own outline.".write(to: held.appendingPathComponent("outline.md"), atomically: true, encoding: .utf8)
+        let again = try await LampWritingImport.plan(LampWritingImport.files(at: folder), in: library, workspace: workspace)
+        #expect(again.items.last?.workspace?.files.first?.plan == .nameTaken)
+        #expect(skill.contains("A file whose name the writing's workspace already holds is left alone and said, whatever its date, and never renamed"))
+        #expect(skill.contains("Do not copy documents or sources (outlines, notes for a leader, folders of references) into the library or a writing's folders by hand."))
+    }
+
+    /// The limits the skill states are the ones Lamp holds an import to.
+    @Test func theSkillsLimitsAreLamps() throws {
+        let standard = LampWritingImportWorkspaceLimits.standard
+        #expect(standard.documents == 50 && standard.documentBytes == 1_000_000)
+        #expect(standard.sources == 500 && standard.sourceBytes == 200_000_000 && standard.totalSourceBytes == 1_000_000_000)
+        let skill = try skillFile("SKILL.md")
+        #expect(skill.contains("50 documents of at most 1 MB each; 500 source files of at most 200 MB each and 1 GB in all"))
+        #expect(skill.contains("Lamp adds none of that writing's documents and sources rather than choose"))
+        #expect(try skillFile("references/format.md").contains("more than 50 documents, 500 source files or 1 GB of sources"))
+        // The tool's `documents` is not the manifest's.
+        #expect(skill.contains("That argument passes writings inline; it is not the manifest's `documents`, which names a writing's documents."))
     }
 
     /// The rules the owner set for an import agent, there in the skill's own

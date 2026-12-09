@@ -9,19 +9,22 @@ Beside the Markdown:
 - **Pictures and recordings** the text links to by a path inside the folder — a Markdown image whose path is `images/map.png`, say, or a link to `audio/reading.m4a`. They are copied into the writing, and the image's text becomes the picture's description. Pictures: PNG, JPEG, GIF, HEIC, WebP, TIFF, BMP. Recordings: M4A, MP3, WAV, AAC, AIFF, CAF, FLAC. A link to one that is not there, or that lies outside the folder chosen, rejects the file.
 - **A deck**: `talk.lampdeck` beside `talk.md` becomes that writing's presentation, with the pictures its slides name in an `Assets` folder beside the deck (`"assetPath": "Assets/cover.jpg"`). Build it with the build-lamp-deck skill's format, as [decks.md](decks.md) says; Lamp sets which writing it belongs to. It is a row of its own in the report.
 
-To import only some files, put `lamp-import.json` at the top of the folder:
+To import only some files, or to bring a writing's documents and sources, put `lamp-import.json` at the top of the folder:
 
 ```json
 {
   "formatVersion": 1,
   "writings": [
-    { "file": "exhortations/2026-01-18-days-of-noah.md" },
+    { "file": "exhortations/2026-01-18-days-of-noah.md",
+      "documents": [ { "file": "exhortations/noah/outline.md" } ],
+      "sources": [ { "folder": "exhortations/noah/research" },
+                   { "file": "library/genesis-commentary.pdf" } ] },
     { "file": "studies/man-of-sin/handout.md", "deck": "decks/man-of-sin.lampdeck" }
   ]
 }
 ```
 
-With it, only the files it names are read, and each must be inside the folder. `deck` names a deck for a file when it is not named after it.
+With it, only the files it names are read, and each must be inside the folder. `deck` names a deck for a file when it is not named after it. `documents` and `sources` name the writing's documents and sources, as the skill's **Documents and sources** says: each path relative to the folder, with no `..`, and no link followed. Without a manifest, no file is a document or a source. `documents` or `sources` beside `writings`, at the top level, belong to no writing, and Lamp refuses the manifest.
 
 ## A file
 
@@ -107,5 +110,9 @@ A file is **rejected** (not imported) when:
 - a picture or recording it links to is not in the folder.
 
 A deck is rejected when it is not a valid Lamp deck, when a picture it names is not in the `Assets` beside it, or when its writing is rejected.
+
+The manifest is refused whole when it puts `documents` or `sources` at its top level, names a path outside the folder or not in it, or names as a document a file that is not Markdown or text (or `draft.md`, which is the writing itself).
+
+A writing's documents and sources are refused whole (their row `rejected`) when its writing is rejected, when its file holds several writings, or when they come to more than 50 documents, 500 source files or 1 GB of sources. One file is left out, and the rest go on, when it is over its size (1 MB for a document, 200 MB for a source), is a document that is not UTF-8 text, lands on a name another file of the import or the writing's workspace already holds, or is passed over: a link, hidden, an agent's instruction file, or in a tool's folder.
 
 A file is imported with a **warning** when it has HTML other than the style tags, links to files not in the import, a footnote marker without a definition, a front matter key Lamp does not know, a date not in `YYYY-MM-DD`, a key scripture Lamp cannot read, or no title.
