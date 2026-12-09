@@ -186,6 +186,8 @@ struct WritingEditorRedrawTests {
         let editor = try source("DevotionalEditorView.swift")
         #expect(editor.components(separatedBy: "model.saveHeldWriting(").count == 2)
         #expect(!editor.contains("ifNotNewerThan"), "a held save that bypasses the model's decision")
+        // Its own row, by exact id: an installed writing can share the id.
+        #expect(!editor.contains(".id == identifier"), "a loose match for the editor's own row")
         for removed in ["writingGone", "keepGoneEdits", "wasDeletedHere", "deletionCountAtLoad"] {
             #expect(!editor.contains(removed), "\(removed) is back")
         }

@@ -4681,7 +4681,7 @@ struct DevotionalEditorView: View, Equatable {
 
     private func createWorkspaceDocument(named proposedName: String) -> String? {
         do {
-            let needsDevotionalRecord = !model.devotionals.contains { $0.id == identifier }
+            let needsDevotionalRecord = !model.devotionals.contains { isThisWriting($0) }
             let snapshot = try WorkspaceTextFileStore.createMarkdownDocument(
                 named: proposedName,
                 in: workspaceURL
@@ -5696,10 +5696,8 @@ struct DevotionalEditorView: View, Equatable {
         // A draft is looked for once it has a hold: from its first save,
         // which takes one before it writes.
         guard hasLoaded, heldRevision != nil || writingHold != nil, !editorIsGone else { return }
-        let held = LampExactID(identifier)
-        // The writer's own row: an installed writing can share the id.
         guard writingHold.map({ $0.localDelete != .notAsked }) ?? false
-                || !devotionals.contains(where: { $0.isEditable && LampExactID($0.id) == held })
+                || !devotionals.contains(where: isThisWriting)
         else { return }
         guard !isLookingForTheWritingGone else {
             owesALookForTheWritingGone = true
@@ -5735,7 +5733,7 @@ struct DevotionalEditorView: View, Equatable {
                 guard !editorIsGone, !isLeaving else { return }
                 // And the list, with nothing awaited before acting on it: a
                 // save that put the writing back has listed it.
-                if !deletedHere, model.devotionals.contains(where: { $0.isEditable && LampExactID($0.id) == held }) {
+                if !deletedHere, model.devotionals.contains(where: isThisWriting) {
                     isStored = true
                 }
                 switch WritingGoneLook.response(
@@ -5769,6 +5767,14 @@ struct DevotionalEditorView: View, Equatable {
         keptCopyID = nil
         keptCopyText = nil
         keptCopyRevision = nil
+    }
+
+    /// Whether a listed writing is this editor's: one of the writer's own,
+    /// by its exact id. An installed writing can share the id, and two of
+    /// the writer's can differ only in their Unicode spelling, which Swift's
+    /// compare takes for the same. Found by a Codex review.
+    private func isThisWriting(_ listed: LampDevotional) -> Bool {
+        listed.isEditable && LampExactID(listed.id) == LampExactID(identifier)
     }
 
     /// Something of the editor's is moving that a look for the writing gone
@@ -5826,7 +5832,7 @@ struct DevotionalEditorView: View, Equatable {
 
     private func newerStoredCopy(in devotionals: [LampDevotional]) -> LampDevotional? {
         guard let heldRevision,
-              let stored = devotionals.first(where: { $0.id == identifier }),
+              let stored = devotionals.first(where: { isThisWriting($0) }),
               let storedRevision = stored.lastModified,
               LampAgentRemoteWritingRevision.of(lastModified: storedRevision)
                 > LampAgentRemoteWritingRevision.of(lastModified: heldRevision)
@@ -6000,7 +6006,7 @@ struct DevotionalEditorView: View, Equatable {
             keptCopyRevision = nil
             // The newest stored copy now, which may be later than the one
             // that set this off.
-            let latest = model.devotionals.first(where: { $0.id == identifier }) ?? newerCopy
+            let latest = model.devotionals.first(where: { isThisWriting($0) }) ?? newerCopy
             newerCopy = nil
             if !stoppedByADeleteHere, let latest { takeIn(latest) }
         } catch {
@@ -6474,7 +6480,7 @@ struct DevotionalEditorView: View, Equatable {
                     // closing already wait for. Still saving until it has
                     // chosen, so the check made as the writings change stands
                     // back rather than start a second copy of the same edits.
-                    if let stored = model.devotionals.first(where: { $0.id == identifier }) {
+                    if let stored = model.devotionals.first(where: { isThisWriting($0) }) {
                         // Not on the way out, whose page text is taken already
                         // (`isLeaving`): a stalled page would hold the copy
                         // past quitting's five seconds.
@@ -6645,7 +6651,7 @@ struct DevotionalEditorView: View, Equatable {
             return
         }
 
-        if model.devotionals.contains(where: { $0.id == identifier }) {
+        if model.devotionals.contains(where: { isThisWriting($0) }) {
             openWindow(
                 id: "slide-studio",
                 value: SlideStudioRequest(devotionalID: identifier)
@@ -6658,7 +6664,7 @@ struct DevotionalEditorView: View, Equatable {
         save()
         Task { @MainActor in
             for _ in 0..<50 {
-                if model.devotionals.contains(where: { $0.id == identifier }) {
+                if model.devotionals.contains(where: { isThisWriting($0) }) {
                     openWindow(
                         id: "slide-studio",
                         value: SlideStudioRequest(devotionalID: identifier)
