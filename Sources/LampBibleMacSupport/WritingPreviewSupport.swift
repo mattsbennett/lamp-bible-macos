@@ -436,19 +436,52 @@ public enum WritingPaneRoom {
     }
 }
 
-/// What an editor does once the writing it holds is no longer stored:
-/// deleted while it was open, here or on another device.
-public enum WritingGoneResponse: Equatable, Sendable {
-    /// Saves and keeps nothing, and gives the writing up.
-    case close
-    /// Keeps the unsaved edits as a copy, then gives the writing up.
-    case keepEdits
+/// Whether the owner has deleted, on this Mac, the writing an editor holds:
+/// a mark on the editor's hold (`WritingHold`), set by the Delete itself, so
+/// a writing deleted by sync is never taken for one deleted here.
+public enum WritingLocalDelete: Equatable, Sendable {
+    case notAsked
+    /// Asked for and not yet done.
+    case asked
+    /// Done: nothing of this editor's is written over or in place of it.
+    case done
+}
 
-    /// Deleted here, by the owner's own hand after being asked, nothing is
-    /// kept: a copy of what they had just deleted would undo their choice.
-    /// Deleted on another device over typing made here, the typing is kept,
-    /// since nothing else holds it.
-    public static func of(deletedHere: Bool, hasUnsavedEdits: Bool) -> WritingGoneResponse {
-        !deletedHere && hasUnsavedEdits ? .keepEdits : .close
+/// What an editor's look for its writing gone does, once nothing of the
+/// editor's is saving, keeping or weighing.
+public enum WritingGoneLook: Equatable, Sendable {
+    /// Asks the host to move on from the writing.
+    case close
+    /// Saves, which puts the writing back: deleted on another device over
+    /// typing made here (decision 8 of the always-edit plan).
+    case save
+    /// Nothing to do.
+    case leave
+
+    /// Deleted here, the editor goes, whatever it holds. Deleted elsewhere,
+    /// it goes if nothing of it is unsaved, and otherwise saves.
+    public static func response(
+        deletedHere: Bool, isStored: Bool, hasUnsavedEdits: Bool, isBusy: Bool
+    ) -> WritingGoneLook {
+        if deletedHere { return .close }
+        if isStored || isBusy { return .leave }
+        return hasUnsavedEdits ? .save : .close
+    }
+}
+
+/// Whether a keep of the edits as a copy goes on to its next write, by the
+/// mark on the editor's hold: deleted here, the edits went with the writing.
+public enum WritingKeepGate: Equatable, Sendable {
+    case goOn
+    /// A Delete is being made; whether it lands decides.
+    case wait
+    case stop
+
+    public static func of(_ localDelete: WritingLocalDelete) -> WritingKeepGate {
+        switch localDelete {
+        case .notAsked: .goOn
+        case .asked: .wait
+        case .done: .stop
+        }
     }
 }

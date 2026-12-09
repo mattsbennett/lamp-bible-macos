@@ -177,13 +177,21 @@ struct WritingEditorRedrawTests {
         #expect(editor.contains("OwnObservationScope { visualFormattingToolbar }"))
     }
 
-    /// Every gate that holds the writing's saves holds them while it is gone
-    /// as well as while a newer copy waits: one testing only for the newer
-    /// copy would save a deleted writing back.
-    @Test func everySaveGateHoldsWhileTheWritingIsGone() throws {
+    /// The editor's saves of the writing it holds go through one decision,
+    /// the model's, which knows a Delete here from a deletion elsewhere; and
+    /// a keep of the edits as a copy asks the Delete's mark before it writes.
+    /// The first design kept its own record of the writing gone, beside the
+    /// keep, and each review found another interleaving in it.
+    @Test func aHeldSaveDecidesInOnePlaceAndAKeepAsksTheDelete() throws {
         let editor = try source("DevotionalEditorView.swift")
-        #expect(!editor.contains("newerCopy == nil"))
-        #expect(editor.contains("private var savesAreHeld: Bool { newerCopy != nil || writingGone != nil }"))
+        #expect(editor.components(separatedBy: "model.saveHeldWriting(").count == 2)
+        #expect(!editor.contains("ifNotNewerThan"), "a held save that bypasses the model's decision")
+        for removed in ["writingGone", "keepGoneEdits", "wasDeletedHere", "deletionCountAtLoad"] {
+            #expect(!editor.contains(removed), "\(removed) is back")
+        }
+        let gate = try #require(editor.range(of: "guard await keepMayGoOn() else {"))
+        let write = try #require(editor.range(of: "try await saveEditsAsCopy(snapshot,"))
+        #expect(gate.lowerBound < write.lowerBound, "the keep writes before asking the Delete's mark")
     }
 
     /// Each host makes the editor's Done, a new closure each time, in a view

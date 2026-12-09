@@ -392,7 +392,7 @@ struct DevotionalsView: View {
                     writingList(listSections, shown: visibleDevotionals.count)
                 } pane: {
                     if let request = editing {
-                        InPlaceWritingEditor(request: request, editing: $editing, selection: $selection)
+                        InPlaceWritingEditor(request: request, editing: $editing)
                             .id(request.editorIdentity)
                             .environment(editorChrome)
                             .environment(\.writingEditorMinimumWidth, nil)
@@ -2553,7 +2553,6 @@ private struct WritingColumns<ListContent: View, Pane: View>: View {
 private struct InPlaceWritingEditor: View {
     let request: DevotionalEditorRequest
     @Binding var editing: DevotionalEditorRequest?
-    @Binding var selection: String?
 
     var body: some View {
         WritingEditor(request: request)
@@ -2568,19 +2567,13 @@ private struct InPlaceWritingEditor: View {
         var done = WritingEditorDone(help: "Stop editing and read the writing") {
             editing = nil
         }
-        // The writing deleted while open: the copy its unsaved edits were
-        // kept in is opened in its place, or the pane moves on. Only for the
-        // editor still in the pane. Made here, from bindings: a closure
-        // handed down by the section would be a new one at every save, and
-        // draw the editor again with it.
-        done.gone = { keptAs in
+        // The writing deleted while open: the pane moves on, if it still
+        // shows that editor. Made here, from a binding: a closure handed down
+        // by the section would be a new one at every save, and draw the
+        // editor again with it.
+        done.gone = {
             guard editing?.editorIdentity == shown else { return }
-            if let keptAs {
-                editing = DevotionalEditorRequest(devotionalID: keptAs)
-                selection = keptAs
-            } else {
-                editing = nil
-            }
+            editing = nil
         }
         return done
     }

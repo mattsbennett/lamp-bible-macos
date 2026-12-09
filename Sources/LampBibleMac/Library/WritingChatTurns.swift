@@ -451,6 +451,36 @@ enum WritingChatTurns {
 
     fileprivate static func release(_ hold: WritingHold) {
         holds[ObjectIdentifier(hold)] = nil
+        localDeletes[ObjectIdentifier(hold)] = nil
+    }
+
+    /// The holds whose writing the owner has deleted here, or is deleting.
+    private static var localDeletes: [ObjectIdentifier: WritingLocalDelete] = [:]
+
+    fileprivate static func localDelete(of hold: WritingHold) -> WritingLocalDelete {
+        localDeletes[ObjectIdentifier(hold)] ?? .notAsked
+    }
+
+    /// Marks every hold of the writing, by its exact id, as the owner's
+    /// Delete of it goes: `.asked` before the deletion is awaited, `.done`
+    /// once it is made. Says which holds it marked. A mark is never taken
+    /// back to `.asked` from `.done`.
+    @discardableResult
+    static func markHolds(of writingID: String, _ mark: WritingLocalDelete) -> Set<ObjectIdentifier> {
+        let key = LampExactID(writingID)
+        var marked = Set<ObjectIdentifier>()
+        for (hold, held) in holds where LampExactID(held.writingID) == key {
+            if mark == .asked, localDeletes[hold] == .done { continue }
+            localDeletes[hold] = mark
+            marked.insert(hold)
+        }
+        return marked
+    }
+
+    /// A Delete that failed: the holds it marked, still marked asked, are
+    /// unmarked.
+    static func unmarkHolds(_ marked: Set<ObjectIdentifier>) {
+        for hold in marked where localDeletes[hold] == .asked { localDeletes[hold] = nil }
     }
 
     /// The oldest copy of a writing any open editor holds, or nil where none
@@ -693,6 +723,10 @@ final class WritingWatch {
 /// (`WritingChatTurns.hold`), updated as it saves and given up as it goes.
 @MainActor
 final class WritingHold {
+    /// Whether the owner has deleted the writing here since this hold was
+    /// taken (`WritingChatTurns.markHolds`).
+    var localDelete: WritingLocalDelete { WritingChatTurns.localDelete(of: self) }
+
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)
     }

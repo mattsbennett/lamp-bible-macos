@@ -1892,7 +1892,8 @@ final class LibraryModel: ObservableObject {
     /// The same, unless the stored copy was saved after `revision`, the one
     /// the editor began from: a copy from another device, brought in by sync
     /// while the editor was open. Nil then, having written nothing, and the
-    /// writings read again so the editor can see the newer one.
+    /// writings read again so the editor can see the newer one. With no copy
+    /// stored it writes one: the put-back of `saveHeldWriting`.
     func savePersonalDevotional(
         _ devotional: LampDevotional, reviewTexts: [String] = [], ifNotNewerThan revision: Date
     ) async throws -> LampDevotional? {
@@ -1901,6 +1902,56 @@ final class LibraryModel: ObservableObject {
         }
         guard case .saved(let saved) = outcome else { return nil }
         return saved
+    }
+
+    /// What an editor's save of the writing it holds came to.
+    enum HeldWritingSave: Equatable {
+        /// Written; `putBack` when the writing had been deleted on another
+        /// device and this save brought it back.
+        case saved(LampDevotional, putBack: Bool)
+        /// A newer copy is stored, from another device; nothing was written.
+        case newer
+        /// The owner deleted it here; nothing was written.
+        case deletedHere
+    }
+
+    /// An editor's save of the writing it holds, from the copy saved at
+    /// `revision`. Deleted here — by the mark the Delete put on `hold` —
+    /// nothing is written. Deleted on another device, the save puts it back
+    /// under its own id: an edit made after a deletion arrived wins, as
+    /// sync's own rule has it (`LampPersonalDeletionLedger.recordPresence`),
+    /// and the owner deletes it again if they meant to (decision 8 of the
+    /// always-edit plan). A copy restored meanwhile, newer than `revision`,
+    /// is not written over.
+    func saveHeldWriting(
+        _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date, hold: WritingHold?
+    ) async throws -> HeldWritingSave {
+        if hold?.localDelete == .done {
+            await absorbDevotional(id: devotional.id, orElse: nil)
+            return .deletedHere
+        }
+        switch try await savePersonalDevotional(devotional, reviewTexts: reviewTexts, overCopySavedAt: revision) {
+        case .saved(let saved): return .saved(saved, putBack: false)
+        case .newer: return .newer
+        case .notStored: break
+        }
+        // Gone, and taken out of the list. By a Delete here, being made or
+        // made, it stays gone.
+        if let hold, hold.localDelete != .notAsked { return .deletedHere }
+        guard let restored = try await savePersonalDevotional(
+            devotional, reviewTexts: reviewTexts, ifNotNewerThan: revision
+        ) else { return .newer }
+        // A Delete here that went in while this one was writing: the writing
+        // it deleted is not left put back.
+        if let hold, hold.localDelete != .notAsked {
+            try await library.deletePersonalDevotional(id: devotional.id)
+            await absorbDevotional(id: devotional.id, orElse: nil)
+            return .deletedHere
+        }
+        // Said in the library window, where the writing is listed again.
+        startedWritingMessage = "\u{201C}\(restored.title)\u{201D} was deleted on another device while it was "
+            + "open here. Your edits brought it back."
+        return .saved(restored, putBack: true)
     }
 
     /// An edit of a writing the saver holds, saved over the copy it holds
@@ -2138,35 +2189,19 @@ final class LibraryModel: ObservableObject {
         )
     }
 
-    /// Writings deleted on this Mac since launch, each against the count of
-    /// deletions made here when it went: what tells an editor whose writing
-    /// is gone that it went here, by the owner's own hand, rather than by
-    /// sync (`wasDeletedHere(_:since:)`). Exact ids, as the library keys
-    /// them.
-    private var personalDeletionsHere: [LampExactID: Int] = [:]
-    /// How many deletions of writings have been made here since launch.
-    private(set) var personalDeletionCount = 0
-
-    /// Whether the writing was deleted here after `count`, the deletion count
-    /// as an editor noted it when it opened: a writing deleted and then put
-    /// back is not taken for deleted by an editor opened on it afterwards.
-    func wasDeletedHere(_ id: String, since count: Int) -> Bool {
-        (personalDeletionsHere[LampExactID(id)] ?? .min) > count
-    }
-
     func deletePersonalDevotional(id: String) async throws {
-        // Before the deletion is awaited: an editor's save refused by it
-        // must find it marked.
-        let key = LampExactID(id)
-        let earlier = personalDeletionsHere[key]
-        personalDeletionCount += 1
-        personalDeletionsHere[key] = personalDeletionCount
+        // Every editor holding it is told, before the deletion is awaited, so
+        // a save of one refused by it finds it marked, and again once it is
+        // made, so an editor that took a hold meanwhile is told too
+        // (`saveHeldWriting`).
+        let asked = WritingChatTurns.markHolds(of: id, .asked)
         do {
             try await library.deletePersonalDevotional(id: id)
         } catch {
-            personalDeletionsHere[key] = earlier
+            WritingChatTurns.unmarkHolds(asked)
             throw error
         }
+        WritingChatTurns.markHolds(of: id, .done)
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at

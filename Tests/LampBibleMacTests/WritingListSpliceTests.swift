@@ -255,57 +255,143 @@ struct WritingListSpliceTests {
         #expect(try await matchesTheLibrary(model))
     }
 
-    /// Sync deletes a writing in the library, behind the model: an editor's
-    /// save of it afterwards writes nothing, and the row leaves the list.
-    @Test func aHeldSaveOfAWritingSyncDeletedWritesNothing() async throws {
-        let (model, root) = try model()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let saved = try await model.savePersonalDevotional(writing("a", title: "Altar"))
-        let held = try #require(saved.lastModified)
-
-        try await model.library.deletePersonalDevotional(id: "a")
-        let outcome = try await model.savePersonalDevotional(writing("a", title: "Altar, edited"), overCopySavedAt: held)
-
-        #expect(outcome == .notStored)
-        #expect(model.devotionals.isEmpty)
-        #expect(try await model.library.personalDevotional(id: "a") == nil)
+    /// An editor's hold on a stored writing, as an editor takes one when it
+    /// opens. Ids here are fresh: the holds are the app's, not the test's.
+    private func hold(_ saved: LampDevotional) throws -> (WritingHold, Date) {
+        let revision = try #require(saved.lastModified)
+        return (WritingChatTurns.hold(saved.id, revision: revision, digest: nil), revision)
     }
 
-    /// A writing deleted and then put back from an older copy saves again
-    /// from that copy's revision.
-    @Test func aWritingPutBackSavesFromItsRevision() async throws {
+    private func freshID() -> String { "held-\(UUID().uuidString)" }
+
+    /// Deleted here, an editor's save of it writes nothing, and the deletion
+    /// stands for sync to carry.
+    @Test func aSaveAfterADeleteHereWritesNothing() async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
-        let older = try await model.savePersonalDevotional(writing("a", title: "Altar"))
-        try await model.deletePersonalDevotional(id: "a")
+        let id = freshID()
+        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+        defer { held.release() }
+
+        try await model.deletePersonalDevotional(id: id)
+        #expect(held.localDelete == .done)
+        let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
+
+        #expect(outcome == .deletedHere)
+        #expect(try await model.library.personalDevotional(id: id) == nil)
+        #expect(model.devotionals.isEmpty)
+        let entry = try #require(try await model.library.personalDeletionLedger().entry(.devotional, id))
+        #expect(entry.isDeleted(itemModified: nil))
+    }
+
+    /// Deleted on another device — by sync, behind the model — an editor's
+    /// save puts it back under its own id, and says so.
+    @Test func aSaveAfterADeletionElsewherePutsTheWritingBack() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+        defer { held.release() }
+
+        try await model.library.deletePersonalDevotional(id: id)
+        let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
+
+        guard case .saved(let saved, putBack: true) = outcome else { Issue.record("not put back: \(outcome)"); return }
+        #expect(saved.title == "Altar, edited")
+        #expect(try await model.library.personalDevotional(id: id)?.title == "Altar, edited")
+        #expect(model.devotionals.map(\.title) == ["Altar, edited"])
+        #expect(model.startedWritingMessage?.contains("brought it back") == true)
+        // Present since the deletion, so sync carries the writing, not the
+        // deletion.
+        let entry = try #require(try await model.library.personalDeletionLedger().entry(.devotional, id))
+        #expect(!entry.isDeleted(itemModified: nil))
+    }
+
+    /// Deleted here and put back, then deleted by sync: an editor that
+    /// opened on the copy put back puts it back again, while the editor the
+    /// Delete was made against still writes nothing. A mark per hold, not
+    /// per writing, so a Delete here never stands for a later deletion.
+    @Test func aDeleteHereStandsOnlyForTheHoldsItWasMadeAgainst() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        let older = try await model.savePersonalDevotional(writing(id, title: "Altar"))
+        let (first, firstRevision) = try hold(older)
+        defer { first.release() }
+        try await model.deletePersonalDevotional(id: id)
         _ = try await model.library.savePersonalDevotional(older, preserveLastModified: true)
         await model.refreshNow()
-        let held = try #require(model.devotionals.first?.lastModified)
+        let (second, secondRevision) = try hold(try #require(model.devotionals.first))
+        defer { second.release() }
 
-        let outcome = try await model.savePersonalDevotional(writing("a", title: "Altar, again"), overCopySavedAt: held)
+        try await model.library.deletePersonalDevotional(id: id)
 
-        guard case .saved = outcome else { Issue.record("refused: \(outcome)"); return }
-        #expect(model.devotionals.map(\.title) == ["Altar, again"])
+        #expect(second.localDelete == .notAsked)
+        guard case .saved(_, putBack: true) = try await model.saveHeldWriting(
+            writing(id, title: "Altar, again"), heldAt: secondRevision, hold: second
+        ) else { Issue.record("not put back"); return }
+        #expect(try await model.saveHeldWriting(
+            writing(id, title: "Altar, from the first"), heldAt: firstRevision, hold: first
+        ) == .deletedHere)
+        #expect(try await model.library.personalDevotional(id: id)?.title == "Altar, again")
     }
 
-    /// Deleted here is said only of a deletion made through the model after
-    /// the editor noted the count, and only of that exact id.
-    @Test func deletedHereIsOnlyTheOwnersDeletionSinceTheEditorOpened() async throws {
+    /// A deletion elsewhere followed by a newer copy coming in: the save
+    /// writes nothing over it.
+    @Test func aSaveNeverWritesOverANewerCopyPutBackMeanwhile() async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
-        let composed = "\u{AC00}", decomposed = "\u{1100}\u{1161}"
-        for id in ["a", "b", composed] { _ = try await model.savePersonalDevotional(writing(id, title: id)) }
+        let id = freshID()
+        let saved = try await model.savePersonalDevotional(writing(id, title: "Altar"))
+        let (held, revision) = try hold(saved)
+        defer { held.release() }
+        try await model.library.deletePersonalDevotional(id: id)
+        let newer = LampDevotional(
+            id: id, moduleID: LampPersonalModule.writing.id, moduleName: LampPersonalModule.writing.name,
+            title: "Altar, from the phone", content: "Its body.", created: saved.created,
+            lastModified: revision.addingTimeInterval(120), isEditable: true
+        )
+        _ = try await model.library.savePersonalDevotional(newer, preserveLastModified: true)
 
-        let opened = model.personalDeletionCount
-        try await model.deletePersonalDevotional(id: "a")
-        try await model.library.deletePersonalDevotional(id: "b")
-        try await model.deletePersonalDevotional(id: composed)
+        #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held) == .newer)
+        #expect(try await model.library.personalDevotional(id: id)?.title == "Altar, from the phone")
+    }
 
-        #expect(model.wasDeletedHere("a", since: opened))
-        #expect(!model.wasDeletedHere("a", since: model.personalDeletionCount), "opened after it went")
-        #expect(!model.wasDeletedHere("b", since: opened), "deleted by sync")
-        #expect(model.wasDeletedHere(composed, since: opened))
-        #expect(!model.wasDeletedHere(decomposed, since: opened), "another writing's id")
+    /// A Delete being made here: a save it refuses is not put back.
+    @Test func aSaveRefusedByADeleteBeingMadeHereIsNotPutBack() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+        defer { held.release() }
+        let asked = WritingChatTurns.markHolds(of: id, .asked)
+        try await model.library.deletePersonalDevotional(id: id)
+
+        #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held) == .deletedHere)
+        #expect(try await model.library.personalDevotional(id: id) == nil)
+        // And a Delete that failed takes its marks back; one made stays made.
+        WritingChatTurns.unmarkHolds(asked)
+        #expect(held.localDelete == .notAsked)
+        WritingChatTurns.markHolds(of: id, .done)
+        WritingChatTurns.markHolds(of: id, .asked)
+        #expect(held.localDelete == .done)
+    }
+
+    /// A Delete marks the holds of its own writing, by the id's exact bytes.
+    @Test func aDeleteMarksOnlyItsOwnWritingsHolds() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tag = UUID().uuidString
+        let composed = "\u{AC00}\(tag)", decomposed = "\u{1100}\u{1161}\(tag)"
+        let (other, _) = try hold(try await model.savePersonalDevotional(writing(composed, title: "Other")))
+        defer { other.release() }
+        let (own, _) = try hold(try await model.savePersonalDevotional(writing(decomposed, title: "Own")))
+        defer { own.release() }
+
+        try await model.deletePersonalDevotional(id: decomposed)
+
+        #expect(own.localDelete == .done)
+        #expect(other.localDelete == .notAsked)
     }
 
     /// A writing found gone leaves the list alone, not another whose id is
