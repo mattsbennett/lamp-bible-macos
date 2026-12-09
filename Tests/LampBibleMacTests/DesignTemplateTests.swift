@@ -308,10 +308,83 @@ struct DesignTemplateTests {
         }
     }
 
-    /// Each template at its defaults in every built-in theme and both shapes;
-    /// and in Vespers, each count at its least and most and each toggle the
-    /// other way, in both shapes.
-    @Test func eachTemplateInEachTheme() async throws {
+    /// The matrix in three tests, so they run in processes side by side
+    /// (`Scripts/lampsuite`): every drawing waits on the main thread, and a
+    /// process has one. Each template at its defaults in every built-in
+    /// theme and both shapes, the themes in two pieces; and in Vespers,
+    /// each count at its least and most and each toggle the other way, in
+    /// both shapes.
+    static let firstThemes = 0..<4
+    static let lastThemes = 4..<7
+
+    static let variants: [(String, [String: LampDesignRenderer.Value])] = [
+        ("section", ["align": .text("leading")]),
+        ("statement", ["rule": .bool(false)]),
+        ("number", ["marks": .number(0)]), ("number", ["marks": .number(60)]),
+        ("word-study", ["passage": .bool(false)]),
+        ("quote", ["mark": .bool(false)]),
+        ("cards", ["columns": .number(2)]), ("cards", ["columns": .number(4), "rule": .bool(false), "ground": .text("flat")]),
+        ("table", ["columns": .number(2), "rows": .number(2)]), ("table", ["columns": .number(2), "rows": .number(5)]),
+        ("table", ["columns": .number(4), "rows": .number(2)]),
+        ("table", ["columns": .number(4), "rows": .number(5), "band": .bool(false)]),
+        ("steps", ["steps": .number(2)]), ("steps", ["steps": .number(5)]),
+        ("steps", ["steps": .number(2), "across": .bool(false)]), ("steps", ["steps": .number(5), "across": .bool(false)]),
+        ("timeline", ["events": .number(3)]), ("timeline", ["events": .number(8)]),
+        ("timeline", ["events": .number(3), "zigzag": .bool(true)]), ("timeline", ["events": .number(8), "zigzag": .bool(true)]),
+    ]
+
+    /// One drawing of the matrix: a template, its settings, a theme with the
+    /// golden deck's type, and a shape.
+    struct Cell {
+        let template: String
+        var settings: [String: LampDesignRenderer.Value] = [:]
+        let theme: LampPresentationTheme
+        let aspect: LampPresentationAspectRatio
+    }
+
+    /// Each template at its defaults in the built-in themes `range` picks,
+    /// in both shapes.
+    static func cells(themes range: Range<Int>) -> [Cell] {
+        LampPresentationTheme.builtIn[range].map(golden).flatMap { theme in
+            templates.flatMap { template in
+                LampPresentationAspectRatio.allCases.map { Cell(template: template, theme: theme, aspect: $0) }
+            }
+        }
+    }
+
+    static let variantCells: [Cell] = variants.flatMap { template, settings in
+        LampPresentationAspectRatio.allCases.map {
+            Cell(template: template, settings: settings, theme: golden(.vespers), aspect: $0)
+        }
+    }
+
+    /// The pieces are the whole matrix: every built-in theme once, and
+    /// every drawing it had in one test.
+    @Test func thePiecesAreTheWholeMatrix() {
+        #expect(LampPresentationTheme.builtIn.count == 7)
+        #expect(Array(Self.firstThemes) + Array(Self.lastThemes) == Array(LampPresentationTheme.builtIn.indices))
+        let drawings = Self.cells(themes: Self.firstThemes).count + Self.cells(themes: Self.lastThemes).count
+            + Self.variantCells.count
+        #expect(drawings == 7 * 9 * 2 + Self.variants.count * 2)
+    }
+
+    @Test func eachTemplateInTheFirstFourThemes() async throws {
+        let cells = Self.cells(themes: Self.firstThemes)
+        #expect(try await drawMatrix(cells) == Self.firstThemes.count * Self.templates.count * 2)
+    }
+
+    @Test func eachTemplateInTheLastThreeThemes() async throws {
+        let cells = Self.cells(themes: Self.lastThemes)
+        #expect(try await drawMatrix(cells) == Self.lastThemes.count * Self.templates.count * 2)
+    }
+
+    @Test func eachVariantInVespers() async throws {
+        #expect(try await drawMatrix(Self.variantCells) == Self.variants.count * 2)
+    }
+
+    /// Draws and checks `cells`, saying how many it checked, and prints each
+    /// template's least headroom among them, for the record.
+    private func drawMatrix(_ cells: [Cell]) async throws -> Int {
         // Before any `ImageRenderer`: first use of NSFont beside one
         // deadlocked item 8.
         _ = NSFont.systemFont(ofSize: 12)
@@ -320,44 +393,20 @@ struct DesignTemplateTests {
         try pages(in: root)
         let session = LampDesignRenderer(three: three, options: .waitingOut)
         defer { session.close() }
+        Self.headrooms = []
         var index = 0
-        #expect(LampPresentationTheme.builtIn.count == 7)
-        for theme in LampPresentationTheme.builtIn.map(Self.golden) {
-            for template in Self.templates {
-                for aspect in LampPresentationAspectRatio.allCases {
-                    try await check(template, theme: theme, aspect: aspect, session: session, root: root, index: &index)
-                }
-            }
+        for cell in cells {
+            try await check(
+                cell.template, settings: cell.settings, theme: cell.theme, aspect: cell.aspect,
+                session: session, root: root, index: &index
+            )
         }
-        let variants: [(String, [String: LampDesignRenderer.Value])] = [
-            ("section", ["align": .text("leading")]),
-            ("statement", ["rule": .bool(false)]),
-            ("number", ["marks": .number(0)]), ("number", ["marks": .number(60)]),
-            ("word-study", ["passage": .bool(false)]),
-            ("quote", ["mark": .bool(false)]),
-            ("cards", ["columns": .number(2)]), ("cards", ["columns": .number(4), "rule": .bool(false), "ground": .text("flat")]),
-            ("table", ["columns": .number(2), "rows": .number(2)]), ("table", ["columns": .number(2), "rows": .number(5)]),
-            ("table", ["columns": .number(4), "rows": .number(2)]),
-            ("table", ["columns": .number(4), "rows": .number(5), "band": .bool(false)]),
-            ("steps", ["steps": .number(2)]), ("steps", ["steps": .number(5)]),
-            ("steps", ["steps": .number(2), "across": .bool(false)]), ("steps", ["steps": .number(5), "across": .bool(false)]),
-            ("timeline", ["events": .number(3)]), ("timeline", ["events": .number(8)]),
-            ("timeline", ["events": .number(3), "zigzag": .bool(true)]), ("timeline", ["events": .number(8), "zigzag": .bool(true)]),
-        ]
-        for (template, settings) in variants {
-            for aspect in LampPresentationAspectRatio.allCases {
-                try await check(
-                    template, settings: settings, theme: Self.golden(.vespers), aspect: aspect, session: session, root: root,
-                    index: &index
-                )
-            }
-        }
-        #expect(index == 7 * 9 * 2 + variants.count * 2)
         // What was measured, for the record.
         for template in Self.templates {
             guard let least = Self.headrooms.filter({ $0.template == template }).min(by: { $0.headroom < $1.headroom }) else { continue }
             print(String(format: "MATRIX-HEADROOM %@ least %.1f%% at %@", template, least.headroom * 100, least.at))
         }
+        return index
     }
 
     /// The templates keep the golden deck's grids, to 0.005 of the slide:

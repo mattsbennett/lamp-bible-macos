@@ -1567,13 +1567,34 @@ struct DeckToolTests {
     /// The judge scanned at a wash and the slide drawn at it agree, frame
     /// by frame, over slides of each kind: a frame, two inks, a layout, a
     /// drift, a dark loop with its range, an ink Lamp can't read and a slide
-    /// colour that doesn't read (record 0111).
+    /// colour that doesn't read (record 0111). In two tests of four slides,
+    /// so they run in processes side by side (`Scripts/lampsuite`): every
+    /// drawing waits on the main thread, and a process has one.
     @MainActor
-    @Test func theScanAgreesWithTheSlideDrawn() async throws {
-        let greys = try patchWorkspace([0.2, 139.0 / 255, 160.0 / 255, 0.9])
+    @Test func theScanAgreesWithTheFirstSlidesDrawn() async throws {
+        #expect(try scanAgreesWithTheSlideDrawn(Self.firstScanned) == 4)
+    }
+
+    @MainActor
+    @Test func theScanAgreesWithTheLastSlidesDrawn() async throws {
+        #expect(try scanAgreesWithTheSlideDrawn(Self.lastScanned) == 4)
+    }
+
+    static let firstScanned = 0..<4
+    static let lastScanned = 4..<8
+
+    /// The two halves are every slide scanned, once.
+    @MainActor
+    @Test func theScannedHalvesAreEverySlideOnce() throws {
+        let greys = try patchWorkspace([0.2])
         defer { try? FileManager.default.removeItem(at: greys) }
+        let decks = try scannedDecks(in: greys)
+        #expect(Array(Self.firstScanned) + Array(Self.lastScanned) == Array(decks.indices))
+    }
+
+    /// The slides scanned, in the patch workspace `greys`.
+    private func scannedDecks(in greys: URL) throws -> [LampPresentationDeck] {
         try Data(repeating: 7, count: 64).write(to: greys.appendingPathComponent("Assets/loop.mp4"))
-        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { greys.appendingPathComponent($0) } }
         var drifting = washDeck()
         drifting.slides[0].blocks[0].motion = .drift
         var looping = washDeck()
@@ -1581,11 +1602,21 @@ struct DeckToolTests {
         looping.slides[0].blocks[0].videoRange = .init(low: 0, high: 0.4, bytes: 64)
         var inherited = washDeck()
         inherited.slides[0].theme = .init(foregroundColor: "#7A7A7A")
-        let decks = [
+        return [
             washDeck(), twoInkDeck(theme: .lampDark), washDeck(laidOut: true), washDeck(theme: .parchment),
             drifting, looping, washDeck(ink: "accnet"), inherited,
         ]
-        for deck in decks {
+    }
+
+    /// Scans and draws the slides `picked` names at every wash, saying how
+    /// many it checked.
+    @MainActor
+    private func scanAgreesWithTheSlideDrawn(_ picked: Range<Int>) throws -> Int {
+        let greys = try patchWorkspace([0.2, 139.0 / 255, 160.0 / 255, 0.9])
+        defer { try? FileManager.default.removeItem(at: greys) }
+        let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { greys.appendingPathComponent($0) } }
+        let decks = try scannedDecks(in: greys)
+        for deck in decks[picked] {
             let first = LampWashSolve.probe(slide: deck.slides[0], wash: nil, deck: deck, assetURL: resolve)
             let reading = try #require(first.reading)
             let asks = first.asks.filter(\.washable).compactMap(\.ask)
@@ -1599,6 +1630,7 @@ struct DeckToolTests {
                 #expect(scanned == rendered, "\(deck.slides[0].blocks.map(\.frame)) at \(wash): scanned \(scanned), drawn \(rendered)")
             }
         }
+        return decks[picked].count
     }
 
     /// A picture whose still can't be read is no answer: nothing is judged,
