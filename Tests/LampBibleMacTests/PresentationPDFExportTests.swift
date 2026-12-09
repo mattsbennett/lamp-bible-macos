@@ -403,14 +403,16 @@ struct PresentationPDFExportTests {
         let page = try #require(CGPDFDocument(url as CFURL)?.page(at: 1))
         let box = page.getBoxRect(.mediaBox)
         let width = Int(box.width), height = Int(box.height)
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        // Core Graphics owns the pixels: a pointer to an array lives only
+        // as long as the call it is passed to (Codex, round 1).
         let context = try #require(CGContext(
-            data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.drawPDFPage(page)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         let offset = ((height / 2) * width + width / 2) * 4
-        return (Int(bytes[offset]), Int(bytes[offset + 2]))
+        return (Int(pixels[offset]), Int(pixels[offset + 2]))
     }
 
     @Test func everyPageIsReportedAsItIsFinished() async throws {

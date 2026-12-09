@@ -225,12 +225,18 @@ struct AgentToolApprovalSupportTests {
 
         /// Ends the hook if it is still waiting, and the command it waits
         /// on: Foundation starts each process in a group of its own, so
-        /// the group is the shell and its sleep.
+        /// the group is the shell and its sleep. Returns once the group is
+        /// gone: the sleep can outlast the shell a moment, killed but not
+        /// yet collected (Codex, round 1). Counted, not timed, and given up
+        /// on after a few seconds, so a group that never goes fails the
+        /// test that asks rather than holding it.
         func end() {
-            if process.isRunning, kill(-process.processIdentifier, SIGKILL) != 0 {
+            let group = process.processIdentifier
+            if process.isRunning, kill(-group, SIGKILL) != 0 {
                 process.terminate()
             }
             process.waitUntilExit()
+            for _ in 0..<500 where kill(-group, 0) == 0 { usleep(10_000) }
         }
     }
 
