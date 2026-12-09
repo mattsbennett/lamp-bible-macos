@@ -190,7 +190,9 @@ struct SlideThumbnailPicturesTests {
     /// A picture replaced by a file of another size that kept the old one's
     /// date is drawn as the new picture: the strip knows the file changed,
     /// and core's image cache, which the canvas reads, knows it too (Codex,
-    /// round 4).
+    /// round 4). Drawn straight after the replacement, before core reads
+    /// the revision it keeps on the main thread again: the strip's picture
+    /// is not drawn again when it does.
     @Test func aReplacementKeepingItsDateIsDrawnAsTheNewPicture() throws {
         let (store, root) = try library()
         defer { try? FileManager.default.removeItem(at: root) }

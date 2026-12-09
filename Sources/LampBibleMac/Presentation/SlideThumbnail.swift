@@ -256,17 +256,26 @@ enum SlideThumbnailPictures {
         // Read before drawing: a file that changes while the slide is drawn
         // leaves this picture kept under what it was, and drawn again.
         let files = Files(of: request.slide, store: store)
-        let canvas = LampPresentationSlideCanvas(
-            slide: request.slide,
-            style: request.style,
-            compact: true,
-            assetURL: { store.assetURL(for: $0) }
-        )
-        .frame(width: request.size.width, height: request.size.height)
-        .environment(\.layoutDirection, request.direction)
-        let renderer = ImageRenderer(content: canvas)
-        renderer.scale = request.scale
-        guard let image = renderer.cgImage else { return nil }
+        // Drawn from its files as the disk has them now. On the main thread
+        // core takes each file as a slide last read it, reads it again a
+        // second later and draws the canvases on screen again where it
+        // changed; this picture is drawn once and kept, so drawn from what
+        // core kept it showed a picture replaced a moment ago as it was,
+        // under the new file's state, until the slide was edited.
+        let drawn = LampPresentationSlideCanvas.drawingFilesAsTheyAreNow { () -> CGImage? in
+            let canvas = LampPresentationSlideCanvas(
+                slide: request.slide,
+                style: request.style,
+                compact: true,
+                assetURL: { store.assetURL(for: $0) }
+            )
+            .frame(width: request.size.width, height: request.size.height)
+            .environment(\.layoutDirection, request.direction)
+            let renderer = ImageRenderer(content: canvas)
+            renderer.scale = request.scale
+            return renderer.cgImage
+        }
+        guard let image = drawn else { return nil }
         shelf.drawn += 1
         // Kept whatever its files' state, missing ones included: the state
         // is what it is kept under, so a file arriving draws it again.
