@@ -217,17 +217,27 @@ struct AgentToolApprovalSupportTests {
         }
     }
 
+    /// A hook still running when the test would go on: past its deadline,
+    /// or with its group not gone after it was ended.
+    private struct HookStillRunning: Error, CustomStringConvertible {
+        let description: String
+    }
+
     /// The hook as Claude Code runs it: payload on standard input, decision
     /// on standard output.
     private final class Hook {
         let process = Process()
         let output = Pipe()
 
-        /// Ends the hook if it is still waiting, and the command it waits
-        /// on: Foundation starts each process in a group of its own, so
-        /// the group is the shell and its sleep. Returns once the shell is
-        /// collected and the group is gone: the sleep can outlast the shell
-        /// a moment, killed but not yet collected (Codex, round 1).
+        /// Ends the hook and every process in its group: Foundation starts
+        /// each process in a group of its own, so the group is the shell
+        /// and its sleep. The group is killed whether or not the shell
+        /// still runs, since a child that outlives the shell holds the
+        /// output open (Codex, round 2), and killed again each time it is
+        /// looked at, so a child the shell was starting as the first kill
+        /// came is not missed. Returns once the shell is collected and the
+        /// group is gone, and throws if they could not be seen to go: what
+        /// follows reads the output to its end, which would wait on them.
         ///
         /// Looked at between sleeps that let the thread go, and never with
         /// `waitUntilExit`, which held a run's main thread with the hook
@@ -235,14 +245,15 @@ struct AgentToolApprovalSupportTests {
         /// given up on after a few seconds, so a group that never goes
         /// fails the test that asks rather than holding it; a cancel only
         /// cuts the sleeps short.
-        func end() async {
+        func end() async throws {
             let group = process.processIdentifier
-            if process.isRunning, kill(-group, SIGKILL) != 0 {
-                process.terminate()
-            }
-            for _ in 0..<500 where process.isRunning || kill(-group, 0) == 0 {
+            for _ in 0..<500 {
+                // Fails once no process is left in the group, a zombie included.
+                let left = kill(-group, SIGKILL) == 0
+                if !left, !process.isRunning { return }
                 try? await Task.sleep(for: .milliseconds(10))
             }
+            throw HookStillRunning(description: "the hook's processes were still there after it was ended")
         }
     }
 
@@ -255,11 +266,12 @@ struct AgentToolApprovalSupportTests {
         _ channel: AgentToolApprovalChannel,
         payload: Data,
         waitSeconds: Int = ClaudePermissionHook.waitSeconds,
+        command: String? = nil,
         _ body: (Hook) async throws -> T
     ) async throws -> T {
         let hook = Hook()
         hook.process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        hook.process.arguments = ["-c", ClaudePermissionHook.command(for: channel, waitSeconds: waitSeconds)]
+        hook.process.arguments = ["-c", command ?? ClaudePermissionHook.command(for: channel, waitSeconds: waitSeconds)]
         let input = Pipe()
         hook.process.standardInput = input
         hook.process.standardOutput = hook.output
@@ -273,8 +285,11 @@ struct AgentToolApprovalSupportTests {
         } catch {
             outcome = .failure(error)
         }
-        await hook.end()
-        return try outcome.get()
+        var ending: (any Error)?
+        do { try await hook.end() } catch { ending = error }
+        let value = try outcome.get()
+        if let ending { throw ending }
+        return value
     }
 
     private func waitForRequest(in channel: AgentToolApprovalChannel) async throws -> AgentToolApprovalRequest {
@@ -285,16 +300,21 @@ struct AgentToolApprovalSupportTests {
         throw CancellationError()
     }
 
-    /// Waits for the hook to end, and ends it past the deadline, so what
-    /// follows reads what it wrote rather than waiting on it.
+    /// Waits for the hook to end, then ends whatever is left of it. Past
+    /// the deadline it ends the hook and throws, so the test stops there:
+    /// what follows would read what it never wrote, or wait on a mark it
+    /// never made (Codex, round 2).
     private func waitForExit(_ hook: Hook, within deadline: Duration = .seconds(5)) async throws {
         let clock = ContinuousClock()
         let end = clock.now.advanced(by: deadline)
         while hook.process.isRunning, clock.now < end {
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(!hook.process.isRunning, "The hook should have finished")
-        await hook.end()
+        let finished = !hook.process.isRunning
+        try await hook.end()
+        if !finished {
+            throw HookStillRunning(description: "the hook was still running at its deadline")
+        }
     }
 
     @Test func theHookPrintsTheDecisionLampWrites() async throws {
@@ -315,10 +335,38 @@ struct AgentToolApprovalSupportTests {
             #expect(hook.process.terminationStatus == 0)
             #expect(hook.output.fileHandleForReading.readDataToEndOfFile() == AgentToolApprovalAnswer.allow.hookOutput)
             // It marks what it took, so Lamp keeps a rule only for an answer
-            // that was heard, and only if it is the one that was.
-            #expect(channel.waitUntilTaken(request.id))
-            #expect(channel.waitUntilTaken(request.id, answer: .allow))
+            // that was heard, and only if it is the one that was. Marked
+            // before it exits, so looked at once, with no wait.
+            #expect(channel.waitUntilTaken(request.id, seconds: 0))
+            #expect(channel.waitUntilTaken(request.id, answer: .allow, seconds: 0))
             #expect(!channel.waitUntilTaken(request.id, answer: .deny, seconds: 0))
+        }
+    }
+
+    @Test func aHookPastItsDeadlineIsEndedAndStopsTheTest() async throws {
+        let channel = try AgentToolApprovalChannel.makeForRun()
+        defer { channel.close() }
+        try await withHook(channel, payload: payload(["tool_name": "Bash", "tool_input": ["command": "ls"]])) { hook in
+            _ = try await waitForRequest(in: channel)
+            // Waiting on the person, it can't be done within no time at all.
+            await #expect(throws: HookStillRunning.self) { try await waitForExit(hook, within: .zero) }
+            #expect(!hook.process.isRunning, "ended before the wait threw")
+        }
+    }
+
+    /// A child that outlives the hook's shell, holding its output open, is
+    /// ended with it, so reading that output to its end can't wait on it.
+    @Test func aChildThatOutlivesTheHooksShellIsEndedWithIt() async throws {
+        let channel = try AgentToolApprovalChannel.makeForRun()
+        defer { channel.close() }
+        var group: pid_t = 0
+        defer { if group > 0, kill(-group, 0) == 0 { kill(-group, SIGKILL) } }  // what a broken end would leave
+        try await withHook(channel, payload: Data(), command: "/bin/sleep 600 & exit 0") { hook in
+            group = hook.process.processIdentifier
+            try await waitForExit(hook, within: .seconds(30))
+            // Asked before the read below, which a child left would hold for its ten minutes.
+            try #require(kill(-group, 0) != 0, "the shell's child outlived the hook's end")
+            #expect(hook.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
         }
     }
 
