@@ -5625,7 +5625,11 @@ struct DevotionalEditorView: View, Equatable {
         revisionHistoryRequest = nil
         showingNewWorkspaceDocument = false
         guard let devotionalID = request.devotionalID,
-              let devotional = model.devotionals.first(where: { $0.id == devotionalID }) else {
+              // The writer's own of that exact id, as every later look for
+              // it matches (`isThisWriting`), before any other of it.
+              let devotional = model.devotionals.first(where: {
+                  $0.isEditable && LampExactID($0.id) == LampExactID(devotionalID)
+              }) ?? model.devotionals.first(where: { LampExactID($0.id) == LampExactID(devotionalID) }) else {
             date = Self.today
             mediaJSON = nil
             originalContentJSON = nil

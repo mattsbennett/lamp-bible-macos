@@ -1930,6 +1930,9 @@ final class LibraryModel: ObservableObject {
     func saveHeldWriting(
         _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date, hold: WritingHold?
     ) async throws -> HeldWritingSave {
+        // A Delete here being made answers before anything is written, so
+        // no write of this editor's lands between it and its answer.
+        await answerOfADeleteHere(hold)
         if hold?.localDelete == .done {
             await absorbDevotional(id: devotional.id, orElse: nil)
             return .deletedHere
@@ -1948,10 +1951,7 @@ final class LibraryModel: ObservableObject {
             guard held == .notStored else { return held }
             // A Delete here being made answers first: made, it stays gone;
             // failed, the edits are put back as if it had not been asked.
-            if hold?.localDelete == .asked { self.heldSaveWaitsOnADeleteHere?() }
-            // For its own answer, however long: taken as made before it is,
-            // a Delete that then failed would lose the edits.
-            while hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
+            await self.answerOfADeleteHere(hold)
             guard (hold?.localDelete ?? .notAsked) == .notAsked else { return held }
             guard let restored = try await self.writingBeforeADeleteHere(of: devotional.id, {
                 try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
@@ -1967,7 +1967,7 @@ final class LibraryModel: ObservableObject {
         }
         // A Delete here asked for while the put-back wrote deletes it next,
         // or fails and leaves it: its answer decides what this save says.
-        while hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
+        await answerOfADeleteHere(hold)
         guard case .saved(let restored) = outcome else { return .newer }
         if let hold, hold.localDelete != .notAsked { return .deletedHere }
         // Said in the library window, where the writing is listed again.
@@ -2211,9 +2211,18 @@ final class LibraryModel: ObservableObject {
         )
     }
 
-    /// Told when a held save refused as not stored waits on a Delete here
-    /// being made: for tests, which must know the wait began.
+    /// Told when a held save waits on a Delete here being made: for tests,
+    /// which must know the wait began.
     var heldSaveWaitsOnADeleteHere: (() -> Void)?
+
+    /// Waits for a Delete here being made of the held writing to answer,
+    /// however long: taken as made before it is, a Delete that then failed
+    /// would lose the edits. Quitting has its own deadline over this.
+    private func answerOfADeleteHere(_ hold: WritingHold?) async {
+        guard hold?.localDelete == .asked else { return }
+        heldSaveWaitsOnADeleteHere?()
+        while hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
+    }
 
     /// Writes a Delete here waits for (`writingBeforeADeleteHere`), by the
     /// exact id of the writing they are of, and the Deletes waiting.
