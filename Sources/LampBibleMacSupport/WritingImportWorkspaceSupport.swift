@@ -22,33 +22,50 @@ public struct LampMacWritingImportWorkspace: LampWritingImportWorkspace {
     public let libraryRootURL: URL
     /// Where an undone document goes: the Trash, as a writer's own delete.
     let trash: @Sendable (URL) throws -> Void
+    /// Whether the library's disk ignores case in names. Asked of the
+    /// volume; tests answer for it.
+    let volumeIgnoresCase: @Sendable (URL) -> Bool
 
     public init(
         libraryRootURL: URL,
-        trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+        trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
+        volumeIgnoresCase: @escaping @Sendable (URL) -> Bool = WritingImportWorkspaceState.volumeIgnoresCase
     ) {
         self.libraryRootURL = libraryRootURL
         self.trash = trash
+        self.volumeIgnoresCase = volumeIgnoresCase
     }
 
-    public var workspaceRefusal: String? { nil }
+    /// On a disk that tells names apart by case, a name, its folders and the
+    /// spelling undo looks for could each be two files, so no document or
+    /// source is added, or taken back, there.
+    public var workspaceRefusal: String? {
+        volumeIgnoresCase(libraryRootURL) ? nil : WritingImportWorkspaceState.caseSensitiveRefusal
+    }
 
     public func workspaceState(
         of file: LampWritingImportWorkspaceFile, writingID: String
     ) async throws -> LampWritingImportWorkspaceState {
-        await WritingImportWorkspaceFiles.state(of: file, writingID: writingID, libraryRootURL: libraryRootURL)
+        if let refusal = workspaceRefusal { return .taken(refusal) }
+        return await WritingImportWorkspaceFiles.state(of: file, writingID: writingID, libraryRootURL: libraryRootURL)
     }
 
     public func addImportedWorkspaceFile(
         _ file: LampWritingImportWorkspaceFile, writingID: String
     ) async throws -> LampWritingImportWorkspaceAddition {
-        try await WritingImportWorkspaceFiles.add(file, writingID: writingID, libraryRootURL: libraryRootURL)
+        if let refusal = workspaceRefusal { return .nameTaken(refusal) }
+        return try await WritingImportWorkspaceFiles.add(file, writingID: writingID, libraryRootURL: libraryRootURL)
     }
 
+    /// Refused on a disk that tells names apart by case, as a failure, so
+    /// the undo keeps its record.
     public func removeImportedWorkspaceFile(
         _ file: LampWritingImportUndo.WorkspaceFile
     ) async throws -> LampWritingImportWorkspaceRemoval {
-        try await WritingImportWorkspaceFiles.remove(file, libraryRootURL: libraryRootURL, trash: trash)
+        if let refusal = workspaceRefusal {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: refusal])
+        }
+        return try await WritingImportWorkspaceFiles.remove(file, libraryRootURL: libraryRootURL, trash: trash)
     }
 
     public func workspaceHoldsFiles(writingID: String) async throws -> Bool {
@@ -131,24 +148,30 @@ public enum WritingImportWorkspaceFiles {
         let workspace = LampWritingWorkspace.url(libraryRootURL: libraryRootURL, writingID: file.writingID)
         // The workspace reached from the library with no link followed: one
         // swapped for a link to another writing's is not this writing's.
+        // Only a missing file is gone: any other error is a failure, which
+        // keeps the undo's record.
+        func failed(_ code: Int32) -> Error { NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
         let opened: Int32?
         do {
             opened = try WritingImportWorkspaceState.openWorkspace(writingID: file.writingID, libraryRootURL: libraryRootURL)
-        } catch {
+        } catch WritingImportWorkspaceState.Refusal.notAPlainFolder {
             return .changed
         }
         switch file.kind {
         case .document:
             guard let folder = opened else { return .gone }
             defer { close(folder) }
-            guard let there = WritingImportWorkspaceState.entry(exactly: file.name, in: folder) else {
-                return WritingImportWorkspaceState.entry(foldingTo: file.name, in: folder) == nil ? .gone : .changed
+            let there = file.name
+            var info = stat()
+            guard fstatat(folder, there, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                if errno == ENOENT { return .gone }
+                throw failed(errno)
             }
-            // One read: the digest and the text the Trash is asked to expect
+            // One read: the digest and the bytes the Trash is asked to expect
             // are of the same bytes, so an edit saved meanwhile is kept.
-            guard there == file.name, let data = contents(named: there, in: folder, atMost: file.bytes),
-                  LampWritingImport.fingerprint(data) == file.digest,
-                  String(data: data, encoding: .utf8) != nil
+            guard info.st_mode & S_IFMT == S_IFREG, Int64(info.st_size) == file.bytes else { return .changed }
+            guard let data = try contents(named: there, in: folder, atMost: file.bytes),
+                  LampWritingImport.fingerprint(data) == file.digest
             else { return .changed }
             do {
                 try WorkspaceTextFileStore.moveToTrash(
@@ -168,6 +191,7 @@ public enum WritingImportWorkspaceFiles {
             defer { close(folder) }
             var info = stat()
             guard fstatat(folder, "context", &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                guard errno == ENOENT else { throw failed(errno) }
                 return act.map { $0 == .leaving ? .gone : .notHere } ?? .gone
             }
             guard info.st_mode & S_IFMT == S_IFDIR else { return .changed }
@@ -182,7 +206,9 @@ public enum WritingImportWorkspaceFiles {
                 // A source not here is never recorded as deleted: what is on
                 // the server stays, and comes back if it was published.
                 if let act, act != .leaving { return .notHere }
-                return lstat(path, &probe) == 0 ? .changed : .gone
+                if lstat(path, &probe) == 0 { return .changed }
+                if errno == ENOENT { return .gone }
+                throw failed(errno)
             }
             // Read only a file of the size added: anything else has changed.
             guard lstat(path, &probe) == 0, Int64(probe.st_size) == file.bytes,
@@ -221,10 +247,14 @@ public enum WritingImportWorkspaceFiles {
     }
 
     /// A plain file's bytes in `folder`, opened with no link followed, if it
-    /// holds no more than `limit`.
-    private static func contents(named name: String, in folder: Int32, atMost limit: Int64) -> Data? {
+    /// holds no more than `limit`. Throws where it cannot be opened for any
+    /// reason but being a link.
+    private static func contents(named name: String, in folder: Int32, atMost limit: Int64) throws -> Data? {
         let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard file >= 0 else { return nil }
+        guard file >= 0 else {
+            if errno == ELOOP { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
         defer { close(file) }
         var info = stat()
         guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }

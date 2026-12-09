@@ -105,6 +105,7 @@ struct WorkspaceFileOwnershipTests {
                     it off the owner; the app calls it from \
                     `WritingImportWorkspaceFiles.state`, which is on it.
                     """,
+                "volumeIgnoresCase": "asks the library's volume a question, touching nothing",
             ]
         ),
         Surface(

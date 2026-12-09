@@ -12,6 +12,18 @@ import LampModuleKit
 /// nothing. A name is compared as the disk compares names: decomposed and
 /// case folded, so `Outline.md` holds `outline.md`.
 public enum WritingImportWorkspaceState {
+    /// Whether the volume a folder is on ignores case in names, as default
+    /// APFS does. One whose answer cannot be read counts as not.
+    public static func volumeIgnoresCase(_ folder: URL) -> Bool {
+        (try? folder.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames == false
+    }
+
+    /// Why no document or source is added on a disk that tells names apart
+    /// by case.
+    public static let caseSensitiveRefusal =
+        "Lamp adds documents and sources only on a library whose disk ignores case in names."
+
     /// A name as the disk compares it.
     static func fold(_ name: String) -> String {
         name.decomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
@@ -28,7 +40,10 @@ public enum WritingImportWorkspaceState {
             close(folder)
             guard next >= 0 else {
                 if failure == ENOENT { return nil }
-                throw Refusal.notAPlainFolder
+                // A link or something not a folder on the way; anything else
+                // (no permission, an I/O error) is a failure to read.
+                if failure == ELOOP || failure == ENOTDIR { throw Refusal.notAPlainFolder }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(failure))
             }
             folder = next
         }
@@ -183,7 +198,10 @@ public struct LampMacWritingImportWorkspacePlanner: LampWritingImportWorkspace {
         self.libraryRootURL = libraryRootURL
     }
 
-    public var workspaceRefusal: String? { nil }
+    /// As Lamp's own: none on a disk that tells names apart by case.
+    public var workspaceRefusal: String? {
+        WritingImportWorkspaceState.volumeIgnoresCase(libraryRootURL) ? nil : WritingImportWorkspaceState.caseSensitiveRefusal
+    }
 
     public func workspaceState(
         of file: LampWritingImportWorkspaceFile, writingID: String

@@ -553,6 +553,45 @@ struct WritingImportWorkspaceTests {
         #expect(plan.items.last?.action == .rejected)
     }
 
+    @Test func aLibraryOnADiskThatTellsCaseApartTakesNoFilesAndKeepsItsUndo() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let result = try await importAll(f, try await plan(f))
+        let caseSensitive = LampMacWritingImportWorkspace(
+            libraryRootURL: f.libraryRoot, trash: { _ in }, volumeIgnoresCase: { _ in false }
+        )
+        let refused = try await LampWritingImport.plan(LampWritingImport.files(at: f.folder), in: f.library, workspace: caseSensitive)
+        let row = try #require(refused.items.last)
+        #expect(row.action == .rejected)
+        #expect(row.errors == [WritingImportWorkspaceState.caseSensitiveRefusal])
+        let file = try #require(try LampWritingImport.files(at: f.folder).first?.workspace?.documents.first)
+        #expect(try await caseSensitive.addImportedWorkspaceFile(file, writingID: "days-of-noah")
+            == .nameTaken(WritingImportWorkspaceState.caseSensitiveRefusal))
+        let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: caseSensitive)
+        #expect(undone.failedFiles.count == 3)
+        #expect(undone.removedFiles.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: f.workspaceURL.appendingPathComponent("outline.md").path))
+        // The real answer for a scratch folder on this Mac's disk.
+        #expect(f.workspace.workspaceRefusal == nil || !WritingImportWorkspaceState.volumeIgnoresCase(f.libraryRoot))
+    }
+
+    @Test func aSourceBehindAFolderLampCannotSearchFailsRatherThanReadsAsGone() async throws {
+        let f = try fixture()
+        let locked = f.workspaceURL.appendingPathComponent("context/research")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: f.root)
+        }
+        let result = try await importAll(f, try await plan(f))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(undone.goneFiles.isEmpty)
+        #expect(undone.failedFiles.count == 2)
+        // Still there, for the undo asked again.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        #expect(FileManager.default.fileExists(atPath: locked.appendingPathComponent("flood.txt").path))
+    }
+
     @Test func anUndoRecordKeptBeforeWorkspaceFilesStillReads() throws {
         let support = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-mac-import-undo-\(UUID().uuidString)", isDirectory: true)
