@@ -1580,6 +1580,10 @@ struct DeckToolTests {
         #expect(try scanAgreesWithTheSlideDrawn(Self.lastScanned) == 4)
     }
 
+    /// A slide taken out of `scannedDecks` traps the second half's slice,
+    /// stopping its shard, rather than failing it; the halves' own test
+    /// says what is missing. Left for the owner to decide, after two review
+    /// rounds found this kind of gap (Codex, round 2).
     static let firstScanned = 0..<4
     static let lastScanned = 4..<8
 
