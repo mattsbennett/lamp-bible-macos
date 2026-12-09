@@ -434,6 +434,18 @@ struct WritingListSpliceTests {
         #expect(try #require(late).localDelete == .done)
     }
 
+    /// A hold taken while a deletion here is being made reads it, though
+    /// it was not there when the deletion began.
+    @Test func aHoldTakenDuringADeleteHereReadsIt() throws {
+        let id = freshID()
+        let marked = WritingChatTurns.beginDelete(of: id)
+        let late = WritingChatTurns.hold(id, revision: Date(), digest: nil)
+        defer { late.release() }
+        #expect(late.localDelete == .asked)
+        WritingChatTurns.endDelete(marked, of: id, deleted: false)
+        #expect(late.localDelete == .notAsked)
+    }
+
     /// A hold given up keeps a Delete's mark: the way out's last save,
     /// after the hold went, writes nothing back.
     @Test func aHoldGivenUpKeepsTheDeletesMark() async throws {

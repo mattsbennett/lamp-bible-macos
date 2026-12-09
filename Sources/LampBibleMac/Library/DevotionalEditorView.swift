@@ -5746,22 +5746,29 @@ struct DevotionalEditorView: View, Equatable {
                     // A keep over a newer version that failed is not tried
                     // again on the way out: its writing is gone, and with no
                     // edits unsaved there is nothing it would keep.
-                    newerCopy = nil
-                    keepingFailed = nil
+                    abandonTheFailedKeep()
                     done?.gone?()
                 case .save:
                     // Edits that could not be kept over a newer version,
                     // which is gone with the writing: nothing is kept over
                     // now, and the save puts the writing back.
-                    if newerCopy != nil, keepingFailed != nil {
-                        newerCopy = nil
-                        keepingFailed = nil
-                    }
+                    if newerCopy != nil, keepingFailed != nil { abandonTheFailedKeep() }
                     save()
                 case .leave: break
                 }
             } while owesALookForTheWritingGone
         }
+    }
+
+    /// A keep over a newer version, failed or never begun, given up: its
+    /// writing is gone. The copy it wrote, if any, is left as it is, and a
+    /// later conflict makes a new one rather than writing over it.
+    private func abandonTheFailedKeep() {
+        newerCopy = nil
+        keepingFailed = nil
+        keptCopyID = nil
+        keptCopyText = nil
+        keptCopyRevision = nil
     }
 
     /// Something of the editor's is moving that a look for the writing gone

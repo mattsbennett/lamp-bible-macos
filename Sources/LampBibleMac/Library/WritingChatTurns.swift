@@ -439,7 +439,7 @@ enum WritingChatTurns {
     /// said again after each save: the copy's `lastModified`, and its
     /// digest (`LampAgentRemoteWritingRevision.digest(of:)`).
     static func hold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
-        let hold = WritingHold()
+        let hold = WritingHold(writingID: LampExactID(writingID))
         holds[ObjectIdentifier(hold)] = (writingID, revision, digest)
         live[ObjectIdentifier(hold)] = hold
         return hold
@@ -465,20 +465,28 @@ enum WritingChatTurns {
     /// one that fails or deletes nothing never clears another's mark.
     static func beginDelete(of writingID: String) -> [WritingHold] {
         let key = LampExactID(writingID)
-        let marked = holds.compactMap { hold, held in
+        deletesBeingMade[key, default: 0] += 1
+        return holds.compactMap { hold, held in
             LampExactID(held.writingID) == key ? live[hold] : nil
         }
-        for hold in marked { hold.deletesBeingMade += 1 }
-        return marked
+    }
+
+    /// Deletions here being made, by the exact id of their writing: a hold
+    /// taken while one is made, on a row still listed, reads it too.
+    private static var deletesBeingMade: [LampExactID: Int] = [:]
+
+    fileprivate static func isBeingDeleted(_ key: LampExactID) -> Bool {
+        (deletesBeingMade[key] ?? 0) > 0
     }
 
     /// That deletion has answered. Made, every hold of the writing is marked
     /// deleted, one taken while it was made too; a hold once marked so stays
     /// so.
     static func endDelete(_ marked: [WritingHold], of writingID: String, deleted: Bool) {
-        for hold in marked { hold.deletesBeingMade = max(hold.deletesBeingMade - 1, 0) }
-        guard deleted else { return }
         let key = LampExactID(writingID)
+        let left = (deletesBeingMade[key] ?? 1) - 1
+        deletesBeingMade[key] = left > 0 ? left : nil
+        guard deleted else { return }
         for hold in marked { hold.deleted = true }
         for (hold, held) in holds where LampExactID(held.writingID) == key { live[hold]?.deleted = true }
     }
@@ -726,10 +734,14 @@ final class WritingHold {
     /// Whether the owner has deleted the writing here since this hold was
     /// taken (`WritingChatTurns.beginDelete`).
     var localDelete: WritingLocalDelete {
-        deleted ? .done : deletesBeingMade > 0 ? .asked : .notAsked
+        deleted ? .done : WritingChatTurns.isBeingDeleted(writingID) ? .asked : .notAsked
     }
-    fileprivate var deletesBeingMade = 0
+    private let writingID: LampExactID
     fileprivate var deleted = false
+
+    fileprivate init(writingID: LampExactID) {
+        self.writingID = writingID
+    }
 
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)
