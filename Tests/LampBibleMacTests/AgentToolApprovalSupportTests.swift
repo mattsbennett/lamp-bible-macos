@@ -228,6 +228,9 @@ struct AgentToolApprovalSupportTests {
     private final class Hook {
         let process = Process()
         let output = Pipe()
+        /// Whether `end()` has seen the group gone: its number is then no
+        /// longer the hook's, so it is never signalled again.
+        private var ended = false
 
         /// Ends the hook and every process in its group: Foundation starts
         /// each process in a group of its own, so the group is the shell
@@ -245,12 +248,23 @@ struct AgentToolApprovalSupportTests {
         /// given up on after a few seconds, so a group that never goes
         /// fails the test that asks rather than holding it; a cancel only
         /// cuts the sleeps short.
+        ///
+        /// Once it has seen the group gone, a later call does nothing
+        /// (Codex, round 3). The kill that first finds it gone can still
+        /// reach a group given that number after Foundation collected the
+        /// shell and its last child went, a few milliseconds before: the
+        /// numbers would have to come round in that time, and Foundation
+        /// collects the shell itself, so the number can't be held.
         func end() async throws {
+            if ended { return }
             let group = process.processIdentifier
             for _ in 0..<500 {
                 // Fails once no process is left in the group, a zombie included.
                 let left = kill(-group, SIGKILL) == 0
-                if !left, !process.isRunning { return }
+                if !left, !process.isRunning {
+                    ended = true
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(10))
             }
             throw HookStillRunning(description: "the hook's processes were still there after it was ended")
