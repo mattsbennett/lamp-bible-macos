@@ -343,9 +343,10 @@ struct DesignTemplateTests {
     }
 
     /// Each template at its defaults in the built-in themes `range` picks,
-    /// in both shapes.
+    /// in both shapes. A theme gone from core leaves a piece short, which
+    /// its count says, rather than out of range, which would stop the run.
     static func cells(themes range: Range<Int>) -> [Cell] {
-        LampPresentationTheme.builtIn[range].map(golden).flatMap { theme in
+        LampPresentationTheme.builtIn[range.clamped(to: LampPresentationTheme.builtIn.indices)].map(golden).flatMap { theme in
             templates.flatMap { template in
                 LampPresentationAspectRatio.allCases.map { Cell(template: template, theme: theme, aspect: $0) }
             }
