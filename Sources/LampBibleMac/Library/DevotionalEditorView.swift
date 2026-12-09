@@ -5699,10 +5699,19 @@ struct DevotionalEditorView: View, Equatable {
                     // behind. A read that fails says nothing.
                     do { isStored = try await model.library.personalDevotional(id: identifier) != nil } catch { continue }
                     // What the page holds, which may be typing it has not
-                    // reported.
-                    if !isStored { await readPage() }
+                    // reported; and then the library again, since a save
+                    // may have put the writing back while the page was read.
+                    if !isStored {
+                        await readPage()
+                        do { isStored = try await model.library.personalDevotional(id: identifier) != nil } catch { continue }
+                    }
                 }
                 guard !editorIsGone, !isLeaving else { return }
+                // And the list, with nothing awaited before acting on it: a
+                // save that put the writing back has listed it.
+                if !deletedHere, model.devotionals.contains(where: { $0.isEditable && LampExactID($0.id) == held }) {
+                    isStored = true
+                }
                 switch WritingGoneLook.response(
                     deletedHere: deletedHere, isStored: isStored,
                     hasUnsavedEdits: isDirty && hasSavableContent, isBusy: isBusyForTheGoneLook
@@ -5882,7 +5891,10 @@ struct DevotionalEditorView: View, Equatable {
                 // after any failure writes to the same copy.
                 let id = keptCopyID ?? UUID().uuidString
                 keptCopyID = id
-                if let written = try await saveEditsAsCopy(snapshot, as: id, over: keptCopyRevision) {
+                switch try await saveEditsAsCopy(snapshot, as: id, over: keptCopyRevision) {
+                case .stopped:
+                    stoppedByADeleteHere = true
+                case .written(let written):
                     kept = written
                     // Recorded before the marks are written, so a failure
                     // there leaves a retry writing to this copy.
@@ -5895,7 +5907,7 @@ struct DevotionalEditorView: View, Equatable {
                     )
                     // Typed while this pass was saving: another pass.
                     await readPage()
-                } else {
+                case .editedElsewhere:
                     // The copy was edited somewhere else since this editor
                     // wrote it: those edits stay, and a new copy is made.
                     kept = nil
@@ -5903,6 +5915,7 @@ struct DevotionalEditorView: View, Equatable {
                     keptCopyText = nil
                     keptCopyRevision = nil
                 }
+                if stoppedByADeleteHere { break }
             } while kept == nil || editedFields != snapshot.fields
                 // A restore filed since the last pass's snapshot, whose words
                 // may already be in the page, or one the last pass was given
@@ -6101,9 +6114,18 @@ struct DevotionalEditorView: View, Equatable {
     /// The snapshot saved under `copyID`, with the pictures and recordings
     /// it uses copied for it, links that name this writing pointed at the
     /// copy, and the passages still marked for review marked there too.
+    /// What one pass's write of the copy came to.
+    private enum CopyWrite {
+        case written(LampDevotional)
+        /// Edited elsewhere, or deleted, since this editor wrote it.
+        case editedElsewhere
+        /// The owner deleted the writing here: nothing was written.
+        case stopped
+    }
+
     private func saveEditsAsCopy(
         _ snapshot: EditsSnapshot, as copyID: String, over revision: Date?
-    ) async throws -> LampDevotional? {
+    ) async throws -> CopyWrite {
         let originalID = identifier
         let root = model.library.rootURL
         // Every pass, so a picture added while the copy was being saved is
@@ -6142,13 +6164,17 @@ struct DevotionalEditorView: View, Equatable {
             footnotes: d.footnotes, mediaJSON: d.mediaJSON, created: d.created,
             lastModified: d.lastModified, isEditable: true
         )
+        // Asked again after the media and the body, which take time, and
+        // with nothing awaited between the answer and the write: a Delete
+        // here made while they were prepared writes no copy of its edits.
+        guard await keepMayGoOn() else { return .stopped }
         // The first pass makes the copy. Later ones write over it only while
         // it is the copy this editor wrote: edited elsewhere since, or
         // deleted, it is left, and a new copy is made.
-        guard let revision else { return try await model.savePersonalDevotional(copy) }
+        guard let revision else { return .written(try await model.savePersonalDevotional(copy)) }
         guard case .saved(let saved) = try await model.savePersonalDevotional(copy, overCopySavedAt: revision)
-        else { return nil }
-        return saved
+        else { return .editedElsewhere }
+        return .written(saved)
     }
 
     /// Writes what is waiting, on the way out.
@@ -6354,6 +6380,12 @@ struct DevotionalEditorView: View, Equatable {
                 lastModified: Date(),
                 isEditable: true
             )
+            // A draft's first save: its hold is taken before the row is
+            // written, so a Delete here made while the save finishes marks
+            // it. Found by a Codex review.
+            if heldRevision == nil, writingHold == nil, !editorIsGone {
+                writingHold = WritingChatTurns.hold(identifier, revision: .distantPast, digest: nil)
+            }
             do {
                 let outcome: LibraryModel.HeldWritingSave = if let heldRevision {
                     try await model.saveHeldWriting(

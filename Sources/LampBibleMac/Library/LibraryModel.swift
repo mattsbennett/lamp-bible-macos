@@ -1936,18 +1936,22 @@ final class LibraryModel: ObservableObject {
         case .notStored: break
         }
         // Gone, and taken out of the list. By a Delete here, being made or
-        // made, it stays gone.
+        // made, it stays gone. Checked and the put-back marked as being
+        // written with nothing awaited between, and a Delete here waits for
+        // a put-back being written (`deletePersonalDevotional`), so the two
+        // go one after the other: either the put-back sees the Delete and
+        // writes nothing, or the Delete deletes what it wrote.
         if let hold, hold.localDelete != .notAsked { return .deletedHere }
-        guard let restored = try await savePersonalDevotional(
-            devotional, reviewTexts: reviewTexts, ifNotNewerThan: revision
-        ) else { return .newer }
-        // A Delete here that went in while this one was writing: the writing
-        // it deleted is not left put back.
-        if let hold, hold.localDelete != .notAsked {
-            try await library.deletePersonalDevotional(id: devotional.id)
-            await absorbDevotional(id: devotional.id, orElse: nil)
-            return .deletedHere
+        let key = LampExactID(devotional.id)
+        putBacksBeingWritten[key, default: 0] += 1
+        let restored: LampDevotional?
+        do {
+            defer { endPutBack(of: key) }
+            restored = try await savePersonalDevotional(devotional, reviewTexts: reviewTexts, ifNotNewerThan: revision)
         }
+        guard let restored else { return .newer }
+        // A Delete here asked for while this wrote, which deletes it next.
+        if let hold, hold.localDelete != .notAsked { return .deletedHere }
         // Said in the library window, where the writing is listed again.
         startedWritingMessage = "\u{201C}\(restored.title)\u{201D} was deleted on another device while it was "
             + "open here. Your edits brought it back."
@@ -2189,12 +2193,30 @@ final class LibraryModel: ObservableObject {
         )
     }
 
+    /// Put-backs being written (`saveHeldWriting`), by exact id, and those
+    /// waiting on them to end.
+    private var putBacksBeingWritten: [LampExactID: Int] = [:]
+    private var waitingOnPutBacks: [LampExactID: [CheckedContinuation<Void, Never>]] = [:]
+
+    private func endPutBack(of key: LampExactID) {
+        let left = (putBacksBeingWritten[key] ?? 1) - 1
+        putBacksBeingWritten[key] = left > 0 ? left : nil
+        guard left <= 0 else { return }
+        for waiting in waitingOnPutBacks.removeValue(forKey: key) ?? [] { waiting.resume() }
+    }
+
     func deletePersonalDevotional(id: String) async throws {
         // Every editor holding it is told, before the deletion is awaited, so
         // a save of one refused by it finds it marked, and again once it is
         // made, so an editor that took a hold meanwhile is told too
         // (`saveHeldWriting`).
         let asked = WritingChatTurns.markHolds(of: id, .asked)
+        // A put-back already being written lands first, and is deleted with
+        // the rest: deleted after, it would stay.
+        let key = LampExactID(id)
+        if putBacksBeingWritten[key] != nil {
+            await withCheckedContinuation { waitingOnPutBacks[key, default: []].append($0) }
+        }
         do {
             try await library.deletePersonalDevotional(id: id)
         } catch {
