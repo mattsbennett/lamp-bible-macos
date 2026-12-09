@@ -1572,18 +1572,20 @@ struct DeckToolTests {
     /// drawing waits on the main thread, and a process has one.
     @MainActor
     @Test func theScanAgreesWithTheFirstSlidesDrawn() async throws {
-        #expect(try scanAgreesWithTheSlideDrawn(Self.firstScanned) == 4)
+        let checked = try scanAgreesWithTheSlideDrawn(Self.firstScanned)
+        #expect(checked == Self.firstScanned.count, "the first half checked \(checked) slides")
     }
 
     @MainActor
     @Test func theScanAgreesWithTheLastSlidesDrawn() async throws {
-        #expect(try scanAgreesWithTheSlideDrawn(Self.lastScanned) == 4)
+        let checked = try scanAgreesWithTheSlideDrawn(Self.lastScanned)
+        #expect(checked == Self.lastScanned.count, "the last half checked \(checked) slides")
     }
 
-    /// A slide taken out of `scannedDecks` traps the second half's slice,
-    /// stopping its shard, rather than failing it; the halves' own test
-    /// says what is missing. Left for the owner to decide, after two review
-    /// rounds found this kind of gap (Codex, round 2).
+    /// The slides each half scans. A slide taken out of `scannedDecks`
+    /// leaves a half short, which its count says, rather than out of
+    /// range, which would stop its shard; one added is in neither half,
+    /// which `theScannedHalvesAreEverySlideOnce` says.
     static let firstScanned = 0..<4
     static let lastScanned = 4..<8
 
@@ -1613,13 +1615,14 @@ struct DeckToolTests {
     }
 
     /// Scans and draws the slides `picked` names at every wash, saying how
-    /// many it checked.
+    /// many it checked: none past the last slide.
     @MainActor
     private func scanAgreesWithTheSlideDrawn(_ picked: Range<Int>) throws -> Int {
         let greys = try patchWorkspace([0.2, 139.0 / 255, 160.0 / 255, 0.9])
         defer { try? FileManager.default.removeItem(at: greys) }
         let resolve: (LampPresentationBlock) -> URL? = { $0.assetPath.map { greys.appendingPathComponent($0) } }
         let decks = try scannedDecks(in: greys)
+        let picked = picked.clamped(to: decks.indices)
         for deck in decks[picked] {
             let first = LampWashSolve.probe(slide: deck.slides[0], wash: nil, deck: deck, assetURL: resolve)
             let reading = try #require(first.reading)
