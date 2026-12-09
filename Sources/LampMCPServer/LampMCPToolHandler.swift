@@ -1015,19 +1015,48 @@ public actor LampMCPToolHandler {
                 message: "Waiting for the person to review it in Lamp."
             ))
         case .decided(let outcome):
+            let writings = outcome.items == nil ? nil : outcome.writings
             return try result(WritingImportStatus(
                 requestID: id,
                 state: outcome.cancelled ? "cancelled" : "reviewed",
                 imported: outcome.imported,
                 refused: outcome.refused,
                 failed: outcome.failed ?? [:],
+                writings: writings,
+                problems: outcome.problems,
                 message: outcome.cancelled
                     ? "The person cancelled the review; nothing was imported."
-                    : "Reviewed. The writings from the files in `imported` are in the library; any file not listed was left out by the person or could not be imported."
+                    : writings.map(Self.reviewedMessage)
+                        ?? "Reviewed. The writings from the files in `imported` are in the library; any file not listed was left out by the person or could not be imported."
             ))
         case .unknown:
             throw LampMCPToolError.invalidArgument("request_id", "Lamp has no writing import with that id.")
         }
+    }
+
+    /// A reviewed import in a few sentences: how many writings arrived
+    /// whole, which arrived in part and which not at all, and how to bring
+    /// a deck in that did not come. The parts are in `writings`.
+    static func reviewedMessage(_ writings: [LampWritingImportRequests.WritingParts]) -> String {
+        func titles(_ chosen: [LampWritingImportRequests.WritingParts]) -> String {
+            let names = chosen.prefix(5).map(\.title)
+            return names.joined(separator: "; ") + (chosen.count > 5 ? "; and \(chosen.count - 5) more" : "")
+        }
+        let complete = writings.filter(\.complete)
+        let partial = writings.filter(\.isPartial)
+        let missing = writings.filter { !$0.complete && !$0.isPartial }
+        var lines = ["Reviewed. In Lamp with every part: \(complete.count) of \(writings.count) writing\(writings.count == 1 ? "" : "s")."]
+        if !partial.isEmpty {
+            lines.append("Imported only in part, so not complete: \(titles(partial)).")
+        }
+        if !missing.isEmpty {
+            lines.append("Not imported: \(titles(missing)).")
+        }
+        lines.append("Each writing in `writings` gives each part's state and Lamp's reason; report them part by part, never a writing as imported when a part of it is not.")
+        if writings.contains(where: { $0.manuscript.arrived && $0.deck.map { !$0.arrived } == true }) {
+            lines.append("To bring in a deck that did not arrive, import the same folder again: its writing reads as unchanged, and the deck comes in on its own once the person ticks it.")
+        }
+        return lines.joined(separator: " ")
     }
 
     private func startWriting(_ arguments: [String: Value]) throws -> CallTool.Result {
@@ -1384,6 +1413,11 @@ struct WritingImportStatus: Codable, Sendable {
     var refused: [String]
     /// Chosen but not imported because something went wrong, by path.
     var failed: [String: String] = [:]
+    /// Each writing the review showed, with each of its parts. Absent
+    /// while waiting, and for an import reviewed by an older Lamp.
+    var writings: [LampWritingImportRequests.WritingParts]?
+    /// What went wrong after the writings were written.
+    var problems: [String]?
     var message: String
 }
 

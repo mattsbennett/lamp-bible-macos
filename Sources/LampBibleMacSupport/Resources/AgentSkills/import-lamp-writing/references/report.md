@@ -24,6 +24,7 @@
 ```
 
 - `kind` is `writing`, or `deck` for a deck delivered beside a writing, which has a row of its own after it. A deck in Lamp that differs from the file is a `conflict`, since it may hold changes made in Slide Studio.
+- `deck`, on a deck row Lamp could read: its `id`, its `slides`, its `hiddenSlides`, the picture and video files its slides name (`pictures`), and `pictureOnlySlides`, the slides, numbered from 1, that show a picture and no words. A deck row's `warnings` carry the deck validator's warnings as well as Lamp's own, each with where it is (`slides[1].blocks[0].altText: …`), and one naming the slides that show a picture and no words, said more strongly when they are most of the deck.
 - `path` is the file as `<folder>/<path inside it>`. Without an `id`, the writing's id is made from this, so the same path imports to the same writing.
 - `action`:
   - `create`: not in the library yet.
@@ -37,4 +38,4 @@
 
 When Lamp is not sharing personal writing with agents, the plan cannot see the library: every file reads as `create`, with a warning saying it was not compared. Lamp compares when it shows the import for review, so updates and conflicts appear there.
 
-`import_writings` also returns `requestID`, which `writing_import_status` takes as `request_id`. `writing_import_status` returns `state` (`waiting`, `reviewed` or `cancelled`), and once reviewed, the paths of the files in three lists: `imported`, now in the library; `refused`, left as they were, because they changed in Lamp while the person was choosing or, for a deck, because its writing was not imported with it; and `failed`, chosen but not imported, each with the reason. A deck's path is listed on its own, apart from its writing's. A path in none of them was left out by the person, could not be imported, or was already in Lamp as the file has it.
+`import_writings` also returns `requestID`, which `writing_import_status` takes as `request_id`. `writing_import_status` returns `state` (`waiting`, `reviewed` or `cancelled`), and once reviewed, `writings`: each writing with its parts (`manuscript`, `deck`, `deckAssets`), each part's `state` and `reason`, a `link`, and whether it is `complete` (**After the review** in the skill). It also lists the paths in three lists, for older readers: `imported`, now in the library; `refused`, left as they were, because they changed in Lamp after the import was planned or, for a deck, because its writing was not imported with it; and `failed`, chosen but not imported, each with the reason. A deck's path is listed on its own, apart from its writing's. A path in none of them was left out by the person, could not be imported, or was already in Lamp as the file has it.

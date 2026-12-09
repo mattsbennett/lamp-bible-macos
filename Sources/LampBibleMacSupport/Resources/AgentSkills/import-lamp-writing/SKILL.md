@@ -81,16 +81,26 @@ Say in the `import_writings` `note` which fields you could not fill and why, whe
 
 ## After the review
 
-When the person says they have reviewed it, call `writing_import_status` with the `requestID` that `import_writings` returned, as `request_id`, and report what it returns, part by part. Do not call it over and over while you wait.
+When the person says they have reviewed it, call `writing_import_status` with the `requestID` that `import_writings` returned, as `request_id`, and report what it returns, writing by writing and part by part. Do not call it over and over while you wait.
 
 - `state` `waiting`: not reviewed yet. Nothing is in the library.
 - `state` `cancelled`: the person cancelled the review, and nothing was imported.
-- `state` `reviewed`: check each part you sent — each writing's `.md`, and its deck, which is a part of its own with its own path — against the lists:
-  - in `imported`: it arrived.
-  - in `failed`: it was chosen and not imported; Lamp's copy, if it had one, is as it was. Give the reason Lamp gives.
-  - in `refused`: Lamp left it as it was, because it changed in Lamp while the person was choosing or, for a deck, because its writing was not imported with it. Importing again shows it.
-  - in none of them: the person left it unticked, it could not be imported, or Lamp already had it as the file has it (`unchanged`).
-- Report each writing with each of its parts: "The Days of Noah: the text arrived; the deck failed (…)". Never call a writing imported when one of its parts failed or did not arrive; say which arrived and which did not. Pictures and recordings come with their writing and have no line of their own.
+- `state` `reviewed`: `writings` lists each writing the review showed, each with its parts:
+  - `manuscript`: the writing's text, from its `.md`, with `media`, the pictures and recordings it brought, where it has any.
+  - `deck`: its deck, which is a part of its own with its own path, with its `slides` and `hiddenSlides`.
+  - `deckAssets`: for a deck now in Lamp, the pictures it names (`expected`) and how many Lamp holds (`present`), naming any `missing`.
+  - each part's `state`, with Lamp's `reason`:
+    - `imported`: it arrived.
+    - `unchanged`: Lamp already had it as the file has it.
+    - `notChosen`: the person left it unticked.
+    - `refused`: chosen, and Lamp left it as it was. The `reason` says why: Lamp's copy changed after the import was planned, or, for a deck, its writing was not imported with it.
+    - `failed`: chosen and not imported; Lamp's copy, if it had one, is as it was. Give the reason Lamp gives.
+    - `rejected`: it could not be imported, as the plan said.
+  - `complete`: true when the writing is in Lamp with every part sent and every picture its deck names.
+  - `link`: opens the writing in Lamp (`lampbible://writing/<id>`), given when its text is in Lamp as the file has it. Give it to the person with your report.
+- Report each writing with each of its parts, and Lamp's reason for any part that did not arrive: "The Days of Noah: the text arrived; the deck failed (…)". Never call a writing imported unless it is `complete`; say which parts arrived and which did not. Pictures and recordings come with their writing and have no line of their own.
+- A deck that did not arrive, beside a writing that did, comes in on its own when the same folder is imported again: the writing reads as `unchanged`, and a deck Lamp does not have yet is ticked. Offer that to the person rather than doing it unasked.
+- `imported`, `refused` and `failed` list the same parts by path, for an import reviewed before Lamp gave `writings`. Read `writings` when it is there.
 
 ## Faithful, not invented
 

@@ -119,7 +119,7 @@ struct ImportSkillAfterReviewTests {
         let chosen = Set(plan.items.filter { $0.path != "talks/flood.md" }.map(\.id))
         let result = try await library.applyWritingImport(plan, selecting: chosen)
         try LampWritingImportRequests.decide(
-            .init(requestID: request.id, result: result), inApplicationSupport: support
+            .init(requestID: request.id, result: result, libraryRoot: library.rootURL), inApplicationSupport: support
         )
 
         let reviewed = try await status(handler, request.id)
@@ -137,14 +137,159 @@ struct ImportSkillAfterReviewTests {
         let listed = paths(reviewed["imported"]) + paths(reviewed["refused"]) + Array(failed.keys)
         #expect(!listed.contains("talks/flood.md"))
 
+        // Each writing with its parts, in the review's order.
+        let writings = reviewed["writings"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        let byTitle = Dictionary(
+            writings.compactMap { writing in writing["title"]?.stringValue.map { ($0, writing) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        #expect(writings.compactMap { $0["title"]?.stringValue }
+            == ["The Ark", "The Flood", "The Days of Lot", "The Days of Noah"], "\(writings)")
+        func part(_ title: String, _ name: String) -> [String: Value] {
+            byTitle[title]?[name]?.objectValue ?? [:]
+        }
+        let noah = try #require(byTitle["The Days of Noah"])
+        #expect(part("The Days of Noah", "manuscript")["state"]?.stringValue == "imported")
+        #expect(part("The Days of Noah", "manuscript")["media"]?.intValue == 1)
+        #expect(part("The Days of Noah", "deck")["state"]?.stringValue == "imported")
+        #expect(part("The Days of Noah", "deck")["slides"]?.intValue == 1)
+        #expect(noah["deckAssets"]?.objectValue?["expected"]?.intValue == 0)
+        #expect(noah["complete"]?.boolValue == true)
+        // The link opens the writing: the Mac reads it as that writing's.
+        let noahID = try #require(byPath["talks/noah.md"]).writingID
+        let link = try #require(noah["link"]?.stringValue.flatMap(URL.init(string:)))
+        #expect(link.absoluteString == "lampbible://writing/\(noahID)")
+        #expect(LampMacLink(url: link) == .writing(noahID))
+
+        #expect(part("The Ark", "manuscript")["state"]?.stringValue == "refused")
+        #expect(part("The Ark", "manuscript")["reason"]?.stringValue?
+            .hasPrefix("Changed in Lamp after this import was planned") == true)
+        #expect(byTitle["The Ark"]?["complete"]?.boolValue == false)
+        #expect(byTitle["The Ark"]?["link"] == nil)
+        #expect(part("The Days of Lot", "manuscript")["state"]?.stringValue == "failed")
+        #expect(part("The Flood", "manuscript")["state"]?.stringValue == "notChosen")
+        #expect(part("The Flood", "manuscript")["reason"]?.stringValue == "Left unticked in the review.")
+        #expect(reviewed["message"]?.stringValue?.hasPrefix("Reviewed. In Lamp with every part: 1 of 4 writings.") == true)
+
         let skill = try skill()
-        #expect(skill.contains("in `imported`: it arrived."))
-        #expect(skill.contains("in `failed`: it was chosen and not imported; Lamp's copy, if it had one, is as it was. Give the reason Lamp gives."))
-        #expect(skill.contains("in `refused`: Lamp left it as it was, because it changed in Lamp while the person was choosing"))
-        #expect(skill.contains("in none of them: the person left it unticked, it could not be imported, or Lamp already had it as the file has it (`unchanged`)."))
+        #expect(skill.contains("`imported`: it arrived."))
+        #expect(skill.contains("`unchanged`: Lamp already had it as the file has it."))
+        #expect(skill.contains("`notChosen`: the person left it unticked."))
+        #expect(skill.contains("`failed`: chosen and not imported; Lamp's copy, if it had one, is as it was. Give the reason Lamp gives."))
+        #expect(skill.contains("`refused`: chosen, and Lamp left it as it was. The `reason` says why: Lamp's copy changed after the import was planned"))
+        #expect(skill.contains("`manuscript`: the writing's text, from its `.md`, with `media`, the pictures and recordings it brought"))
+        #expect(skill.contains("`link`: opens the writing in Lamp (`lampbible://writing/<id>`), given when its text is in Lamp as the file has it."))
         #expect(skill.contains("its deck, which is a part of its own with its own path"))
         #expect(skill.contains("Pictures and recordings come with their writing and have no line of their own."))
         #expect(skill.contains("`state` `waiting`: not reviewed yet."))
+        #expect(skill.contains("Never call a writing imported unless it is `complete`"))
+    }
+
+    private func deck(_ id: String, picture: String) -> String {
+        """
+        {"schemaVersion": 1, "id": "\(id)", "title": "\(id)",
+         "aspectRatio": "widescreen",
+         "theme": {"id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"},
+         "slides": [{"id": "s1", "layout": "image", "speakerNotes": "", "isHidden": false,
+           "blocks": [{"id": "b1", "kind": "title", "text": "\(id)"},
+                      {"id": "b2", "kind": "image", "text": "", "assetPath": "Assets/\(picture)", "altText": "A picture"}]},
+           {"id": "s2", "layout": "title", "speakerNotes": "", "isHidden": true,
+           "blocks": [{"id": "b3", "kind": "title", "text": "Hidden"}]}]}
+        """
+    }
+
+    /// A deck's own part: refused for its writing left unticked, read back
+    /// for the pictures the library holds, and brought in on its own by
+    /// importing the same folder again after it failed.
+    @Test func adeckIsReportedAsAPartOfItsWritingAndReadBackFromTheLibrary() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("import-deck-parts-\(UUID().uuidString)", isDirectory: true)
+        let support = root.appendingPathComponent("Support", isDirectory: true)
+        let folder = root.appendingPathComponent("talks", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("Assets", isDirectory: true), withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: library.rootURL), applicationSupportURL: support
+        )
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        for (name, title) in [("jonah", "Jonah"), ("micah", "Micah"), ("ruth", "Ruth")] {
+            try writing(title).write(to: folder.appendingPathComponent("\(name).md"), atomically: true, encoding: .utf8)
+            try deck("\(name)-deck", picture: "\(name).png")
+                .write(to: folder.appendingPathComponent("\(name).lampdeck"), atomically: true, encoding: .utf8)
+            try png.write(to: folder.appendingPathComponent("Assets/\(name).png"))
+        }
+
+        let request = try LampWritingImportRequests.write(
+            sourceName: "talks", files: LampWritingImport.files(at: folder), note: nil, inApplicationSupport: support
+        )
+        let copies = LampWritingImportRequests.folderURL(inApplicationSupport: support, id: request.id)
+        let plan = try await library.planWritingImport(request.files.map { $0.importFile(in: copies) })
+        let byPath = Dictionary(plan.items.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        // Micah's deck picture is not the one planned, so its deck fails.
+        let micahDeck = try #require(request.files.first { $0.path == "talks/micah.md" }?.deck)
+        try Data("not the picture planned".utf8)
+            .write(to: copies.appendingPathComponent(micahDeck.assets).appendingPathComponent("Assets/micah.png"))
+        // Ruth left unticked, her deck ticked.
+        let chosen = Set(plan.items.map(\.id)).subtracting([try #require(byPath["talks/ruth.md"]).id])
+        let result = try await library.applyWritingImport(plan, selecting: chosen)
+        // Jonah's picture gone from the library after it went in.
+        let decks = LampPresentationDeckStore(rootURL: library.rootURL)
+        let jonah = try #require(try decks.deck(id: "jonah-deck"))
+        for path in jonah.slides.flatMap(\.assetPaths) {
+            try FileManager.default.removeItem(at: decks.decksDirectoryURL.appendingPathComponent(path))
+        }
+        try LampWritingImportRequests.decide(
+            .init(requestID: request.id, result: result, libraryRoot: library.rootURL), inApplicationSupport: support
+        )
+
+        let reviewed = try await status(handler, request.id)
+        let writings = reviewed["writings"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        let byTitle = Dictionary(
+            writings.compactMap { writing in writing["title"]?.stringValue.map { ($0, writing) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        func part(_ title: String, _ name: String) -> [String: Value] {
+            byTitle[title]?[name]?.objectValue ?? [:]
+        }
+
+        #expect(part("Jonah", "deck")["state"]?.stringValue == "imported")
+        #expect(part("Jonah", "deck")["slides"]?.intValue == 2)
+        #expect(part("Jonah", "deck")["hiddenSlides"]?.intValue == 1)
+        let assets = byTitle["Jonah"]?["deckAssets"]?.objectValue ?? [:]
+        #expect(assets["expected"]?.intValue == 1)
+        #expect(assets["present"]?.intValue == 0)
+        #expect(paths(assets["missing"]) == ["jonah.png"])
+        #expect(byTitle["Jonah"]?["complete"]?.boolValue == false)
+
+        #expect(part("Micah", "manuscript")["state"]?.stringValue == "imported")
+        #expect(part("Micah", "deck")["state"]?.stringValue == "failed")
+        #expect(part("Micah", "deck")["reason"]?.stringValue?.contains("changed after the plan") == true)
+        #expect(byTitle["Micah"]?["deckAssets"] == nil, "only a deck in Lamp is read back")
+
+        #expect(part("Ruth", "manuscript")["state"]?.stringValue == "notChosen")
+        #expect(part("Ruth", "deck")["state"]?.stringValue == "refused")
+        #expect(part("Ruth", "deck")["reason"]?.stringValue?
+            .hasPrefix("Its writing was left unticked and is not in Lamp") == true)
+
+        let message = reviewed["message"]?.stringValue ?? ""
+        #expect(message.contains("Imported only in part, so not complete: Jonah; Micah."), "\(message)")
+        #expect(message.contains("Not imported: Ruth."), "\(message)")
+        #expect(message.contains("import the same folder again"), "\(message)")
+
+        // Importing the same folder again: Micah's writing is unchanged, and
+        // its deck, which Lamp does not have, is ticked.
+        let again = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        let micah = again.items.filter { $0.path.hasPrefix("talks/micah") }
+        #expect(micah.map(\.action) == [.unchanged, .create])
+        #expect(micah.map(\.importsByDefault) == [false, true])
+
+        let skill = try skill()
+        #expect(skill.contains("`deckAssets`: for a deck now in Lamp, the pictures it names (`expected`) and how many Lamp holds (`present`), naming any `missing`."))
+        #expect(skill.contains("for a deck, its writing was not imported with it."))
+        #expect(skill.contains("comes in on its own when the same folder is imported again: the writing reads as `unchanged`, and a deck Lamp does not have yet is ticked."))
     }
 
     @Test func acancelledReviewImportsNothingAndSaysSo() async throws {
@@ -167,5 +312,31 @@ struct ImportSkillAfterReviewTests {
         #expect(cancelled["state"]?.stringValue == "cancelled")
         #expect(paths(cancelled["imported"]).isEmpty)
         #expect(try skill().contains("`state` `cancelled`: the person cancelled the review, and nothing was imported."))
+    }
+
+    /// An import an older Lamp reviewed has no rows: the lists alone, read
+    /// as before, with nothing made up for `writings`.
+    @Test func anOutcomeRecordedBeforeRowsIsReadByItsLists() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("import-older-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: support.appendingPathComponent("Library")),
+            applicationSupportURL: support
+        )
+        let request = try LampWritingImportRequests.write(
+            sourceName: "talk",
+            files: [LampWritingImportFile(path: "talk.md", markdown: writing("Talk"))],
+            note: nil, inApplicationSupport: support
+        )
+        try LampWritingImportRequests.decide(
+            .init(requestID: request.id, imported: ["talk.md"], refused: [], cancelled: false),
+            inApplicationSupport: support
+        )
+        let reviewed = try await status(handler, request.id)
+        #expect(paths(reviewed["imported"]) == ["talk.md"])
+        #expect(reviewed["writings"] == nil)
+        #expect(reviewed["message"]?.stringValue?.hasPrefix("Reviewed. The writings from the files in `imported` are in the library") == true)
+        #expect(try skill().contains("`imported`, `refused` and `failed` list the same parts by path, for an import reviewed before Lamp gave `writings`."))
     }
 }

@@ -80,6 +80,7 @@ struct AddToLibraryView: View {
     private var agentAllowsWritingStarts = false
     @State private var hasCopiedAgentPrompt = false
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         NavigationSplitView {
@@ -192,6 +193,17 @@ struct AddToLibraryView: View {
                 pending: pending,
                 onImport: { model.applyWritingImport(pending, selecting: $0) },
                 onCancel: { model.cancelWritingImport(pending) }
+            )
+        }
+        .sheet(item: $model.writingImportReceipt, onDismiss: { model.closeWritingImportReceipt() }) { receipt in
+            WritingImportResultSheet(
+                receipt: receipt,
+                openWriting: { id in
+                    openWindow(id: "devotional-editor", value: DevotionalEditorRequest(devotionalID: id))
+                },
+                openDeck: { id in
+                    openWindow(id: "slide-studio", value: SlideStudioRequest(deckID: id))
+                }
             )
         }
         .alert(

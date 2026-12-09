@@ -103,17 +103,70 @@ public enum LampWritingImportRequests {
         public let decidedAt: Date
         /// The paths of the files whose writings were imported.
         public let imported: [String]
-        /// Chosen, but changed in Lamp while the person was choosing, so left
-        /// as they were.
+        /// Chosen, but left as they were: changed in Lamp while the person
+        /// was choosing, or, for a deck, its writing not imported with it.
+        /// `items` says which.
         public let refused: [String]
         /// The person cancelled the review, so nothing was imported.
         public let cancelled: Bool
         /// Chosen, but not imported because something went wrong, with why.
         public let failed: [String: String]?
+        /// Every row the review showed, with what became of it. Absent from
+        /// an outcome recorded before rows were.
+        public let items: [Item]?
+        /// What went wrong after the writings were written.
+        public let problems: [String]?
+
+        /// One row of the review, and what became of it.
+        public struct Item: Codable, Equatable, Sendable {
+            public let kind: LampWritingImportItem.Kind
+            public let path: String
+            public let writingID: String
+            /// The writing's row, which a deck's row belongs to.
+            public let writingItemID: String
+            public let title: String
+            public let state: LampWritingImportOutcome.State
+            public let reason: String
+            /// The pictures and recordings a writing's text brings.
+            public let media: Int?
+            public let deckID: String?
+            /// A deck's slides: read back from the library where it is
+            /// there, else as the file has them.
+            public let slides: Int?
+            public let hiddenSlides: Int?
+            /// The picture and video files the deck names, each once.
+            public let picturesExpected: Int?
+            /// Of those, the ones the library holds. Nil where the deck
+            /// is not in the library as the file has it.
+            public let picturesPresent: Int?
+            public let missingPictures: [String]?
+
+            public init(
+                kind: LampWritingImportItem.Kind, path: String, writingID: String, writingItemID: String,
+                title: String, state: LampWritingImportOutcome.State, reason: String, media: Int? = nil,
+                deckID: String? = nil, slides: Int? = nil, hiddenSlides: Int? = nil,
+                picturesExpected: Int? = nil, picturesPresent: Int? = nil, missingPictures: [String]? = nil
+            ) {
+                self.kind = kind
+                self.path = path
+                self.writingID = writingID
+                self.writingItemID = writingItemID
+                self.title = title
+                self.state = state
+                self.reason = reason
+                self.media = media
+                self.deckID = deckID
+                self.slides = slides
+                self.hiddenSlides = hiddenSlides
+                self.picturesExpected = picturesExpected
+                self.picturesPresent = picturesPresent
+                self.missingPictures = missingPictures
+            }
+        }
 
         public init(
             requestID: String, decidedAt: Date = Date(), imported: [String], refused: [String],
-            cancelled: Bool, failed: [String: String]? = nil
+            cancelled: Bool, failed: [String: String]? = nil, items: [Item]? = nil, problems: [String]? = nil
         ) {
             self.requestID = requestID
             self.decidedAt = decidedAt
@@ -121,12 +174,21 @@ public enum LampWritingImportRequests {
             self.refused = refused
             self.cancelled = cancelled
             self.failed = failed
+            self.items = items
+            self.problems = problems
         }
 
         /// What the person chose, from what importing it did: each part by
         /// its own path, a deck's apart from its writing's, and pictures and
         /// recordings with their writing rather than on a line of their own.
-        public init(requestID: String, decidedAt: Date = Date(), result: LampWritingImportResult) {
+        ///
+        /// Each deck the library holds after the import is read back from
+        /// `libraryRoot`, for its slides and which of its pictures are
+        /// there: what arrived, rather than what was meant to.
+        public init(
+            requestID: String, decidedAt: Date = Date(), result: LampWritingImportResult, libraryRoot: URL?
+        ) {
+            let decks = libraryRoot.map(LampPresentationDeckStore.init(rootURL:))
             self.init(
                 requestID: requestID, decidedAt: decidedAt,
                 imported: result.imported.map(\.path),
@@ -134,8 +196,141 @@ public enum LampWritingImportRequests {
                 cancelled: false,
                 failed: Dictionary(
                     result.failed.map { ($0.item.path, $0.reason) }, uniquingKeysWith: { first, _ in first }
-                )
+                ),
+                items: result.outcomes.map { Self.item($0, readingBackFrom: decks) },
+                problems: result.problems.isEmpty ? nil : result.problems
             )
+        }
+
+        private static func item(
+            _ outcome: LampWritingImportOutcome, readingBackFrom decks: LampPresentationDeckStore?
+        ) -> Item {
+            let row = outcome.item
+            var item = Item(
+                kind: row.kind, path: row.path, writingID: row.writingID, writingItemID: outcome.writingItemID,
+                title: row.title, state: outcome.state, reason: outcome.reason, media: outcome.counts?.media,
+                deckID: row.deck?.id, slides: row.deck?.slides, hiddenSlides: row.deck?.hiddenSlides,
+                picturesExpected: row.deck?.pictures
+            )
+            // Read back only a deck the library should now hold as the file
+            // has it; another copy there (one kept over a refusal) would
+            // answer for a deck that did not arrive.
+            guard row.kind == .deck, outcome.isInLibrary, let id = row.deck?.id, let decks else { return item }
+            guard let stored = try? decks.deck(id: id) else {
+                return Item(
+                    kind: item.kind, path: item.path, writingID: item.writingID,
+                    writingItemID: item.writingItemID, title: item.title, state: .failed,
+                    reason: "Lamp reported it imported, but the deck is not in the library.",
+                    deckID: id, slides: item.slides, hiddenSlides: item.hiddenSlides,
+                    picturesExpected: item.picturesExpected, picturesPresent: 0
+                )
+            }
+            let pictures = Array(Set(stored.slides.flatMap(\.assetPaths))).sorted()
+            let missing = pictures.filter { path in
+                !LampPresentationDeckValidator.isSafeAssetPath(path)
+                    || !FileManager.default.fileExists(atPath: decks.decksDirectoryURL.appendingPathComponent(path).path)
+            }
+            item = Item(
+                kind: item.kind, path: item.path, writingID: item.writingID, writingItemID: item.writingItemID,
+                title: item.title, state: item.state, reason: item.reason, deckID: id,
+                slides: stored.slides.count, hiddenSlides: stored.slides.filter(\.isHidden).count,
+                picturesExpected: pictures.count, picturesPresent: pictures.count - missing.count,
+                missingPictures: missing.isEmpty ? nil : missing.map(Self.pictureName)
+            )
+            return item
+        }
+
+        /// A stored picture's name as the deck's file gave it: an import
+        /// stores it as `<deck>-<bytes>-<name>` in Assets.
+        static func pictureName(_ path: String) -> String {
+            let name = (path as NSString).lastPathComponent
+            guard let range = name.range(of: "^[0-9a-f]{12}-[0-9a-f]{12}-", options: .regularExpression) else {
+                return name
+            }
+            return String(name[range.upperBound...])
+        }
+
+        /// The rows grouped by writing, each writing with its parts, in the
+        /// review's order. Empty for an outcome recorded before rows were.
+        public var writings: [WritingParts] {
+            guard let items else { return [] }
+            let decks = Dictionary(
+                items.filter { $0.kind == .deck }.map { ($0.writingItemID, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            return items.filter { $0.kind == .writing }.map { manuscript in
+                WritingParts(manuscript: manuscript, deck: decks[manuscript.writingItemID])
+            }
+        }
+    }
+
+    /// A writing and its parts after a review: its text and, for a talk, its
+    /// deck and the deck's pictures. The writing's documents and sources
+    /// will be parts beside these.
+    public struct WritingParts: Codable, Equatable, Sendable, Identifiable {
+        public struct Part: Codable, Equatable, Sendable {
+            public let path: String
+            public let state: LampWritingImportOutcome.State
+            public let reason: String
+            /// A writing's pictures and recordings.
+            public let media: Int?
+            /// A deck's slides.
+            public let slides: Int?
+            public let hiddenSlides: Int?
+
+            /// Whether the library holds it as the file has it.
+            public var arrived: Bool { state == .imported || state == .unchanged }
+        }
+
+        /// A deck's pictures: how many it names, and how many the library
+        /// holds. Reported only for a deck the library holds.
+        public struct DeckAssets: Codable, Equatable, Sendable {
+            public let expected: Int
+            public let present: Int
+            /// The file names of those not there.
+            public let missing: [String]?
+        }
+
+        public var id: String { writingItemID }
+        public let writingItemID: String
+        public let writingID: String
+        public let title: String
+        /// Opens the writing in Lamp: present when the library holds it.
+        public let link: String?
+        public let manuscript: Part
+        public let deck: Part?
+        public let deckID: String?
+        public let deckAssets: DeckAssets?
+        /// The writing is in the library with every part that came with it,
+        /// and every picture its deck names.
+        public let complete: Bool
+
+        init(manuscript: Outcome.Item, deck: Outcome.Item?) {
+            writingItemID = manuscript.writingItemID
+            writingID = manuscript.writingID
+            title = manuscript.title
+            self.manuscript = Part(
+                path: manuscript.path, state: manuscript.state, reason: manuscript.reason,
+                media: manuscript.media, slides: nil, hiddenSlides: nil
+            )
+            self.deck = deck.map {
+                Part(path: $0.path, state: $0.state, reason: $0.reason, media: nil,
+                     slides: $0.slides, hiddenSlides: $0.hiddenSlides)
+            }
+            deckID = deck?.deckID
+            if let deck, let expected = deck.picturesExpected, let present = deck.picturesPresent {
+                deckAssets = DeckAssets(expected: expected, present: present, missing: deck.missingPictures)
+            } else {
+                deckAssets = nil
+            }
+            link = self.manuscript.arrived ? LampApplicationLink.writingURL(id: manuscript.writingID).absoluteString : nil
+            complete = self.manuscript.arrived && (self.deck?.arrived ?? true)
+                && (deckAssets.map { $0.present == $0.expected } ?? true)
+        }
+
+        /// Some of it is in the library, and some is not.
+        public var isPartial: Bool {
+            !complete && (manuscript.arrived || deck?.arrived == true)
         }
     }
 

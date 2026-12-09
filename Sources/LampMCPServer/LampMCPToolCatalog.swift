@@ -854,8 +854,11 @@ public enum LampMCPToolCatalog {
             "writing_import_status",
             """
             Whether the person has reviewed a writing import yet, and if so \
-            which files' writings were imported. Pass the `requestID` \
-            import_writings returned, as `request_id`.
+            what arrived: `writings` lists each writing with its parts (its \
+            text as `manuscript`, its `deck`, the deck's pictures as \
+            `deckAssets`), each part's state and Lamp's reason, a `link` that \
+            opens the writing in Lamp, and whether it is `complete`. Pass the \
+            `requestID` import_writings returned, as `request_id`.
             """,
             properties: [
                 "request_id": string("The requestID import_writings returned."),

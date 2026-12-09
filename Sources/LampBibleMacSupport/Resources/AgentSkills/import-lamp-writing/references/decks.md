@@ -16,7 +16,7 @@ Rebuild each slide as Lamp's own slide, so the person can edit, re-theme and pre
 
 ## Never a picture of a whole slide
 
-Do not make a slide one picture of itself, a screenshot or an export of the slide, without the person's say-so. Words in a picture cannot be edited, re-themed or read aloud, and the deck stops being the person's to change. Where a slide cannot be rebuilt faithfully, such as a diagram dense with labels, make the diagram a picture and keep the slide's heading and words as blocks. Ask before falling back to a whole-slide picture, and name in the `note` each slide that became one.
+Do not make a slide one picture of itself, a screenshot or an export of the slide, without the person's say-so. `plan_writing_import` warns of every slide that shows a picture and no words, and says so more strongly when they are most of the deck. Words in a picture cannot be edited, re-themed or read aloud, and the deck stops being the person's to change. Where a slide cannot be rebuilt faithfully, such as a diagram dense with labels, make the diagram a picture and keep the slide's heading and words as blocks. Ask before falling back to a whole-slide picture, and name in the `note` each slide that became one.
 
 ## Check it against the source
 

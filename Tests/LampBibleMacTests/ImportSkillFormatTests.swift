@@ -498,6 +498,49 @@ struct ImportSkillFormatTests {
         #expect(try skillFile("references/report.md").contains("A deck's path is listed on its own, apart from its writing's."))
     }
 
+    /// A deck row counts its slides and names those that show a picture and
+    /// no words, and carries the deck validator's warnings with where each
+    /// is, as the report reference says; the decks reference says the plan
+    /// warns of such slides, more strongly when they are most of the deck.
+    @Test func adeckRowCountsItsSlidesAndWarnsOfPictureOnlySlides() async throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("Assets", isDirectory: true), withIntermediateDirectories: true
+        )
+        try talk().write(to: folder.appendingPathComponent("noah.md"), atomically: true, encoding: .utf8)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: folder.appendingPathComponent("Assets/one.png"))
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D]).write(to: folder.appendingPathComponent("Assets/two.png"))
+        try """
+            {"schemaVersion": 1, "id": "noah-deck", "title": "The Days of Noah", "aspectRatio": "widescreen",
+             "theme": {"id": "lamp-dark", "backgroundColor": "#111827", "foregroundColor": "#F9FAFB", "accentColor": "#F59E0B"},
+             "slides": [
+               {"id": "s1", "layout": "title", "speakerNotes": "", "isHidden": false,
+                "blocks": [{"id": "b1", "kind": "title", "text": "The Days of Noah"}]},
+               {"id": "s2", "layout": "image", "speakerNotes": "", "isHidden": false,
+                "blocks": [{"id": "b2", "kind": "image", "text": "", "assetPath": "Assets/one.png"}]},
+               {"id": "s3", "layout": "image", "speakerNotes": "", "isHidden": true,
+                "blocks": [{"id": "b3", "kind": "image", "text": "", "assetPath": "Assets/two.png",
+                            "altText": "The ark"}]}]}
+            """.write(to: folder.appendingPathComponent("noah.lampdeck"), atomically: true, encoding: .utf8)
+
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let plan = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        let row = try #require(plan.report.items.first { $0.kind == .deck })
+        #expect(row.action == .create, "\(row.errors)")
+        #expect(row.deck == LampWritingImportDeckSummary(
+            id: "noah-deck", slides: 3, hiddenSlides: 1, pictures: 2, pictureOnlySlides: [2, 3]
+        ))
+        #expect(row.warnings.contains { $0.hasPrefix("2 of 3 slides show a picture and no words, so this deck may be pictures of its slides") }, "\(row.warnings)")
+        #expect(row.warnings.contains { $0.hasPrefix("slides[1].blocks[0].altText: ") }, "\(row.warnings)")
+
+        let report = try skillFile("references/report.md")
+        #expect(report.contains("its `id`, its `slides`, its `hiddenSlides`, the picture and video files its slides name (`pictures`), and `pictureOnlySlides`, the slides, numbered from 1, that show a picture and no words."))
+        #expect(report.contains("each with where it is (`slides[1].blocks[0].altText: …`)"))
+        #expect(try skillFile("references/decks.md").contains("`plan_writing_import` warns of every slide that shows a picture and no words, and says so more strongly when they are most of the deck."))
+    }
+
     /// A deck the manifest names, rather than one named after its writing,
     /// comes with that writing, its pictures from an `Assets` folder beside
     /// it.
@@ -595,6 +638,10 @@ struct ImportSkillFormatTests {
         let lonely = try await library.applyWritingImport(alone, selecting: [deckRow.id])
         #expect(lonely.refused.map(\.path) == ["bundle/noah.lampdeck"])
         #expect(lonely.imported.isEmpty)
+        // Refused for its writing, and said so, not as a change in Lamp.
+        let refusal = try #require(lonely.outcomes.first { $0.item.kind == .deck })
+        #expect(refusal.state == .refused)
+        #expect(refusal.reason.hasPrefix("Its writing was left unticked and is not in Lamp"))
 
         let both = try await library.planWritingImport(LampWritingImport.files(at: folder))
         try await library.applyWritingImport(both, selecting: Set(both.items.map(\.id)))
@@ -609,7 +656,7 @@ struct ImportSkillFormatTests {
         #expect(Set(decks.map(\.id)) == ["noah-deck", "noah-deck-rebuilt"])
 
         let skill = try skillFile("SKILL.md")
-        #expect(skill.contains("or, for a deck, because its writing was not imported with it"))
+        #expect(skill.contains("or, for a deck, its writing was not imported with it."))
         #expect(try skillFile("references/decks.md").contains("a deck rebuilt with a new one arrives as a second deck beside the writing, not as a conflict with the first"))
     }
 

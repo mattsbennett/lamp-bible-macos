@@ -182,6 +182,9 @@ final class LibraryModel: ObservableObject {
     /// A Bible file read and waiting for the user to name it.
     @Published var pendingTranslationImport: PendingTranslationImport?
     @Published var pendingWritingImport: PendingWritingImport?
+    /// What the last writing import did, for the Import window's result
+    /// sheet. The next agent import waits until it is closed.
+    @Published var writingImportReceipt: WritingImportReceipt?
     @Published var translationUnlockRequest: TranslationUnlockRequest?
     @Published var translationImportMessage: String?
     /// What the last install of finished modules did, for the pane whose
@@ -920,9 +923,14 @@ final class LibraryModel: ObservableObject {
                 let result = try await LampWritingImport.apply(
                     pending.plan, selecting: itemIDs, to: LampMacWritingImportStore(library: library)
                 )
-                decideWritingImportRequest(pending, outcome: .init(
-                    requestID: pending.requestID ?? "", result: result
-                ))
+                // Each deck read back from the library, off the main thread.
+                let libraryRoot = library.rootURL
+                let outcome = await Task.detached {
+                    LampWritingImportRequests.Outcome(
+                        requestID: pending.requestID ?? "", result: result, libraryRoot: libraryRoot
+                    )
+                }.value
+                decideWritingImportRequest(pending, outcome: outcome)
                 if let applicationSupportURL = LampAgentDescriptorStore.defaultApplicationSupportURL() {
                     try? LampWritingImportUndoHistory.record(
                         result.undo, sourceName: pending.sourceName,
@@ -931,27 +939,24 @@ final class LibraryModel: ObservableObject {
                     refreshWritingImportUndo(applicationSupportURL: applicationSupportURL)
                 }
                 await refreshLibrary()
-                let count = result.imported.filter { $0.kind == .writing }.count
-                let decks = result.imported.count - count
-                var message = "Imported \(count) writing\(count == 1 ? "" : "s")"
-                    + (decks == 0 ? "." : " and \(decks) deck\(decks == 1 ? "" : "s").")
-                if !result.refused.isEmpty {
-                    message += " \(result.refused.count) changed in Lamp while you were choosing and \(result.refused.count == 1 ? "was" : "were") left as \(result.refused.count == 1 ? "it was" : "they were"); import again to see them."
-                }
-                if !result.problems.isEmpty {
-                    message += " " + result.problems.joined(separator: " ")
-                }
-                if !result.failed.isEmpty {
-                    message += " Not imported: " + result.failed
-                        .map { "\($0.item.title) (\($0.reason))" }.joined(separator: "; ") + "."
-                }
-                studyImportMessage = message
+                // After the review sheet has gone, so the two are not shown
+                // at once; still importing meanwhile, so no agent's import is
+                // taken in between. The next waits for this one to be closed.
+                try? await Task.sleep(for: .milliseconds(400))
+                writingImportReceipt = WritingImportReceipt(sourceName: pending.sourceName, outcome: outcome)
+                isImportingStudyData = false
             } catch {
                 errorMessage = error.localizedDescription
+                isImportingStudyData = false
+                await showNextWritingImport()
             }
-            isImportingStudyData = false
-            await showNextWritingImport()
         }
+    }
+
+    /// The result sheet closed: the next import waiting, if any.
+    func closeWritingImportReceipt() {
+        writingImportReceipt = nil
+        Task { await showNextWritingImport() }
     }
 
     /// The import Undo Last Import would undo, if any.
@@ -1033,7 +1038,8 @@ final class LibraryModel: ObservableObject {
         applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
     ) async {
         guard settleAIFeatures(), let applicationSupportURL,
-              pendingWritingImport == nil, !isImportingStudyData, !isTakingInWritingImport,
+              pendingWritingImport == nil, writingImportReceipt == nil, !isImportingStudyData,
+              !isTakingInWritingImport,
               let request = LampWritingImportRequests.pending(
                 inApplicationSupport: applicationSupportURL
               ).first else { return }
@@ -1048,7 +1054,8 @@ final class LibraryModel: ObservableObject {
             // Asked again after the wait: the switch may have been turned
             // off, the person may have started an import of their own, and
             // the request may have been decided elsewhere.
-            guard settleAIFeatures(), pendingWritingImport == nil, !isImportingStudyData,
+            guard settleAIFeatures(), pendingWritingImport == nil, writingImportReceipt == nil,
+                  !isImportingStudyData,
                   LampWritingImportRequests.status(
                     id: request.id, inApplicationSupport: applicationSupportURL
                   ) == .waiting else { return }
