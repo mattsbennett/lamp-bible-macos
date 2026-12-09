@@ -37,6 +37,27 @@ public enum WritingImportWorkspaceState {
 
     enum Refusal: Error { case notAPlainFolder }
 
+    /// The source's path under the context folder as the disk spells it,
+    /// each part found by folding as the disk does, so a source that landed
+    /// under an existing `Research` folder is named `Research/…`, as sync
+    /// names it. Nil where a part is missing or not a plain folder.
+    static func spelling(ofSource name: String, inContext context: Int32) -> String? {
+        var folder = dup(context)
+        defer { close(folder) }
+        var found: [String] = []
+        let parts = LampWritingImportWorkspaceFiles.pathParts(name)
+        for (index, part) in parts.enumerated() {
+            guard let there = entry(foldingTo: part, in: folder) else { return nil }
+            found.append(there)
+            if index == parts.count - 1 { break }
+            let next = openat(folder, there, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard next >= 0 else { return nil }
+            close(folder)
+            folder = next
+        }
+        return found.joined(separator: "/")
+    }
+
     /// The entry in `folder` whose name folds to `name`'s, if any.
     static func entry(foldingTo name: String, in folder: Int32) -> String? {
         let wanted = fold(name)
@@ -117,7 +138,7 @@ public enum WritingImportWorkspaceState {
             }
             var folder = dup(workspace)
             defer { close(folder) }
-            let parts = ["context"] + file.name.split(separator: "/").map(String.init)
+            let parts = ["context"] + LampWritingImportWorkspaceFiles.pathParts(file.name)
             for (index, part) in parts.enumerated() {
                 guard let there = entry(foldingTo: part, in: folder) else { return .free }
                 var info = stat()
@@ -127,12 +148,15 @@ public enum WritingImportWorkspaceState {
                         ? .sameBytes
                         : .taken("The writing\u{2019}s sources already have a different \(file.name). It was left as it is.")
                 }
+                // Said from the workspace's top: at the first part, the
+                // obstruction is the sources' own folder.
+                let held = parts[0...index].joined(separator: "/")
                 guard info.st_mode & S_IFMT == S_IFDIR else {
-                    return .taken("\(parts[1...index].joined(separator: "/")) in the writing\u{2019}s sources is not a plain folder, so nothing is added under it.")
+                    return .taken("\(held) in the writing\u{2019}s workspace is not a plain folder, so nothing is added under it.")
                 }
                 let next = openat(folder, there, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 guard next >= 0 else {
-                    return .taken("\(parts[1...index].joined(separator: "/")) in the writing\u{2019}s sources could not be opened, so nothing is added under it.")
+                    return .taken("\(held) in the writing\u{2019}s workspace could not be opened, so nothing is added under it.")
                 }
                 close(folder)
                 folder = next

@@ -121,16 +121,24 @@ public enum WritingImportWorkspaceFiles {
         trash: @Sendable (URL) throws -> Void
     ) throws -> LampWritingImportWorkspaceRemoval {
         let workspace = LampWritingWorkspace.url(libraryRootURL: libraryRootURL, writingID: file.writingID)
+        // The workspace reached from the library with no link followed: one
+        // swapped for a link to another writing's is not this writing's.
+        let opened: Int32?
+        do {
+            opened = try WritingImportWorkspaceState.openWorkspace(writingID: file.writingID, libraryRootURL: libraryRootURL)
+        } catch {
+            return .changed
+        }
         switch file.kind {
         case .document:
-            guard let folder = try? WritingImportWorkspaceState.openWorkspace(
-                writingID: file.writingID, libraryRootURL: libraryRootURL
-            ) else { return .gone }
+            guard let folder = opened else { return .gone }
             defer { close(folder) }
             guard let there = WritingImportWorkspaceState.entry(foldingTo: file.name, in: folder) else { return .gone }
-            guard there == file.name,
-                  WritingImportWorkspaceState.holds(digest: file.digest, bytes: file.bytes, named: there, in: folder),
-                  let text = try? String(contentsOf: workspace.appendingPathComponent(there), encoding: .utf8)
+            // One read: the digest and the text the Trash is asked to expect
+            // are of the same bytes, so an edit saved meanwhile is kept.
+            guard there == file.name, let data = contents(named: there, in: folder, atMost: file.bytes),
+                  LampWritingImport.fingerprint(data) == file.digest,
+                  let text = String(data: data, encoding: .utf8)
             else { return .changed }
             do {
                 try WorkspaceTextFileStore.moveToTrash(
@@ -142,36 +150,70 @@ public enum WritingImportWorkspaceFiles {
             return .removed
         case .source:
             guard var ledger = WorkspaceFileLedger.loadIfReadable(in: workspace) else {
+                if let opened { close(opened) }
                 throw WorkspaceFileLedger.UnreadableLedger()
             }
-            let context = workspace.appendingPathComponent("context", isDirectory: true)
+            let act = ledger.contextActs()[file.name]
+            guard let folder = opened else { return act.map { $0 == .leaving ? .gone : .notHere } ?? .gone }
+            defer { close(folder) }
             var info = stat()
-            guard lstat(context.path, &info) == 0 else {
-                return ledger.contextActs()[file.name].map { $0 == .leaving ? .gone : .notHere } ?? .gone
+            guard fstatat(folder, "context", &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                return act.map { $0 == .leaving ? .gone : .notHere } ?? .gone
             }
             guard info.st_mode & S_IFMT == S_IFDIR else { return .changed }
-            guard LampWorkspaceSync.isHere(file.name, inContextOf: workspace) else {
-                if let act = ledger.contextActs()[file.name], act != .leaving { return .notHere }
-                var probe = stat()
-                return lstat(context.appendingPathComponent(file.name).path, &probe) == 0 ? .changed : .gone
+            let contextFolder = openat(folder, "context", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard contextFolder >= 0 else { return .changed }
+            // As the disk spells it, which is how sync names it.
+            let spelled = WritingImportWorkspaceState.spelling(ofSource: file.name, inContext: contextFolder)
+            close(contextFolder)
+            let context = workspace.appendingPathComponent("context", isDirectory: true)
+            guard let name = spelled, LampWorkspaceSync.isHere(name, inContextOf: workspace) else {
+                if let act, act != .leaving { return .notHere }
+                return spelled == nil ? .gone : .changed
             }
-            guard let verified = VerifiedSource.verify(relativePath: file.name, inContext: context),
+            guard let verified = VerifiedSource.verify(relativePath: name, inContext: context),
                   verified.digest == file.digest
             else { return .changed }
-            try WorkspaceContextFileStore.unlink(verified, libraryRootURL: libraryRootURL)
+            do {
+                try WorkspaceContextFileStore.unlink(verified, libraryRootURL: libraryRootURL)
+            } catch {
+                // The unlink comes before pruning the shared object: a
+                // failure after it leaves the source gone, and its removal
+                // must still be recorded, or sync brings it back.
+                if LampWorkspaceSync.isHere(name, inContextOf: workspace) { throw error }
+            }
             // The act that means "delete it everywhere", as the pane's
             // removal records it: without it, a source already published
             // comes back at the next pass.
             if let member = try? LampWritingWorkspaceLayout.contextPath(
-                folder: workspace.lastPathComponent, relativePath: file.name
+                folder: workspace.lastPathComponent, relativePath: name
             ) {
                 let now = WorkspaceFileLedger.milliseconds(Date())
                 try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL) { $0.record(member, at: now) }
             }
-            ledger.recordDeletion(of: WorkspaceFileLedger.contextKey(file.name))
+            ledger.recordDeletion(of: WorkspaceFileLedger.contextKey(name))
             try ledger.save(in: workspace)
-            removeEmptyFolders(above: file.name, in: context)
+            removeEmptyFolders(above: name, in: context)
             return .removed
+        }
+    }
+
+    /// A plain file's bytes in `folder`, opened with no link followed, if it
+    /// holds no more than `limit`.
+    private static func contents(named name: String, in folder: Int32, atMost limit: Int64) -> Data? {
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1 << 16)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
+            if count < 0 { return nil }
+            if count == 0 { return data }
+            data.append(buffer, count: count)
+            if Int64(data.count) > limit { return nil }
         }
     }
 
@@ -251,7 +293,9 @@ public enum WritingImportWorkspaceFiles {
         case .failure: throw refusal("Lamp couldn\u{2019}t open this writing\u{2019}s folder, so it added nothing.")
         }
         defer { close(folder) }
-        let draft = ".\(file.name).lamp-import-\(UUID().uuidString)"
+        // Short whatever the name: a name near the longest a file may have
+        // would not fit with a suffix.
+        let draft = ".lamp-import-\(UUID().uuidString)"
         let out = openat(folder, draft, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard out >= 0 else { throw refusal("Lamp couldn\u{2019}t write \(file.name) in this writing.") }
         let wrote = data.withUnsafeBytes { write(out, $0.baseAddress, $0.count) }
@@ -284,23 +328,38 @@ public enum WritingImportWorkspaceFiles {
             : .nameTaken("Something named \(there) arrived in the writing\u{2019}s workspace as the file was added. It was left as it is.")
     }
 
+    /// The library's shared objects folder, opened from the library one
+    /// part at a time with no link followed, made where missing.
+    private static func openObjects(libraryRootURL: URL) throws -> Int32 {
+        var folder = open(libraryRootURL.standardizedFileURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { throw refusal("Lamp couldn\u{2019}t open the library.") }
+        for part in ["AgentWorkspaces", ".ContextObjects"] {
+            var next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if next < 0, errno == ENOENT, mkdirat(folder, part, 0o755) == 0 || errno == EEXIST {
+                next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            }
+            close(folder)
+            guard next >= 0 else { throw refusal("The library\u{2019}s \(part) is not a plain folder, so Lamp added nothing.") }
+            folder = next
+        }
+        return folder
+    }
+
     private static func addSource(
         _ file: LampWritingImportWorkspaceFile, digest: String, workspace: URL, libraryRootURL: URL
     ) throws -> LampWritingImportWorkspaceAddition {
-        let objects = libraryRootURL.standardizedFileURL
-            .appendingPathComponent("AgentWorkspaces", isDirectory: true)
-            .appendingPathComponent(".ContextObjects", isDirectory: true)
-        try FileManager.default.createDirectory(at: objects, withIntermediateDirectories: true)
-        let temporary = objects.appendingPathComponent(".import-\(UUID().uuidString)")
-        defer { unlink(temporary.path) }
+        let objects = try openObjects(libraryRootURL: libraryRootURL)
+        defer { close(objects) }
+        let temporary = ".import-\(UUID().uuidString)"
+        defer { unlinkat(objects, temporary, 0) }
 
-        // Copied from the one open, bytes and extended attributes, never
-        // more than one byte past its limit.
+        // Copied from the one open, bytes and extended attributes, into the
+        // objects folder by its descriptor, never more than its limit.
         let copied: Bool = try file.withOpenFile { source in
             var info = stat()
             guard fstat(source, &info) == 0 else { throw refusal("\(file.path) could not be read.") }
             guard Int64(info.st_size) <= file.byteLimit else { return false }
-            let out = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            let out = openat(objects, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard out >= 0 else { throw refusal("Lamp couldn\u{2019}t copy \(file.path) into the library.") }
             defer { close(out) }
             guard fcopyfile(source, out, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR)) == 0 else {
@@ -313,7 +372,7 @@ public enum WritingImportWorkspaceFiles {
         )
         guard copied else { return tooLarge }
         // The copy is what is checked, so what is checked is what is linked.
-        let check = open(temporary.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let check = openat(objects, temporary, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard check >= 0 else { throw refusal("Lamp couldn\u{2019}t read back its copy of \(file.path).") }
         let copiedDigest = try WritingImportWorkspaceState.digest(of: check, limit: file.byteLimit)
         fchmod(check, 0o444)
@@ -324,10 +383,9 @@ public enum WritingImportWorkspaceFiles {
         }
 
         // One object per bytes, shared by every workspace holding them.
-        let object = objects.appendingPathComponent(digest)
-        if renameatx_np(AT_FDCWD, temporary.path, AT_FDCWD, object.path, UInt32(RENAME_EXCL)) != 0 {
+        if renameatx_np(objects, temporary, objects, digest, UInt32(RENAME_EXCL)) != 0 {
             guard errno == EEXIST else { throw refusal("Lamp couldn\u{2019}t keep \(file.path) in the library.") }
-            let existing = open(object.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            let existing = openat(objects, digest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
             guard existing >= 0 else { throw refusal("A shared copy of \(file.path) could not be read.") }
             defer { close(existing) }
             guard try WritingImportWorkspaceState.digest(of: existing, limit: .max) == digest else {
@@ -335,22 +393,36 @@ public enum WritingImportWorkspaceFiles {
             }
         }
 
-        let folder: Int32, name: String
-        switch LampWorkspaceFile.openFolder(of: "context/" + file.name, in: workspace, creating: true) {
-        case .success(let opened): (folder, name) = opened
-        case .failure(.notAPlainFolder(let part)):
-            return .nameTaken("\(part) in the writing\u{2019}s sources is not a plain folder, so nothing was added under it.")
-        case .failure:
-            throw refusal("Lamp couldn\u{2019}t open the writing\u{2019}s sources, so it added nothing.")
+        // The folder it lands in, opened from the workspace one part at a
+        // time, split on the slash scalar, with no link followed, made
+        // where missing.
+        var parts = ["context"] + LampWritingImportWorkspaceFiles.pathParts(file.name)
+        let name = parts.removeLast()
+        var folder: Int32
+        switch LampWorkspaceFile.openWorkspace(workspace, creating: true) {
+        case .success(let opened): folder = opened
+        case .failure: throw refusal("Lamp couldn\u{2019}t open the writing\u{2019}s folder, so it added nothing.")
+        }
+        for part in parts {
+            guard part != ".", part != ".." else { close(folder); throw refusal("\(file.name) is not a path Lamp places.") }
+            var next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if next < 0, errno == ENOENT, mkdirat(folder, part, 0o755) == 0 || errno == EEXIST {
+                next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            }
+            close(folder)
+            guard next >= 0 else {
+                return .nameTaken("\(part) in the writing\u{2019}s workspace is not a plain folder, so nothing was added under it.")
+            }
+            folder = next
         }
         defer { close(folder) }
-        if linkat(AT_FDCWD, object.path, folder, name, 0) == 0 { return .added }
+        if linkat(objects, digest, folder, name, 0) == 0 { return .added }
         let failure = errno
         if failure == EEXIST { return held(file, digest: digest, in: folder, named: name) }
         // A volume without hard links: a read-only copy of its own, placed
         // as exclusively.
         let draft = ".lamp-context-\(UUID().uuidString)"
-        let source = open(object.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let source = openat(objects, digest, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard source >= 0 else { throw refusal("Lamp couldn\u{2019}t add \(file.name) to the writing\u{2019}s sources.") }
         defer { close(source) }
         let out = openat(folder, draft, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o444)

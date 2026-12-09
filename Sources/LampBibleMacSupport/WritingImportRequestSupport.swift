@@ -62,6 +62,9 @@ public enum LampWritingImportRequests {
             /// The helper's walk of a folder stopped before it had seen
             /// everything, which refuses the row whole, as in the helper.
             public let walkStopped: Bool?
+            /// The limits it was read within, so Lamp's plan holds it to the
+            /// same; absent, the standard ones.
+            public let limits: LampWritingImportWorkspaceLimits?
         }
 
         init(
@@ -95,7 +98,7 @@ public enum LampWritingImportRequests {
                 },
                 readError: readError,
                 workspace: workspace.map { workspace in
-                    let limits = LampWritingImportWorkspaceLimits.standard
+                    let limits = workspace.limits ?? .standard
                     return LampWritingImportWorkspaceFiles(
                         files: workspace.files.map { entry in
                             LampWritingImportWorkspaceFile(
@@ -565,18 +568,26 @@ public enum LampWritingImportRequests {
             }
             var workspace: File.Workspace?
             if let found = file.workspace {
+                // Refused whole by a count or a total: nothing is copied, and
+                // Lamp's plan refuses the row again from what is carried.
+                let refused = found.overLimit != nil
                 var staged: [File.Workspace.Entry] = []
                 for (number, item) in found.files.enumerated() {
                     var stored: String?
-                    if !item.isTooLarge {
+                    var bytes = item.bytes
+                    if !item.isTooLarge, !refused {
                         let relative = "workspace-\(index + 1)/\(number + 1)"
-                        try stage(item, at: folder.appendingPathComponent(relative), fileManager: fileManager)
-                        stored = relative
+                        switch try stage(item, at: folder.appendingPathComponent(relative), fileManager: fileManager) {
+                        case .copied: stored = relative
+                        case .tooLarge(let size): bytes = size
+                        case .notAPlainFile: stored = relative
+                        }
                     }
-                    staged.append(.init(kind: item.kind, path: item.path, name: item.name, bytes: item.bytes, stored: stored))
+                    staged.append(.init(kind: item.kind, path: item.path, name: item.name, bytes: bytes, stored: stored))
                 }
                 workspace = File.Workspace(
-                    files: staged, skipped: found.skipped, walkStopped: found.walkStopped ? true : nil
+                    files: staged, skipped: found.skipped, walkStopped: found.walkStopped ? true : nil,
+                    limits: found.limits == .standard ? nil : found.limits
                 )
             }
             entries.append(File(
@@ -596,16 +607,25 @@ public enum LampWritingImportRequests {
     /// where the volume can, so it costs no space, else copied, bytes and
     /// extended attributes, once the disk is seen to have room. One that
     /// has become something else than a plain file since it was found is
-    /// not copied, and Lamp's plan then says it could not be read.
-    static func stage(_ item: LampWritingImportWorkspaceFile, at destination: URL, fileManager: FileManager) throws {
+    /// not copied, and Lamp's plan then says it could not be read. One
+    /// grown past its limit since it was found is not copied either, and is
+    /// carried at the size it has now, which the plan says is too large.
+    enum Staged: Equatable { case copied, tooLarge(Int64), notAPlainFile }
+
+    static func stage(
+        _ item: LampWritingImportWorkspaceFile, at destination: URL, fileManager: FileManager
+    ) throws -> Staged {
         try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         do {
-            try item.withOpenFile { source in
-                if fclonefileat(source, AT_FDCWD, destination.path, 0) == 0 { return }
+            return try item.withOpenFile { source -> Staged in
+                var info = stat()
+                guard fstat(source, &info) == 0 else { return .notAPlainFile }
+                guard Int64(info.st_size) <= item.byteLimit else { return .tooLarge(Int64(info.st_size)) }
+                if fclonefileat(source, AT_FDCWD, destination.path, 0) == 0 { return .copied }
                 let available = (try? destination.deletingLastPathComponent()
                     .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
                     .volumeAvailableCapacityForImportantUsage
-                if let available, available < item.bytes + (64 << 20) {
+                if let available, available < Int64(info.st_size) + (64 << 20) {
                     throw RequestError.notEnoughSpace(item.path)
                 }
                 let out = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
@@ -614,9 +634,11 @@ public enum LampWritingImportRequests {
                 guard fcopyfile(source, out, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR)) == 0 else {
                     throw CocoaError(.fileWriteUnknown)
                 }
+                return .copied
             }
         } catch is LampWritingImportWorkspaceFiles.ReadError {
             try? fileManager.removeItem(at: destination)
+            return .notAPlainFile
         }
     }
 
