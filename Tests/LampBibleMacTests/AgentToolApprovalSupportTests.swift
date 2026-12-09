@@ -205,37 +205,58 @@ struct AgentToolApprovalSupportTests {
     @Test func theHookTakesItsRequestBackWhenTheWaitEnds() async throws {
         let channel = try AgentToolApprovalChannel.makeForRun()
         defer { channel.close() }
-        let hook = try runHook(channel, payload: payload(["tool_name": "Bash", "tool_input": ["command": "ls"]]), waitSeconds: 1)
-        // Given a second's wait, it ends; left to its default it would wait
-        // 580. Not timed against the clock, which a loaded machine stretches:
-        // the deadline only catches a hook that ignores its wait.
-        try await waitForExit(hook.process, within: .seconds(30))
-        // One that ignored its wait is stopped, so the test fails rather
-        // than sitting out the hook's full wait on the read below.
-        if hook.process.isRunning { hook.process.terminate() }
-        #expect(hook.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
-        let left = try FileManager.default.contentsOfDirectory(atPath: channel.directory.path)
-        #expect(!left.contains { $0.hasPrefix("request-") })
+        try await withHook(channel, payload: payload(["tool_name": "Bash", "tool_input": ["command": "ls"]]), waitSeconds: 1) { hook in
+            // Given a second's wait, it ends; left to its default it would
+            // wait 580. Not timed against the clock, which a loaded machine
+            // stretches: the deadline only catches a hook that ignores its
+            // wait, and ends it, so the read below can't sit out its wait.
+            try await waitForExit(hook, within: .seconds(30))
+            #expect(hook.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+            let left = try FileManager.default.contentsOfDirectory(atPath: channel.directory.path)
+            #expect(!left.contains { $0.hasPrefix("request-") })
+        }
     }
 
-    /// The hook as Claude Code runs it: payload on standard input, decision on
-    /// standard output.
-    private func runHook(
+    /// The hook as Claude Code runs it: payload on standard input, decision
+    /// on standard output.
+    private final class Hook {
+        let process = Process()
+        let output = Pipe()
+
+        /// Ends the hook if it is still waiting, and the command it waits
+        /// on: Foundation starts each process in a group of its own, so
+        /// the group is the shell and its sleep.
+        func end() {
+            if process.isRunning, kill(-process.processIdentifier, SIGKILL) != 0 {
+                process.terminate()
+            }
+            process.waitUntilExit()
+        }
+    }
+
+    /// Runs the hook for `body`, and ends it when `body` returns or throws,
+    /// so a test that fails before its hook is done leaves nothing behind.
+    /// Its errors go to `/dev/null`, not to the test process's standard
+    /// error: a hook left waiting would hold that open, and `swift test`
+    /// with it, until its wait ran out.
+    private func withHook<T>(
         _ channel: AgentToolApprovalChannel,
         payload: Data,
-        waitSeconds: Int = ClaudePermissionHook.waitSeconds
-    ) throws -> (process: Process, output: Pipe) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", ClaudePermissionHook.command(for: channel, waitSeconds: waitSeconds)]
+        waitSeconds: Int = ClaudePermissionHook.waitSeconds,
+        _ body: (Hook) async throws -> T
+    ) async throws -> T {
+        let hook = Hook()
+        hook.process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        hook.process.arguments = ["-c", ClaudePermissionHook.command(for: channel, waitSeconds: waitSeconds)]
         let input = Pipe()
-        let output = Pipe()
-        process.standardInput = input
-        process.standardOutput = output
-        try process.run()
+        hook.process.standardInput = input
+        hook.process.standardOutput = hook.output
+        hook.process.standardError = FileHandle.nullDevice
+        try hook.process.run()
+        defer { hook.end() }
         input.fileHandleForWriting.write(payload)
         try input.fileHandleForWriting.close()
-        return (process, output)
+        return try await body(hook)
     }
 
     private func waitForRequest(in channel: AgentToolApprovalChannel) async throws -> AgentToolApprovalRequest {
@@ -246,48 +267,99 @@ struct AgentToolApprovalSupportTests {
         throw CancellationError()
     }
 
-    private func waitForExit(_ process: Process, within deadline: Duration = .seconds(5)) async throws {
+    /// Waits for the hook to end, and ends it past the deadline, so what
+    /// follows reads what it wrote rather than waiting on it.
+    private func waitForExit(_ hook: Hook, within deadline: Duration = .seconds(5)) async throws {
         let clock = ContinuousClock()
         let end = clock.now.advanced(by: deadline)
-        while process.isRunning, clock.now < end {
+        while hook.process.isRunning, clock.now < end {
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(!process.isRunning, "The hook should have finished")
+        #expect(!hook.process.isRunning, "The hook should have finished")
+        hook.end()
     }
 
     @Test func theHookPrintsTheDecisionLampWrites() async throws {
         let channel = try AgentToolApprovalChannel.makeForRun()
         defer { channel.close() }
-        let hook = try runHook(channel, payload: payload([
+        try await withHook(channel, payload: payload([
             "tool_name": "Bash",
             "tool_input": ["command": "echo 'hi'"],
-        ]))
-        let request = try await waitForRequest(in: channel)
-        #expect(AgentToolApprovalSummary.of(request) == .init(title: "Run a command", detail: "echo 'hi'"))
+        ])) { hook in
+            let request = try await waitForRequest(in: channel)
+            #expect(AgentToolApprovalSummary.of(request) == .init(title: "Run a command", detail: "echo 'hi'"))
 
-        #expect(!channel.waitUntilTaken(request.id, seconds: 0.1))
-        try channel.answer(request.id, with: .allow)
-        // Once: another pane's answer after it is refused, not written over.
-        #expect(throws: AgentToolApprovalChannel.AnswerError.alreadyAnswered) { try channel.answer(request.id, with: .deny) }
-        try await waitForExit(hook.process)
-        #expect(hook.process.terminationStatus == 0)
-        #expect(hook.output.fileHandleForReading.readDataToEndOfFile() == AgentToolApprovalAnswer.allow.hookOutput)
-        // It marks what it took, so Lamp keeps a rule only for an answer
-        // that was heard, and only if it is the one that was.
-        #expect(channel.waitUntilTaken(request.id))
-        #expect(channel.waitUntilTaken(request.id, answer: .allow))
-        #expect(!channel.waitUntilTaken(request.id, answer: .deny, seconds: 0))
+            #expect(!channel.waitUntilTaken(request.id, seconds: 0.1))
+            try channel.answer(request.id, with: .allow)
+            // Once: another pane's answer after it is refused, not written over.
+            #expect(throws: AgentToolApprovalChannel.AnswerError.alreadyAnswered) { try channel.answer(request.id, with: .deny) }
+            try await waitForExit(hook)
+            #expect(hook.process.terminationStatus == 0)
+            #expect(hook.output.fileHandleForReading.readDataToEndOfFile() == AgentToolApprovalAnswer.allow.hookOutput)
+            // It marks what it took, so Lamp keeps a rule only for an answer
+            // that was heard, and only if it is the one that was.
+            #expect(channel.waitUntilTaken(request.id))
+            #expect(channel.waitUntilTaken(request.id, answer: .allow))
+            #expect(!channel.waitUntilTaken(request.id, answer: .deny, seconds: 0))
+        }
     }
 
     @Test func theHookGivesNoDecisionOnceLampStopsListening() async throws {
         let channel = try AgentToolApprovalChannel.makeForRun()
-        let hook = try runHook(channel, payload: payload(["tool_name": "WebSearch", "tool_input": ["query": "x"]]))
-        _ = try await waitForRequest(in: channel)
+        defer { channel.close() }
+        try await withHook(channel, payload: payload(["tool_name": "WebSearch", "tool_input": ["query": "x"]])) { hook in
+            _ = try await waitForRequest(in: channel)
 
-        channel.close()
-        try await waitForExit(hook.process)
-        #expect(hook.process.terminationStatus == 0)
-        #expect(hook.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+            channel.close()
+            try await waitForExit(hook)
+            #expect(hook.process.terminationStatus == 0)
+            #expect(hook.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+        }
+    }
+
+    /// A test that fails while its hook waits on the person leaves no
+    /// process behind, and none holding the test process's standard error,
+    /// which `swift test` reads to its end.
+    @Test func aHookEndsWithATestThatFailsWhileItWaits() async throws {
+        struct Failed: Error {}
+        let channel = try AgentToolApprovalChannel.makeForRun()
+        defer { channel.close() }
+        var started: Process?
+        var errors: String?
+        await #expect(throws: Failed.self) {
+            try await withHook(channel, payload: payload(["tool_name": "Bash", "tool_input": ["command": "ls"]])) { hook in
+                started = hook.process
+                _ = try await waitForRequest(in: channel)
+                errors = openFile(2, of: hook.process.processIdentifier)
+                throw Failed()
+            }
+        }
+        let process = try #require(started)
+        let group = process.processIdentifier
+        let left = process.isRunning || kill(-group, 0) == 0
+        #expect(!left, "the hook outlived its test")
+        if left { kill(-group, SIGKILL) }
+        let null = open("/dev/null", O_RDONLY)
+        defer { close(null) }
+        #expect(errors != nil && errors == openFile(null, of: getpid()),
+                "the hook's standard error is \(errors ?? "unknown"), not /dev/null")
+    }
+
+    /// What a process's descriptor is open on: a file by its device and
+    /// number, or a pipe by its two ends.
+    private func openFile(_ descriptor: Int32, of pid: pid_t) -> String? {
+        var vnode = vnode_fdinfowithpath()
+        let vnodeSize = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        if proc_pidfdinfo(pid, descriptor, PROC_PIDFDVNODEPATHINFO, &vnode, vnodeSize) == vnodeSize {
+            return "file \(vnode.pvip.vip_vi.vi_stat.vst_dev):\(vnode.pvip.vip_vi.vi_stat.vst_ino)"
+        }
+        var pipe = pipe_fdinfo()
+        let pipeSize = Int32(MemoryLayout<pipe_fdinfo>.size)
+        if proc_pidfdinfo(pid, descriptor, PROC_PIDFDPIPEINFO, &pipe, pipeSize) == pipeSize {
+            let ends = [pipe.pipeinfo.pipe_handle, pipe.pipeinfo.pipe_peerhandle].sorted()
+            return "pipe \(ends[0]):\(ends[1])"
+        }
+        return nil
     }
 
     @Test func summariesNameWhatDecidesIt() {
