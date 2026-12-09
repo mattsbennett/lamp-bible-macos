@@ -275,7 +275,7 @@ struct ImportSkillAfterReviewTests {
             .hasPrefix("Its writing was left unticked and is not in Lamp") == true)
 
         let message = reviewed["message"]?.stringValue ?? ""
-        #expect(message.contains("Imported only in part, so not complete: Jonah; Micah."), "\(message)")
+        #expect(message.contains("In Lamp only in part, so not complete: Jonah; Micah."), "\(message)")
         #expect(message.contains("Not imported: Ruth."), "\(message)")
         #expect(message.contains("import the same folder again"), "\(message)")
 
@@ -289,7 +289,8 @@ struct ImportSkillAfterReviewTests {
         let skill = try skill()
         #expect(skill.contains("`deckAssets`: for a deck now in Lamp, the pictures it names (`expected`) and how many Lamp holds (`present`), naming any `missing`."))
         #expect(skill.contains("for a deck, its writing was not imported with it."))
-        #expect(skill.contains("comes in on its own when the same folder is imported again: the writing reads as `unchanged`, and a deck Lamp does not have yet is ticked."))
+        #expect(skill.contains("A deck that `failed` or was `refused`, beside a writing that arrived, comes in on its own when the same folder is imported again: the writing reads as `unchanged`, and a deck Lamp does not have yet is ticked."))
+        #expect(skill.contains("A `rejected` deck is rejected again until its file is fixed"))
     }
 
     @Test func acancelledReviewImportsNothingAndSaysSo() async throws {
@@ -312,6 +313,51 @@ struct ImportSkillAfterReviewTests {
         #expect(cancelled["state"]?.stringValue == "cancelled")
         #expect(paths(cancelled["imported"]).isEmpty)
         #expect(try skill().contains("`state` `cancelled`: the person cancelled the review, and nothing was imported."))
+    }
+
+    /// A talk whose text Lamp already has and whose deck the plan rejected
+    /// is in Lamp without its deck: listed, not complete, and not told to
+    /// import again, which would reject the deck again.
+    @Test func anUnchangedWritingWithARejectedDeckIsNotComplete() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("import-rejected-deck-\(UUID().uuidString)", isDirectory: true)
+        let support = root.appendingPathComponent("Support", isDirectory: true)
+        let folder = root.appendingPathComponent("talks", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let handler = LampMCPToolHandler(
+            library: LampAgentLibrary(libraryRootURL: library.rootURL), applicationSupportURL: support
+        )
+        try writing("Ruth").write(to: folder.appendingPathComponent("ruth.md"), atomically: true, encoding: .utf8)
+        let earlier = try await library.planWritingImport(LampWritingImport.files(at: folder))
+        try await library.applyWritingImport(earlier, selecting: Set(earlier.items.map(\.id)))
+
+        // Its deck names a picture the folder does not hold.
+        try deck("ruth-deck", picture: "gleaning.png")
+            .write(to: folder.appendingPathComponent("ruth.lampdeck"), atomically: true, encoding: .utf8)
+        try writing("Naomi").write(to: folder.appendingPathComponent("naomi.md"), atomically: true, encoding: .utf8)
+        let request = try LampWritingImportRequests.write(
+            sourceName: "talks", files: LampWritingImport.files(at: folder), note: nil, inApplicationSupport: support
+        )
+        let copies = LampWritingImportRequests.folderURL(inApplicationSupport: support, id: request.id)
+        let plan = try await library.planWritingImport(request.files.map { $0.importFile(in: copies) })
+        let result = try await library.applyWritingImport(plan, selecting: Set(plan.items.filter(\.canImport).map(\.id)))
+        let outcome = LampWritingImportRequests.Outcome(requestID: request.id, result: result, libraryRoot: library.rootURL)
+        try LampWritingImportRequests.decide(outcome, inApplicationSupport: support)
+
+        let ruth = try #require(outcome.writings.first { $0.title == "Ruth" })
+        #expect(ruth.manuscript.state == .unchanged)
+        #expect(ruth.deck?.state == .rejected)
+        #expect(!ruth.complete && ruth.isPartial && ruth.isWorthListing)
+        #expect(!ruth.deckComesInAgain)
+        let naomi = try #require(outcome.writings.first { $0.title == "Naomi" })
+        #expect(naomi.complete && naomi.isWorthListing)
+
+        let message = try await status(handler, request.id)["message"]?.stringValue ?? ""
+        #expect(message.contains("In Lamp only in part, so not complete: Ruth."), "\(message)")
+        #expect(!message.contains("import the same folder again"), "\(message)")
+        #expect(message.contains("A rejected deck needs its file fixed first, as its reason says."), "\(message)")
     }
 
     /// An import an older Lamp reviewed has no rows: the lists alone, read

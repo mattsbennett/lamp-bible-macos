@@ -1047,14 +1047,17 @@ public actor LampMCPToolHandler {
         let missing = writings.filter { !$0.complete && !$0.isPartial }
         var lines = ["Reviewed. In Lamp with every part: \(complete.count) of \(writings.count) writing\(writings.count == 1 ? "" : "s")."]
         if !partial.isEmpty {
-            lines.append("Imported only in part, so not complete: \(titles(partial)).")
+            lines.append("In Lamp only in part, so not complete: \(titles(partial)).")
         }
         if !missing.isEmpty {
             lines.append("Not imported: \(titles(missing)).")
         }
         lines.append("Each writing in `writings` gives each part's state and Lamp's reason; report them part by part, never a writing as imported when a part of it is not.")
-        if writings.contains(where: { $0.manuscript.arrived && $0.deck.map { !$0.arrived } == true }) {
-            lines.append("To bring in a deck that did not arrive, import the same folder again: its writing reads as unchanged, and the deck comes in on its own once the person ticks it.")
+        if writings.contains(where: \.deckComesInAgain) {
+            lines.append("To bring in a deck that failed or was refused, import the same folder again: its writing reads as unchanged, and a deck Lamp does not have yet is ticked.")
+        }
+        if writings.contains(where: { $0.deck?.state == .rejected }) {
+            lines.append("A rejected deck needs its file fixed first, as its reason says.")
         }
         return lines.joined(separator: " ")
     }

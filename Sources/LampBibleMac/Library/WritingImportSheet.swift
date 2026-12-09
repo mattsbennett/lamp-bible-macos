@@ -28,6 +28,12 @@ struct WritingImportReviewOpener: ViewModifier {
             .onChange(of: model.pendingWritingImport?.requestID, initial: true) { _, requestID in
                 if requestID != nil { openWindow(id: "add-to-library") }
             }
+            // Its result too, which is shown there: the window closed while
+            // the import ran would otherwise hold it, and the next agent
+            // import behind it, unseen.
+            .onChange(of: model.writingImportReceipt?.id, initial: true) { _, receipt in
+                if receipt != nil { openWindow(id: "add-to-library") }
+            }
     }
 }
 
@@ -255,10 +261,10 @@ struct WritingImportReceipt: Identifiable {
     let outcome: LampWritingImportRequests.Outcome
 }
 
-/// After an import: each writing that something happened to, with each of
-/// its parts and whether it arrived, and a button to open what did. Writings
-/// left as they were (unchanged, unticked, or not importable) are counted
-/// in a line rather than listed.
+/// After an import: each writing that something happened to, or that is in
+/// Lamp without all its parts, with each part and whether it arrived, and a
+/// button to open what did. Writings left whole as they were (unchanged,
+/// unticked, or not importable) are counted in a line rather than listed.
 struct WritingImportResultSheet: View {
     let receipt: WritingImportReceipt
     let openWriting: (String) -> Void
@@ -268,14 +274,8 @@ struct WritingImportResultSheet: View {
 
     private var writings: [LampWritingImportRequests.WritingParts] { receipt.outcome.writings }
 
-    /// The writings an import did something to, or tried to.
     private var listed: [LampWritingImportRequests.WritingParts] {
-        writings.filter(Self.isListed)
-    }
-
-    static func isListed(_ writing: LampWritingImportRequests.WritingParts) -> Bool {
-        ([writing.manuscript] + [writing.deck].compactMap { $0 })
-            .contains { [.imported, .refused, .failed].contains($0.state) }
+        writings.filter(\.isWorthListing)
     }
 
     var body: some View {
@@ -315,8 +315,8 @@ struct WritingImportResultSheet: View {
                 if let unlisted = Self.unlistedLine(writings) {
                     Text(unlisted)
                 }
-                if writings.contains(where: { $0.manuscript.arrived && $0.deck.map { !$0.arrived } == true }) {
-                    Text("A deck that did not come in arrives on its own when you import the same folder again: its writing reads as unchanged, and a deck Lamp does not have yet is ticked.")
+                if writings.contains(where: \.deckComesInAgain) {
+                    Text("A deck that failed or was refused comes in on its own when you import the same folder again: its writing reads as unchanged, and a deck Lamp does not have yet is ticked.")
                 }
             }
             .font(.caption)
@@ -337,7 +337,7 @@ struct WritingImportResultSheet: View {
     /// The import in a line: how many writings arrived whole, and how many
     /// in part or not at all, of those it did something to.
     static func summary(of writings: [LampWritingImportRequests.WritingParts]) -> String {
-        let listed = writings.filter(isListed)
+        let listed = writings.filter(\.isWorthListing)
         let parts: [(Int, String)] = [
             (listed.filter(\.complete).count, "complete"),
             (listed.filter(\.isPartial).count, "in part"),
@@ -350,7 +350,7 @@ struct WritingImportResultSheet: View {
     /// The writings not listed, counted: unchanged, left unticked, or not
     /// importable.
     static func unlistedLine(_ writings: [LampWritingImportRequests.WritingParts]) -> String? {
-        let unlisted = writings.filter { !isListed($0) }
+        let unlisted = writings.filter { !$0.isWorthListing }
         guard !unlisted.isEmpty else { return nil }
         let counts: [(Int, String)] = [
             (unlisted.filter { $0.manuscript.state == .unchanged }.count, "unchanged"),

@@ -99,7 +99,7 @@ When the person says they have reviewed it, call `writing_import_status` with th
   - `complete`: true when the writing is in Lamp with every part sent and every picture its deck names.
   - `link`: opens the writing in Lamp (`lampbible://writing/<id>`), given when its text is in Lamp as the file has it. Give it to the person with your report.
 - Report each writing with each of its parts, and Lamp's reason for any part that did not arrive: "The Days of Noah: the text arrived; the deck failed (…)". Never call a writing imported unless it is `complete`; say which parts arrived and which did not. Pictures and recordings come with their writing and have no line of their own.
-- A deck that did not arrive, beside a writing that did, comes in on its own when the same folder is imported again: the writing reads as `unchanged`, and a deck Lamp does not have yet is ticked. Offer that to the person rather than doing it unasked.
+- A deck that `failed` or was `refused`, beside a writing that arrived, comes in on its own when the same folder is imported again: the writing reads as `unchanged`, and a deck Lamp does not have yet is ticked. Offer that to the person rather than doing it unasked. A `rejected` deck is rejected again until its file is fixed, as its reason says.
 - `imported`, `refused` and `failed` list the same parts by path, for an import reviewed before Lamp gave `writings`. Read `writings` when it is there.
 
 ## Faithful, not invented

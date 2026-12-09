@@ -217,10 +217,13 @@ public enum LampWritingImportRequests {
             // answer for a deck that did not arrive.
             guard row.kind == .deck, outcome.isInLibrary, let id = row.deck?.id, let decks else { return item }
             guard let stored = try? decks.deck(id: id) else {
+                let imported = outcome.state == .imported
                 return Item(
                     kind: item.kind, path: item.path, writingID: item.writingID,
-                    writingItemID: item.writingItemID, title: item.title, state: .failed,
-                    reason: "Lamp reported it imported, but the deck is not in the library.",
+                    writingItemID: item.writingItemID, title: item.title, state: imported ? .failed : .refused,
+                    reason: imported
+                        ? "Imported, but not in the library when it was read back."
+                        : "Not in the library when the import finished: removed after this import was planned.",
                     deckID: id, slides: item.slides, hiddenSlides: item.hiddenSlides,
                     picturesExpected: item.picturesExpected, picturesPresent: 0
                 )
@@ -331,6 +334,22 @@ public enum LampWritingImportRequests {
         /// Some of it is in the library, and some is not.
         public var isPartial: Bool {
             !complete && (manuscript.arrived || deck?.arrived == true)
+        }
+
+        /// Whether a result lists it: the import did something to a part of
+        /// it, or tried to, or it is in Lamp without every part, as a talk
+        /// whose text was unchanged and whose deck was rejected, or is
+        /// missing pictures. Otherwise it was left whole as it was.
+        public var isWorthListing: Bool {
+            ([manuscript] + [deck].compactMap { $0 }).contains { [.imported, .refused, .failed].contains($0.state) }
+                || (manuscript.arrived && !complete)
+        }
+
+        /// Its text is in Lamp and its deck is not, for a reason importing
+        /// the same folder again can get past: the deck failed, or was
+        /// refused. One rejected by the plan is rejected again.
+        public var deckComesInAgain: Bool {
+            manuscript.arrived && [.failed, .refused].contains(deck?.state)
         }
     }
 
