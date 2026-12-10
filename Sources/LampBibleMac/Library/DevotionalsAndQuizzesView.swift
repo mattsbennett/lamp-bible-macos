@@ -288,18 +288,14 @@ struct DevotionalsView: View {
     @AppStorage("writing.sortOrder") private var sortOrderRawValue = WritingSortOrder.titleAscending.rawValue
     @AppStorage("writing.groupBy") private var groupByRawValue = WritingGroupBy.none.rawValue
     @State private var devotionalPendingDeletion: LampDevotional?
-    @State private var footnoteHighlight = DevotionalFootnoteHighlight()
     /// Find in the preview. The preview cannot be written to, so the bar it
     /// puts up offers Find and no Replace.
     @State private var previewFind = WritingFindController()
-    @State private var previewDetailsShown = false
-    @State private var previewFilesShown = false
     /// The file being read beside the writing, by name, or nil for the
     /// writing itself. Cleared when another writing is shown, since a file
     /// belongs to the one it was kept beside.
     @State private var shownFileName: String?
     @State private var previewFinder = WritingPreviewFinder()
-    @State private var exportedURL: URL?
     /// The open writing's other files, beside its prose, with the writing
     /// they were read for, so another writing's are never shown under it.
     @State private var otherFiles: (writingID: String, files: [WorkspaceTextFileSnapshot])?
@@ -555,8 +551,8 @@ struct DevotionalsView: View {
         .onChange(of: bodyMatches) { _, _ in selectFirstIfNeeded() }
         // Nothing else says the assistant has gone when its editor goes.
         // And the selection is looked at again: a search or filter changed
-        // while editing leaves it alone (`selectFirstIfNeeded`). Found by a
-        // Codex review.
+        // while an editor was open leaves it alone (`selectFirstIfNeeded`).
+        // Found by a Codex review.
         .onChange(of: editing == nil) { _, reading in
             measureRoom()
             guard reading else { return }
@@ -567,6 +563,13 @@ struct DevotionalsView: View {
             if let selection { open(selection) }
         }
         .onDisappear {
+            // Coming back to Writing chooses it again, and so opens it
+            // again (`takeRequestedDevotional`). A new writing that was
+            // never saved, or never chosen in the list, is not listed.
+            if let id = paneWritingID ?? selection,
+               model.devotionals.contains(where: { LampExactID($0.id) == LampExactID(id) }) {
+                initialDevotionalID = id
+            }
             editing = nil
         }
         // A writing chosen in the list opens in the pane once the list has
@@ -1035,18 +1038,6 @@ struct DevotionalsView: View {
                 }
                 devotionalDocument(devotional)
             }
-            // A marker in the prose is a link to its note. Every other link
-            // is one the writer put there and opens as it would anywhere else.
-            .environment(\.openURL, OpenURLAction { url in
-                guard let number = LampDevotionalFootnotes.markerNumber(in: url) else {
-                    return .systemAction
-                }
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    proxy.scrollTo(DevotionalFootnoteAnchor(number: number), anchor: .center)
-                }
-                footnoteHighlight.show(number)
-                return .handled
-            })
             .onChange(of: previewFinder.scrollTo) { _, request in
                 guard let request else { return }
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -1347,80 +1338,10 @@ struct DevotionalsView: View {
         return file?.contents ?? devotional.displayMarkdown
     }
 
-    /// One of the header's folds, as a word in its top row.
-    private func previewFold(_ title: String, isOn: Binding<Bool>) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.15)) { isOn.wrappedValue.toggle() }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .rotationEffect(.degrees(isOn.wrappedValue ? 90 : 0))
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .foregroundStyle(Color.lampSecondaryText)
-            // The whole word opens it, as a disclosure's heading does.
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-    }
-
     /// Whether a writing has anything to read, as against a draft with only
     /// a title.
     private static func hasWriting(_ devotional: LampDevotional) -> Bool {
         !devotional.displayMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    /// The writing's other files, each folded under its name: the outline,
-    /// notes and the like the writer or the assistant keeps beside the prose.
-    private func otherFilesSection(_ files: [WorkspaceTextFileSnapshot], of devotional: LampDevotional) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Other Files")
-                .font(.headline)
-            ForEach(files) { file in
-                DisclosureGroup {
-                    otherFileText(file, of: devotional)
-                        .padding(.top, 8)
-                        .padding(.leading, LampDisclosureStyle.chevronWidth + LampDisclosureStyle.gap)
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(file.url.lastPathComponent)
-                        if Self.isBlank(file.contents) {
-                            Text("Empty")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .disclosureGroupStyle(LampDisclosureStyle())
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func otherFileText(_ file: WorkspaceTextFileSnapshot, of devotional: LampDevotional) -> some View {
-        if Self.isBlank(file.contents) {
-            Text("Nothing in this file yet.")
-                .foregroundStyle(.secondary)
-        } else if WorkspaceTextFileStore.isMarkdown(file.url) {
-            DevotionalContentView(
-                markdown: file.contents,
-                libraryRootURL: model.library.rootURL,
-                devotionalID: devotional.id,
-                mediaReferences: devotional.mediaReferences,
-                fontSize: devotionalFontSize,
-                lineSpacing: devotionalLineSpacing,
-                typeface: devotionalTypeface
-            )
-        } else {
-            Text(file.contents)
-                .font(.system(size: devotionalFontSize, design: devotionalTypeface.design))
-                .lineSpacing(devotionalLineSpacing)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     private static func isBlank(_ text: String) -> Bool {
@@ -1877,7 +1798,6 @@ struct DevotionalsView: View {
                         destinationURL: destinationURL
                     )
                 }.value
-                exportedURL = destinationURL
             } catch {
                 model.errorMessage = error.localizedDescription
             }
@@ -1933,7 +1853,7 @@ struct DevotionalsView: View {
     /// opening with nothing selected at all. Clicking away still empties the
     /// preview — nothing calls this until the data or a filter actually changes.
     private func selectFirstIfNeeded() {
-        // Not while editing: a save that takes the writing out of the
+        // Not while an editor is open: a save that takes the writing out of the
         // filter would otherwise move the editor to another, or to a draft.
         guard editing == nil else { return }
         if !filteredDevotionals.contains(where: { $0.id == selection }) {
@@ -2749,14 +2669,16 @@ private struct WritingColumns<ListContent: View, Pane: View>: View {
     }
 }
 
-/// The writing editor in place of the writing it edits, with Done back to
-/// reading it.
+/// The writing editor in Writing's pane, beside the list. It has no Done:
+/// the writer's own writing is always edited here. What it is handed
+/// (`WritingEditorDone`) is for an editor turned away because another
+/// window has the writing, and for a writing gone.
 ///
 /// Its own view, because this section watches the library and is drawn
-/// again with every save of the writing being edited. Made there, Done was
-/// a new closure each time, which the editor read, so each autosave drew
-/// the whole editor again. Made here, it is made again only when the
-/// writing being edited changes.
+/// again with every save of the writing being edited. Made there, the
+/// closures it hands the editor were new each time, which the editor read,
+/// so each autosave drew the whole editor again. Made here, they are made
+/// again only when the writing being edited changes.
 private struct InPlaceWritingEditor: View {
     let request: DevotionalEditorRequest
     @Binding var editing: DevotionalEditorRequest?
@@ -2765,8 +2687,8 @@ private struct InPlaceWritingEditor: View {
     var body: some View {
         WritingEditor(request: request)
             // For an editor turned away because another has the writing,
-            // which goes at once. Done in the toolbar is the section's own
-            // (`WritingEditorToolbar`).
+            // which goes at once, and for a writing gone. The toolbar has
+            // no Done here (`WritingEditorToolbar`).
             .environment(\.writingEditorDone, done)
     }
 

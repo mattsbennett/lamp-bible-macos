@@ -7371,8 +7371,10 @@ struct WritingDoneToolbarItem: ToolbarContent {
     }
 }
 
-/// The way back from editing a writing, where the host offers one: back to
-/// reading in place, or the window closed.
+/// What the host does as its editor is done with a writing: a writing
+/// window closes. In Writing's pane there is no Done; the host is told only
+/// when its editor is turned away, because another window has the writing,
+/// and when the writing is gone (`InPlaceWritingEditor`).
 ///
 /// Made with a closure, which never compares equal to the last: a host
 /// drawn again draws the whole editor again. So each host makes it in a

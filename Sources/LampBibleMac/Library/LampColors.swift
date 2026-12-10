@@ -1140,12 +1140,14 @@ extension View {
 enum ToolbarLabelFit {
     /// The writing editor's window, or a writing open in Writing: List,
     /// History and Workspace on the left; the surface, Details, Assistant,
-    /// the review marks, the deck and Done on the right.
+    /// the review marks, the deck, and Done in a window of its own or More
+    /// in Writing, on the right.
     /// Overflowed below 1,120 — measured while a Save button was still
     /// among them, so with that button gone this is a floor rather than
     /// the width a name gives way at.
     static let writingEditor: CGFloat = 1_120
-    /// Writing while reading: List alone.
+    /// Writing with no editor open, an installed writing read or none
+    /// chosen: List alone.
     static let writingList: CGFloat = 400
     /// The reader: History, the passage, Appearance, Read Aloud, Chat and
     /// Study. Measured when a Side by Side button stood there too: with
