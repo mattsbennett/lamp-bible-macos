@@ -2412,10 +2412,7 @@ enum QuizCardSurface {
 /// What another app asked Lamp to start, said where the writing turns up: as
 /// with a plan, the asking happened elsewhere, and this is the only place the
 /// reader learns their library has a writing in it they did not start here.
-/// Shown too above a writing window's editor, where a save that put back a
-/// writing deleted on another device says so (`saveHeldWriting`). Its own
-/// view, so the message drawing it draws nothing else.
-struct StartedWritingNotice: View {
+private struct StartedWritingNotice: View {
     @EnvironmentObject private var model: LibraryModel
 
     var body: some View {

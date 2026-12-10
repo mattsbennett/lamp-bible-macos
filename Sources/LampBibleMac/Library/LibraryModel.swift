@@ -234,6 +234,10 @@ final class LibraryModel: ObservableObject {
     /// the Writing section to show. Nil when there is nothing to say. A
     /// writing started from a reader chat is shown in that chat instead.
     @Published var startedWritingMessage: String?
+    /// The latest writing a save put back after another device deleted it,
+    /// and what was said of it: a writing window shows it above that
+    /// writing's editor (`saveHeldWriting`).
+    @Published var writingPutBack: (writingID: String, message: String)?
     @Published var errorMessage: String?
     @Published var studyImportMessage: String?
 
@@ -1972,8 +1976,10 @@ final class LibraryModel: ObservableObject {
         guard case .saved(let restored) = outcome else { return .newer }
         if let hold, hold.localDelete != .notAsked { return .deletedHere }
         // Said in the library window, where the writing is listed again.
-        startedWritingMessage = "\u{201C}\(restored.title)\u{201D} was deleted on another device while it was "
+        let notice = "\u{201C}\(restored.title)\u{201D} was deleted on another device while it was "
             + "open here. Your edits brought it back."
+        startedWritingMessage = notice
+        writingPutBack = (restored.id, notice)
         return .saved(restored, putBack: true)
     }
 

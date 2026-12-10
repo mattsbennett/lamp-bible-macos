@@ -86,17 +86,18 @@ struct WritingInPlaceLayoutTests {
         #expect(!WritingPaneRoom.fitsList(paneWidth: 880, listWidth: 240))
     }
 
-    /// Deleted here, the editor goes whatever it holds; deleted elsewhere,
-    /// it goes when nothing is unsaved, saves (putting it back) when
-    /// something is, and waits on anything still moving.
+    /// Nothing while anything is moving; then, deleted here, the editor
+    /// goes whatever it holds; deleted elsewhere, it goes when nothing is
+    /// unsaved and saves (putting it back) when something is.
     @Test func aLookForTheWritingGoneClosesSavesOrLeaves() {
         for stored in [true, false] {
             for unsaved in [true, false] {
-                for busy in [true, false] {
-                    #expect(WritingGoneLook.response(
-                        deletedHere: true, isStored: stored, hasUnsavedEdits: unsaved, isBusy: busy
-                    ) == .close)
-                }
+                #expect(WritingGoneLook.response(
+                    deletedHere: true, isStored: stored, hasUnsavedEdits: unsaved, isBusy: false
+                ) == .close)
+                #expect(WritingGoneLook.response(
+                    deletedHere: true, isStored: stored, hasUnsavedEdits: unsaved, isBusy: true
+                ) == .leave, "a recording or an attachment cut off")
             }
         }
         #expect(WritingGoneLook.response(deletedHere: false, isStored: true, hasUnsavedEdits: true, isBusy: false) == .leave)

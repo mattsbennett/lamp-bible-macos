@@ -684,7 +684,7 @@ struct WritingEditorWindow: View {
         .overlay(alignment: .top) { Divider() }
         // A writing this window's save put back, deleted on another device,
         // is said here as well as in Writing, which may not be open.
-        .safeAreaInset(edge: .top, spacing: 0) { StartedWritingNoticeInset() }
+        .safeAreaInset(edge: .top, spacing: 0) { WritingPutBackNotice(writingID: shown.devotionalID) }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button(showsLibrary ? "Hide Writing List" : "Show Writing List", systemImage: "sidebar.left") {
@@ -698,14 +698,32 @@ struct WritingEditorWindow: View {
     }
 }
 
-/// `StartedWritingNotice` with its margins, which it has only when shown.
-private struct StartedWritingNoticeInset: View {
+/// A save's put-back of the writing this window shows (`saveHeldWriting`),
+/// said above its editor: Writing, which says it too, may not be open.
+/// Only of this window's writing, and dismissed here alone.
+private struct WritingPutBackNotice: View {
+    let writingID: String?
     @EnvironmentObject private var model: LibraryModel
+    @State private var dismissed: String?
 
     var body: some View {
-        StartedWritingNotice()
+        if let notice = model.writingPutBack, let writingID,
+           LampExactID(notice.writingID) == LampExactID(writingID), dismissed != notice.message {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Label(notice.message, systemImage: "arrow.uturn.backward")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("Dismiss", systemImage: "xmark") { dismissed = notice.message }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+            }
+            .font(.callout)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             .padding(.horizontal, 12)
-            .padding(.vertical, model.startedWritingMessage == nil ? 0 : 8)
+            .padding(.vertical, 8)
+        }
     }
 }
 
@@ -1260,9 +1278,10 @@ struct DevotionalEditorView: View, Equatable {
     /// Identifies this editor to the quit hook, for as long as it is on screen.
     @State private var pendingWritesID = UUID()
     @State private var showingAudioRecorder = false
-    /// Recordings taken and still being put into the writing, after the
-    /// recorder has gone.
-    @State private var recordingsBeingAttached = 0
+    /// Pictures and recordings chosen and still being put into the writing:
+    /// a recording after the recorder has gone, an attachment after its
+    /// panel.
+    @State private var mediaBeingAttached = 0
     @State private var hasLoaded = false
 
     /// Every value a save would persist.
@@ -4536,7 +4555,9 @@ struct DevotionalEditorView: View, Equatable {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.image, .audio]
         guard panel.runModal() == .OK, let sourceURL = panel.url else { return }
+        mediaBeingAttached += 1
         Task {
+            defer { mediaBeingAttached -= 1 }
             do {
                 let storedURL = try await model.library.storePersonalDevotionalMedia(
                     from: sourceURL,
@@ -4593,9 +4614,9 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func insertStoredAudio(_ storedURL: URL) {
-        recordingsBeingAttached += 1
+        mediaBeingAttached += 1
         Task {
-            defer { recordingsBeingAttached -= 1 }
+            defer { mediaBeingAttached -= 1 }
             do {
                 let label = storedURL.deletingPathExtension().lastPathComponent
                 if !isEditingPrimaryDocument {
@@ -5805,12 +5826,12 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     /// Something of the editor's is moving that a look for the writing gone
-    /// waits on: a save, a keep, a newer copy being weighed, a recording
-    /// not yet in the writing, which closing would strand, or a Delete here
-    /// being made.
+    /// waits on: a save, a keep, a newer copy being weighed, a restore of
+    /// marked wording being made, a recording or attachment not yet in the
+    /// writing, which closing would strand, or a Delete here being made.
     private var isBusyForTheGoneLook: Bool {
-        status.saveState == .saving || isKeepingEdits || isWeighingNewerCopy
-            || showingAudioRecorder || recordingsBeingAttached > 0
+        status.saveState == .saving || isKeepingEdits || isWeighingNewerCopy || isRestoring
+            || showingAudioRecorder || mediaBeingAttached > 0
             || writingHold?.localDelete == .asked
     }
 

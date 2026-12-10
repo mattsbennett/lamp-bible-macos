@@ -458,13 +458,16 @@ public enum WritingGoneLook: Equatable, Sendable {
     /// Nothing to do.
     case leave
 
-    /// Deleted here, the editor goes, whatever it holds. Deleted elsewhere,
-    /// it goes if nothing of it is unsaved, and otherwise saves.
+    /// Nothing while anything of the editor's is moving: a recording, an
+    /// attachment or a restore would be cut off. Then, deleted here, the
+    /// editor goes, whatever it holds; deleted elsewhere, it goes if
+    /// nothing of it is unsaved, and otherwise saves.
     public static func response(
         deletedHere: Bool, isStored: Bool, hasUnsavedEdits: Bool, isBusy: Bool
     ) -> WritingGoneLook {
+        if isBusy { return .leave }
         if deletedHere { return .close }
-        if isStored || isBusy { return .leave }
+        if isStored { return .leave }
         return hasUnsavedEdits ? .save : .close
     }
 }
