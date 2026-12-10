@@ -425,6 +425,15 @@ struct WritingListSpliceTests {
         guard case .saved(_, putBack: true) = try await saving.value else { Issue.record("not put back"); return }
     }
 
+    /// A hold given up lets go of what its editor gave it to ask, which
+    /// holds the editor, so a closed editor is not kept alive by its hold.
+    @Test func aHoldGivenUpLetsGoOfItsEditor() {
+        let held = WritingChatTurns.hold(freshID(), revision: .distantPast, digest: nil)
+        held.unsavedEdits = { true }
+        held.release()
+        #expect(held.unsavedEdits == nil)
+    }
+
     /// Deletions here are counted apart: one that deletes nothing leaves
     /// another's mark, and one made stays made.
     @Test func aDeleteHereIsMarkedApartFromAnother() throws {

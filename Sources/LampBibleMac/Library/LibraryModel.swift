@@ -234,10 +234,10 @@ final class LibraryModel: ObservableObject {
     /// the Writing section to show. Nil when there is nothing to say. A
     /// writing started from a reader chat is shown in that chat instead.
     @Published var startedWritingMessage: String?
-    /// The latest writing a save put back after another device deleted it,
-    /// and what was said of it: a writing window shows it above that
-    /// writing's editor (`saveHeldWriting`).
-    @Published var writingPutBack: (writingID: String, message: String, event: UUID)?
+    /// Each writing a save put back after another device deleted it, with
+    /// what was said of its latest put-back: a writing window shows it above
+    /// that writing's editor (`saveHeldWriting`).
+    @Published var writingsPutBack: [LampExactID: (message: String, event: UUID)] = [:]
     @Published var errorMessage: String?
     @Published var studyImportMessage: String?
 
@@ -1979,7 +1979,7 @@ final class LibraryModel: ObservableObject {
         let notice = "\u{201C}\(restored.title)\u{201D} was deleted on another device while it was "
             + "open here. Your edits brought it back."
         startedWritingMessage = notice
-        writingPutBack = (restored.id, notice, UUID())
+        writingsPutBack[LampExactID(restored.id)] = (notice, UUID())
         return .saved(restored, putBack: true)
     }
 
@@ -2292,7 +2292,7 @@ final class LibraryModel: ObservableObject {
     /// writing an editor holds unsaved edits of. Those are changes since the
     /// import, which an undo leaves, and the writing stays.
     func undoingImportedWriting(id: String, _ delete: () async throws -> Bool) async throws -> Bool {
-        if WritingChatTurns.holdsUnsavedEdits(of: id) { return false }
+        if await WritingChatTurns.holdsUnsavedEdits(of: id) { return false }
         return try await deletingHeldWriting(id: id, delete)
     }
 

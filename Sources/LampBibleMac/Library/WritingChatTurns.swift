@@ -476,12 +476,16 @@ enum WritingChatTurns {
     private static var deletesBeingMade: [LampExactID: Int] = [:]
 
     /// Whether an editor open on the writing holds edits not yet saved
-    /// (`WritingHold.unsavedEdits`).
-    static func holdsUnsavedEdits(of writingID: String) -> Bool {
+    /// (`WritingHold.unsavedEdits`), its page read first.
+    static func holdsUnsavedEdits(of writingID: String) async -> Bool {
         let key = LampExactID(writingID)
-        return holds.contains { hold, held in
-            LampExactID(held.writingID) == key && live[hold]?.unsavedEdits?() == true
+        let asking = holds.compactMap { hold, held in
+            LampExactID(held.writingID) == key ? live[hold] : nil
         }
+        for hold in asking {
+            if await hold.unsavedEdits?() == true { return true }
+        }
+        return false
     }
 
     fileprivate static func isBeingDeleted(_ key: LampExactID) -> Bool {
@@ -747,8 +751,9 @@ final class WritingHold {
     }
     private let writingID: LampExactID
     fileprivate var deleted = false
-    /// Said by the editor holding it: whether it holds edits not yet saved.
-    var unsavedEdits: (() -> Bool)?
+    /// Said by the editor holding it, once it has read its page: whether it
+    /// holds edits not yet saved. Let go on release, as it holds the editor.
+    var unsavedEdits: (@MainActor () async -> Bool)?
 
     fileprivate init(writingID: LampExactID) {
         self.writingID = writingID
@@ -759,6 +764,7 @@ final class WritingHold {
     }
 
     func release() {
+        unsavedEdits = nil
         WritingChatTurns.release(self)
     }
 }

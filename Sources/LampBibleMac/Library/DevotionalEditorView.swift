@@ -705,8 +705,7 @@ private struct WritingPutBackNotice: View {
     @State private var dismissed: UUID?
 
     var body: some View {
-        if let notice = model.writingPutBack,
-           LampExactID(notice.writingID) == LampExactID(writingID), dismissed != notice.event {
+        if let notice = model.writingsPutBack[LampExactID(writingID)], dismissed != notice.event {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Label(notice.message, systemImage: "arrow.uturn.backward")
                     .fixedSize(horizontal: false, vertical: true)
@@ -5820,7 +5819,11 @@ struct DevotionalEditorView: View, Equatable {
     /// with edits not yet saved.
     private func takeHold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
         let hold = WritingChatTurns.hold(writingID, revision: revision, digest: digest)
-        hold.unsavedEdits = { isDirty && hasSavableContent }
+        // Typing the visual page has not reported yet is read first.
+        hold.unsavedEdits = {
+            await readPage()
+            return isDirty && hasSavableContent
+        }
         return hold
     }
 
