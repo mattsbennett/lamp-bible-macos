@@ -526,9 +526,13 @@ struct DevotionalsView: View {
         #if DEBUG || LAMP_MEASURE
         .onAppear {
             LampMeasure.writingListAppeared(LampMeasure.ListControls(
+                // Those a choice opens in the editor: the row shown for an
+                // id is the first listed (`open`).
                 editableIDs: {
-                    writingListSections(from: filteredDevotionals)
-                        .flatMap(\.devotionals).filter(\.isEditable).map(\.id)
+                    let rows = writingListSections(from: filteredDevotionals).flatMap(\.devotionals)
+                    return rows.filter { row in
+                        row.isEditable && filteredDevotionals.first { LampExactID($0.id) == LampExactID(row.id) } == row
+                    }.map(\.id)
                 },
                 select: { selection = $0 },
                 openID: { paneWritingID },
@@ -1088,7 +1092,10 @@ struct DevotionalsView: View {
             // window's editor has it: the way to that editor.
             if devotional.isEditable {
                 Button("Show Editor Window", systemImage: "macwindow") {
-                    OpenWritingEditors.window(showing: devotional.id)?.makeKeyAndOrderFront(nil)
+                    guard let window = OpenWritingEditors.window(showing: devotional.id) else { return }
+                    // Minimized, it still has the writing.
+                    if window.isMiniaturized { window.deminiaturize(nil) }
+                    window.makeKeyAndOrderFront(nil)
                 }
                 .labelStyle(.titleAndIcon)
                 .help("Bring forward the window where this writing is open")

@@ -1783,6 +1783,9 @@ struct DevotionalEditorView: View, Equatable {
             chrome?.release(chromeToken)
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
+            // A keep the way out's last save starts, and finishes, leaves
+            // the editor clean: counted from here.
+            let keepsAtLeaving = keepsBegun
             // Asked no more what is stored: what it leaves is waited for.
             writingHold?.leave()
             // What the page has reported is saved at once, so it never waits
@@ -1803,7 +1806,7 @@ struct DevotionalEditorView: View, Equatable {
                     }
                     // What it leaves unstored is said to a Share or Export
                     // waiting on its way out.
-                    writingHold?.release(leaving: leavingVerdict)
+                    writingHold?.release(leaving: keepsBegun != keepsAtLeaving ? .newerCopy : leavingVerdict)
                 }
             )
         }
@@ -5796,6 +5799,11 @@ struct DevotionalEditorView: View, Equatable {
     /// whether the stored writing now holds what the page had: for Share and
     /// Export, which read the stored writing.
     private func storeForReader() async -> WritingStored {
+        // Counted from the ask, before anything is waited on: a keep that
+        // runs while the page is read, or a save already going finishes,
+        // leaves the editor clean.
+        let keepsBefore = keepsBegun
+        var keptAsCopy = newerCopy != nil
         await withCheckedContinuation { (read: CheckedContinuation<Void, Never>) in
             afterPageText { read.resume() }
         }
@@ -5804,10 +5812,7 @@ struct DevotionalEditorView: View, Equatable {
         }
         // A newer copy being kept when asked, or one coming in over the
         // save made here: the page shows it, not what the writer was
-        // looking at. Counted, since the keep can be over before the save
-        // returns.
-        let keepsBefore = keepsBegun
-        var keptAsCopy = newerCopy != nil
+        // looking at.
         var savedHere = false
         if isDirty, hasSavableContent, newerCopy == nil {
             savedHere = await saveAndWait()
