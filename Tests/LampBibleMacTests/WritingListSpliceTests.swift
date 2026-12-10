@@ -400,6 +400,29 @@ struct WritingListSpliceTests {
         #expect(model.writingsPutBack[LampExactID(id)] == nil)
     }
 
+    /// Share and Export take the writing as stored only once its editor
+    /// says what it had is in it; a refusal, or a writing gone, is said and
+    /// nothing is taken.
+    @Test func shareAndExportTakeOnlyWhatIsStored() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        _ = try await model.savePersonalDevotional(writing(id, title: "Altar"))
+
+        let stored = await model.storedWriting(id, title: "Altar", doing: "shared")
+        #expect(stored.map { LampExactID($0.id) } == LampExactID(id))
+        #expect(model.errorMessage == nil)
+
+        let editor = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) { .unsaved("Full.") }
+        #expect(await model.storedWriting(id, title: "Altar", doing: "shared") == nil)
+        #expect(model.errorMessage?.contains("could not be saved, so it was not shared") == true)
+        editor.release()
+
+        model.errorMessage = nil
+        #expect(await model.storedWriting(freshID(), title: "Gone", doing: "exported") == nil)
+        #expect(model.errorMessage?.contains("no longer in your library, so it was not exported") == true)
+    }
+
     /// A Delete of a writing an editor holds closes that editor first, and
     /// deletes once its way out is done: the way out's last save lands,
     /// then the deletion, which stands for sync to carry. No editor opens

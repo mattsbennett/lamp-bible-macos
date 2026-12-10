@@ -210,6 +210,13 @@ enum LinkedPresentationDeckLookup {
     }
 }
 
+/// The row Writing's list has chosen: its id, and whether the row shown
+/// for it is the writer's own.
+private struct ChosenRow: Equatable {
+    let id: String?
+    let isEditable: Bool?
+}
+
 struct DevotionalsView: View {
     @Environment(\.openWindow) private var openWindow
     /// The writing open in the editor, beside the list; nil while an
@@ -223,6 +230,13 @@ struct DevotionalsView: View {
     /// opening it is waiting to make.
     @State private var settle = WritingChoiceSettle()
     @State private var opening: Task<Void, Never>?
+    /// The chosen writing, settled on, that could not open yet: it waits
+    /// for an editor to let it go or a bar to lift. Only it is opened when
+    /// that ends; a row the list is passing over waits its turn.
+    @State private var blockedChoice: String?
+    /// The window Writing is drawn in, for what Share and Export show once
+    /// the writing is saved: the key window by then may be another.
+    @State private var paneVisibility = PaneVisibility()
     @State private var layout = WritingInPlaceLayout()
     /// The editor's toolbar, declared here and kept from one writing to the
     /// next (`WritingEditorChrome`).
@@ -451,6 +465,7 @@ struct DevotionalsView: View {
             }
         }
         .navigationTitle("Writing")
+        .reportsVisibility(to: paneVisibility)
         .toolbar {
             // Beside the window's own sidebar button, whatever the pane
             // shows: the two hide the sections and the list.
@@ -535,9 +550,15 @@ struct DevotionalsView: View {
         // What kept the chosen writing from opening has ended: another
         // window let it go, its last save landed, or a Delete's bar lifted.
         .onReceive(NotificationCenter.default.publisher(for: WritingChatTurns.mayOpenNotification)) { note in
-            guard let id = note.object as? String, let selection,
-                  LampExactID(id) == LampExactID(selection) else { return }
-            open(selection)
+            guard let id = note.object as? String, let blocked = blockedChoice, opening == nil,
+                  LampExactID(id) == LampExactID(blocked), selection == blocked else { return }
+            open(blocked)
+        }
+        // The same id, now another row: a filter can swap an installed
+        // copy for the writer's own of that id, and the selection stays.
+        .onChange(of: ChosenRow(id: selection, isEditable: selectedDevotional?.isEditable)) { old, new in
+            guard old.id == new.id, let id = new.id else { return }
+            open(id)
         }
         .onChange(of: categoryFilter) { _, _ in selectFirstIfNeeded() }
         .onChange(of: moduleFilter) { _, _ in selectFirstIfNeeded() }
@@ -942,26 +963,10 @@ struct DevotionalsView: View {
             Button("Present", systemImage: "play.rectangle") { present(devotional) }
             presentationActions(for: devotional)
             Divider()
-            if devotional.isEditable {
-                // The writer's own may be open beside the list, typed into:
-                // shared once that is saved.
-                Button("Share as Markdown…", systemImage: "square.and.arrow.up") {
-                    editorChrome.afterSaving { share(devotional.id) }
-                }
-            } else {
-                ShareLink(
-                    item: devotional.content,
-                    subject: Text(devotional.title),
-                    message: Text(devotional.summary ?? devotional.title)
-                ) {
-                    Label("Share as Markdown", systemImage: "square.and.arrow.up")
-                }
-            }
+            shareControl(devotional)
             if devotional.isEditable {
                 Divider()
-                Button("Export…", systemImage: "square.and.arrow.up") {
-                    editorChrome.afterSaving { export(devotional) }
-                }
+                Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
                 Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) {
                     devotionalPendingDeletion = devotional
@@ -1077,15 +1082,9 @@ struct DevotionalsView: View {
             .labelStyle(.titleAndIcon)
             .help("Present this writing")
 
-            ShareLink(
-                item: devotional.content,
-                subject: Text(devotional.title),
-                message: Text(devotional.summary ?? devotional.title)
-            ) {
-                Label("Share as Markdown", systemImage: "square.and.arrow.up")
-            }
-            .labelStyle(.iconOnly)
-            .help("Share this writing as Markdown")
+            shareControl(devotional)
+                .labelStyle(.iconOnly)
+                .help("Share this writing as Markdown")
 
             TextSizeMenu(
                 fontSize: $devotionalFontSize,
@@ -1606,12 +1605,14 @@ struct DevotionalsView: View {
     private func choose(_ chosen: String?) {
         opening?.cancel()
         opening = nil
+        blockedChoice = nil
         guard let chosen else { return }
         let wait = settle.wait(choosingAt: .now)
         guard wait > .zero else { return open(chosen) }
         opening = Task {
             try? await Task.sleep(for: wait)
             guard !Task.isCancelled, selection == chosen else { return }
+            opening = nil
             open(chosen)
         }
     }
@@ -1631,6 +1632,7 @@ struct DevotionalsView: View {
             isOpenElsewhere: OpenWritingEditors.isOpen(chosen),
             isHeld: WritingChatTurns.isHeld(chosen)
         )
+        blockedChoice = choice == .wait || choice == .readOpenElsewhere ? chosen : nil
         switch choice {
         case .nothing: return
         case .edit:
@@ -1678,13 +1680,8 @@ struct DevotionalsView: View {
             .disabled(neighbours.next == nil)
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             Divider()
-            // Once what is typed is saved: the stored writing is what goes.
-            Button("Share as Markdown…", systemImage: "square.and.arrow.up") {
-                editorChrome.afterSaving { share(devotional.id) }
-            }
-            Button("Export…", systemImage: "square.and.arrow.up") {
-                editorChrome.afterSaving { export(devotional) }
-            }
+            shareControl(devotional)
+            Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
             Divider()
             Button("Delete", systemImage: "trash", role: .destructive) {
                 devotionalPendingDeletion = devotional
@@ -1694,18 +1691,39 @@ struct DevotionalsView: View {
         .help("Present, step through, share, export or delete this writing")
     }
 
+    /// Share as Markdown. An installed writing's text is what it is; the
+    /// writer's own may be open in an editor, here or in another window,
+    /// and is shared as stored once that editor has saved what it has
+    /// (`LibraryModel.storedWriting`): a ShareLink takes its text before
+    /// anything can be saved.
+    @ViewBuilder
+    private func shareControl(_ devotional: LampDevotional) -> some View {
+        if devotional.isEditable {
+            Button("Share as Markdown…", systemImage: "square.and.arrow.up") { share(devotional) }
+        } else {
+            ShareLink(
+                item: devotional.content,
+                subject: Text(devotional.title),
+                message: Text(devotional.summary ?? devotional.title)
+            ) {
+                Label("Share as Markdown", systemImage: "square.and.arrow.up")
+            }
+        }
+    }
+
     /// Offers the stored writing to the share services, from the top of
-    /// the window, where the toolbar's menu was.
-    private func share(_ writingID: String) {
-        let key = LampExactID(writingID)
-        guard let stored = model.devotionals.first(where: { $0.isEditable && LampExactID($0.id) == key }),
-              let view = NSApp.keyWindow?.contentView else { return }
-        let top = view.isFlipped ? view.bounds.minY : view.bounds.maxY - 1
-        NSSharingServicePicker(items: [stored.content as NSString]).show(
-            relativeTo: NSRect(x: view.bounds.maxX - 60, y: top, width: 1, height: 1),
-            of: view,
-            preferredEdge: .minY
-        )
+    /// Writing's window, where the toolbar's menu was.
+    private func share(_ devotional: LampDevotional) {
+        Task {
+            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "shared"),
+                  let view = paneVisibility.shownWindow?.contentView else { return }
+            let top = view.isFlipped ? view.bounds.minY : view.bounds.maxY - 1
+            NSSharingServicePicker(items: [stored.content as NSString]).show(
+                relativeTo: NSRect(x: view.bounds.maxX - 60, y: top, width: 1, height: 1),
+                of: view,
+                preferredEdge: .minY
+            )
+        }
     }
 
     private func present(_ devotional: LampDevotional) {
@@ -1776,16 +1794,22 @@ struct DevotionalsView: View {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// Exported as stored, once any editor that has the writing has saved
+    /// what it has (`LibraryModel.storedWriting`).
     private func export(_ devotional: LampDevotional) {
         Task {
+            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "exported"),
+                  let window = paneVisibility.shownWindow else { return }
             do {
-                let document = try await model.library.personalDevotionalDocument(id: devotional.id)
+                let document = try await model.library.personalDevotionalDocument(id: stored.id)
                 let panel = NSSavePanel()
                 panel.title = "Export Devotional Module"
                 panel.nameFieldStringValue = document.suggestedModuleFilename
                 panel.allowedContentTypes = [UTType(exportedAs: "com.neus.lamp-bible.lamp", conformingTo: .data)]
                 panel.canCreateDirectories = true
-                guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+                // On Writing's window: the key window, after the wait, may
+                // be another.
+                guard await panel.beginSheetModal(for: window) == .OK, let destinationURL = panel.url else { return }
                 _ = try await Task.detached(priority: .userInitiated) {
                     try LampModuleCompiler().compile(
                         data: document.jsonData,

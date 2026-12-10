@@ -254,4 +254,87 @@ struct WritingChatTurnsTests {
         matching.release()
         stale.release()
     }
+
+    // MARK: What is stored, for Share and Export
+
+    private func freshID() -> String { "stored-\(UUID().uuidString)" }
+
+    /// With no editor on the writing, what is stored is all there is.
+    @Test func withNoEditorTheWritingIsStored() async {
+        #expect(await WritingChatTurns.stored(freshID(), within: .seconds(1)) == .stored)
+    }
+
+    /// The editor of that writing is asked, once, whichever window it is in;
+    /// an editor of another writing, or of an id that differs only in its
+    /// Unicode form, is not.
+    @Test func onlyTheWritingsOwnEditorIsAsked() async {
+        let composed = "stored-\u{00E9}-\(UUID().uuidString)"
+        let decomposed = composed.replacingOccurrences(of: "\u{00E9}", with: "e\u{0301}")
+        var asked: [String] = []
+        let own = WritingChatTurns.hold(composed, revision: .distantPast, digest: nil) {
+            asked.append("own"); return .stored
+        }
+        let other = WritingChatTurns.hold(freshID(), revision: .distantPast, digest: nil) {
+            asked.append("other"); return .unsaved(nil)
+        }
+        let lookalike = WritingChatTurns.hold(decomposed, revision: .distantPast, digest: nil) {
+            asked.append("lookalike"); return .unsaved(nil)
+        }
+        defer { own.release(); other.release(); lookalike.release() }
+        #expect(await WritingChatTurns.stored(composed, within: .seconds(5)) == .stored)
+        #expect(asked == ["own"])
+    }
+
+    /// An editor that could not save says so, and that is the answer.
+    @Test func anEditorsRefusalIsTheAnswer() async {
+        let id = freshID()
+        let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) { .unsaved("The disk is full.") }
+        defer { hold.release() }
+        #expect(await WritingChatTurns.stored(id, within: .seconds(5)) == .unsaved("The disk is full."))
+    }
+
+    /// An editor that does not answer in time is still saving, and its
+    /// later answer is not taken.
+    @Test func anEditorThatDoesNotAnswerIsStillSaving() async {
+        let id = freshID()
+        let gate = AsyncStream<Void>.makeStream()
+        let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) {
+            for await _ in gate.stream {}
+            return .stored
+        }
+        defer { hold.release() }
+        #expect(await WritingChatTurns.stored(id, within: .milliseconds(100)) == .stillSaving)
+        gate.continuation.finish()
+    }
+
+    /// An editor on its way out is waited for until its leaving saves are
+    /// done, and is asked nothing more.
+    @Test func aLeavingEditorIsWaitedForAndNotAsked() async {
+        let id = freshID()
+        var asked = 0
+        let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) { asked += 1; return .stored }
+        hold.leave()
+        #expect(await WritingChatTurns.stored(id, within: .milliseconds(100)) == .stillSaving)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            hold.release()
+        }
+        #expect(await WritingChatTurns.stored(id, within: .seconds(600)) == .stored)
+        #expect(asked == 0)
+    }
+
+    /// An editor open on the writing while another leaves it: the open one
+    /// is asked, and the leaving one still waited for.
+    @Test func anOpenEditorIsAskedAndALeavingOneWaitedFor() async {
+        let id = freshID()
+        var asked = 0
+        let leaving = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        let open = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) { asked += 1; return .stored }
+        defer { open.release() }
+        #expect(await WritingChatTurns.stored(id, within: .milliseconds(100)) == .stillSaving)
+        #expect(asked == 1)
+        leaving.release()
+        #expect(await WritingChatTurns.stored(id, within: .seconds(600)) == .stored)
+        #expect(asked == 2)
+    }
 }

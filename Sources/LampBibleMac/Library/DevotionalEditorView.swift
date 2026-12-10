@@ -1779,6 +1779,8 @@ struct DevotionalEditorView: View, Equatable {
             chrome?.release(chromeToken)
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
+            // Asked no more what is stored: what it leaves is waited for.
+            writingHold?.leave()
             // What the page has reported is saved at once, so it never waits
             // on a page that stalls. What the page's last read brings is
             // saved once it is in, and the hold is given up after that save.
@@ -3362,18 +3364,6 @@ struct DevotionalEditorView: View, Equatable {
                     // whichever writing took its place.
                     guard !editorIsGone else { return }
                     action()
-                }
-            },
-            afterSaving: { action in
-                afterPageText {
-                    flushPendingSaves()
-                    Task {
-                        for _ in 0..<200
-                        where savesQueuedOnTheWayOut > 0 || status.saveState == .saving {
-                            try? await Task.sleep(for: .milliseconds(50))
-                        }
-                        action()
-                    }
                 }
             }
         )
@@ -5772,9 +5762,47 @@ struct DevotionalEditorView: View, Equatable {
         keptCopyText = nil
         show(devotional)
         writingHold?.release()
-        writingHold = WritingChatTurns.hold(
+        writingHold = takeHold(
             devotional.id, revision: devotional.lastModified ?? .distantPast,
             digest: LampAgentRemoteWritingRevision.digest(of: devotional)
+        )
+    }
+
+    /// A hold on the writing that, while this editor is open, answers
+    /// whether what it has is stored (`storeForReader`). Taken on the way
+    /// out, it answers nothing: the way out's saves are waited for instead.
+    private func takeHold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
+        var store: (@MainActor () async -> WritingStored)?
+        if !editorIsGone { store = { await storeForReader() } }
+        return WritingChatTurns.hold(writingID, revision: revision, digest: digest, store: store)
+    }
+
+    /// Reads the page, saves what it holds if that is not stored, and says
+    /// whether the stored writing now holds what the page had: for Share and
+    /// Export, which read the stored writing.
+    private func storeForReader() async -> WritingStored {
+        await withCheckedContinuation { (read: CheckedContinuation<Void, Never>) in
+            afterPageText { read.resume() }
+        }
+        for _ in 0..<1_200 where status.saveState == .saving || savesQueuedOnTheWayOut > 0 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        // A newer copy being kept when asked: the page shows it, not what
+        // the writer was looking at.
+        var keptAsCopy = newerCopy != nil
+        var savedHere = false
+        if isDirty, hasSavableContent, newerCopy == nil {
+            savedHere = await saveAndWait()
+            keptAsCopy = keptAsCopy || newerCopy != nil
+        }
+        for _ in 0..<1_200 where isKeepingEdits {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let failure: String? = if case .failed(let reason) = status.saveState { reason } else { nil }
+        return WritingStored.of(
+            isDirty: isDirty,
+            savedHere: savedHere, failure: failure,
+            newerCopyWaits: newerCopy != nil, keptAsCopy: keptAsCopy
         )
     }
 
@@ -6456,7 +6484,7 @@ struct DevotionalEditorView: View, Equatable {
             // Closing too: a first save the way out makes is a row a Delete
             // from another window can take before the way out's last save.
             if heldRevision == nil, writingHold == nil {
-                writingHold = WritingChatTurns.hold(identifier, revision: .distantPast, digest: nil)
+                writingHold = takeHold(identifier, revision: .distantPast, digest: nil)
             }
             do {
                 let outcome: LibraryModel.HeldWritingSave = if let heldRevision {
@@ -6495,7 +6523,7 @@ struct DevotionalEditorView: View, Equatable {
                 // What this save's own copy of the writing is proof of.
                 settleOwedRestores(in: submittedText)
                 if writingHold == nil, !editorIsGone {
-                    writingHold = WritingChatTurns.hold(
+                    writingHold = takeHold(
                         saved.id, revision: saved.lastModified ?? Date(),
                         digest: LampAgentRemoteWritingRevision.digest(of: saved)
                     )
@@ -6920,8 +6948,6 @@ fileprivate struct WritingEditorToolbarActions {
     var stepToChange: (Bool) -> Void = { _ in }
     /// Runs the host's Done once the editor has let its page go.
     var done: (@escaping () -> Void) -> Void = { $0() }
-    /// Runs an action on the stored writing once what is typed is saved.
-    var afterSaving: (@escaping () -> Void) -> Void = { $0() }
 }
 
 /// The writing editor's toolbar, its state and its actions, kept by the view
@@ -7006,13 +7032,6 @@ final class WritingEditorChrome {
     /// The host's Done, run once the editor in front has let its page go.
     func done(_ action: @escaping () -> Void) {
         if holder == nil { action() } else { actions.done(action) }
-    }
-
-    /// Runs `action` once the editor in front has read its page and saved
-    /// what it held: for an action that reads the stored writing, such as
-    /// Export, or shares it.
-    func afterSaving(_ action: @escaping () -> Void) {
-        if holder == nil { action() } else { actions.afterSaving(action) }
     }
 }
 

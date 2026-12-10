@@ -438,10 +438,59 @@ enum WritingChatTurns {
     /// Said by an editor for as long as it holds a copy of a writing, and
     /// said again after each save: the copy's `lastModified`, and its
     /// digest (`LampAgentRemoteWritingRevision.digest(of:)`).
-    static func hold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
+    ///
+    /// `store` is how an open editor answers whether what it has is stored
+    /// (`stored(_:within:)`), reading its page and saving; nil for an editor
+    /// on its way out, which has nothing more to save than its leaving
+    /// saves are saving.
+    static func hold(
+        _ writingID: String, revision: Date, digest: String?,
+        store: (@MainActor () async -> WritingStored)? = nil
+    ) -> WritingHold {
         let hold = WritingHold()
         holds[ObjectIdentifier(hold)] = (writingID, revision, digest)
+        if let store { answerers[ObjectIdentifier(hold)] = store }
         return hold
+    }
+
+    /// How each open editor's hold answers `stored(_:within:)`.
+    private static var answerers: [ObjectIdentifier: @MainActor () async -> WritingStored] = [:]
+
+    fileprivate static func leave(_ hold: WritingHold) {
+        answerers[ObjectIdentifier(hold)] = nil
+    }
+
+    /// Whether the stored writing holds what its editors have of it: for
+    /// Share and Export, which read the stored writing. An editor open on it,
+    /// in any window, reads its page and saves, and says; one on its way
+    /// out is waited for until its leaving saves are done. With none, it is.
+    /// Past `within`, `.stillSaving`, and a later answer is not taken.
+    static func stored(_ writingID: String, within: Duration = .seconds(10)) async -> WritingStored {
+        let key = LampExactID(writingID)
+        let deadline = ContinuousClock.now + within
+        let matching = holds.filter { LampExactID($0.value.writingID) == key }.map(\.key)
+        // Asked before the leaving are waited on: those still to answer
+        // are the ones a hold without an answerer belongs to.
+        let leaving = matching.filter { answerers[$0] == nil }
+        for hold in matching {
+            guard let ask = answerers[hold] else { continue }
+            let answer = AnswerBox()
+            Task { @MainActor in answer.value = await ask() }
+            while answer.value == nil {
+                guard ContinuousClock.now < deadline else { return .stillSaving }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            if let value = answer.value, value != .stored { return value }
+        }
+        while leaving.contains(where: { holds[$0] != nil }) {
+            guard ContinuousClock.now < deadline else { return .stillSaving }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return .stored
+    }
+
+    private final class AnswerBox {
+        var value: WritingStored?
     }
 
     fileprivate static func update(_ hold: WritingHold, revision: Date, digest: String?) {
@@ -450,6 +499,7 @@ enum WritingChatTurns {
     }
 
     fileprivate static func release(_ hold: WritingHold) {
+        answerers[ObjectIdentifier(hold)] = nil
         guard let held = holds.removeValue(forKey: ObjectIdentifier(hold)) else { return }
         mayOpen(held.writingID)
     }
@@ -739,6 +789,12 @@ final class WritingHold {
 
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)
+    }
+
+    /// The editor is on its way out: it answers no more asks of what is
+    /// stored (`WritingChatTurns.stored`), which wait for its release.
+    func leave() {
+        WritingChatTurns.leave(self)
     }
 
     func release() {

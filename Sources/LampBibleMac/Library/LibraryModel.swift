@@ -2237,6 +2237,25 @@ final class LibraryModel: ObservableObject {
     /// out before it gives up, deleting nothing. Tests shorten it.
     var deleteWaitsForEditors: Duration = .seconds(15)
 
+    /// One of the writer's writings as stored, once the editors that have
+    /// it say what they had is in it (`WritingChatTurns.stored`): for Share
+    /// and Export, which read the stored writing. Nil, with the reason said,
+    /// where it is not, or the writing has gone.
+    /// - Parameter doing: what is being done to it, as "shared".
+    func storedWriting(_ id: String, title: String, doing: String) async -> LampDevotional? {
+        let answer = await WritingChatTurns.stored(id)
+        if let refusal = answer.refusal(title: title, doing: doing) {
+            errorMessage = refusal
+            return nil
+        }
+        let key = LampExactID(id)
+        guard let stored = devotionals.first(where: { $0.isEditable && LampExactID($0.id) == key }) else {
+            errorMessage = "\u{201C}\(title)\u{201D} is no longer in your library, so it was not \(doing)."
+            return nil
+        }
+        return stored
+    }
+
     struct WritingStillSaving: LocalizedError {
         let title: String
         var errorDescription: String? {

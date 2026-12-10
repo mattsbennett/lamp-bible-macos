@@ -496,3 +496,58 @@ public enum WritingPaneChoice: Equatable, Sendable {
         return isHeld ? .wait : .edit
     }
 }
+
+/// Whether the stored writing holds what its editor had when the writer
+/// asked to share or export it: both read the stored writing, not the
+/// editor's page.
+public enum WritingStored: Equatable, Sendable {
+    /// It does, or no editor has the writing.
+    case stored
+    /// What the editor had could not be saved: the save failed, with its
+    /// reason, or there was nothing it could save.
+    case unsaved(String?)
+    /// A newer copy came in, and the writer's edits went, or are going, to
+    /// a writing of their own: what is stored is not what they were looking
+    /// at.
+    case newerCopy
+    /// No answer before the deadline.
+    case stillSaving
+
+    /// The verdict of an editor that has read its page and saved what it
+    /// could.
+    /// - Parameters:
+    ///   - isDirty: what the editor has differs from what it last stored.
+    ///   - savedHere: a save made after the page was read landed in this
+    ///     writing. Typing on after it leaves the editor dirty again, and
+    ///     what was on the page when the writer asked is stored.
+    ///   - failure: the last save's failure, if it failed.
+    ///   - newerCopyWaits: a newer copy is waiting, or its keep is running
+    ///     or failed.
+    ///   - keptAsCopy: while this was asked, the edits went to a copy.
+    public static func of(
+        isDirty: Bool, savedHere: Bool, failure: String?, newerCopyWaits: Bool, keptAsCopy: Bool
+    ) -> WritingStored {
+        if newerCopyWaits || keptAsCopy { return .newerCopy }
+        if savedHere || !isDirty { return .stored }
+        return .unsaved(failure)
+    }
+
+    /// What the writer is told when the writing is not shared or exported,
+    /// or nil when it is stored.
+    /// - Parameter doing: what was not done to it, as "shared".
+    public func refusal(title: String, doing: String) -> String? {
+        let named = "\u{201C}\(title)\u{201D}"
+        switch self {
+        case .stored:
+            return nil
+        case .unsaved(let reason):
+            let why = reason.map { " \($0)" } ?? ""
+            return "\(named) could not be saved, so it was not \(doing).\(why)"
+        case .newerCopy:
+            return "A newer version of \(named) came in as it was being saved, so it was not \(doing). "
+                + "Your edits are kept as a writing of their own. Look it over, then try again."
+        case .stillSaving:
+            return "\(named) is still being saved, so it was not \(doing). Try again in a moment."
+        }
+    }
+}

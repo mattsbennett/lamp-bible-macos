@@ -894,6 +894,10 @@ extension LampMeasure {
     ) async throws {
         // The list's controls as last registered, if Writing is already
         // showing: choosing it again would not make it appear again.
+        // The library's files as they were before Writing showed: it opens
+        // its first row in the editor, and a write made by that opening is
+        // caught as well.
+        let filesBefore = try LibraryState(root: root, revision: 0).files
         showWriting()
         let list: ListControls
         if let registered = listControls {
@@ -943,9 +947,9 @@ extension LampMeasure {
             "gap ms": milliseconds(measure.gap),
         ])
 
-        // Taken before the first editor opens, so a write made by opening a
-        // writing is caught for the first row too.
-        let before = try LibraryState(root: root, revision: list.revision())
+        // The model's count taken here, once Writing's first editor has
+        // settled; its files from before Writing showed.
+        let before = LibraryState(files: filesBefore, revision: list.revision())
         // Chosen, the writer's own writing opens in the editor.
         let window = await page(for: nil, writing: rows[0]) { list.select(rows[0]) }.window
         // The toolbar's items, kept from one writing to the next. The items
@@ -1045,6 +1049,11 @@ extension LampMeasure {
     struct LibraryState {
         let revision: Int
         let files: [String: String]
+
+        init(files: [String: String], revision: Int) {
+            self.files = files
+            self.revision = revision
+        }
 
         init(root: URL, revision: Int) throws {
             self.revision = revision

@@ -124,4 +124,30 @@ struct WritingInPlaceLayoutTests {
         #expect(choice(editable: nil) == .nothing)
         #expect(choice(here: true, held: true) == .nothing)
     }
+
+    /// What an editor says of what is stored, once it has read its page
+    /// and saved what it could.
+    @Test func whatAnEditorSaysIsStored() {
+        func of(
+            dirty: Bool = false, saved: Bool = false, failure: String? = nil,
+            waits: Bool = false, kept: Bool = false
+        ) -> WritingStored {
+            WritingStored.of(isDirty: dirty, savedHere: saved, failure: failure, newerCopyWaits: waits, keptAsCopy: kept)
+        }
+        #expect(of() == .stored)
+        #expect(of(saved: true) == .stored)
+        // Typed on after the save: what was on the page when asked is in.
+        #expect(of(dirty: true, saved: true) == .stored)
+        #expect(of(dirty: true, failure: "Full.") == .unsaved("Full."))
+        // Emptied: nothing it could save.
+        #expect(of(dirty: true) == .unsaved(nil))
+        #expect(of(waits: true) == .newerCopy)
+        #expect(of(dirty: true, waits: true) == .newerCopy)
+        // Its own save met a newer copy: clean after, but not what was seen.
+        #expect(of(saved: false, kept: true) == .newerCopy)
+        for verdict in [WritingStored.unsaved(nil), .unsaved("x"), .newerCopy, .stillSaving] {
+            #expect(verdict.refusal(title: "T", doing: "shared") != nil)
+        }
+        #expect(WritingStored.stored.refusal(title: "T", doing: "shared") == nil)
+    }
 }
