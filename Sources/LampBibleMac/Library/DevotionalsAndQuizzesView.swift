@@ -253,6 +253,9 @@ struct DevotionalsView: View {
     /// for an editor to let it go or a bar to lift. Only it is opened when
     /// that ends; a row the list is passing over waits its turn.
     @State private var blockedChoice: String?
+    /// The writing the pane's editor last had open, kept past the editor:
+    /// the editor can go before this section does, and its id with it.
+    @State private var lastPaneWritingID: String?
     /// The window Writing is drawn in, for what Share and Export show once
     /// the writing is saved: the key window by then may be another.
     @State private var paneVisibility = PaneVisibility()
@@ -317,6 +320,9 @@ struct DevotionalsView: View {
     private func takeRequestedNewWriting() {
         guard let request = requestedNewWriting else { return }
         requestedNewWriting = nil
+        // Over the writing handed back when Writing was left: asked for, a
+        // new one comes first.
+        initialDevotionalID = nil
         editing = request
         selection = nil
     }
@@ -564,10 +570,11 @@ struct DevotionalsView: View {
         }
         .onDisappear {
             // Coming back to Writing chooses it again, and so opens it
-            // again (`takeRequestedDevotional`). A new writing that was
-            // never saved, or never chosen in the list, is not listed.
-            if let id = paneWritingID ?? selection,
-               model.devotionals.contains(where: { LampExactID($0.id) == LampExactID(id) }) {
+            // again (`takeRequestedDevotional`). Handed back whether or not
+            // it is listed yet: a new writing's first save can be the one
+            // its way out makes. One never saved is not listed when Writing
+            // comes back, and the first row is chosen instead.
+            if let id = lastPaneWritingID ?? selection {
                 initialDevotionalID = id
             }
             editing = nil
@@ -577,6 +584,7 @@ struct DevotionalsView: View {
         // pane as it is: the list loses its selection when a draft starts,
         // and writes nil while it lays out.
         .onChange(of: selection) { _, chosen in choose(chosen) }
+        .onChange(of: paneWritingID) { _, id in lastPaneWritingID = id ?? (editing == nil ? nil : lastPaneWritingID) }
         // What kept the chosen writing from opening has ended: another
         // window let it go, its last save landed, or a Delete's bar lifted.
         .onReceive(NotificationCenter.default.publisher(for: WritingChatTurns.mayOpenNotification)) { note in
