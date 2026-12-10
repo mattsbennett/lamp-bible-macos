@@ -355,20 +355,27 @@ struct WritingChatTurnsTests {
     }
 
     /// An editor that starts leaving while it answers is waited for after
-    /// its answer, and what its way out left unstored is said.
+    /// its answer, a refusal of its own included, and what its way out left
+    /// unstored is the answer.
     @Test func anEditorLeavingAsItAnswersIsWaitedFor() async {
         let id = freshID()
         var editor: WritingHold?
+        var asked = false
+        let (answered, said) = AsyncStream<Void>.makeStream()
         editor = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) {
+            asked = true
             editor?.leave()
-            return .stored
+            said.yield()
+            return .unsaved("A save it is about to make again.")
         }
         let ask = WritingChatTurns.askStored(id)
         let answer = Task { await ask.answer(within: .seconds(600)) }
-        // Answered and leaving: given up with what it left.
-        while editor?.hasLeft != true { await Task.yield() }
-        editor?.release(leaving: .newerCopy)
-        #expect(await answer.value == .newerCopy)
+        // Ends however the ask goes: answered, or done without asking.
+        Task { _ = await answer.value; said.finish() }
+        for await _ in answered { break }
+        #expect(asked)
+        editor?.release(leaving: nil)
+        #expect(await answer.value == .stored)
     }
 
     /// Two writings whose ids differ only in their Unicode form are two

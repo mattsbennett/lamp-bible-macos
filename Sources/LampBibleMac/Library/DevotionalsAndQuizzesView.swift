@@ -584,7 +584,9 @@ struct DevotionalsView: View {
         // The same id, now another row: a filter can swap an installed
         // copy for the writer's own of that id, and the selection stays.
         .onChange(of: ChosenRow(id: selection, isEditable: selectedDevotional?.isEditable)) { old, new in
-            guard old.id == new.id, let id = new.id else { return }
+            // Only when a row shown takes its place: a row gone from the
+            // filter, as a saved title can take it, leaves the editor be.
+            guard old.id == new.id, let id = new.id, new.isEditable != nil else { return }
             open(id)
         }
         .onChange(of: categoryFilter) { _, _ in selectFirstIfNeeded() }

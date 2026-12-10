@@ -507,8 +507,13 @@ enum WritingChatTurns {
                     guard ContinuousClock.now < deadline else { return .stillSaving }
                     try? await Task.sleep(for: .milliseconds(20))
                 }
+                // Leaving as it answered: its way out's saves are the last
+                // word, a refusal of its own included.
+                if hold.hasLeft {
+                    leaving.append(hold)
+                    continue
+                }
                 if let value = answer.value, value != .stored { return value }
-                if hold.hasLeft { leaving.append(hold) }
             }
             while leaving.contains(where: { !$0.isReleased }) {
                 guard ContinuousClock.now < deadline else { return .stillSaving }
