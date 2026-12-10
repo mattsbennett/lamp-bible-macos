@@ -983,23 +983,27 @@ final class LibraryModel: ObservableObject {
         applicationSupportURL: URL? = LampAgentDescriptorStore.defaultApplicationSupportURL()
     ) {
         guard let applicationSupportURL, let entry = lastWritingImport, !isImportingStudyData else { return }
+        // Not while an editor has any of its writings: the undo weighs only
+        // what is on disk, which an open editor's typing, recordings and
+        // companion documents are not yet. Asked again once they are closed.
+        let open = writingsOpen(against: entry.undo)
+        guard open.isEmpty else {
+            studyImportMessage = Self.undoRefusal(open)
+            return
+        }
+        // Barred with nothing awaited since the look, so no editor opens
+        // one while the undo weighs it.
+        let weighed = Self.writingIDs(of: entry.undo)
+        WritingChatTurns.bar(weighed)
         isImportingStudyData = true
         studyImportMessage = nil
         Task {
+            defer { WritingChatTurns.lift(weighed) }
             do {
                 let result = try await LampWritingImport.undo(
                     entry.undo,
-                    in: LampMacWritingImportStore(library: library) { [weak self] id, delete in
-                        guard let self else { return try await delete() }
-                        return try await self.undoingImportedWriting(id: id, delete)
-                    },
-                    // A companion document an open editor has edits of not
-                    // yet saved stays, and with it its writing. A source is
-                    // not edited in the editor.
-                    workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL) { file in
-                        guard file.kind == .document else { return false }
-                        return await WritingChatTurns.holdsUnsavedEdits(of: file.writingID, document: file.name)
-                    }
+                    in: LampMacWritingImportStore(library: library),
+                    workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
                 )
                 // Kept while a file's taking back failed part way, so the
                 // undo can be asked again and finish it.
@@ -2294,12 +2298,30 @@ final class LibraryModel: ObservableObject {
         return deleted
     }
 
-    /// An import's undo of one writing: a deletion here, but not of a
-    /// writing an editor holds unsaved edits of. Those are changes since the
-    /// import, which an undo leaves, and the writing stays.
-    func undoingImportedWriting(id: String, _ delete: () async throws -> Bool) async throws -> Bool {
-        if await WritingChatTurns.holdsUnsavedEdits(of: id) { return false }
-        return try await deletingHeldWriting(id: id, delete)
+    /// The writings an import's undo would weigh, by id: those it made or
+    /// changed, and those it added workspace files to.
+    static func writingIDs(of undo: LampWritingImportUndo) -> [String] {
+        undo.writings.map(\.id) + (undo.workspaceFiles ?? []).map(\.writingID)
+    }
+
+    /// The titles of an undo's writings an editor is open on, or still
+    /// saving on its way out of, each once.
+    func writingsOpen(against undo: LampWritingImportUndo) -> [String] {
+        var seen = Set<LampExactID>()
+        return Self.writingIDs(of: undo).compactMap { id in
+            guard WritingChatTurns.isHeld(id) || OpenWritingEditors.isOpen(id),
+                  seen.insert(LampExactID(id)).inserted else { return nil }
+            return undo.writings.first { LampExactID($0.id) == LampExactID(id) }?.title
+                ?? devotionals.first { LampExactID($0.id) == LampExactID(id) }?.title
+                ?? id
+        }
+    }
+
+    /// What an undo refused for open writings says.
+    static func undoRefusal(_ titles: [String]) -> String {
+        let named = titles.map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", ")
+        let verb = titles.count == 1 ? "is" : "are"
+        return "\(named) \(verb) open or still saving. Close \(titles.count == 1 ? "it" : "them"), or choose another writing, then undo again."
     }
 
     func deletePersonalDevotional(id: String) async throws {

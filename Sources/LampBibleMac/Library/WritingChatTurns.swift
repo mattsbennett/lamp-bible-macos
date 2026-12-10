@@ -475,30 +475,31 @@ enum WritingChatTurns {
     /// taken while one is made, on a row still listed, reads it too.
     private static var deletesBeingMade: [LampExactID: Int] = [:]
 
-    /// Whether an editor open on the writing holds edits not yet saved
-    /// (`WritingHold.unsavedEdits`), its page read first.
-    static func holdsUnsavedEdits(of writingID: String) async -> Bool {
+    /// Whether an editor holds a copy of the writing, by its exact id:
+    /// open on it, or still saving on its way out.
+    static func isHeld(_ writingID: String) -> Bool {
         let key = LampExactID(writingID)
-        let asking = holds.compactMap { hold, held in
-            LampExactID(held.writingID) == key ? live[hold] : nil
-        }
-        for hold in asking {
-            if await hold.unsavedEdits?() == true { return true }
-        }
-        return false
+        return holds.values.contains { LampExactID($0.writingID) == key }
     }
 
-    /// Whether an editor open on the writing holds edits not yet saved of
-    /// the companion document of this name (`WritingHold.unsavedDocument`).
-    static func holdsUnsavedEdits(of writingID: String, document name: String) async -> Bool {
-        let key = LampExactID(writingID)
-        let asking = holds.compactMap { hold, held in
-            LampExactID(held.writingID) == key ? live[hold] : nil
+    /// Writings no editor may open, by exact id, each barred as many times
+    /// as asked: an import's undo bars its writings while it runs, so an
+    /// editor opened meanwhile cannot hold what it weighs on disk.
+    private static var barred: [LampExactID: Int] = [:]
+
+    static func bar(_ writingIDs: some Sequence<String>) {
+        for id in writingIDs { barred[LampExactID(id), default: 0] += 1 }
+    }
+
+    static func lift(_ writingIDs: some Sequence<String>) {
+        for id in writingIDs {
+            let key = LampExactID(id)
+            barred[key] = (barred[key] ?? 1) > 1 ? barred[key]! - 1 : nil
         }
-        for hold in asking {
-            if await hold.unsavedDocument?(name) == true { return true }
-        }
-        return false
+    }
+
+    static func isBarred(_ writingID: String) -> Bool {
+        barred[LampExactID(writingID)] != nil
     }
 
     fileprivate static func isBeingDeleted(_ key: LampExactID) -> Bool {
@@ -764,11 +765,6 @@ final class WritingHold {
     }
     private let writingID: LampExactID
     fileprivate var deleted = false
-    /// Said by the editor holding it, once it has read its page: whether it
-    /// holds edits not yet saved. Let go on release, as it holds the editor.
-    var unsavedEdits: (@MainActor () async -> Bool)?
-    /// The same of one companion document, by its name in the workspace.
-    var unsavedDocument: (@MainActor (String) async -> Bool)?
 
     fileprivate init(writingID: LampExactID) {
         self.writingID = writingID
@@ -779,8 +775,6 @@ final class WritingHold {
     }
 
     func release() {
-        unsavedEdits = nil
-        unsavedDocument = nil
         WritingChatTurns.release(self)
     }
 }

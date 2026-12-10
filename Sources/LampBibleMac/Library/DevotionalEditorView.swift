@@ -5700,7 +5700,7 @@ struct DevotionalEditorView: View, Equatable {
         keptCopyText = nil
         show(devotional)
         writingHold?.release()
-        writingHold = takeHold(
+        writingHold = WritingChatTurns.hold(
             devotional.id, revision: devotional.lastModified ?? .distantPast,
             digest: LampAgentRemoteWritingRevision.digest(of: devotional)
         )
@@ -5818,27 +5818,6 @@ struct DevotionalEditorView: View, Equatable {
                 }
             } while owesALookForTheWritingGone
         }
-    }
-
-    /// This editor's hold on the copy of its writing it holds, which says
-    /// whether edits are unsaved: an import's undo leaves a writing open
-    /// with edits not yet saved.
-    private func takeHold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
-        let hold = WritingChatTurns.hold(writingID, revision: revision, digest: digest)
-        // Typing the visual page has not reported yet is read first.
-        // A companion document's edits, and a recording, an attachment or a
-        // restore not yet in the writing, are unsaved work too.
-        hold.unsavedEdits = {
-            await readPage()
-            return (isDirty && hasSavableContent) || workspaceDocuments.contains(where: \.isDirty)
-                || showingAudioRecorder || mediaBeingAttached > 0
-                || isRestoring || revisionRestoresBeingMade > 0
-        }
-        hold.unsavedDocument = { name in
-            await readPage()
-            return workspaceDocuments.contains { $0.relativePath == name && $0.isDirty }
-        }
-        return hold
     }
 
     /// A keep over a newer version, failed or never begun, given up: its
@@ -6543,7 +6522,7 @@ struct DevotionalEditorView: View, Equatable {
             // Closing too: a first save the way out makes is a row a Delete
             // from another window can take before the way out's last save.
             if heldRevision == nil, writingHold == nil {
-                writingHold = takeHold(identifier, revision: .distantPast, digest: nil)
+                writingHold = WritingChatTurns.hold(identifier, revision: .distantPast, digest: nil)
             }
             do {
                 let outcome: LibraryModel.HeldWritingSave = if let heldRevision {
@@ -6587,7 +6566,7 @@ struct DevotionalEditorView: View, Equatable {
                 // What this save's own copy of the writing is proof of.
                 settleOwedRestores(in: submittedText)
                 if writingHold == nil, !editorIsGone {
-                    writingHold = takeHold(
+                    writingHold = WritingChatTurns.hold(
                         saved.id, revision: saved.lastModified ?? Date(),
                         digest: LampAgentRemoteWritingRevision.digest(of: saved)
                     )

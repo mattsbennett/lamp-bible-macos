@@ -425,25 +425,44 @@ struct WritingListSpliceTests {
         guard case .saved(_, putBack: true) = try await saving.value else { Issue.record("not put back"); return }
     }
 
-    /// An undo asks about the one companion document it would take back:
-    /// edits in another keep only that one.
-    @Test func anUndoAsksOfTheDocumentItTakesBack() async {
-        let id = freshID()
-        let held = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
-        defer { held.release() }
-        held.unsavedDocument = { $0 == "outline.md" }
-        #expect(await WritingChatTurns.holdsUnsavedEdits(of: id, document: "outline.md"))
-        #expect(await WritingChatTurns.holdsUnsavedEdits(of: id, document: "notes.md") == false)
-        #expect(await WritingChatTurns.holdsUnsavedEdits(of: freshID(), document: "outline.md") == false)
+    /// An undo finds its writings an editor holds, and those only a
+    /// workspace file of it names, each once and by title where it has one.
+    @MainActor @Test func anUndoFindsItsWritingsOpen() throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let made = freshID(), filed = freshID(), shut = freshID()
+        let undo = LampWritingImportUndo(
+            id: UUID().uuidString, importedAt: Date(),
+            writings: [
+                .init(id: made, title: "Altar", written: "{}", previous: nil, addedMedia: []),
+                .init(id: shut, title: "Closed", written: "{}", previous: nil, addedMedia: []),
+            ],
+            decks: [],
+            workspaceFiles: [
+                .init(writingID: made, kind: .document, name: "outline.md", digest: "", bytes: 0),
+                .init(writingID: filed, kind: .document, name: "notes.md", digest: "", bytes: 0),
+            ]
+        )
+        #expect(model.writingsOpen(against: undo).isEmpty)
+        let heldMade = WritingChatTurns.hold(made, revision: .distantPast, digest: nil)
+        defer { heldMade.release() }
+        let heldFiled = WritingChatTurns.hold(filed, revision: .distantPast, digest: nil)
+        defer { heldFiled.release() }
+        #expect(model.writingsOpen(against: undo) == ["Altar", filed])
+        #expect(LibraryModel.undoRefusal(["Altar"]).hasPrefix("\u{201C}Altar\u{201D} is open"))
     }
 
-    /// A hold given up lets go of what its editor gave it to ask, which
-    /// holds the editor, so a closed editor is not kept alive by its hold.
-    @Test func aHoldGivenUpLetsGoOfItsEditor() {
-        let held = WritingChatTurns.hold(freshID(), revision: .distantPast, digest: nil)
-        held.unsavedEdits = { true }
-        held.release()
-        #expect(held.unsavedEdits == nil)
+    /// While an undo weighs a writing, no editor opens it; once it is done,
+    /// one can.
+    @MainActor @Test func aBarredWritingTurnsAnEditorAway() {
+        let id = freshID(), token = UUID()
+        WritingChatTurns.bar([id])
+        #expect(OpenWritingEditors.claim(PaneVisibility(), writingID: id, token: token) == false)
+        #expect(OpenWritingEditors.isOpen(id) == false)
+        WritingChatTurns.lift([id])
+        #expect(OpenWritingEditors.claim(PaneVisibility(), writingID: id, token: token))
+        #expect(OpenWritingEditors.isOpen(id))
+        OpenWritingEditors.unregister(writingID: id, token: token)
     }
 
     /// Deletions here are counted apart: one that deletes nothing leaves
@@ -509,37 +528,6 @@ struct WritingListSpliceTests {
         #expect(held.localDelete == .done)
         #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held) == .deletedHere)
         #expect(try await model.library.personalDevotional(id: id) == nil)
-    }
-
-    /// An import's undo is a deletion here: it marks the writing's holds as
-    /// a Delete does, and takes them back when it deletes nothing.
-    @Test func anImportsUndoMarksTheHoldsAsADeleteDoes() async throws {
-        let (model, root) = try model()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let id = freshID()
-        let (held, _) = try hold(try await model.savePersonalDevotional(writing(id, title: "Imported")))
-        defer { held.release() }
-        let store = LampMacWritingImportStore(library: model.library) { id, delete in
-            try await model.undoingImportedWriting(id: id, delete)
-        }
-        let current = try #require(try await model.library.personalDevotional(id: id))
-
-        // Edited since the import: not deleted, so not marked.
-        #expect(try await store.deleteImportedWriting(id: id, expecting: writing(id, title: "Not as imported")) == false)
-        #expect(held.localDelete == .notAsked)
-
-        // Open with edits not yet saved: changes since the import, left.
-        var unsaved = true
-        held.unsavedEdits = { unsaved }
-        #expect(try await store.deleteImportedWriting(id: id, expecting: current) == false)
-        #expect(try await model.library.personalDevotional(id: id) != nil)
-        unsaved = false
-
-        #expect(try await store.deleteImportedWriting(id: id, expecting: current))
-        #expect(held.localDelete == .done)
-        // And out of the list at once, before the undo is over, so no other
-        // window opens it by an editor the undo has not marked.
-        #expect(!model.devotionals.contains { $0.id == id })
     }
 
     /// A Delete marks the holds of its own writing, by the id's exact bytes.

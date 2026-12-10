@@ -1,4 +1,5 @@
 import AppKit
+import LampModuleKit
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -293,7 +294,10 @@ enum OpenWritingEditors {
     /// in one could be put back over by the other's pass (core
     /// `Documentation/PageTextHandOffPlan.md`, "Two windows on the same
     /// writing"). Turned away, the other editor's window is brought forward.
+    /// A writing an import's undo is weighing opens in no editor
+    /// (`WritingChatTurns.bar`).
     static func claim(_ visibility: PaneVisibility, writingID: String, token: UUID) -> Bool {
+        if WritingChatTurns.isBarred(writingID) { return false }
         if let holders = editors[writingID], holders.keys.contains(where: { $0 != token }) {
             window(showing: writingID)?.makeKeyAndOrderFront(nil)
             return false
@@ -314,6 +318,13 @@ enum OpenWritingEditors {
     /// pane is inside the editor, so a chat or a Terminal turn mid-flight is
     /// covered by the same check.
     static var writingIDs: Set<String> { Set(editors.keys) }
+
+    /// Whether an editor is open on the writing, by its exact id: one that
+    /// has claimed it and may not yet hold a copy.
+    static func isOpen(_ writingID: String) -> Bool {
+        let key = LampExactID(writingID)
+        return editors.keys.contains { LampExactID($0) == key }
+    }
 
     /// Whether the window being clicked in shows the writing already: a
     /// new writing's own row, chosen once it is saved and listed, is the

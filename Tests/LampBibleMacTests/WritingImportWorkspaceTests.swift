@@ -169,13 +169,6 @@ struct WritingImportWorkspaceTests {
         let entry = LampWritingImportUndo.WorkspaceFile(
             writingID: "days-of-noah", kind: .document, name: read.name, digest: try #require(read.digest), bytes: read.bytes
         )
-        // Open with edits not yet saved: kept, as changed.
-        let editing = LampMacWritingImportWorkspace(
-            libraryRootURL: concrete.libraryRootURL, trash: concrete.trash,
-            volumeIgnoresCase: concrete.volumeIgnoresCase, keepsFile: { _ in true }
-        )
-        #expect(try await editing.removeImportedWorkspaceFile(entry) == .changed)
-        #expect(try await concrete.workspaceHoldsFiles(writingID: "days-of-noah"))
         #expect(try await any.removeImportedWorkspaceFile(entry) == .removed)
         #expect(try await concrete.removeImportedWorkspaceFile(entry) == .gone)
         #expect(file.name == read.name)
