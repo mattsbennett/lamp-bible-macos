@@ -703,7 +703,10 @@ private struct WritingGoneElsewhereNotice: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Label("This writing was deleted on another device. Editing it brings it back.", systemImage: "trash")
+            Label(
+                "This writing was deleted on another device. Editing its text or details brings it back.",
+                systemImage: "trash"
+            )
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("Close", action: close)
@@ -1252,6 +1255,10 @@ struct DevotionalEditorView: View, Equatable {
     @State private var isGoneElsewhere = false
     /// Saves the way out has queued behind one in flight, not yet made.
     @State private var savesQueuedOnTheWayOut = 0
+    /// Restores from the writing's history recording themselves before the
+    /// save they end in: the way out waits for them, so none saves after the
+    /// hold is given up and a Delete here has gone ahead.
+    @State private var revisionRestoresBeingMade = 0
     /// The writer's edits, kept as a writing of their own when a newer
     /// version came in over them, for the status bar to say so.
     @State private var keptEdits: LampDevotional?
@@ -1784,7 +1791,8 @@ struct DevotionalEditorView: View, Equatable {
                     // (`flushPendingSaves`), which reads the hold's mark of
                     // a Delete here as every save does. Given up, the hold
                     // keeps that mark for any save still to come.
-                    for _ in 0..<1_200 where savesQueuedOnTheWayOut > 0 || status.saveState == .saving {
+                    for _ in 0..<1_200
+                    where savesQueuedOnTheWayOut > 0 || revisionRestoresBeingMade > 0 || status.saveState == .saving {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                     writingHold?.release()
@@ -4842,7 +4850,11 @@ struct DevotionalEditorView: View, Equatable {
             changeKind: .restoration
         )
         let workspace = workspaceURL
+        revisionRestoresBeingMade += 1
         Task {
+            // Ended once its save has begun, which the way out waits on in
+            // its turn: `save()` marks itself saving before it returns.
+            defer { revisionRestoresBeingMade -= 1 }
             do {
                 try await recordWorkspaceRevisions(
                     restored,
@@ -5761,8 +5773,13 @@ struct DevotionalEditorView: View, Equatable {
         isGoneElsewhere = hasLoaded && heldRevision != nil && !devotionals.contains(where: isThisWriting)
     }
 
+    /// Asked by a Delete here: this editor's writing, by exact id, moves
+    /// on. One that has claimed the writing and not yet loaded it is asked
+    /// too, by the id it claimed, and does not load it after.
     private func closeIfDeletedHere(_ writingID: String) {
-        guard hasLoaded, LampExactID(writingID) == LampExactID(identifier) else { return }
+        let mine = hasLoaded ? identifier : claimedWritingID
+        guard !mine.isEmpty, LampExactID(writingID) == LampExactID(mine) else { return }
+        if !hasLoaded { isTurnedAway = true }
         done?.gone?()
     }
 

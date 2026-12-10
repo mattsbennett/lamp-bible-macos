@@ -356,7 +356,9 @@ struct WritingListSpliceTests {
     @Test func aDeleteClosesTheEditorAndWaitsForItsWayOut() async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
-        model.deleteWaitsForEditors = .seconds(5)
+        // Only an upper bound: the way out's release, not the deadline, lets
+        // the Delete go on.
+        model.deleteWaitsForEditors = .seconds(600)
         let id = freshID(), token = UUID()
         let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
         var openedWhileClosing: Bool?
@@ -388,7 +390,8 @@ struct WritingListSpliceTests {
     @Test func aDeleteGivesUpOnAnEditorThatDoesNotFinish() async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
-        model.deleteWaitsForEditors = .milliseconds(100)
+        // Expired at once: what is tested is giving up, not the waiting.
+        model.deleteWaitsForEditors = .zero
         let id = freshID()
         let (held, _) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
         defer { held.release() }
