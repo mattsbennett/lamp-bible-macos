@@ -682,6 +682,9 @@ struct WritingEditorWindow: View {
         // (`LibraryRootView.detail`); this window has no sidebar, so the rule
         // goes across all of it.
         .overlay(alignment: .top) { Divider() }
+        // A writing this window's save put back, deleted on another device,
+        // is said here as well as in Writing, which may not be open.
+        .safeAreaInset(edge: .top, spacing: 0) { StartedWritingNoticeInset() }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button(showsLibrary ? "Hide Writing List" : "Show Writing List", systemImage: "sidebar.left") {
@@ -692,6 +695,17 @@ struct WritingEditorWindow: View {
             WritingEditorToolbar(chrome: chrome, done: done)
         }
         .toolbarLabelsFit(from: ToolbarLabelFit.writingEditor)
+    }
+}
+
+/// `StartedWritingNotice` with its margins, which it has only when shown.
+private struct StartedWritingNoticeInset: View {
+    @EnvironmentObject private var model: LibraryModel
+
+    var body: some View {
+        StartedWritingNotice()
+            .padding(.horizontal, 12)
+            .padding(.vertical, model.startedWritingMessage == nil ? 0 : 8)
     }
 }
 
@@ -5786,10 +5800,11 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     /// Something of the editor's is moving that a look for the writing gone
-    /// waits on: a save, a keep, a newer copy being weighed, or a Delete here
+    /// waits on: a save, a keep, a newer copy being weighed, a recording
+    /// not yet in the writing, which closing would strand, or a Delete here
     /// being made.
     private var isBusyForTheGoneLook: Bool {
-        status.saveState == .saving || isKeepingEdits || isWeighingNewerCopy
+        status.saveState == .saving || isKeepingEdits || isWeighingNewerCopy || showingAudioRecorder
             || writingHold?.localDelete == .asked
     }
 
