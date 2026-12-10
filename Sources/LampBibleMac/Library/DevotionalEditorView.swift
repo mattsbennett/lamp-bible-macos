@@ -1255,9 +1255,9 @@ struct DevotionalEditorView: View, Equatable {
     @State private var isGoneElsewhere = false
     /// Saves the way out has queued behind one in flight, not yet made.
     @State private var savesQueuedOnTheWayOut = 0
-    /// How many times a newer copy has come in over this editor's edits,
-    /// counted so an ask of what is stored (`storeForReader`) knows one came
-    /// in while it waited, finished or not.
+    /// How many keeps of this editor's edits over a newer copy have begun
+    /// (`keepEditsNow`), counted so an ask of what is stored
+    /// (`storeForReader`) knows one came in while it waited, finished or not.
     @State private var keepsBegun = 0
     /// Restores from the writing's history recording themselves before the
     /// save they end in: the way out waits for them, so none saves after the
@@ -5959,7 +5959,6 @@ struct DevotionalEditorView: View, Equatable {
     /// saved over the newer version, and nothing typed is lost, the title,
     /// details and pictures included. Quitting waits for it.
     private func keepEdits(over stored: LampDevotional) {
-        keepsBegun += 1
         newerCopy = stored
         keepingFailed = nil
         LampPendingWrites.shared.begin()
@@ -6001,6 +6000,9 @@ struct DevotionalEditorView: View, Equatable {
     /// writing, which still holds the edits; Try Again works it all out
     /// again.
     private func keepEditsNow() async {
+        // Counted on every way in: from a newer copy coming in, and from a
+        // save that met one.
+        keepsBegun += 1
         // A record the writing's last save is still writing goes down first:
         // the passes then read a record nothing else writes while they run,
         // since the writing is not saved while a newer version waits, nor

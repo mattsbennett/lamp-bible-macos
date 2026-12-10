@@ -1751,8 +1751,17 @@ struct DevotionalsView: View {
         }
     }
 
+    /// The writer's own once what its editors have is stored, as Share's:
+    /// the presenter shows the stored writing.
     private func present(_ devotional: LampDevotional) {
-        openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: devotional.id))
+        guard devotional.isEditable else {
+            return openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: devotional.id))
+        }
+        Task {
+            guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "presented")
+            else { return }
+            openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: stored.id))
+        }
     }
 
     private func beginEditing(_ devotional: LampDevotional?) {
@@ -1827,10 +1836,11 @@ struct DevotionalsView: View {
                   let window = paneVisibility.shownWindow else { return }
             do {
                 let document = try await model.library.personalDevotionalDocument(id: stored.id)
-                // Read again after: its date only moves on, so the same date
-                // means the module is of the copy the editors said was in.
+                // Read again after, whole: the same writing then means the
+                // module is of the copy the editors said was in. Its date
+                // alone is kept to the second.
                 let now = try await model.library.personalDevotional(id: stored.id)
-                guard now?.lastModified == stored.lastModified else {
+                guard now == stored else {
                     model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
                         + "so it was not exported. Try again."
                     return

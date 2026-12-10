@@ -182,6 +182,20 @@ struct WritingEditorRedrawTests {
     /// (decision 11), move it on. A held save has one place that decides,
     /// and is never refused for a deletion; nothing outside an editor asks
     /// what it holds. The marks, looks and questions that did are gone.
+    /// An ask of what is stored learns of a newer copy that came in while
+    /// it waited by counting keeps, and every keep is counted: the one a
+    /// save starts as well as the one a newer copy coming in starts. A
+    /// keep that finished leaves the editor clean, and the synced copy
+    /// would go in place of the writer's edits.
+    @Test func everyKeepIsCountedForWhatIsStored() throws {
+        let editor = try source("DevotionalEditorView.swift")
+        let start = try #require(editor.range(of: "private func keepEditsNow() async {"))
+        let body = editor[start.upperBound...].prefix(400)
+        #expect(body.contains("keepsBegun += 1"))
+        #expect(editor.components(separatedBy: "keepsBegun += 1").count == 2)
+        #expect(editor.contains("keepsBegun != keepsBefore"))
+    }
+
     @Test func noEditorClosesOnItsOwnAndNothingAsksWhatItHolds() throws {
         let editor = try source("DevotionalEditorView.swift")
         #expect(editor.components(separatedBy: "model.saveHeldWriting(").count == 2)

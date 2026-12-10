@@ -548,7 +548,7 @@ public enum WritingStored: Equatable, Sendable {
             return "\(named) could not be saved, so it was not \(doing).\(why)"
         case .newerCopy:
             return "A newer version of \(named) came in as it was being saved, so it was not \(doing). "
-                + "Your edits are kept as a writing of their own. Look it over, then try again."
+                + "The editor says what became of your edits. Look it over, then try again."
         case .stillSaving:
             return "\(named) is still being saved, so it was not \(doing). Try again in a moment."
         }
