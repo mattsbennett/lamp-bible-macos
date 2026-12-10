@@ -1255,6 +1255,10 @@ struct DevotionalEditorView: View, Equatable {
     @State private var isGoneElsewhere = false
     /// Saves the way out has queued behind one in flight, not yet made.
     @State private var savesQueuedOnTheWayOut = 0
+    /// How many times a newer copy has come in over this editor's edits,
+    /// counted so an ask of what is stored (`storeForReader`) knows one came
+    /// in while it waited, finished or not.
+    @State private var keepsBegun = 0
     /// Restores from the writing's history recording themselves before the
     /// save they end in: the way out waits for them, so none saves after the
     /// hold is given up and a Delete here has gone ahead.
@@ -1797,7 +1801,9 @@ struct DevotionalEditorView: View, Equatable {
                     where savesQueuedOnTheWayOut > 0 || revisionRestoresBeingMade > 0 || status.saveState == .saving {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
-                    writingHold?.release()
+                    // What it leaves unstored is said to a Share or Export
+                    // waiting on its way out.
+                    writingHold?.release(leaving: leavingVerdict)
                 }
             )
         }
@@ -5777,6 +5783,15 @@ struct DevotionalEditorView: View, Equatable {
         return WritingChatTurns.hold(writingID, revision: revision, digest: digest, store: store)
     }
 
+    /// What the way out leaves unstored, if anything: said, as the hold is
+    /// given up, to a Share or Export waiting on it.
+    private var leavingVerdict: WritingStored? {
+        if newerCopy != nil { return .newerCopy }
+        guard isDirty else { return nil }
+        if case .failed(let reason) = status.saveState { return .unsaved(reason) }
+        return .unsaved(nil)
+    }
+
     /// Reads the page, saves what it holds if that is not stored, and says
     /// whether the stored writing now holds what the page had: for Share and
     /// Export, which read the stored writing.
@@ -5787,14 +5802,17 @@ struct DevotionalEditorView: View, Equatable {
         for _ in 0..<1_200 where status.saveState == .saving || savesQueuedOnTheWayOut > 0 {
             try? await Task.sleep(for: .milliseconds(50))
         }
-        // A newer copy being kept when asked: the page shows it, not what
-        // the writer was looking at.
+        // A newer copy being kept when asked, or one coming in over the
+        // save made here: the page shows it, not what the writer was
+        // looking at. Counted, since the keep can be over before the save
+        // returns.
+        let keepsBefore = keepsBegun
         var keptAsCopy = newerCopy != nil
         var savedHere = false
         if isDirty, hasSavableContent, newerCopy == nil {
             savedHere = await saveAndWait()
-            keptAsCopy = keptAsCopy || newerCopy != nil
         }
+        keptAsCopy = keptAsCopy || keepsBegun != keepsBefore || newerCopy != nil
         for _ in 0..<1_200 where isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(50))
         }
@@ -5941,6 +5959,7 @@ struct DevotionalEditorView: View, Equatable {
     /// saved over the newer version, and nothing typed is lost, the title,
     /// details and pictures included. Quitting waits for it.
     private func keepEdits(over stored: LampDevotional) {
+        keepsBegun += 1
         newerCopy = stored
         keepingFailed = nil
         LampPendingWrites.shared.begin()

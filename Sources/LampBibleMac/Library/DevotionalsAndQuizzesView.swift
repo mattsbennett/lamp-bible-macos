@@ -210,6 +210,25 @@ enum LinkedPresentationDeckLookup {
     }
 }
 
+/// Gives a shared writing's title to a service that takes a subject,
+/// such as Mail. Held until the next share: a picker keeps its delegate
+/// weakly.
+private final class WritingShareSubject: NSObject, NSSharingServicePickerDelegate {
+    @MainActor static var current: WritingShareSubject?
+    let subject: String
+
+    init(_ subject: String) {
+        self.subject = subject
+    }
+
+    func sharingServicePicker(
+        _ sharingServicePicker: NSSharingServicePicker, delegateFor sharingService: NSSharingService
+    ) -> NSSharingServiceDelegate? {
+        sharingService.subject = subject
+        return nil
+    }
+}
+
 /// The row Writing's list has chosen: its id, and whether the row shown
 /// for it is the writer's own.
 private struct ChosenRow: Equatable {
@@ -1718,7 +1737,13 @@ struct DevotionalsView: View {
             guard let stored = await model.storedWriting(devotional.id, title: devotional.title, doing: "shared"),
                   let view = paneVisibility.shownWindow?.contentView else { return }
             let top = view.isFlipped ? view.bounds.minY : view.bounds.maxY - 1
-            NSSharingServicePicker(items: [stored.content as NSString]).show(
+            let picker = NSSharingServicePicker(items: [stored.content as NSString])
+            // The title as the subject, where a service has one, as the
+            // ShareLink gave it.
+            let subject = WritingShareSubject(stored.title)
+            picker.delegate = subject
+            WritingShareSubject.current = subject
+            picker.show(
                 relativeTo: NSRect(x: view.bounds.maxX - 60, y: top, width: 1, height: 1),
                 of: view,
                 preferredEdge: .minY
@@ -1802,6 +1827,14 @@ struct DevotionalsView: View {
                   let window = paneVisibility.shownWindow else { return }
             do {
                 let document = try await model.library.personalDevotionalDocument(id: stored.id)
+                // Read again after: its date only moves on, so the same date
+                // means the module is of the copy the editors said was in.
+                let now = try await model.library.personalDevotional(id: stored.id)
+                guard now?.lastModified == stored.lastModified else {
+                    model.errorMessage = "\u{201C}\(stored.title)\u{201D} changed as it was being exported, "
+                        + "so it was not exported. Try again."
+                    return
+                }
                 let panel = NSSavePanel()
                 panel.title = "Export Devotional Module"
                 panel.nameFieldStringValue = document.suggestedModuleFilename

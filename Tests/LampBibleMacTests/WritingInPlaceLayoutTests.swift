@@ -120,6 +120,8 @@ struct WritingInPlaceLayoutTests {
         #expect(choice(barred: true, elsewhere: true, held: true) == .wait)
         #expect(choice(editable: false) == .read)
         #expect(choice(editable: false, barred: true) == .read)
+        // An installed row of the same id as the writing open here.
+        #expect(choice(editable: false, here: true) == .read)
         #expect(choice(nil) == .nothing)
         #expect(choice(editable: nil) == .nothing)
         #expect(choice(here: true, held: true) == .nothing)

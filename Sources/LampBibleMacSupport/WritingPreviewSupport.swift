@@ -489,8 +489,11 @@ public enum WritingPaneChoice: Equatable, Sendable {
         chosen: String?, isEditable: Bool?, isOpenHere: Bool,
         isBarred: Bool, isOpenElsewhere: Bool, isHeld: Bool
     ) -> WritingPaneChoice {
-        guard chosen != nil, let isEditable, !isOpenHere else { return .nothing }
+        guard chosen != nil, let isEditable else { return .nothing }
+        // Before what is open: an installed row of the same id as the
+        // writing being edited is another row, and is read.
         guard isEditable else { return .read }
+        if isOpenHere { return .nothing }
         if isBarred { return .wait }
         if isOpenElsewhere { return .readOpenElsewhere }
         return isHeld ? .wait : .edit

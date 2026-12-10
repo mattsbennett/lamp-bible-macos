@@ -314,13 +314,22 @@ struct WritingChatTurnsTests {
         var asked = 0
         let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) { asked += 1; return .stored }
         hold.leave()
+        // Never given up within it: the deadline, and only it, ends the wait.
         #expect(await WritingChatTurns.stored(id, within: .milliseconds(100)) == .stillSaving)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(50))
-            hold.release()
-        }
-        #expect(await WritingChatTurns.stored(id, within: .seconds(600)) == .stored)
+        let ask = WritingChatTurns.askStored(id)
+        hold.release()
+        #expect(await ask.answer(within: .seconds(600)) == .stored)
         #expect(asked == 0)
+    }
+
+    /// A leaving editor whose last save failed says so as it gives the
+    /// hold up, and a Share waiting on it is told.
+    @Test func whatALeavingEditorLeftUnstoredIsSaid() async {
+        let id = freshID()
+        let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        let ask = WritingChatTurns.askStored(id)
+        hold.release(leaving: .unsaved("Full."))
+        #expect(await ask.answer(within: .seconds(600)) == .unsaved("Full."))
     }
 
     /// An editor open on the writing while another leaves it: the open one
@@ -328,13 +337,34 @@ struct WritingChatTurnsTests {
     @Test func anOpenEditorIsAskedAndALeavingOneWaitedFor() async {
         let id = freshID()
         var asked = 0
+        let (wasAsked, said) = AsyncStream<Void>.makeStream()
         let leaving = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
-        let open = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) { asked += 1; return .stored }
+        let open = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) {
+            asked += 1
+            said.yield()
+            return .stored
+        }
         defer { open.release() }
-        #expect(await WritingChatTurns.stored(id, within: .milliseconds(100)) == .stillSaving)
-        #expect(asked == 1)
+        let answer = Task { await WritingChatTurns.stored(id, within: .seconds(600)) }
+        // Asked, and still waiting on the leaving one.
+        for await _ in wasAsked { break }
         leaving.release()
-        #expect(await WritingChatTurns.stored(id, within: .seconds(600)) == .stored)
-        #expect(asked == 2)
+        #expect(await answer.value == .stored)
+        #expect(asked == 1)
+    }
+
+    /// Two writings whose ids differ only in their Unicode form are two
+    /// writings: each has an editor of its own.
+    @Test func idsThatDifferOnlyInFormAreEditedApart() {
+        let composed = "stored-\u{00E9}-\(UUID().uuidString)"
+        let decomposed = composed.replacingOccurrences(of: "\u{00E9}", with: "e\u{0301}")
+        let first = UUID(), second = UUID()
+        #expect(OpenWritingEditors.claim(PaneVisibility(), writingID: composed, token: first))
+        #expect(OpenWritingEditors.claim(PaneVisibility(), writingID: decomposed, token: second))
+        #expect(OpenWritingEditors.isOpen(decomposed))
+        OpenWritingEditors.unregister(writingID: composed, token: first)
+        #expect(!OpenWritingEditors.isOpen(composed))
+        #expect(OpenWritingEditors.isOpen(decomposed))
+        OpenWritingEditors.unregister(writingID: decomposed, token: second)
     }
 }

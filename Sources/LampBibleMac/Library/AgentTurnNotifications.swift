@@ -282,10 +282,12 @@ enum WritingPaneVisibility {
 /// with its writing list showing.
 @MainActor
 enum OpenWritingEditors {
-    private static var editors: [String: [UUID: PaneVisibility]] = [:]
+    /// By exact id: two ids that differ only in their Unicode form are
+    /// two writings, as everywhere else.
+    private static var editors: [LampExactID: [UUID: PaneVisibility]] = [:]
 
     static func register(_ visibility: PaneVisibility, writingID: String, token: UUID) {
-        editors[writingID, default: [:]][token] = visibility
+        editors[LampExactID(writingID), default: [:]][token] = visibility
     }
 
     /// Registers the editor `token` on `writingID`, unless another editor
@@ -298,7 +300,7 @@ enum OpenWritingEditors {
     /// (`WritingChatTurns.bar`).
     static func claim(_ visibility: PaneVisibility, writingID: String, token: UUID) -> Bool {
         if WritingChatTurns.isBarred(writingID) { return false }
-        if let holders = editors[writingID], holders.keys.contains(where: { $0 != token }) {
+        if let holders = editors[LampExactID(writingID)], holders.keys.contains(where: { $0 != token }) {
             window(showing: writingID)?.makeKeyAndOrderFront(nil)
             return false
         }
@@ -307,8 +309,9 @@ enum OpenWritingEditors {
     }
 
     static func unregister(writingID: String, token: UUID) {
-        editors[writingID]?[token] = nil
-        if editors[writingID]?.isEmpty == true { editors[writingID] = nil }
+        let key = LampExactID(writingID)
+        editors[key]?[token] = nil
+        if editors[key]?.isEmpty == true { editors[key] = nil }
         WritingChatTurns.mayOpen(writingID)
     }
 
@@ -318,13 +321,12 @@ enum OpenWritingEditors {
     /// writing being worked on now, whatever its saved date says. The agent
     /// pane is inside the editor, so a chat or a Terminal turn mid-flight is
     /// covered by the same check.
-    static var writingIDs: Set<String> { Set(editors.keys) }
+    static var writingIDs: Set<String> { Set(editors.keys.map(\.string)) }
 
     /// Whether an editor is open on the writing, by its exact id: one that
     /// has claimed it and may not yet hold a copy.
     static func isOpen(_ writingID: String) -> Bool {
-        let key = LampExactID(writingID)
-        return editors.keys.contains { LampExactID($0) == key }
+        editors[LampExactID(writingID)] != nil
     }
 
     /// Whether the window being clicked in shows the writing already: a
@@ -337,7 +339,7 @@ enum OpenWritingEditors {
 
     /// The key window if it shows the writing, else the frontmost that does.
     static func window(showing writingID: String) -> NSWindow? {
-        let shown = (editors[writingID]?.values).map { $0.compactMap(\.shownWindow) } ?? []
+        let shown = (editors[LampExactID(writingID)]?.values).map { $0.compactMap(\.shownWindow) } ?? []
         guard !shown.isEmpty else { return nil }
         if let key = NSApp.keyWindow, shown.contains(key) { return key }
         return NSApp.orderedWindows.first { shown.contains($0) } ?? shown.first

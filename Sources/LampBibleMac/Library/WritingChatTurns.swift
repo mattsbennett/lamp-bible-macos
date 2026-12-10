@@ -449,9 +449,14 @@ enum WritingChatTurns {
     ) -> WritingHold {
         let hold = WritingHold()
         holds[ObjectIdentifier(hold)] = (writingID, revision, digest)
+        holders[ObjectIdentifier(hold)] = hold
         if let store { answerers[ObjectIdentifier(hold)] = store }
         return hold
     }
+
+    /// Each hold, until it is given up, so what a leaving editor left
+    /// unstored can be read once it is.
+    private static var holders: [ObjectIdentifier: WritingHold] = [:]
 
     /// How each open editor's hold answers `stored(_:within:)`.
     private static var answerers: [ObjectIdentifier: @MainActor () async -> WritingStored] = [:]
@@ -466,30 +471,49 @@ enum WritingChatTurns {
     /// out is waited for until its leaving saves are done. With none, it is.
     /// Past `within`, `.stillSaving`, and a later answer is not taken.
     static func stored(_ writingID: String, within: Duration = .seconds(10)) async -> WritingStored {
+        await askStored(writingID).answer(within: within)
+    }
+
+    /// The editors of the writing as they are now, to be asked
+    /// (`StoredAsk.answer`): those open, and those on their way out.
+    static func askStored(_ writingID: String) -> StoredAsk {
         let key = LampExactID(writingID)
-        let deadline = ContinuousClock.now + within
         let matching = holds.filter { LampExactID($0.value.writingID) == key }.map(\.key)
-        // Asked before the leaving are waited on: those still to answer
-        // are the ones a hold without an answerer belongs to.
-        let leaving = matching.filter { answerers[$0] == nil }
-        for hold in matching {
-            guard let ask = answerers[hold] else { continue }
-            let answer = AnswerBox()
-            Task { @MainActor in answer.value = await ask() }
-            while answer.value == nil {
+        return StoredAsk(
+            open: matching.compactMap { answerers[$0] },
+            leaving: matching.filter { answerers[$0] == nil }.compactMap { holders[$0] }
+        )
+    }
+
+    @MainActor struct StoredAsk {
+        let open: [@MainActor () async -> WritingStored]
+        let leaving: [WritingHold]
+
+        /// The open editors asked in turn, then the leaving ones waited
+        /// for. Past `within`, `.stillSaving`, and a later answer is not
+        /// taken.
+        func answer(within: Duration) async -> WritingStored {
+            let deadline = ContinuousClock.now + within
+            for ask in open {
+                let answer = AnswerBox()
+                Task { @MainActor in answer.value = await ask() }
+                while answer.value == nil {
+                    guard ContinuousClock.now < deadline else { return .stillSaving }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                if let value = answer.value, value != .stored { return value }
+            }
+            while leaving.contains(where: { !$0.isReleased }) {
                 guard ContinuousClock.now < deadline else { return .stillSaving }
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            if let value = answer.value, value != .stored { return value }
+            // Its last save failed, or a newer copy took its edits: what is
+            // stored is not what it had.
+            return leaving.lazy.compactMap(\.leftUnstored).first ?? .stored
         }
-        while leaving.contains(where: { holds[$0] != nil }) {
-            guard ContinuousClock.now < deadline else { return .stillSaving }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        return .stored
     }
 
-    private final class AnswerBox {
+    fileprivate final class AnswerBox {
         var value: WritingStored?
     }
 
@@ -500,6 +524,7 @@ enum WritingChatTurns {
 
     fileprivate static func release(_ hold: WritingHold) {
         answerers[ObjectIdentifier(hold)] = nil
+        holders[ObjectIdentifier(hold)] = nil
         guard let held = holds.removeValue(forKey: ObjectIdentifier(hold)) else { return }
         mayOpen(held.writingID)
     }
@@ -797,7 +822,13 @@ final class WritingHold {
         WritingChatTurns.leave(self)
     }
 
-    func release() {
+    /// What the editor's way out left unstored, as it gave the hold up.
+    private(set) var leftUnstored: WritingStored?
+
+    /// - Parameter leaving: what the way out leaves unstored, if anything.
+    func release(leaving: WritingStored? = nil) {
+        guard !isReleased else { return }
+        leftUnstored = leaving
         isReleased = true
         WritingChatTurns.release(self)
     }
