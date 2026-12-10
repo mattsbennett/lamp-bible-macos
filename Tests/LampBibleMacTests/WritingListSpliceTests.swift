@@ -425,6 +425,18 @@ struct WritingListSpliceTests {
         guard case .saved(_, putBack: true) = try await saving.value else { Issue.record("not put back"); return }
     }
 
+    /// An undo asks about the one companion document it would take back:
+    /// edits in another keep only that one.
+    @Test func anUndoAsksOfTheDocumentItTakesBack() async {
+        let id = freshID()
+        let held = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        defer { held.release() }
+        held.unsavedDocument = { $0 == "outline.md" }
+        #expect(await WritingChatTurns.holdsUnsavedEdits(of: id, document: "outline.md"))
+        #expect(await WritingChatTurns.holdsUnsavedEdits(of: id, document: "notes.md") == false)
+        #expect(await WritingChatTurns.holdsUnsavedEdits(of: freshID(), document: "outline.md") == false)
+    }
+
     /// A hold given up lets go of what its editor gave it to ask, which
     /// holds the editor, so a closed editor is not kept alive by its hold.
     @Test func aHoldGivenUpLetsGoOfItsEditor() {

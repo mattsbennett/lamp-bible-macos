@@ -488,6 +488,19 @@ enum WritingChatTurns {
         return false
     }
 
+    /// Whether an editor open on the writing holds edits not yet saved of
+    /// the companion document of this name (`WritingHold.unsavedDocument`).
+    static func holdsUnsavedEdits(of writingID: String, document name: String) async -> Bool {
+        let key = LampExactID(writingID)
+        let asking = holds.compactMap { hold, held in
+            LampExactID(held.writingID) == key ? live[hold] : nil
+        }
+        for hold in asking {
+            if await hold.unsavedDocument?(name) == true { return true }
+        }
+        return false
+    }
+
     fileprivate static func isBeingDeleted(_ key: LampExactID) -> Bool {
         (deletesBeingMade[key] ?? 0) > 0
     }
@@ -754,6 +767,8 @@ final class WritingHold {
     /// Said by the editor holding it, once it has read its page: whether it
     /// holds edits not yet saved. Let go on release, as it holds the editor.
     var unsavedEdits: (@MainActor () async -> Bool)?
+    /// The same of one companion document, by its name in the workspace.
+    var unsavedDocument: (@MainActor (String) async -> Bool)?
 
     fileprivate init(writingID: LampExactID) {
         self.writingID = writingID
@@ -765,6 +780,7 @@ final class WritingHold {
 
     func release() {
         unsavedEdits = nil
+        unsavedDocument = nil
         WritingChatTurns.release(self)
     }
 }

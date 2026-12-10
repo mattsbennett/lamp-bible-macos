@@ -5834,6 +5834,10 @@ struct DevotionalEditorView: View, Equatable {
                 || showingAudioRecorder || mediaBeingAttached > 0
                 || isRestoring || revisionRestoresBeingMade > 0
         }
+        hold.unsavedDocument = { name in
+            await readPage()
+            return workspaceDocuments.contains { $0.relativePath == name && $0.isDirty }
+        }
         return hold
     }
 

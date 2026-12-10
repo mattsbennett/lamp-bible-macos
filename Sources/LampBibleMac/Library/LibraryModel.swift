@@ -994,9 +994,11 @@ final class LibraryModel: ObservableObject {
                         return try await self.undoingImportedWriting(id: id, delete)
                     },
                     // A companion document an open editor has edits of not
-                    // yet saved stays, and with it its writing.
+                    // yet saved stays, and with it its writing. A source is
+                    // not edited in the editor.
                     workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL) { file in
-                        await WritingChatTurns.holdsUnsavedEdits(of: file.writingID)
+                        guard file.kind == .document else { return false }
+                        return await WritingChatTurns.holdsUnsavedEdits(of: file.writingID, document: file.name)
                     }
                 )
                 // Kept while a file's taking back failed part way, so the
