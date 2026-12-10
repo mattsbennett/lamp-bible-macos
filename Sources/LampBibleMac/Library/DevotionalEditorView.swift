@@ -1260,6 +1260,9 @@ struct DevotionalEditorView: View, Equatable {
     /// Identifies this editor to the quit hook, for as long as it is on screen.
     @State private var pendingWritesID = UUID()
     @State private var showingAudioRecorder = false
+    /// Recordings taken and still being put into the writing, after the
+    /// recorder has gone.
+    @State private var recordingsBeingAttached = 0
     @State private var hasLoaded = false
 
     /// Every value a save would persist.
@@ -4590,7 +4593,9 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func insertStoredAudio(_ storedURL: URL) {
+        recordingsBeingAttached += 1
         Task {
+            defer { recordingsBeingAttached -= 1 }
             do {
                 let label = storedURL.deletingPathExtension().lastPathComponent
                 if !isEditingPrimaryDocument {
@@ -5804,7 +5809,8 @@ struct DevotionalEditorView: View, Equatable {
     /// not yet in the writing, which closing would strand, or a Delete here
     /// being made.
     private var isBusyForTheGoneLook: Bool {
-        status.saveState == .saving || isKeepingEdits || isWeighingNewerCopy || showingAudioRecorder
+        status.saveState == .saving || isKeepingEdits || isWeighingNewerCopy
+            || showingAudioRecorder || recordingsBeingAttached > 0
             || writingHold?.localDelete == .asked
     }
 
