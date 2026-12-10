@@ -682,9 +682,6 @@ struct WritingEditorWindow: View {
         // (`LibraryRootView.detail`); this window has no sidebar, so the rule
         // goes across all of it.
         .overlay(alignment: .top) { Divider() }
-        // A writing this window's save put back, deleted on another device,
-        // is said here as well as in Writing, which may not be open.
-        .safeAreaInset(edge: .top, spacing: 0) { WritingPutBackNotice(writingID: shown.devotionalID) }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button(showsLibrary ? "Hide Writing List" : "Show Writing List", systemImage: "sidebar.left") {
@@ -698,22 +695,23 @@ struct WritingEditorWindow: View {
     }
 }
 
-/// A save's put-back of the writing this window shows (`saveHeldWriting`),
-/// said above its editor: Writing, which says it too, may not be open.
-/// Only of this window's writing, and dismissed here alone.
+/// A save's put-back of the writing an editor in a window of its own holds
+/// (`saveHeldWriting`), said above it: Writing, which says it too, may not
+/// be open. Only of that writing, and dismissed here alone, each put-back
+/// on its own.
 private struct WritingPutBackNotice: View {
-    let writingID: String?
+    let writingID: String
     @EnvironmentObject private var model: LibraryModel
-    @State private var dismissed: String?
+    @State private var dismissed: UUID?
 
     var body: some View {
-        if let notice = model.writingPutBack, let writingID,
-           LampExactID(notice.writingID) == LampExactID(writingID), dismissed != notice.message {
+        if let notice = model.writingPutBack,
+           LampExactID(notice.writingID) == LampExactID(writingID), dismissed != notice.event {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Label(notice.message, systemImage: "arrow.uturn.backward")
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Button("Dismiss", systemImage: "xmark") { dismissed = notice.message }
+                Button("Dismiss", systemImage: "xmark") { dismissed = notice.event }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
             }
@@ -1282,6 +1280,9 @@ struct DevotionalEditorView: View, Equatable {
     /// a recording after the recorder has gone, an attachment after its
     /// panel.
     @State private var mediaBeingAttached = 0
+    /// Restores from the writing's history recording themselves, before
+    /// their save.
+    @State private var revisionRestoresBeingMade = 0
     @State private var hasLoaded = false
 
     /// Every value a save would persist.
@@ -1670,6 +1671,11 @@ struct DevotionalEditorView: View, Equatable {
             .clipped()
         }
         .frame(minWidth: minimumWidth, minHeight: 540)
+        // A writing this editor's save put back, deleted on another device,
+        // said above it in a window of its own: in place, Writing says it.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if minimumWidth != nil { WritingPutBackNotice(writingID: identifier) }
+        }
         // The save state is said once, in the status bar beneath the
         // writing, where its conflict buttons sit. The title bar carried it
         // too, so a quiet document said "Up to date" twice.
@@ -4817,7 +4823,10 @@ struct DevotionalEditorView: View, Equatable {
             changeKind: .restoration
         )
         let workspace = workspaceURL
+        revisionRestoresBeingMade += 1
         Task {
+            // Until its save has begun, which is busy in its turn.
+            defer { revisionRestoresBeingMade -= 1 }
             do {
                 try await recordWorkspaceRevisions(
                     restored,
@@ -5686,7 +5695,7 @@ struct DevotionalEditorView: View, Equatable {
         keptCopyText = nil
         show(devotional)
         writingHold?.release()
-        writingHold = WritingChatTurns.hold(
+        writingHold = takeHold(
             devotional.id, revision: devotional.lastModified ?? .distantPast,
             digest: LampAgentRemoteWritingRevision.digest(of: devotional)
         )
@@ -5806,6 +5815,15 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
+    /// This editor's hold on the copy of its writing it holds, which says
+    /// whether edits are unsaved: an import's undo leaves a writing open
+    /// with edits not yet saved.
+    private func takeHold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
+        let hold = WritingChatTurns.hold(writingID, revision: revision, digest: digest)
+        hold.unsavedEdits = { isDirty && hasSavableContent }
+        return hold
+    }
+
     /// A keep over a newer version, failed or never begun, given up: its
     /// writing is gone. The copy it wrote, if any, is left as it is, and a
     /// later conflict makes a new one rather than writing over it.
@@ -5827,11 +5845,11 @@ struct DevotionalEditorView: View, Equatable {
 
     /// Something of the editor's is moving that a look for the writing gone
     /// waits on: a save, a keep, a newer copy being weighed, a restore of
-    /// marked wording being made, a recording or attachment not yet in the
+    /// marked wording or from history being made, a recording or attachment not yet in the
     /// writing, which closing would strand, or a Delete here being made.
     private var isBusyForTheGoneLook: Bool {
         status.saveState == .saving || isKeepingEdits || isWeighingNewerCopy || isRestoring
-            || showingAudioRecorder || mediaBeingAttached > 0
+            || revisionRestoresBeingMade > 0 || showingAudioRecorder || mediaBeingAttached > 0
             || writingHold?.localDelete == .asked
     }
 
@@ -6508,7 +6526,7 @@ struct DevotionalEditorView: View, Equatable {
             // Closing too: a first save the way out makes is a row a Delete
             // from another window can take before the way out's last save.
             if heldRevision == nil, writingHold == nil {
-                writingHold = WritingChatTurns.hold(identifier, revision: .distantPast, digest: nil)
+                writingHold = takeHold(identifier, revision: .distantPast, digest: nil)
             }
             do {
                 let outcome: LibraryModel.HeldWritingSave = if let heldRevision {
@@ -6552,7 +6570,7 @@ struct DevotionalEditorView: View, Equatable {
                 // What this save's own copy of the writing is proof of.
                 settleOwedRestores(in: submittedText)
                 if writingHold == nil, !editorIsGone {
-                    writingHold = WritingChatTurns.hold(
+                    writingHold = takeHold(
                         saved.id, revision: saved.lastModified ?? Date(),
                         digest: LampAgentRemoteWritingRevision.digest(of: saved)
                     )

@@ -499,13 +499,20 @@ struct WritingListSpliceTests {
         let (held, _) = try hold(try await model.savePersonalDevotional(writing(id, title: "Imported")))
         defer { held.release() }
         let store = LampMacWritingImportStore(library: model.library) { id, delete in
-            try await model.deletingHeldWriting(id: id, delete)
+            try await model.undoingImportedWriting(id: id, delete)
         }
         let current = try #require(try await model.library.personalDevotional(id: id))
 
         // Edited since the import: not deleted, so not marked.
         #expect(try await store.deleteImportedWriting(id: id, expecting: writing(id, title: "Not as imported")) == false)
         #expect(held.localDelete == .notAsked)
+
+        // Open with edits not yet saved: changes since the import, left.
+        var unsaved = true
+        held.unsavedEdits = { unsaved }
+        #expect(try await store.deleteImportedWriting(id: id, expecting: current) == false)
+        #expect(try await model.library.personalDevotional(id: id) != nil)
+        unsaved = false
 
         #expect(try await store.deleteImportedWriting(id: id, expecting: current))
         #expect(held.localDelete == .done)

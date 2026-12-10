@@ -475,6 +475,15 @@ enum WritingChatTurns {
     /// taken while one is made, on a row still listed, reads it too.
     private static var deletesBeingMade: [LampExactID: Int] = [:]
 
+    /// Whether an editor open on the writing holds edits not yet saved
+    /// (`WritingHold.unsavedEdits`).
+    static func holdsUnsavedEdits(of writingID: String) -> Bool {
+        let key = LampExactID(writingID)
+        return holds.contains { hold, held in
+            LampExactID(held.writingID) == key && live[hold]?.unsavedEdits?() == true
+        }
+    }
+
     fileprivate static func isBeingDeleted(_ key: LampExactID) -> Bool {
         (deletesBeingMade[key] ?? 0) > 0
     }
@@ -738,6 +747,8 @@ final class WritingHold {
     }
     private let writingID: LampExactID
     fileprivate var deleted = false
+    /// Said by the editor holding it: whether it holds edits not yet saved.
+    var unsavedEdits: (() -> Bool)?
 
     fileprivate init(writingID: LampExactID) {
         self.writingID = writingID
