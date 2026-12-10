@@ -1783,9 +1783,10 @@ struct DevotionalEditorView: View, Equatable {
             chrome?.release(chromeToken)
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
-            // A keep the way out's last save starts, and finishes, leaves
-            // the editor clean: counted from here.
+            // A keep running as it leaves, or one the way out's last save
+            // starts, leaves the editor clean once it finishes.
             let keepsAtLeaving = keepsBegun
+            let keepingAtLeaving = newerCopy != nil
             // Asked no more what is stored: what it leaves is waited for.
             writingHold?.leave()
             // What the page has reported is saved at once, so it never waits
@@ -1806,7 +1807,8 @@ struct DevotionalEditorView: View, Equatable {
                     }
                     // What it leaves unstored is said to a Share or Export
                     // waiting on its way out.
-                    writingHold?.release(leaving: keepsBegun != keepsAtLeaving ? .newerCopy : leavingVerdict)
+                    let kept = keepingAtLeaving || keepsBegun != keepsAtLeaving
+                    writingHold?.release(leaving: kept ? .newerCopy : leavingVerdict)
                 }
             )
         }

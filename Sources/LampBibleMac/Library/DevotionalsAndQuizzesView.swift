@@ -496,7 +496,7 @@ struct DevotionalsView: View {
                 // and choosing another row is the way to it.
                 WritingEditorToolbar(chrome: editorChrome, done: nil)
                 if let open = openWriting {
-                    ToolbarItem { openWritingMenu(open) }
+                    ToolbarItem { openWritingMenu(open, in: listSections) }
                 }
             }
         }
@@ -529,9 +529,13 @@ struct DevotionalsView: View {
                 // Those a choice opens in the editor: the row shown for an
                 // id is the first listed (`open`).
                 editableIDs: {
-                    let rows = writingListSections(from: filteredDevotionals).flatMap(\.devotionals)
-                    return rows.filter { row in
-                        row.isEditable && filteredDevotionals.first { LampExactID($0.id) == LampExactID(row.id) } == row
+                    let visible = filteredDevotionals
+                    var firstOfID: [LampExactID: LampDevotional] = [:]
+                    for row in visible where firstOfID[LampExactID(row.id)] == nil {
+                        firstOfID[LampExactID(row.id)] = row
+                    }
+                    return writingListSections(from: visible).flatMap(\.devotionals).filter { row in
+                        row.isEditable && firstOfID[LampExactID(row.id)] == row
                     }.map(\.id)
                 },
                 select: { selection = $0 },
@@ -1148,8 +1152,10 @@ struct DevotionalsView: View {
     }
 
     /// The writings either side of this one, in the list's order.
-    private func previewNeighbours(of devotional: LampDevotional) -> (previous: String?, next: String?) {
-        let ids = writingListSections(from: filteredDevotionals).flatMap { $0.devotionals.map(\.id) }
+    private func previewNeighbours(
+        of devotional: LampDevotional, in sections: [WritingListSection]? = nil
+    ) -> (previous: String?, next: String?) {
+        let ids = (sections ?? writingListSections(from: filteredDevotionals)).flatMap { $0.devotionals.map(\.id) }
         guard let index = ids.firstIndex(of: devotional.id) else { return (nil, nil) }
         return (
             index > ids.startIndex ? ids[index - 1] : nil,
@@ -1690,8 +1696,10 @@ struct DevotionalsView: View {
     /// What the read view's strip offered for the writer's own writing,
     /// which is never read here now: stepping, presenting, sharing,
     /// exporting and deleting. The deck's control is the editor's own.
-    private func openWritingMenu(_ devotional: LampDevotional) -> some View {
-        let neighbours = previewNeighbours(of: devotional)
+    /// - Parameter sections: the list as `body` laid it out, not sorted
+    ///   again for the menu.
+    private func openWritingMenu(_ devotional: LampDevotional, in sections: [WritingListSection]) -> some View {
+        let neighbours = previewNeighbours(of: devotional, in: sections)
         return Menu("More", systemImage: "ellipsis.circle") {
             Button("Present", systemImage: "play.rectangle") { present(devotional) }
             Divider()

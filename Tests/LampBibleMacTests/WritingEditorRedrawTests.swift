@@ -199,7 +199,9 @@ struct WritingEditorRedrawTests {
         let firstWait = try #require(editor.range(of: "await ", range: ask.upperBound..<editor.endIndex))
         #expect(editor[ask.upperBound..<firstWait.lowerBound].contains("let keepsBefore = keepsBegun"))
         // And a keep made on the way out is said as the hold is given up.
-        #expect(editor.contains("release(leaving: keepsBegun != keepsAtLeaving ? .newerCopy : leavingVerdict)"))
+        // As does one running as it leaves.
+        #expect(editor.contains("let kept = keepingAtLeaving || keepsBegun != keepsAtLeaving"))
+        #expect(editor.contains("release(leaving: kept ? .newerCopy : leavingVerdict)"))
     }
 
     @Test func noEditorClosesOnItsOwnAndNothingAsksWhatItHolds() throws {

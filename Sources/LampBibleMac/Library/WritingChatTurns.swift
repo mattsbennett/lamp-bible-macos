@@ -480,13 +480,16 @@ enum WritingChatTurns {
         let key = LampExactID(writingID)
         let matching = holds.filter { LampExactID($0.value.writingID) == key }.map(\.key)
         return StoredAsk(
-            open: matching.compactMap { answerers[$0] },
+            open: matching.compactMap { id in
+                guard let ask = answerers[id], let hold = holders[id] else { return nil }
+                return (hold, ask)
+            },
             leaving: matching.filter { answerers[$0] == nil }.compactMap { holders[$0] }
         )
     }
 
     @MainActor struct StoredAsk {
-        let open: [@MainActor () async -> WritingStored]
+        let open: [(hold: WritingHold, ask: @MainActor () async -> WritingStored)]
         let leaving: [WritingHold]
 
         /// The open editors asked in turn, then the leaving ones waited
@@ -494,7 +497,10 @@ enum WritingChatTurns {
         /// taken.
         func answer(within: Duration) async -> WritingStored {
             let deadline = ContinuousClock.now + within
-            for ask in open {
+            // An editor that starts leaving while it answers is waited for
+            // too: its way out's saves come after its answer.
+            var leaving = leaving
+            for (hold, ask) in open {
                 let answer = AnswerBox()
                 Task { @MainActor in answer.value = await ask() }
                 while answer.value == nil {
@@ -502,6 +508,7 @@ enum WritingChatTurns {
                     try? await Task.sleep(for: .milliseconds(20))
                 }
                 if let value = answer.value, value != .stored { return value }
+                if hold.hasLeft { leaving.append(hold) }
             }
             while leaving.contains(where: { !$0.isReleased }) {
                 guard ContinuousClock.now < deadline else { return .stillSaving }
@@ -819,8 +826,12 @@ final class WritingHold {
     /// The editor is on its way out: it answers no more asks of what is
     /// stored (`WritingChatTurns.stored`), which wait for its release.
     func leave() {
+        hasLeft = true
         WritingChatTurns.leave(self)
     }
+
+    /// The editor has started on its way out (`leave`).
+    private(set) var hasLeft = false
 
     /// What the editor's way out left unstored, as it gave the hold up.
     private(set) var leftUnstored: WritingStored?

@@ -333,7 +333,7 @@ struct WritingChatTurnsTests {
     }
 
     /// An editor open on the writing while another leaves it: the open one
-    /// is asked, and the leaving one still waited for.
+    /// is asked, and the leaving one still waited for, and heard.
     @Test func anOpenEditorIsAskedAndALeavingOneWaitedFor() async {
         let id = freshID()
         var asked = 0
@@ -346,11 +346,29 @@ struct WritingChatTurnsTests {
         }
         defer { open.release() }
         let answer = Task { await WritingChatTurns.stored(id, within: .seconds(600)) }
-        // Asked, and still waiting on the leaving one.
+        // Ends however the ask goes: asked, or answered without asking.
+        Task { _ = await answer.value; said.finish() }
         for await _ in wasAsked { break }
-        leaving.release()
-        #expect(await answer.value == .stored)
         #expect(asked == 1)
+        leaving.release(leaving: .unsaved("Left."))
+        #expect(await answer.value == .unsaved("Left."))
+    }
+
+    /// An editor that starts leaving while it answers is waited for after
+    /// its answer, and what its way out left unstored is said.
+    @Test func anEditorLeavingAsItAnswersIsWaitedFor() async {
+        let id = freshID()
+        var editor: WritingHold?
+        editor = WritingChatTurns.hold(id, revision: .distantPast, digest: nil) {
+            editor?.leave()
+            return .stored
+        }
+        let ask = WritingChatTurns.askStored(id)
+        let answer = Task { await ask.answer(within: .seconds(600)) }
+        // Answered and leaving: given up with what it left.
+        while editor?.hasLeft != true { await Task.yield() }
+        editor?.release(leaving: .newerCopy)
+        #expect(await answer.value == .newerCopy)
     }
 
     /// Two writings whose ids differ only in their Unicode form are two
