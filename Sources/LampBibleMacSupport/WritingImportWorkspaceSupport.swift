@@ -25,15 +25,21 @@ public struct LampMacWritingImportWorkspace: LampWritingImportWorkspace {
     /// Whether the library's disk ignores case in names. Asked of the
     /// volume; tests answer for it.
     let volumeIgnoresCase: @Sendable (URL) -> Bool
+    /// Whether an undo keeps a file it would take back, as changed: one an
+    /// editor open on its writing holds edits of not yet saved, which are
+    /// changes since the import too.
+    let keepsFile: (@Sendable (LampWritingImportUndo.WorkspaceFile) async -> Bool)?
 
     public init(
         libraryRootURL: URL,
         trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
-        volumeIgnoresCase: @escaping @Sendable (URL) -> Bool = WritingImportWorkspaceState.volumeIgnoresCase
+        volumeIgnoresCase: @escaping @Sendable (URL) -> Bool = WritingImportWorkspaceState.volumeIgnoresCase,
+        keepsFile: (@Sendable (LampWritingImportUndo.WorkspaceFile) async -> Bool)? = nil
     ) {
         self.libraryRootURL = libraryRootURL
         self.trash = trash
         self.volumeIgnoresCase = volumeIgnoresCase
+        self.keepsFile = keepsFile
     }
 
     /// On a disk that tells names apart by case, a name, its folders and the
@@ -65,6 +71,7 @@ public struct LampMacWritingImportWorkspace: LampWritingImportWorkspace {
         if let refusal = workspaceRefusal {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: refusal])
         }
+        if let keepsFile, await keepsFile(file) { return .changed }
         return try await WritingImportWorkspaceFiles.remove(file, libraryRootURL: libraryRootURL, trash: trash)
     }
 

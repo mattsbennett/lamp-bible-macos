@@ -5826,11 +5826,12 @@ struct DevotionalEditorView: View, Equatable {
     private func takeHold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
         let hold = WritingChatTurns.hold(writingID, revision: revision, digest: digest)
         // Typing the visual page has not reported yet is read first.
-        // A recording, an attachment or a restore not yet in the writing is
-        // unsaved work too.
+        // A companion document's edits, and a recording, an attachment or a
+        // restore not yet in the writing, are unsaved work too.
         hold.unsavedEdits = {
             await readPage()
-            return (isDirty && hasSavableContent) || showingAudioRecorder || mediaBeingAttached > 0
+            return (isDirty && hasSavableContent) || workspaceDocuments.contains(where: \.isDirty)
+                || showingAudioRecorder || mediaBeingAttached > 0
                 || isRestoring || revisionRestoresBeingMade > 0
         }
         return hold

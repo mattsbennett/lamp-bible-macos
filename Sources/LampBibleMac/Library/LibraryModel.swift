@@ -993,7 +993,11 @@ final class LibraryModel: ObservableObject {
                         guard let self else { return try await delete() }
                         return try await self.undoingImportedWriting(id: id, delete)
                     },
-                    workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)
+                    // A companion document an open editor has edits of not
+                    // yet saved stays, and with it its writing.
+                    workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL) { file in
+                        await WritingChatTurns.holdsUnsavedEdits(of: file.writingID)
+                    }
                 )
                 // Kept while a file's taking back failed part way, so the
                 // undo can be asked again and finish it.
