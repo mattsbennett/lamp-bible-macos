@@ -161,6 +161,7 @@
 		A10000000000000000000048 /* AgentTerminalSessionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000042 /* AgentTerminalSessionSupport.swift */; };
 		A100000000000000000000FC /* LampSyncLocalFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000FD /* LampSyncLocalFiles.swift */; };
 		A100000000000000000000FE /* LampSyncMacPassLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000FF /* LampSyncMacPassLibrary.swift */; };
+		A10000000000000000E4710A /* LampSyncMacPass.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000E4710B /* LampSyncMacPass.swift */; };
 		A00000000000000000000900 /* LampSyncBundleLedgers.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000101 /* LampSyncBundleLedgers.swift */; };
 		A10000000000000000000106 /* LampSyncMoveOffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000107 /* LampSyncMoveOffer.swift */; };
 		A10000000000000000000108 /* LampSyncErrorText.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000109 /* LampSyncErrorText.swift */; };
@@ -354,6 +355,7 @@
 		B10000000000000000000042 /* AgentTerminalSessionSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentTerminalSessionSupport.swift; sourceTree = SOURCE_ROOT; };
 		B100000000000000000000FD /* LampSyncLocalFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncLocalFiles.swift; sourceTree = SOURCE_ROOT; };
 		B100000000000000000000FF /* LampSyncMacPassLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncMacPassLibrary.swift; sourceTree = SOURCE_ROOT; };
+		B10000000000000000E4710B /* LampSyncMacPass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncMacPass.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000101 /* LampSyncBundleLedgers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncBundleLedgers.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000107 /* LampSyncMoveOffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncMoveOffer.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000109 /* LampSyncErrorText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncErrorText.swift; sourceTree = SOURCE_ROOT; };
@@ -716,6 +718,7 @@
 				B10000000000000000000042 /* AgentTerminalSessionSupport.swift */,
 				B100000000000000000000FD /* LampSyncLocalFiles.swift */,
 				B100000000000000000000FF /* LampSyncMacPassLibrary.swift */,
+				B10000000000000000E4710B /* LampSyncMacPass.swift */,
 				B10000000000000000000101 /* LampSyncBundleLedgers.swift */,
 				B10000000000000000000107 /* LampSyncMoveOffer.swift */,
 				B10000000000000000000109 /* LampSyncErrorText.swift */,
@@ -1075,6 +1078,7 @@
 				A10000000000000000000048 /* AgentTerminalSessionSupport.swift in Sources */,
 				A100000000000000000000FC /* LampSyncLocalFiles.swift in Sources */,
 				A100000000000000000000FE /* LampSyncMacPassLibrary.swift in Sources */,
+				A10000000000000000E4710A /* LampSyncMacPass.swift in Sources */,
 				A00000000000000000000900 /* LampSyncBundleLedgers.swift in Sources */,
 				A10000000000000000000106 /* LampSyncMoveOffer.swift in Sources */,
 				A10000000000000000000108 /* LampSyncErrorText.swift in Sources */,

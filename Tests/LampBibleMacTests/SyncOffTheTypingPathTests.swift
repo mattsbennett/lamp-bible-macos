@@ -9,28 +9,32 @@ import Testing
 /// thread does the work and which view watches sync, neither of which a
 /// pass's outcome shows.
 struct SyncOffTheTypingPathTests {
-    private func source(_ path: String) throws -> String {
+    private func source(_ path: String, in target: String = "LampBibleMac") throws -> String {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/LampBibleMac/\(path)")
+            .appendingPathComponent("Sources/\(target)/\(path)")
         return try String(contentsOf: url, encoding: .utf8)
     }
 
+    /// Across the controller and the pass it hands the library to
+    /// (`LampSyncMacPass`), each on the main actor.
     @Test func theSyncRecordsAreReadAndWrittenAwayFromTheMainThread() throws {
         let controller = try source("App/LibrarySyncController.swift")
-        let reads = controller.components(separatedBy: "LampSyncFileRecords.load(")
-        #expect(reads.count == 3, "the records are read \(reads.count - 1) times")
-        for before in reads.dropLast() {
+        let pass = try source("LampSyncMacPass.swift", in: "LampBibleMacSupport")
+        let reads = [controller, pass].flatMap { $0.components(separatedBy: "LampSyncFileRecords.load(").dropLast() }
+        #expect(reads.count == 2, "the records are read \(reads.count) times")
+        for before in reads {
             #expect(before.suffix(120).contains("Task.detached {"), "a read of the records is on the main thread")
         }
         // Every write goes through one function, which writes away from the
         // main thread and holds quitting until the write is done.
-        #expect(controller.components(separatedBy: ".save(toLibraryAt:").count == 2, "the records are written elsewhere")
-        #expect(controller.components(separatedBy: "await saveRecords(records,").count == 3)
-        let save = try #require(controller.range(of: "private func saveRecords("))
-        let body = controller[save.upperBound...].prefix(500)
+        #expect(!controller.contains(".save(toLibraryAt:"), "the controller writes the records itself")
+        #expect(pass.components(separatedBy: ".save(toLibraryAt:").count == 2, "the records are written elsewhere")
+        #expect(pass.components(separatedBy: "await Self.saveRecords(records,").count == 3)
+        let save = try #require(pass.range(of: "private static func saveRecords("))
+        let body = pass[save.upperBound...].prefix(500)
         #expect(body.contains("LampPendingWrites.shared.beginLasting()"), "a quit can land in the middle of a write")
         #expect(body.contains("defer { LampPendingWrites.shared.endLasting() }"))
         let detached = try #require(body.range(of: "Task.detached {"))
