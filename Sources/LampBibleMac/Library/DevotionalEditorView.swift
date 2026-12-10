@@ -697,20 +697,24 @@ struct WritingEditorWindow: View {
 
 /// A save's put-back of the writing an editor in a window of its own holds
 /// (`saveHeldWriting`), said above it: Writing, which says it too, may not
-/// be open. Only of that writing, and dismissed here alone, each put-back
-/// on its own.
+/// be open. Only of that writing; dismissed, it is gone from the windows,
+/// and Writing's own notice stays.
 private struct WritingPutBackNotice: View {
     let writingID: String
     @EnvironmentObject private var model: LibraryModel
-    @State private var dismissed: UUID?
 
     var body: some View {
-        if let notice = model.writingsPutBack[LampExactID(writingID)], dismissed != notice.event {
+        if let notice = model.writingsPutBack[LampExactID(writingID)] {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Label(notice.message, systemImage: "arrow.uturn.backward")
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Button("Dismiss", systemImage: "xmark") { dismissed = notice.event }
+                Button("Dismiss", systemImage: "xmark") {
+                    // This put-back's only: one made since stays.
+                    if model.writingsPutBack[LampExactID(writingID)]?.event == notice.event {
+                        model.writingsPutBack[LampExactID(writingID)] = nil
+                    }
+                }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
             }
@@ -1589,8 +1593,10 @@ struct DevotionalEditorView: View, Equatable {
             // Too narrow for the writing and the pane side by side — beside
             // Writing's list the editor has no least width, so the window
             // never grows for it — the pane floats over the writing at its
-            // least width, as the list floats over the editor.
-            let paneFloats = usesSidePane
+            // least width, as the list floats over the editor. In a window
+            // of its own the editor has a least width, and the pane narrows
+            // beside the writing instead.
+            let paneFloats = usesSidePane && minimumWidth == nil
                 && fullWidth < minimumEditorWidth + desiredMinimumSidebarWidth + dividerWidth
             let maximumSidebarWidth = paneFloats
                 ? min(desiredMinimumSidebarWidth, fullWidth)
@@ -5820,9 +5826,12 @@ struct DevotionalEditorView: View, Equatable {
     private func takeHold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
         let hold = WritingChatTurns.hold(writingID, revision: revision, digest: digest)
         // Typing the visual page has not reported yet is read first.
+        // A recording, an attachment or a restore not yet in the writing is
+        // unsaved work too.
         hold.unsavedEdits = {
             await readPage()
-            return isDirty && hasSavableContent
+            return (isDirty && hasSavableContent) || showingAudioRecorder || mediaBeingAttached > 0
+                || isRestoring || revisionRestoresBeingMade > 0
         }
         return hold
     }
