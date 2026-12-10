@@ -1714,8 +1714,8 @@ struct DevotionalsView: View {
                 // The first writing the filter shows, and only if the one
                 // selected went: the first of the whole library can be one
                 // the filter hides, and an editor open on another writing
-                // stays. An editor still open on the deleted writing is
-                // closed by its own look, which selects as editing ends.
+                // stays. An editor open on the deleted writing was closed
+                // before it was deleted (`deletePersonalDevotional`).
                 selectFirstIfNeeded()
             } catch {
                 model.errorMessage = error.localizedDescription

@@ -265,26 +265,6 @@ struct WritingListSpliceTests {
 
     private func freshID() -> String { "held-\(UUID().uuidString)" }
 
-    /// Deleted here, an editor's save of it writes nothing, and the deletion
-    /// stands for sync to carry.
-    @Test func aSaveAfterADeleteHereWritesNothing() async throws {
-        let (model, root) = try model()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let id = freshID()
-        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
-        defer { held.release() }
-
-        try await model.deletePersonalDevotional(id: id)
-        #expect(held.localDelete == .done)
-        let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
-
-        #expect(outcome == .deletedHere)
-        #expect(try await model.library.personalDevotional(id: id) == nil)
-        #expect(model.devotionals.isEmpty)
-        let entry = try #require(try await model.library.personalDeletionLedger().entry(.devotional, id))
-        #expect(entry.isDeleted(itemModified: nil))
-    }
-
     /// Deleted on another device — by sync, behind the model — an editor's
     /// save puts it back under its own id, and says so.
     @Test func aSaveAfterADeletionElsewherePutsTheWritingBack() async throws {
@@ -295,7 +275,7 @@ struct WritingListSpliceTests {
         defer { held.release() }
 
         try await model.library.deletePersonalDevotional(id: id)
-        let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
+        let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision)
 
         guard case .saved(let saved, putBack: true) = outcome else { Issue.record("not put back: \(outcome)"); return }
         #expect(saved.title == "Altar, edited")
@@ -306,35 +286,6 @@ struct WritingListSpliceTests {
         // deletion.
         let entry = try #require(try await model.library.personalDeletionLedger().entry(.devotional, id))
         #expect(!entry.isDeleted(itemModified: nil))
-    }
-
-    /// Deleted here and put back, then deleted by sync: an editor that
-    /// opened on the copy put back puts it back again, while the editor the
-    /// Delete was made against still writes nothing. A mark per hold, not
-    /// per writing, so a Delete here never stands for a later deletion.
-    @Test func aDeleteHereStandsOnlyForTheHoldsItWasMadeAgainst() async throws {
-        let (model, root) = try model()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let id = freshID()
-        let older = try await model.savePersonalDevotional(writing(id, title: "Altar"))
-        let (first, firstRevision) = try hold(older)
-        defer { first.release() }
-        try await model.deletePersonalDevotional(id: id)
-        _ = try await model.library.savePersonalDevotional(older, preserveLastModified: true)
-        await model.refreshNow()
-        let (second, secondRevision) = try hold(try #require(model.devotionals.first))
-        defer { second.release() }
-
-        try await model.library.deletePersonalDevotional(id: id)
-
-        #expect(second.localDelete == .notAsked)
-        guard case .saved(_, putBack: true) = try await model.saveHeldWriting(
-            writing(id, title: "Altar, again"), heldAt: secondRevision, hold: second
-        ) else { Issue.record("not put back"); return }
-        #expect(try await model.saveHeldWriting(
-            writing(id, title: "Altar, from the first"), heldAt: firstRevision, hold: first
-        ) == .deletedHere)
-        #expect(try await model.library.personalDevotional(id: id)?.title == "Altar, again")
     }
 
     /// A deletion elsewhere followed by a newer copy coming in: the save
@@ -354,75 +305,8 @@ struct WritingListSpliceTests {
         )
         _ = try await model.library.savePersonalDevotional(newer, preserveLastModified: true)
 
-        #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held) == .newer)
+        #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision) == .newer)
         #expect(try await model.library.personalDevotional(id: id)?.title == "Altar, from the phone")
-    }
-
-    /// A Delete being made here: a save it refuses waits for its answer,
-    /// and, the Delete made, is not put back; failed, it is.
-    @Test func aSaveRefusedByADeleteBeingMadeHereFollowsItsAnswer() async throws {
-        let (model, root) = try model()
-        defer { try? FileManager.default.removeItem(at: root) }
-        for deleteLands in [true, false] {
-            let id = freshID()
-            let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
-            defer { held.release() }
-            let marked = WritingChatTurns.beginDelete(of: id)
-            try await model.library.deletePersonalDevotional(id: id)
-
-            // Answered only once the save is known to wait on it; a save that
-            // never waits ends the wait for the answer too, and is caught.
-            let signal = WaitSignal()
-            model.heldSaveWaitsOnADeleteHere = { signal.waited = true; signal.fire() }
-            var saving: Task<LibraryModel.HeldWritingSave, Error>!
-            await withCheckedContinuation { continuation in
-                signal.continuation = continuation
-                saving = Task {
-                    defer { signal.fire() }
-                    return try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
-                }
-            }
-            let waited = signal.waited
-            #expect(waited, "the save did not wait on the Delete")
-            WritingChatTurns.endDelete(marked, of: id, deleted: deleteLands)
-            let outcome = try await saving.value
-
-            if deleteLands {
-                #expect(outcome == .deletedHere)
-                #expect(try await model.library.personalDevotional(id: id) == nil)
-            } else {
-                guard case .saved(_, putBack: true) = outcome else { Issue.record("not put back: \(outcome)"); continue }
-            }
-        }
-    }
-
-    /// A Delete here begun once the save is past its first look, while the
-    /// library refuses it as not stored: the refused save waits for that
-    /// Delete's answer too, and puts the writing back when it fails.
-    @Test func aDeleteBegunAsTheSaveWritesIsAnsweredBeforeAPutBack() async throws {
-        let (model, root) = try model()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let id = freshID()
-        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
-        defer { held.release() }
-        try await model.library.deletePersonalDevotional(id: id)
-        var marked: [WritingHold] = []
-        model.heldSaveBeginsToWrite = { marked = WritingChatTurns.beginDelete(of: id) }
-
-        let signal = WaitSignal()
-        model.heldSaveWaitsOnADeleteHere = { signal.waited = true; signal.fire() }
-        var saving: Task<LibraryModel.HeldWritingSave, Error>!
-        await withCheckedContinuation { continuation in
-            signal.continuation = continuation
-            saving = Task {
-                defer { signal.fire() }
-                return try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
-            }
-        }
-        #expect(signal.waited, "the refused save did not wait on the Delete begun as it wrote")
-        WritingChatTurns.endDelete(marked, of: id, deleted: false)
-
-        guard case .saved(_, putBack: true) = try await saving.value else { Issue.record("not put back"); return }
     }
 
     /// An undo finds its writings an editor holds, and those only a
@@ -465,86 +349,56 @@ struct WritingListSpliceTests {
         OpenWritingEditors.unregister(writingID: id, token: token)
     }
 
-    /// Deletions here are counted apart: one that deletes nothing leaves
-    /// another's mark, and one made stays made.
-    @Test func aDeleteHereIsMarkedApartFromAnother() throws {
-        let id = freshID()
-        let held = WritingChatTurns.hold(id, revision: Date(), digest: nil)
-        defer { held.release() }
-        let delete = WritingChatTurns.beginDelete(of: id)
-        let undo = WritingChatTurns.beginDelete(of: id)
-        WritingChatTurns.endDelete(undo, of: id, deleted: false)
-        #expect(held.localDelete == .asked)
-        WritingChatTurns.endDelete(delete, of: id, deleted: false)
-        #expect(held.localDelete == .notAsked)
-        WritingChatTurns.endDelete(WritingChatTurns.beginDelete(of: id), of: id, deleted: true)
-        WritingChatTurns.endDelete(WritingChatTurns.beginDelete(of: id), of: id, deleted: false)
-        #expect(held.localDelete == .done)
-    }
-
-    /// An editor opened on the row in the moment the Delete takes it out of
-    /// the list is marked with the rest: the list goes first, the marks
-    /// after.
-    @Test func anEditorOpenedAsTheRowLeavesTheListIsMarked() async throws {
+    /// A Delete of a writing an editor holds closes that editor first, and
+    /// deletes once its way out is done: the way out's last save lands,
+    /// then the deletion, which stands for sync to carry. No editor opens
+    /// the writing meanwhile.
+    @Test func aDeleteClosesTheEditorAndWaitsForItsWayOut() async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
-        let id = freshID()
-        _ = try await model.savePersonalDevotional(writing(id, title: "Altar"))
-        var late: WritingHold?
-        let watching = model.writings.changes.dropFirst().sink { list in
-            if late == nil, !list.contains(where: { $0.id == id }) {
-                late = WritingChatTurns.hold(id, revision: Date(), digest: nil)
+        model.deleteWaitsForEditors = .seconds(5)
+        let id = freshID(), token = UUID()
+        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+        var openedWhileClosing: Bool?
+        var wayOut: Task<Void, Error>?
+        let closing = model.writingsToClose.sink { asked in
+            guard LampExactID(asked) == LampExactID(id) else { return }
+            openedWhileClosing = OpenWritingEditors.claim(PaneVisibility(), writingID: id, token: token)
+            if openedWhileClosing == true { OpenWritingEditors.unregister(writingID: id, token: token) }
+            wayOut = Task {
+                defer { held.release() }
+                _ = try await model.saveHeldWriting(writing(id, title: "Altar, last words"), heldAt: revision)
             }
         }
-        defer { watching.cancel(); late?.release() }
+        defer { closing.cancel() }
 
         try await model.deletePersonalDevotional(id: id)
 
-        #expect(try #require(late).localDelete == .done)
-    }
-
-    /// A hold taken while a deletion here is being made reads it, though
-    /// it was not there when the deletion began.
-    @Test func aHoldTakenDuringADeleteHereReadsIt() throws {
-        let id = freshID()
-        let marked = WritingChatTurns.beginDelete(of: id)
-        let late = WritingChatTurns.hold(id, revision: Date(), digest: nil)
-        defer { late.release() }
-        #expect(late.localDelete == .asked)
-        WritingChatTurns.endDelete(marked, of: id, deleted: false)
-        #expect(late.localDelete == .notAsked)
-    }
-
-    /// A hold given up keeps a Delete's mark: the way out's last save,
-    /// after the hold went, writes nothing back.
-    @Test func aHoldGivenUpKeepsTheDeletesMark() async throws {
-        let (model, root) = try model()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let id = freshID()
-        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
-        try await model.deletePersonalDevotional(id: id)
-        held.release()
-
-        #expect(held.localDelete == .done)
-        #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held) == .deletedHere)
+        try await #require(wayOut).value
+        #expect(openedWhileClosing == false)
         #expect(try await model.library.personalDevotional(id: id) == nil)
+        #expect(model.devotionals.isEmpty)
+        let entry = try #require(try await model.library.personalDeletionLedger().entry(.devotional, id))
+        #expect(entry.isDeleted(itemModified: nil))
+        #expect(WritingChatTurns.isBarred(id) == false)
     }
 
-    /// A Delete marks the holds of its own writing, by the id's exact bytes.
-    @Test func aDeleteMarksOnlyItsOwnWritingsHolds() async throws {
+    /// An editor whose way out does not finish leaves its writing: the
+    /// Delete gives up, deletes nothing, says so, and lifts its bar.
+    @Test func aDeleteGivesUpOnAnEditorThatDoesNotFinish() async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
-        let tag = UUID().uuidString
-        let composed = "\u{AC00}\(tag)", decomposed = "\u{1100}\u{1161}\(tag)"
-        let (other, _) = try hold(try await model.savePersonalDevotional(writing(composed, title: "Other")))
-        defer { other.release() }
-        let (own, _) = try hold(try await model.savePersonalDevotional(writing(decomposed, title: "Own")))
-        defer { own.release() }
+        model.deleteWaitsForEditors = .milliseconds(100)
+        let id = freshID()
+        let (held, _) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+        defer { held.release() }
 
-        try await model.deletePersonalDevotional(id: decomposed)
-
-        #expect(own.localDelete == .done)
-        #expect(other.localDelete == .notAsked)
+        await #expect(throws: LibraryModel.WritingStillSaving.self) {
+            try await model.deletePersonalDevotional(id: id)
+        }
+        #expect(try await model.library.personalDevotional(id: id) != nil)
+        #expect(model.devotionals.map(\.id) == [id])
+        #expect(WritingChatTurns.isBarred(id) == false)
     }
 
     /// A writing found gone leaves the list alone, not another whose id is
@@ -563,17 +417,5 @@ struct WritingListSpliceTests {
 
         #expect(outcome == .notStored)
         #expect(model.devotionals.map(\.title) == ["Kept"])
-    }
-}
-
-/// One resume of a waiting test, from whichever comes first.
-@MainActor
-private final class WaitSignal {
-    var waited = false
-    var continuation: CheckedContinuation<Void, Never>?
-
-    func fire() {
-        continuation?.resume()
-        continuation = nil
     }
 }

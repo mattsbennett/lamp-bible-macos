@@ -86,33 +86,4 @@ struct WritingInPlaceLayoutTests {
         #expect(!WritingPaneRoom.fitsList(paneWidth: 880, listWidth: 240))
     }
 
-    /// Nothing while anything is moving; then, deleted here, the editor
-    /// goes whatever it holds; deleted elsewhere, it goes when nothing is
-    /// unsaved and saves (putting it back) when something is.
-    @Test func aLookForTheWritingGoneClosesSavesOrLeaves() {
-        for stored in [true, false] {
-            for unsaved in [true, false] {
-                #expect(WritingGoneLook.response(
-                    deletedHere: true, isStored: stored, hasUnsavedEdits: unsaved, isBusy: false
-                ) == .close)
-                #expect(WritingGoneLook.response(
-                    deletedHere: true, isStored: stored, hasUnsavedEdits: unsaved, isBusy: true
-                ) == .leave, "a recording or an attachment cut off")
-            }
-        }
-        #expect(WritingGoneLook.response(deletedHere: false, isStored: true, hasUnsavedEdits: true, isBusy: false) == .leave)
-        #expect(WritingGoneLook.response(deletedHere: false, isStored: true, hasUnsavedEdits: false, isBusy: false) == .leave)
-        #expect(WritingGoneLook.response(deletedHere: false, isStored: false, hasUnsavedEdits: true, isBusy: true) == .leave)
-        #expect(WritingGoneLook.response(deletedHere: false, isStored: false, hasUnsavedEdits: false, isBusy: true) == .leave)
-        #expect(WritingGoneLook.response(deletedHere: false, isStored: false, hasUnsavedEdits: true, isBusy: false) == .save)
-        #expect(WritingGoneLook.response(deletedHere: false, isStored: false, hasUnsavedEdits: false, isBusy: false) == .close)
-    }
-
-    /// A keep of the edits goes on unless the owner is deleting the writing
-    /// here, which it waits on, or has deleted it, which stops it.
-    @Test func aKeepStopsAtADeleteHere() {
-        #expect(WritingKeepGate.of(.notAsked) == .goOn)
-        #expect(WritingKeepGate.of(.asked) == .wait)
-        #expect(WritingKeepGate.of(.done) == .stop)
-    }
 }

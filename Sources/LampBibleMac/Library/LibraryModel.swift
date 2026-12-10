@@ -1929,68 +1929,39 @@ final class LibraryModel: ObservableObject {
         case saved(LampDevotional, putBack: Bool)
         /// A newer copy is stored, from another device; nothing was written.
         case newer
-        /// The owner deleted it here; nothing was written.
-        case deletedHere
     }
 
     /// An editor's save of the writing it holds, from the copy saved at
-    /// `revision`. Deleted here — by the mark the Delete put on `hold` —
-    /// nothing is written. Deleted on another device, the save puts it back
-    /// under its own id: an edit made after a deletion arrived wins, as
-    /// sync's own rule has it (`LampPersonalDeletionLedger.recordPresence`),
-    /// and the owner deletes it again if they meant to (decision 8 of the
+    /// `revision`. Deleted on another device, the save puts it back under
+    /// its own id: an edit made after a deletion arrived wins, as sync's own
+    /// rule has it (`LampPersonalDeletionLedger.recordPresence`), and the
+    /// owner deletes it again if they meant to (decisions 8 and 9 of the
     /// always-edit plan). A copy restored meanwhile, newer than `revision`,
-    /// is not written over.
+    /// is not written over. Never refused for a Delete here: a Delete closes
+    /// the writing's editors and waits for their way out before it deletes
+    /// (`deletePersonalDevotional`).
     func saveHeldWriting(
-        _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date, hold: WritingHold?
+        _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date
     ) async throws -> HeldWritingSave {
-        // A Delete here being made answers before anything is written, so
-        // no write of this editor's lands between it and its answer.
-        await answerOfADeleteHere(hold)
-        if hold?.localDelete == .done {
-            await absorbDevotional(id: devotional.id, orElse: nil)
-            return .deletedHere
-        }
         // One save, so the review marks are carried once, from the copy
         // held, whichever write lands.
         var putBack = false
-        heldSaveBeginsToWrite?()
         let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
             let held = try await self.library.savePersonalDevotional(devotional, overCopySavedAt: revision)
-            // Gone. By a Delete here, being made or made, it stays gone.
-            // Checked and the put-back marked as being written with nothing
-            // awaited between, and a Delete here waits for a put-back being
-            // written (`deletePersonalDevotional`), so the two go one after
-            // the other: either the put-back sees the Delete and writes
-            // nothing, or the Delete deletes what it wrote.
             guard held == .notStored else { return held }
-            // A Delete here being made answers first: made, it stays gone;
-            // failed, the edits are put back as if it had not been asked.
-            await self.answerOfADeleteHere(hold)
-            guard (hold?.localDelete ?? .notAsked) == .notAsked else { return held }
-            guard let restored = try await self.writingBeforeADeleteHere(of: devotional.id, {
-                try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
-            }) else { return .newer }
+            guard let restored = try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
+            else { return .newer }
             putBack = true
             return .saved(restored)
         }
-        switch outcome {
-        case .notStored: return .deletedHere
-        case .newer: return .newer
-        case .saved(let saved) where !putBack: return .saved(saved, putBack: false)
-        case .saved: break
-        }
-        // A Delete here asked for while the put-back wrote deletes it next,
-        // or fails and leaves it: its answer decides what this save says.
-        await answerOfADeleteHere(hold)
-        guard case .saved(let restored) = outcome else { return .newer }
-        if let hold, hold.localDelete != .notAsked { return .deletedHere }
+        guard case .saved(let saved) = outcome else { return .newer }
+        guard putBack else { return .saved(saved, putBack: false) }
         // Said in the library window, where the writing is listed again.
-        let notice = "\u{201C}\(restored.title)\u{201D} was deleted on another device while it was "
+        let notice = "\u{201C}\(saved.title)\u{201D} was deleted on another device while it was "
             + "open here. Your edits brought it back."
         startedWritingMessage = notice
-        writingsPutBack[LampExactID(restored.id)] = (notice, UUID())
-        return .saved(restored, putBack: true)
+        writingsPutBack[LampExactID(saved.id)] = (notice, UUID())
+        return .saved(saved, putBack: true)
     }
 
     /// An edit of a writing the saver holds, saved over the copy it holds
@@ -2228,76 +2199,6 @@ final class LibraryModel: ObservableObject {
         )
     }
 
-    /// Told when a held save waits on a Delete here being made: for tests,
-    /// which must know the wait began.
-    var heldSaveWaitsOnADeleteHere: (() -> Void)?
-    /// Told as a held save, past any Delete it waited on, begins to write:
-    /// for tests, which start a Delete there.
-    var heldSaveBeginsToWrite: (() -> Void)?
-
-    /// Waits for a Delete here being made of the held writing to answer,
-    /// however long: taken as made before it is, a Delete that then failed
-    /// would lose the edits. Quitting has its own deadline over this.
-    private func answerOfADeleteHere(_ hold: WritingHold?) async {
-        guard hold?.localDelete == .asked else { return }
-        heldSaveWaitsOnADeleteHere?()
-        while hold?.localDelete == .asked { try? await Task.sleep(for: .milliseconds(20)) }
-    }
-
-    /// Writes a Delete here waits for (`writingBeforeADeleteHere`), by the
-    /// exact id of the writing they are of, and the Deletes waiting.
-    private var writesBeforeADeleteHere: [LampExactID: Int] = [:]
-    private var waitingOnWritesBeforeADeleteHere: [LampExactID: [CheckedContinuation<Void, Never>]] = [:]
-
-    /// Runs a write a Delete here of the writing `id` waits for: a put-back
-    /// of it, or a copy of its edits. Started with nothing awaited after the
-    /// caller's look at the Delete's mark, so either the caller saw the
-    /// Delete, or the Delete comes after the write and deletes what it must.
-    func writingBeforeADeleteHere<T>(of id: String, _ write: () async throws -> T) async throws -> T {
-        let key = LampExactID(id)
-        writesBeforeADeleteHere[key, default: 0] += 1
-        defer { endWriteBeforeADeleteHere(of: key) }
-        return try await write()
-    }
-
-    private func endWriteBeforeADeleteHere(of key: LampExactID) {
-        let left = (writesBeforeADeleteHere[key] ?? 1) - 1
-        writesBeforeADeleteHere[key] = left > 0 ? left : nil
-        guard left <= 0 else { return }
-        for waiting in waitingOnWritesBeforeADeleteHere.removeValue(forKey: key) ?? [] { waiting.resume() }
-    }
-
-    /// A deletion of one of the writer's writings made here, by the owner:
-    /// a Delete, or an import's undo. Every editor holding it is told before
-    /// the deletion is awaited, so a save of one refused by it finds it
-    /// marked, and again once it is made, so an editor that took a hold
-    /// meanwhile is told too (`saveHeldWriting`); a deletion that fails or
-    /// deletes nothing takes the marks back. A put-back or a copy
-    /// already being written lands first: a put-back is then deleted with
-    /// the rest, which, written after, would stay.
-    func deletingHeldWriting(id: String, _ delete: () async throws -> Bool) async throws -> Bool {
-        let marked = WritingChatTurns.beginDelete(of: id)
-        let key = LampExactID(id)
-        if writesBeforeADeleteHere[key] != nil {
-            await withCheckedContinuation { waitingOnWritesBeforeADeleteHere[key, default: []].append($0) }
-        }
-        let deleted: Bool
-        do {
-            deleted = try await delete()
-        } catch {
-            WritingChatTurns.endDelete(marked, of: id, deleted: false)
-            throw error
-        }
-        // Out of the list at once, not when whatever made it is done: an
-        // import's undo deletes many, and a row still listed can be opened
-        // in another window by an editor no Delete has marked. Before the
-        // holds are marked made, so one an editor took while the row was
-        // still listed is marked with the rest.
-        if deleted { await absorbDevotional(id: id, orElse: nil) }
-        WritingChatTurns.endDelete(marked, of: id, deleted: deleted)
-        return deleted
-    }
-
     /// The writings an import's undo would weigh, by id: those it made or
     /// changed, and those it added workspace files to.
     static func writingIDs(of undo: LampWritingImportUndo) -> [String] {
@@ -2324,11 +2225,39 @@ final class LibraryModel: ObservableObject {
         return "\(named) \(verb) open or still saving. Close \(titles.count == 1 ? "it" : "them"), or choose another writing, then undo again."
     }
 
-    func deletePersonalDevotional(id: String) async throws {
-        _ = try await deletingHeldWriting(id: id) {
-            try await library.deletePersonalDevotional(id: id)
-            return true
+    /// Asked of each open editor by a Delete here: the one on this writing,
+    /// by its exact id, moves on (`done.gone`), saving on its way out.
+    let writingsToClose = PassthroughSubject<String, Never>()
+    /// How long a Delete waits for the writing's editors to finish their way
+    /// out before it gives up, deleting nothing. Tests shorten it.
+    var deleteWaitsForEditors: Duration = .seconds(15)
+
+    struct WritingStillSaving: LocalizedError {
+        let title: String
+        var errorDescription: String? {
+            "\u{201C}\(title)\u{201D} is still being saved, so it was not deleted. Try again in a moment."
         }
+    }
+
+    /// Deletes one of the writer's writings, here. Never while an editor
+    /// holds it (decision 11): its editors are closed first, in any window,
+    /// and the deletion waits for their way out, whose saves land before it;
+    /// barred meanwhile, so none opens it again. An editor that does not
+    /// finish in time leaves the writing, and the Delete says so.
+    func deletePersonalDevotional(id: String) async throws {
+        WritingChatTurns.bar([id])
+        defer { WritingChatTurns.lift([id]) }
+        if WritingChatTurns.isHeld(id) || OpenWritingEditors.isOpen(id) {
+            writingsToClose.send(id)
+            let deadline = ContinuousClock.now + deleteWaitsForEditors
+            while WritingChatTurns.isHeld(id) || OpenWritingEditors.isOpen(id) {
+                guard ContinuousClock.now < deadline else {
+                    throw WritingStillSaving(title: devotionals.first { LampExactID($0.id) == LampExactID(id) }?.title ?? id)
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await library.deletePersonalDevotional(id: id)
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at

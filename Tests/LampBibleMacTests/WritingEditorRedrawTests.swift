@@ -137,12 +137,12 @@ struct WritingEditorRedrawTests {
         ) != DevotionalEditorView(request: DevotionalEditorRequest(devotionalID: "cafe\u{301}"), model: model))
     }
 
-    private func source(_ file: String) throws -> String {
+    private func source(_ file: String, in folder: String = "LampBibleMac/Library") throws -> String {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/LampBibleMac/Library/\(file)")
+            .appendingPathComponent("Sources/\(folder)/\(file)")
         return try String(contentsOf: url, encoding: .utf8)
     }
 
@@ -177,28 +177,32 @@ struct WritingEditorRedrawTests {
         #expect(editor.contains("OwnObservationScope { visualFormattingToolbar }"))
     }
 
-    /// The editor's saves of the writing it holds go through one decision,
-    /// the model's, which knows a Delete here from a deletion elsewhere; and
-    /// a keep of the edits as a copy asks the Delete's mark before it writes.
-    /// The first design kept its own record of the writing gone, beside the
-    /// keep, and each review found another interleaving in it.
-    @Test func aHeldSaveDecidesInOnePlaceAndAKeepAsksTheDelete() throws {
+    /// Lamp closes an editor on its own nowhere (decision 9): only the
+    /// writer's Close on a writing deleted elsewhere, and a Delete here
+    /// (decision 11), move it on. A held save has one place that decides,
+    /// and is never refused for a deletion; nothing outside an editor asks
+    /// what it holds. The marks, looks and questions that did are gone.
+    @Test func noEditorClosesOnItsOwnAndNothingAsksWhatItHolds() throws {
         let editor = try source("DevotionalEditorView.swift")
         #expect(editor.components(separatedBy: "model.saveHeldWriting(").count == 2)
         #expect(!editor.contains("ifNotNewerThan"), "a held save that bypasses the model's decision")
         // Its own row, by exact id: an installed writing can share the id.
         #expect(!editor.contains(".id == identifier"), "a loose match for the editor's own row")
-        for removed in ["writingGone", "keepGoneEdits", "wasDeletedHere", "deletionCountAtLoad"] {
-            #expect(!editor.contains(removed), "\(removed) is back")
+        #expect(editor.components(separatedBy: "done?.gone?()").count == 3, "an editor closed by something else")
+        #expect(editor.contains("WritingGoneElsewhereNotice { done?.gone?() }"))
+        let model = try source("LibraryModel.swift"), turns = try source("WritingChatTurns.swift")
+        let support = try source("WritingPreviewSupport.swift", in: "LampBibleMacSupport")
+        for removed in [
+            "writingGone", "keepGoneEdits", "wasDeletedHere", "deletionCountAtLoad", "lookForTheWritingGone",
+            "isBusyForTheGoneLook", "keepMayGoOn", "localDelete", "beginDelete", "endDelete",
+            "deletingHeldWriting", "answerOfADeleteHere", "writingBeforeADeleteHere", "unsavedEdits",
+            "holdsUnsavedEdits", "WritingGoneLook", "WritingKeepGate", "WritingLocalDelete", "deletedHere",
+        ] {
+            #expect(![editor, model, turns, support].contains { $0.contains(removed) }, "\(removed) is back")
         }
-        // Asked last thing before the copy is written, after the media and
-        // the body are made ready, which take time.
-        let copying = try #require(editor.range(of: "private func saveEditsAsCopy("))
-        let gate = try #require(editor.range(of: "guard await keepMayGoOn() else {", range: copying.upperBound..<editor.endIndex))
-        let write = try #require(editor.range(of: "try await model.savePersonalDevotional(copy", range: copying.upperBound..<editor.endIndex))
-        let body = try #require(editor.range(of: "storedBody(", range: copying.upperBound..<editor.endIndex))
-        #expect(body.lowerBound < gate.lowerBound && gate.lowerBound < write.lowerBound,
-                "the copy is written without asking the Delete's mark last")
+        // An import's undo asks the editors nothing: plain stores.
+        #expect(model.contains("in: LampMacWritingImportStore(library: library),"))
+        #expect(model.contains("workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)\n"))
     }
 
     /// Each host makes the editor's Done, a new closure each time, in a view

@@ -439,9 +439,8 @@ enum WritingChatTurns {
     /// said again after each save: the copy's `lastModified`, and its
     /// digest (`LampAgentRemoteWritingRevision.digest(of:)`).
     static func hold(_ writingID: String, revision: Date, digest: String?) -> WritingHold {
-        let hold = WritingHold(writingID: LampExactID(writingID))
+        let hold = WritingHold()
         holds[ObjectIdentifier(hold)] = (writingID, revision, digest)
-        live[ObjectIdentifier(hold)] = hold
         return hold
     }
 
@@ -452,28 +451,7 @@ enum WritingChatTurns {
 
     fileprivate static func release(_ hold: WritingHold) {
         holds[ObjectIdentifier(hold)] = nil
-        live[ObjectIdentifier(hold)] = nil
     }
-
-    /// The holds themselves, which a Delete marks. A hold given up keeps
-    /// the mark it had: the way out's last saves read it.
-    private static var live: [ObjectIdentifier: WritingHold] = [:]
-
-    /// Marks every hold of the writing, by its exact id, with a deletion of
-    /// it here being made: a Delete, or an import's undo. Says which holds
-    /// it marked, for `endDelete`. Each deletion is counted on its own, so
-    /// one that fails or deletes nothing never clears another's mark.
-    static func beginDelete(of writingID: String) -> [WritingHold] {
-        let key = LampExactID(writingID)
-        deletesBeingMade[key, default: 0] += 1
-        return holds.compactMap { hold, held in
-            LampExactID(held.writingID) == key ? live[hold] : nil
-        }
-    }
-
-    /// Deletions here being made, by the exact id of their writing: a hold
-    /// taken while one is made, on a row still listed, reads it too.
-    private static var deletesBeingMade: [LampExactID: Int] = [:]
 
     /// Whether an editor holds a copy of the writing, by its exact id:
     /// open on it, or still saving on its way out.
@@ -483,8 +461,9 @@ enum WritingChatTurns {
     }
 
     /// Writings no editor may open, by exact id, each barred as many times
-    /// as asked: an import's undo bars its writings while it runs, so an
-    /// editor opened meanwhile cannot hold what it weighs on disk.
+    /// as asked: an import's undo bars its writings while it runs, and a
+    /// Delete its writing, so an editor opened meanwhile cannot hold what
+    /// they weigh or delete.
     private static var barred: [LampExactID: Int] = [:]
 
     static func bar(_ writingIDs: some Sequence<String>) {
@@ -500,22 +479,6 @@ enum WritingChatTurns {
 
     static func isBarred(_ writingID: String) -> Bool {
         barred[LampExactID(writingID)] != nil
-    }
-
-    fileprivate static func isBeingDeleted(_ key: LampExactID) -> Bool {
-        (deletesBeingMade[key] ?? 0) > 0
-    }
-
-    /// That deletion has answered. Made, every hold of the writing is marked
-    /// deleted, one taken while it was made too; a hold once marked so stays
-    /// so.
-    static func endDelete(_ marked: [WritingHold], of writingID: String, deleted: Bool) {
-        let key = LampExactID(writingID)
-        let left = (deletesBeingMade[key] ?? 1) - 1
-        deletesBeingMade[key] = left > 0 ? left : nil
-        guard deleted else { return }
-        for hold in marked { hold.deleted = true }
-        for (hold, held) in holds where LampExactID(held.writingID) == key { live[hold]?.deleted = true }
     }
 
     /// The oldest copy of a writing any open editor holds, or nil where none
@@ -758,18 +721,6 @@ final class WritingWatch {
 /// (`WritingChatTurns.hold`), updated as it saves and given up as it goes.
 @MainActor
 final class WritingHold {
-    /// Whether the owner has deleted the writing here since this hold was
-    /// taken (`WritingChatTurns.beginDelete`).
-    var localDelete: WritingLocalDelete {
-        deleted ? .done : WritingChatTurns.isBeingDeleted(writingID) ? .asked : .notAsked
-    }
-    private let writingID: LampExactID
-    fileprivate var deleted = false
-
-    fileprivate init(writingID: LampExactID) {
-        self.writingID = writingID
-    }
-
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)
     }
