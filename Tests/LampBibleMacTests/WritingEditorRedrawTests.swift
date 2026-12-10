@@ -231,6 +231,10 @@ struct WritingEditorRedrawTests {
         )
         let window = try declaration(of: "WritingEditorWindow", in: try source("DevotionalEditorView.swift"))
         #expect(window.contains("WritingEditorDone("))
+        // In place there is no Done: the writer's own writing is always
+        // edited there (always-edit plan, decision 1). The window keeps its.
+        #expect(section.contains("WritingEditorToolbar(chrome: editorChrome, done: nil)"))
+        #expect(!section.contains("Stop editing and read the writing"))
     }
 
     /// SwiftUI makes every toolbar item declared inside an editor again with

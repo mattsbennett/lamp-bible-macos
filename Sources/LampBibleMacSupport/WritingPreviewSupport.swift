@@ -436,3 +436,57 @@ public enum WritingPaneRoom {
     }
 }
 
+
+/// When a writing chosen in Writing's list opens in the editor. A choice
+/// made after the list has been still for the quiet period opens at once;
+/// one made sooner, as a held arrow key makes them, waits until the list
+/// has been still that long, so stepping past a writing opens no editor
+/// for it. Each choice starts the wait again.
+public struct WritingChoiceSettle: Sendable {
+    /// Item 1's measures: an editor opens in about 100 ms, and a held key
+    /// repeats every 30 to 80.
+    public static let quietPeriod: Duration = .milliseconds(250)
+    private var lastChoice: ContinuousClock.Instant?
+
+    public init() {}
+
+    /// How long a choice made `now` waits before it opens.
+    public mutating func wait(choosingAt now: ContinuousClock.Instant) -> Duration {
+        defer { lastChoice = now }
+        guard let lastChoice, now - lastChoice < Self.quietPeriod else { return .zero }
+        return Self.quietPeriod
+    }
+}
+
+/// What Writing's pane does with a writing chosen in its list.
+public enum WritingPaneChoice: Equatable, Sendable {
+    /// Leaves the pane as it is.
+    case nothing
+    /// Opens the writer's own writing in the editor.
+    case edit
+    /// Shows the writer's own writing read, since an editor in another
+    /// window has it: a writing is edited in one place at a time.
+    case readOpenElsewhere
+    /// Shows an installed writing read.
+    case read
+
+    /// - Parameters:
+    ///   - chosen: the row chosen, or nil, which `List` also writes while
+    ///     it lays out, and which leaves an open editor alone.
+    ///   - isEditable: whether the writing is the writer's own; nil when
+    ///     it is not listed.
+    ///   - isOpenHere: the pane's editor has it already.
+    ///   - isShownInKeyWindow: the window in front shows it already.
+    ///   - isBarred: a Delete or an import's undo is weighing it, and an
+    ///     editor would be turned away.
+    ///   - isOpenElsewhere: an editor in another window has it.
+    public static func of(
+        chosen: String?, isEditable: Bool?, isOpenHere: Bool, isShownInKeyWindow: Bool,
+        isBarred: Bool, isOpenElsewhere: Bool
+    ) -> WritingPaneChoice {
+        guard chosen != nil, let isEditable, !isOpenHere, !isShownInKeyWindow else { return .nothing }
+        guard isEditable else { return .read }
+        if isBarred { return .nothing }
+        return isOpenElsewhere ? .readOpenElsewhere : .edit
+    }
+}

@@ -873,8 +873,6 @@ extension LampMeasure {
         let editableIDs: @MainActor () -> [String]
         /// Chooses a row, as a click does.
         let select: @MainActor (String) -> Void
-        /// Edits a writing in place, as Edit does.
-        let edit: @MainActor (String) -> Void
         /// Stops editing, as Done does.
         let stopEditing: @MainActor () -> Void
         /// Whether a writing is being edited in place.
@@ -946,10 +944,12 @@ extension LampMeasure {
         // Taken before the first editor opens, so a write made by opening a
         // writing is caught for the first row too.
         let before = try LibraryState(root: root, revision: list.revision())
-        list.select(rows[0])
+        // Chosen, the writer's own writing opens in the editor.
         var window: NSWindow?
         if measure.edits {
-            window = await page(for: nil, writing: rows[0]) { list.edit(rows[0]) }.window
+            window = await page(for: nil, writing: rows[0]) { list.select(rows[0]) }.window
+        } else {
+            list.select(rows[0])
         }
         // The toolbar's items, kept from one writing to the next. The items
         // themselves, held until compared: an item freed in a switch could

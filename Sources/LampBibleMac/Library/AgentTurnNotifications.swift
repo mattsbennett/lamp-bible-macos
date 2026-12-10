@@ -309,7 +309,12 @@ enum OpenWritingEditors {
     static func unregister(writingID: String, token: UUID) {
         editors[writingID]?[token] = nil
         if editors[writingID]?.isEmpty == true { editors[writingID] = nil }
+        NotificationCenter.default.post(name: released, object: writingID)
     }
+
+    /// Posted as an editor lets a writing go, with its id: a window showing
+    /// it read, because this editor had it, can edit it now.
+    static let released = Notification.Name("LampWritingEditorReleased")
 
     /// The writings an editor is open on.
     ///

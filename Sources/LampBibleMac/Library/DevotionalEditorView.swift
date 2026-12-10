@@ -4483,11 +4483,28 @@ struct DevotionalEditorView: View, Equatable {
     private var editorTextSizeControls: some View {
         let scale = LampTextScale.writingEditorText
         return editorControlGroup("Text Size") {
-            Image(systemName: "textformat.size")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .padding(.trailing, 2)
-                .accessibilityHidden(true)
+            // The typeface, chosen where the writing is: the read view's
+            // text menu, where it was, no longer shows the writer's own
+            // (always-edit plan, decision 6).
+            Menu {
+                Picker("Typeface", selection: $writingTypeface) {
+                    ForEach(ProseTypeface.allCases) { option in
+                        Label(option.title, systemImage: option.systemImage).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                Image(systemName: "textformat.size")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .padding(.trailing, 2)
+            .accessibilityLabel("Typeface")
+            .help("Choose the writing's typeface")
             Button {
                 editorFontSize = scale.stepped(editorFontSize, by: -1)
             } label: {

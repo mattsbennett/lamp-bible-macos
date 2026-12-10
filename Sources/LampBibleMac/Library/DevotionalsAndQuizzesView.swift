@@ -212,10 +212,17 @@ enum LinkedPresentationDeckLookup {
 
 struct DevotionalsView: View {
     @Environment(\.openWindow) private var openWindow
-    /// The writing edited here, in place of its reading view; nil while
-    /// reading. Edited in the main window, beside the list, rather than in
-    /// a window of its own (owner, Nov 2026).
+    /// The writing open in the editor, beside the list; nil while an
+    /// installed writing is read, or none is chosen. The writer's own
+    /// writing always opens here (always-edit plan, decision 1).
     @State private var editing: DevotionalEditorRequest?
+    /// The writer's own writing shown read, because an editor in another
+    /// window has it (`WritingPaneChoice.readOpenElsewhere`).
+    @State private var openElsewhere: String?
+    /// When a choice in the list opens (`WritingChoiceSettle`), and the
+    /// opening it is waiting to make.
+    @State private var settle = WritingChoiceSettle()
+    @State private var opening: Task<Void, Never>?
     @State private var layout = WritingInPlaceLayout()
     /// The editor's toolbar, declared here and kept from one writing to the
     /// next (`WritingEditorChrome`).
@@ -392,7 +399,7 @@ struct DevotionalsView: View {
                     writingList(listSections, shown: visibleDevotionals.count)
                 } pane: {
                     if let request = editing {
-                        InPlaceWritingEditor(request: request, editing: $editing)
+                        InPlaceWritingEditor(request: request, editing: $editing, openElsewhere: $openElsewhere)
                             .id(request.editorIdentity)
                             .environment(editorChrome)
                             .environment(\.writingEditorMinimumWidth, nil)
@@ -401,18 +408,29 @@ struct DevotionalsView: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
-                    } else if let devotional = selectedDevotional {
+                    } else if let devotional = selectedDevotional,
+                              !devotional.isEditable || openElsewhere == devotional.id {
                         devotionalDetail(devotional)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .layoutPriority(2)
+                    } else if selectedDevotional != nil {
+                        // The writer's own, its editor not open yet: the
+                        // bare ground, never the read view, so choosing it
+                        // does not flash a page it never shows.
+                        Color.clear
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .layoutPriority(2)
                     } else {
                         // There are results — none is chosen. A "no results"
                         // message here would contradict the list beside it.
-                        ContentUnavailableView(
-                            "No Writing Selected",
-                            systemImage: "sun.max",
-                            description: Text("Choose an entry in the list to read it.")
-                        )
+                        ContentUnavailableView {
+                            Label("No Writing Selected", systemImage: "sun.max")
+                        } description: {
+                            Text("Choose a writing in the list, or start a new one.")
+                        } actions: {
+                            Button("New Writing") { beginEditing(nil) }
+                                .buttonStyle(.lampProminent)
+                        }
                         // Claims the pane the way the detail view does.
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .layoutPriority(2)
@@ -440,10 +458,12 @@ struct DevotionalsView: View {
                 listToggle
             }
             if editing != nil {
-                WritingEditorToolbar(
-                    chrome: editorChrome,
-                    done: WritingEditorDone(help: "Stop editing and read the writing") { editing = nil }
-                )
+                // No Done: the writer's own writing is always edited here,
+                // and choosing another row is the way to it.
+                WritingEditorToolbar(chrome: editorChrome, done: nil)
+                if let open = openWriting {
+                    ToolbarItem { openWritingMenu(open) }
+                }
             }
         }
         // Outside the toolbar, so its own button sees it as the editor's do.
@@ -477,7 +497,6 @@ struct DevotionalsView: View {
                         .flatMap(\.devotionals).filter(\.isEditable).map(\.id)
                 },
                 select: { selection = $0 },
-                edit: { id in beginEditing(model.devotionals.first { $0.id == id }) },
                 // Through Done, which reads the page's text before closing.
                 stopEditing: { editorChrome.done { editing = nil } },
                 isEditing: { editing != nil },
@@ -503,22 +522,22 @@ struct DevotionalsView: View {
             guard reading else { return }
             layout.setAssistantOpen(false)
             selectFirstIfNeeded()
+            // Still chosen and the writer's own: opened again, or shown read
+            // where another window has it; a Delete's bar leaves it be.
+            if let selection { open(selection) }
         }
         .onDisappear {
             editing = nil
         }
-        // Another writing chosen in the list is edited in its place; one
-        // that cannot be edited, an installed writing, is read instead. No
-        // selection leaves the editing as it is: the list loses its
-        // selection when a draft starts.
-        .onChange(of: selection) { _, chosen in
-            guard editing != nil, let chosen, chosen != editing?.devotionalID,
-                  !OpenWritingEditors.isShownInKeyWindow(chosen) else { return }
-            if model.devotionals.first(where: { $0.id == chosen })?.isEditable == true {
-                editing = DevotionalEditorRequest(devotionalID: chosen)
-            } else {
-                editing = nil
-            }
+        // A writing chosen in the list opens in the pane once the list has
+        // settled on it (`WritingChoiceSettle`). No selection leaves the
+        // pane as it is: the list loses its selection when a draft starts,
+        // and writes nil while it lays out.
+        .onChange(of: selection) { _, chosen in choose(chosen) }
+        // The window that had it let it go: the writing can be edited here.
+        .onReceive(NotificationCenter.default.publisher(for: OpenWritingEditors.released)) { _ in
+            guard let id = openElsewhere, LampExactID(id) == LampExactID(selection ?? "") else { return }
+            open(id)
         }
         .onChange(of: categoryFilter) { _, _ in selectFirstIfNeeded() }
         .onChange(of: moduleFilter) { _, _ in selectFirstIfNeeded() }
@@ -918,18 +937,9 @@ struct DevotionalsView: View {
         // navigation working while pointer clicks failed to update the preview.
         .onTapGesture {
             selection = devotional.id
-            guard devotional.isEditable,
-                  NSApplication.shared.currentEvent?.clickCount == 2 else { return }
-            beginEditing(devotional)
-        }
-        .help(devotional.isEditable
-            ? "Click to preview; double-click to edit"
-            : "Click to preview this installed writing")
-        .accessibilityAction(named: "Edit") {
-            guard devotional.isEditable else { return }
-            beginEditing(devotional)
         }
         .contextMenu {
+            Button("Present", systemImage: "play.rectangle") { present(devotional) }
             presentationActions(for: devotional)
             Divider()
             ShareLink(
@@ -941,7 +951,6 @@ struct DevotionalsView: View {
             }
             if devotional.isEditable {
                 Divider()
-                Button("Edit", systemImage: "pencil") { beginEditing(devotional) }
                 Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
                 Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -1041,24 +1050,20 @@ struct DevotionalsView: View {
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
 
             Spacer()
+            // The writer's own writing is read here only while another
+            // window's editor has it: the way to that editor.
             if devotional.isEditable {
-                // Named: the one action most come here for, and a lone pencil
-                // among four grey symbols was the hardest of them to find.
-                Button("Edit", systemImage: "pencil") { beginEditing(devotional) }
-                    .labelStyle(.titleAndIcon)
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
-                    .help("Edit this writing (⇧⌘E)")
+                Button("Show Editor Window", systemImage: "macwindow") {
+                    OpenWritingEditors.window(showing: devotional.id)?.makeKeyAndOrderFront(nil)
+                }
+                .labelStyle(.titleAndIcon)
+                .help("Bring forward the window where this writing is open")
             }
-            // Beside Edit, over the writing it acts on: in the window's
-            // toolbar it sat apart from the other things one does with it.
-            // Named: its figure-at-a-screen symbol, alone, read as a person
-            // rather than as presenting.
-            Button("Present", systemImage: "play.rectangle") {
-                openWindow(
-                    id: "devotional-presenter",
-                    value: DevotionalPresentationRequest(devotionalID: devotional.id)
-                )
-            }
+            // Over the writing it acts on: in the window's toolbar it sat
+            // apart from the other things one does with it. Named: its
+            // figure-at-a-screen symbol, alone, read as a person rather than
+            // as presenting.
+            Button("Present", systemImage: "play.rectangle") { present(devotional) }
             .labelStyle(.titleAndIcon)
             .help("Present this writing")
 
@@ -1418,16 +1423,9 @@ struct DevotionalsView: View {
             if hasOtherFiles {
                 Text("The work so far is in this writing’s other files.")
             } else {
-                Text(devotional.isEditable
-                    ? "Open this draft in the editor to start writing."
-                    : "This entry has no body text.")
+                Text("This entry has no body text.")
             }
         } actions: {
-            if devotional.isEditable {
-                Button("Edit") { beginEditing(devotional) }
-                    .buttonStyle(.lampProminent)
-                    .controlSize(.small)
-            }
             // Nothing written here yet, but something written beside it.
             // The same picker as the header's, so the reader chooses which
             // rather than being handed whichever happened to be first.
@@ -1592,6 +1590,94 @@ struct DevotionalsView: View {
 
     private func collectionName(for devotional: LampDevotional) -> String {
         WritingListGrouping.collectionName(of: devotional)
+    }
+
+    /// A row chosen: opened at once, or once the list has settled on it.
+    private func choose(_ chosen: String?) {
+        opening?.cancel()
+        opening = nil
+        guard let chosen else { return }
+        let wait = settle.wait(choosingAt: .now)
+        guard wait > .zero else { return open(chosen) }
+        opening = Task {
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, selection == chosen else { return }
+            open(chosen)
+        }
+    }
+
+    /// Puts the chosen writing in the pane, as `WritingPaneChoice` says.
+    private func open(_ chosen: String) {
+        let key = LampExactID(chosen)
+        let listed = model.devotionals.first { $0.isEditable && LampExactID($0.id) == key }
+            ?? model.devotionals.first { LampExactID($0.id) == key }
+        let choice = WritingPaneChoice.of(
+            chosen: chosen,
+            isEditable: listed?.isEditable,
+            isOpenHere: editing?.devotionalID.map { LampExactID($0) == key } ?? false,
+            isShownInKeyWindow: OpenWritingEditors.isShownInKeyWindow(chosen),
+            isBarred: WritingChatTurns.isBarred(chosen),
+            isOpenElsewhere: OpenWritingEditors.isOpen(chosen)
+        )
+        switch choice {
+        case .nothing: return
+        case .edit:
+            openElsewhere = nil
+            editing = DevotionalEditorRequest(devotionalID: chosen)
+        case .readOpenElsewhere:
+            openElsewhere = chosen
+            editing = nil
+        case .read:
+            openElsewhere = nil
+            editing = nil
+        }
+    }
+
+    /// The writing the editor has open, as listed: a draft not yet saved
+    /// has none.
+    private var openWriting: LampDevotional? {
+        guard let id = editing?.devotionalID else { return nil }
+        return model.devotionals.first { $0.isEditable && LampExactID($0.id) == LampExactID(id) }
+    }
+
+    /// What the read view's strip offered for the writer's own writing,
+    /// which is never read here now: stepping, presenting, sharing,
+    /// exporting and deleting. The deck's control is the editor's own.
+    private func openWritingMenu(_ devotional: LampDevotional) -> some View {
+        let neighbours = previewNeighbours(of: devotional)
+        return Menu("More", systemImage: "ellipsis.circle") {
+            Button("Present", systemImage: "play.rectangle") { present(devotional) }
+            Divider()
+            Button("Previous Writing", systemImage: "chevron.left") {
+                if let previous = neighbours.previous { selection = previous }
+            }
+            .disabled(neighbours.previous == nil)
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            Button("Next Writing", systemImage: "chevron.right") {
+                if let next = neighbours.next { selection = next }
+            }
+            .disabled(neighbours.next == nil)
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            Divider()
+            ShareLink(
+                item: devotional.content,
+                subject: Text(devotional.title),
+                message: Text(devotional.summary ?? devotional.title)
+            ) {
+                Label("Share as Markdown", systemImage: "square.and.arrow.up")
+            }
+            Button("Export…", systemImage: "square.and.arrow.up") { export(devotional) }
+            Divider()
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                devotionalPendingDeletion = devotional
+            }
+        }
+        .lampMenu()
+        .help("Present, step through, share, export or delete this writing")
+    }
+
+    private func present(_ devotional: LampDevotional) {
+        openWindow(id: "devotional-presenter", value: DevotionalPresentationRequest(devotionalID: devotional.id))
     }
 
     private func beginEditing(_ devotional: LampDevotional?) {
@@ -2558,6 +2644,7 @@ private struct WritingColumns<ListContent: View, Pane: View>: View {
 private struct InPlaceWritingEditor: View {
     let request: DevotionalEditorRequest
     @Binding var editing: DevotionalEditorRequest?
+    @Binding var openElsewhere: String?
 
     var body: some View {
         WritingEditor(request: request)
@@ -2569,7 +2656,11 @@ private struct InPlaceWritingEditor: View {
 
     private var done: WritingEditorDone {
         let shown = request.editorIdentity
-        var done = WritingEditorDone(help: "Stop editing and read the writing") {
+        // Called only for an editor turned away because another window
+        // has the writing: the pane shows it read, with the way there.
+        var done = WritingEditorDone(help: "Show the writing") {
+            guard editing?.editorIdentity == shown else { return }
+            openElsewhere = request.devotionalID
             editing = nil
         }
         // The writing deleted while open: the pane moves on, if it still
