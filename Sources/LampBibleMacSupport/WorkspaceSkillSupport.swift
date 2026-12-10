@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LampCore
 import LampModuleKit
 
 public struct WorkspaceSkillDefinition: Equatable, Identifiable, Sendable {

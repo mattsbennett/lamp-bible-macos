@@ -169,8 +169,6 @@
 		A1000000000000000000020A /* LampPresentationRemoteTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000020B /* LampPresentationRemoteTrust.swift */; };
 		A1000000000000000000F802 /* LampAgentRemoteTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F803 /* LampAgentRemoteTrust.swift */; };
 		A1000000000000000000F804 /* LampAgentRemoteHosting.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000F805 /* LampAgentRemoteHosting.swift */; };
-		A1000000000000000000010C /* LampSyncSavedAt.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000010D /* LampSyncSavedAt.swift */; };
-		A1000000000000000000010E /* LampSyncRemovedModules.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000010F /* LampSyncRemovedModules.swift */; };
 		A10000000000000000000240 /* LampSyncLocalWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000241 /* LampSyncLocalWork.swift */; };
 		A10000000000000000000046 /* AgentChatTranscriptSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000040 /* AgentChatTranscriptSupport.swift */; };
 		A10000000000000000000028 /* AgentMCPConfigurationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000026 /* AgentMCPConfigurationSupport.swift */; };
@@ -366,8 +364,6 @@
 		B1000000000000000000020B /* LampPresentationRemoteTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampPresentationRemoteTrust.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000F803 /* LampAgentRemoteTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampAgentRemoteTrust.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000F805 /* LampAgentRemoteHosting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampAgentRemoteHosting.swift; sourceTree = SOURCE_ROOT; };
-		B1000000000000000000010D /* LampSyncSavedAt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncSavedAt.swift; sourceTree = SOURCE_ROOT; };
-		B1000000000000000000010F /* LampSyncRemovedModules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncRemovedModules.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000241 /* LampSyncLocalWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/LampSyncLocalWork.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000040 /* AgentChatTranscriptSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentChatTranscriptSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000026 /* AgentMCPConfigurationSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentMCPConfigurationSupport.swift; sourceTree = SOURCE_ROOT; };
@@ -732,8 +728,6 @@
 				B1000000000000000000020B /* LampPresentationRemoteTrust.swift */,
 				B1000000000000000000F803 /* LampAgentRemoteTrust.swift */,
 				B1000000000000000000F805 /* LampAgentRemoteHosting.swift */,
-				B1000000000000000000010D /* LampSyncSavedAt.swift */,
-				B1000000000000000000010F /* LampSyncRemovedModules.swift */,
 				B10000000000000000000241 /* LampSyncLocalWork.swift */,
 				B10000000000000000000040 /* AgentChatTranscriptSupport.swift */,
 				B10000000000000000000026 /* AgentMCPConfigurationSupport.swift */,
@@ -1095,8 +1089,6 @@
 				A1000000000000000000020A /* LampPresentationRemoteTrust.swift in Sources */,
 				A1000000000000000000F802 /* LampAgentRemoteTrust.swift in Sources */,
 				A1000000000000000000F804 /* LampAgentRemoteHosting.swift in Sources */,
-				A1000000000000000000010C /* LampSyncSavedAt.swift in Sources */,
-				A1000000000000000000010E /* LampSyncRemovedModules.swift in Sources */,
 				A10000000000000000000240 /* LampSyncLocalWork.swift in Sources */,
 				A10000000000000000000046 /* AgentChatTranscriptSupport.swift in Sources */,
 				A10000000000000000000028 /* AgentMCPConfigurationSupport.swift in Sources */,
