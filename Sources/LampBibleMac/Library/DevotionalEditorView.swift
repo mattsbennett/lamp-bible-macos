@@ -5756,7 +5756,11 @@ struct DevotionalEditorView: View, Equatable {
                     // now, and the save puts the writing back.
                     if newerCopy != nil, keepingFailed != nil { abandonTheFailedKeep() }
                     save()
-                case .leave: break
+                case .leave:
+                    // Busy again since the wait: a save begun meanwhile can
+                    // end with nothing written and no list change, so look
+                    // again once it settles.
+                    if isBusyForTheGoneLook { owesALookForTheWritingGone = true }
                 }
             } while owesALookForTheWritingGone
         }

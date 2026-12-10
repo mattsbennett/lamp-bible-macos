@@ -1940,6 +1940,7 @@ final class LibraryModel: ObservableObject {
         // One save, so the review marks are carried once, from the copy
         // held, whichever write lands.
         var putBack = false
+        heldSaveBeginsToWrite?()
         let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
             let held = try await self.library.savePersonalDevotional(devotional, overCopySavedAt: revision)
             // Gone. By a Delete here, being made or made, it stays gone.
@@ -2214,6 +2215,9 @@ final class LibraryModel: ObservableObject {
     /// Told when a held save waits on a Delete here being made: for tests,
     /// which must know the wait began.
     var heldSaveWaitsOnADeleteHere: (() -> Void)?
+    /// Told as a held save, past any Delete it waited on, begins to write:
+    /// for tests, which start a Delete there.
+    var heldSaveBeginsToWrite: (() -> Void)?
 
     /// Waits for a Delete here being made of the held writing to answer,
     /// however long: taken as made before it is, a Delete that then failed

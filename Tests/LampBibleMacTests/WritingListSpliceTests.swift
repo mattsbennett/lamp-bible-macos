@@ -396,6 +396,35 @@ struct WritingListSpliceTests {
         }
     }
 
+    /// A Delete here begun once the save is past its first look, while the
+    /// library refuses it as not stored: the refused save waits for that
+    /// Delete's answer too, and puts the writing back when it fails.
+    @Test func aDeleteBegunAsTheSaveWritesIsAnsweredBeforeAPutBack() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+        defer { held.release() }
+        try await model.library.deletePersonalDevotional(id: id)
+        var marked: [WritingHold] = []
+        model.heldSaveBeginsToWrite = { marked = WritingChatTurns.beginDelete(of: id) }
+
+        let signal = WaitSignal()
+        model.heldSaveWaitsOnADeleteHere = { signal.waited = true; signal.fire() }
+        var saving: Task<LibraryModel.HeldWritingSave, Error>!
+        await withCheckedContinuation { continuation in
+            signal.continuation = continuation
+            saving = Task {
+                defer { signal.fire() }
+                return try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, hold: held)
+            }
+        }
+        #expect(signal.waited, "the refused save did not wait on the Delete begun as it wrote")
+        WritingChatTurns.endDelete(marked, of: id, deleted: false)
+
+        guard case .saved(_, putBack: true) = try await saving.value else { Issue.record("not put back"); return }
+    }
+
     /// Deletions here are counted apart: one that deletes nothing leaves
     /// another's mark, and one made stays made.
     @Test func aDeleteHereIsMarkedApartFromAnother() throws {
