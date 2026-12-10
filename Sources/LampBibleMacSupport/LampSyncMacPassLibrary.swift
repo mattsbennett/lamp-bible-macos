@@ -114,6 +114,93 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         }
     }
 
+    /// What the gather read of each editable collection as it exported it,
+    /// so `install` can tell whether the reader changed one since.
+    ///
+    /// The pass plans from the gathered export, and an edit made to the
+    /// library afterwards leaves that file as it was, so the pass can't see
+    /// it. Recording this Mac's export after the install as agreed would
+    /// then record the edit as sent, and nothing would publish it until the
+    /// collection changed again. Notes and writings are told by the
+    /// library's revision for their kind, highlights by the set's document.
+    /// A reference, like `Placement`, since the gather and the installs are
+    /// calls on one value.
+    final class Gathered: @unchecked Sendable {
+        private let lock = NSLock()
+        private var revisions: [LampPersonalItemKind: LampLibrary.PersonalRevision] = [:]
+        /// Each highlight set's state (`highlightState`), by set ID, whatever
+        /// module it is published as; nil until a gather read highlights.
+        private var highlights: [String: String]?
+
+        func gathered(_ kind: LampPersonalItemKind, at revision: LampLibrary.PersonalRevision) {
+            lock.withLock { revisions[kind] = revision }
+        }
+
+        func gatheringHighlights() {
+            lock.withLock { highlights = [:] }
+        }
+
+        func gathered(highlightSet setID: String, state: String) {
+            lock.withLock { highlights?[setID] = state }
+        }
+
+        /// Whether nothing changed the collection since the gather, and
+        /// nothing between its import and the export after it; if so, what
+        /// the export holds is what is agreed from here on in this pass.
+        func agrees(
+            _ kind: LampPersonalItemKind,
+            before: LampLibrary.PersonalRevision, after: LampLibrary.PersonalRevision, trailing: LampLibrary.PersonalRevision
+        ) -> Bool {
+            lock.withLock {
+                guard LampSyncMacPassLibrary.agreed(
+                    gathered: revisions[kind], before: before, after: after, trailing: trailing
+                ) else { return false }
+                revisions[kind] = trailing
+                return true
+            }
+        }
+
+        /// The same for a highlight set, by its state before the import
+        /// (nil where the set wasn't here) and after it. A set the gather
+        /// didn't read is changed, unless no gather ran.
+        func agrees(highlightSet setID: String, before: String?, after: String) -> Bool {
+            lock.withLock {
+                guard let gathered = highlights else { return true }
+                guard gathered[setID] == before else { return false }
+                highlights?[setID] = after
+                return true
+            }
+        }
+    }
+
+    /// Whether the export taken after an install may be recorded as agreed:
+    /// the collection's revision when the import began is the one the gather
+    /// read (nil where nothing was gathered, as when the library is used
+    /// without a pass), and nothing moved it between the import and the
+    /// export.
+    static func agreed<Revision: Equatable>(
+        gathered: Revision?, before: Revision, after: Revision, trailing: Revision
+    ) -> Bool {
+        (gathered == nil || gathered == before) && after == trailing
+    }
+
+    /// What a highlight set is compared by: everything its module would
+    /// carry, apart from the module ID it is published as. The set's own
+    /// fields and its themes, which its row doesn't carry, and its document,
+    /// or none for a set with no highlights, so a change to an empty set is
+    /// a change too.
+    static func highlightState(_ set: LampHighlightSet, themes: [LampHighlightTheme], document: Data?) -> String {
+        var fields = [set.name, set.description ?? "", set.translationID, "\(set.lastModified.timeIntervalSince1970)"]
+        fields += themes.map { [$0.color, "\($0.style.rawValue)", $0.name, $0.description ?? ""].joined(separator: "\u{1}") }
+        fields.append(document.map { LampSyncContentRevision.digest(for: $0) } ?? "no highlights")
+        return LampSyncContentRevision.digest(for: Data(fields.joined(separator: "\u{0}").utf8))
+    }
+
+    /// `highlightState` of a set as core read it around an import.
+    static func highlightState(_ synced: LampLibrary.SyncedHighlightSet) -> String {
+        highlightState(synced.set, themes: synced.themes, document: synced.document?.jsonData)
+    }
+
     /// The calls that put a picture in place without replacing anything,
     /// each answering 0 or the `errno` it failed with. The system's by
     /// default; a test hands in ones that fail as a volume without them does.
@@ -172,6 +259,8 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     private let readRemote: (String) async throws -> Data
     /// Set by the gather; see `Placement`.
     public let placement: Placement
+    /// Set by the gather; see `Gathered`.
+    let gathered = Gathered()
     private let beforePlacingAPicture: ((URL) -> Void)?
     private let exclusiveMoves: ExclusiveMoves
 
@@ -207,9 +296,11 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// would publish afterwards is its *own* export of the merged content —
     /// different bytes from the ones that arrived, because the two clients
     /// encode the same values differently. Returning that export's digest is
-    /// what stops the two devices trading encodings for ever. Everything else
-    /// is stored as it arrived, so the bytes received are the truth about it
-    /// and nil says so.
+    /// what stops the two devices trading encodings for ever. Unless the
+    /// reader changed the collection while the pass ran (`Gathered`): then
+    /// nil, so the change isn't recorded as sent and the next pass publishes
+    /// it. Everything else is stored as it arrived, so the bytes received
+    /// are the truth about it and nil says so.
     @discardableResult
     public func install(_ path: String, from url: URL) async throws -> String? {
         guard let kind = LampSyncFolderLayout.kind(of: path) else {
@@ -217,9 +308,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         }
         switch kind {
         case .module(.notes):
-            _ = try await library.importPersonalStudyData(
-                from: try named(url, as: path), forSync: true
-            )
+            let span = try await library.importNotesForSync(from: try named(url, as: path))
             // The reader's own notes, which are always published under the
             // collection's own name. Taking the module ID from the path
             // instead asked a third-party notes module — which arrives in
@@ -228,10 +317,11 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             // where nothing has ever been, and the failure stopped its
             // install on every pass.
             try await downloadNoteMedia()
-            return try await digestOfOwnExport(
+            let exported = try await digestOfOwnExport(
                 .notes,
                 remoteModuleID: Self.remoteNotesModuleID, filename: "notes.lamp"
             )
+            return try await agrees(.note, span) ? exported : nil
         case .module(.highlights):
             let file = try named(url, as: path)
             // Read before importing: the set ID is in the module, and this is
@@ -239,20 +329,26 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
             let setID = (try? LampWebDAVPersonalArchiveAdapter.highlightSetID(
                 in: try Data(contentsOf: file, options: .mappedIfSafe)
             )) ?? nil
-            if let setID, let moduleID = LampSyncFolderLayout.remoteModuleID(of: path) {
-                learned.note(setID: setID, moduleID: moduleID)
+            guard let setID, let moduleID = LampSyncFolderLayout.remoteModuleID(of: path) else {
+                _ = try await library.importPersonalStudyData(from: file, forSync: true)
+                return nil
             }
-            _ = try await library.importPersonalStudyData(from: file, forSync: true)
-            guard let setID, let moduleID = LampSyncFolderLayout.remoteModuleID(of: path),
-                  let exported = try? await exportHighlights(setID: setID, moduleID: moduleID)
+            learned.note(setID: setID, moduleID: moduleID)
+            let span = try await library.importHighlightSetForSync(from: file, setID: setID, moduleID: moduleID)
+            guard let after = span.after, let document = after.document,
+                  let exported = try? compileHighlights(document),
+                  gathered.agrees(
+                      highlightSet: setID, before: span.before.map(Self.highlightState), after: Self.highlightState(after)
+                  )
             else { return nil }
             return try? LampSyncContentRevision.digest(forFileAt: exported)
         case .module(.devotionals):
-            try await installWritings(from: try named(url, as: path), remotePath: path)
-            return try await digestOfOwnExport(
+            let span = try await installWritings(from: try named(url, as: path), remotePath: path)
+            let exported = try await digestOfOwnExport(
                 .writing,
                 remoteModuleID: Self.remoteWritingModuleID, filename: "\(Self.remoteWritingModuleID).lamp"
             )
+            return try await agrees(.devotional, span) ? exported : nil
         case .module:
             // A commentary's pictures are not fetched here by the names its
             // volumes give: each arrives as a manifest member, as a book's
@@ -356,9 +452,13 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
 
     /// Writings arrive with their attachments: the module names them, and a
     /// writing installed without its images is published again that way.
-    private func installWritings(from url: URL, remotePath: String) async throws {
+    /// Returns the writings' revision either side of the import.
+    @discardableResult
+    private func installWritings(
+        from url: URL, remotePath: String
+    ) async throws -> (before: LampLibrary.PersonalRevision, after: LampLibrary.PersonalRevision) {
         let incoming = try await library.personalDevotionalCandidates(from: url)
-        _ = try await library.importPersonalDevotional(from: url, forSync: true)
+        let span = try await library.importWritingsForSync(from: url)
         let incomingIDs = Set(incoming.map(\.id))
         let retained = try await library.personalDevotionals()
             .filter { incomingIDs.contains($0.id) }
@@ -369,6 +469,15 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         ) { path in
             try await readRemote(path)
         }
+        return span
+    }
+
+    /// `Gathered.agrees`, with the revision read after the export.
+    private func agrees(
+        _ kind: LampPersonalItemKind, _ span: (before: LampLibrary.PersonalRevision, after: LampLibrary.PersonalRevision)
+    ) async throws -> Bool {
+        let trailing = try await library.personalRevision(of: kind)
+        return gathered.agrees(kind, before: span.before, after: span.after, trailing: trailing)
     }
 
     /// A book's pictures are not inside its module — `media_json` holds only
@@ -732,6 +841,9 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         highlightModuleID: (String) -> String?
     ) async throws -> (candidates: [LampSyncLocalFiles.Candidate], skipped: [String]) {
         var candidates: [LampSyncLocalFiles.Candidate] = []
+        // Each revision read before its export, so a change between the two
+        // reads as one made since: one needless publish, never a lost one.
+        gathered.gathered(.note, at: try await library.personalRevision(of: .note))
         candidates.append(try LampSyncLocalFiles.personalModuleCandidate(
             remoteModuleID: Self.remoteNotesModuleID,
             kind: .notes,
@@ -740,6 +852,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
                 remoteModuleID: Self.remoteNotesModuleID, filename: "notes.lamp"
             )
         ))
+        gathered.gathered(.devotional, at: try await library.personalRevision(of: .devotional))
         candidates.append(try LampSyncLocalFiles.personalModuleCandidate(
             remoteModuleID: Self.remoteWritingModuleID,
             kind: .devotionals,
@@ -750,14 +863,18 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         ))
 
         var skipped: [String] = []
+        gathered.gatheringHighlights()
         for set in try await library.highlightSets() {
             guard let moduleID = highlightModuleID(set.id) else {
                 skipped.append(set.name.isEmpty ? set.id : set.name)
                 continue
             }
-            guard let url = try await exportHighlights(setID: set.id, moduleID: moduleID) else {
-                continue
-            }
+            let document = try await highlightsDocument(setID: set.id, moduleID: moduleID)
+            gathered.gathered(highlightSet: set.id, state: Self.highlightState(
+                set, themes: (try? await library.highlightThemes(setID: set.id)) ?? [], document: document?.jsonData
+            ))
+            guard let document else { continue }
+            let url = try compileHighlights(document)
             candidates.append(try LampSyncLocalFiles.personalModuleCandidate(
                 remoteModuleID: moduleID, kind: .highlights, at: url
             ))
@@ -789,17 +906,28 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// Highlights do not go through the adapter: the Mac compiles them
     /// directly, with the set ID travelling in the module's own metadata.
     private func exportHighlights(setID: String, moduleID: String) async throws -> URL? {
-        guard let set = try await library.highlightSets().first(where: { $0.id == setID }) else {
+        try await highlightsDocument(setID: setID, moduleID: moduleID).map(compileHighlights)
+    }
+
+    /// One highlight set as the document its module is compiled from, or
+    /// nil where the set isn't here or has no highlights.
+    private func highlightsDocument(setID: String, moduleID: String) async throws -> LampPortableStudyDocument? {
+        guard let set = try await library.highlightSets().first(where: { $0.id.utf8.elementsEqual(setID.utf8) }) else {
             return nil
         }
-        guard let document = try await LampSyncPersonalExport.highlightsIfPresent({
+        return try await LampSyncPersonalExport.highlightsIfPresent({
             try await library.personalHighlightsDocument(
                 translationID: set.translationID,
                 moduleID: moduleID,
                 name: set.name,
                 setID: set.id
             )
-        }) else { return nil }
+        })
+    }
+
+    /// The module a highlight set's document compiles to, in this pass's
+    /// workspace.
+    private func compileHighlights(_ document: LampPortableStudyDocument) throws -> URL {
         try fileManager.createDirectory(at: workspace, withIntermediateDirectories: true)
         let destination = workspace.appendingPathComponent(document.suggestedModuleFilename)
         _ = try LampModuleCompiler().compile(

@@ -34,6 +34,10 @@ final class LibrarySyncController: ObservableObject {
 
     @Published private(set) var isSyncing = false
     @Published private(set) var statusMessage: String?
+    /// The paths the last pass took in from the server, installed or
+    /// merged, as its status line names them; empty until a pass reports.
+    /// What core's editable-install checks ask a pass for.
+    private(set) var tookInLastPass: [String] = []
     @Published private(set) var errorMessage: String?
     /// Writings two devices changed at the same moment, waiting for someone to
     /// say which version they meant. Sync keeps this Mac's copy until then.
@@ -1770,6 +1774,7 @@ extension LibrarySyncController {
         // a Move would not reach the pass that followed it.
         syncsWorkspaceFilesThisPass = syncsWorkspaceFiles
         statusMessage = "Syncing…"
+        tookInLastPass = []
         // The records are read and written away from the main thread. A
         // library's records name every file it has synced, and decoding them
         // (each path brought to the current layout as it is read) held the
@@ -2644,6 +2649,7 @@ extension LibrarySyncController {
 
         var parts = ["Synced \(Date().formatted(date: .abbreviated, time: .shortened))"]
         let down = outcome.installed + outcome.reconciled
+        tookInLastPass = down
         if !down.isEmpty {
             parts.append(listed(down.sorted(), "brought down"))
         }
