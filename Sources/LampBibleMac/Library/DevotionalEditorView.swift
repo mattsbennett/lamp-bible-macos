@@ -704,7 +704,7 @@ private struct WritingGoneElsewhereNotice: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Label(
-                "This writing was deleted on another device. Editing its text or details brings it back.",
+                "This writing was deleted on another device. Editing it brings it back.",
                 systemImage: "trash"
             )
                 .fixedSize(horizontal: false, vertical: true)
@@ -5236,6 +5236,11 @@ struct DevotionalEditorView: View, Equatable {
                 workspace.takeSaved(submittedText, in: documentID)
             }
             carryReviewMarks(ofDocument: documentID, to: submittedText, from: persistedText)
+            // An edit of a companion document is an edit of the writing: one
+            // deleted on another device is put back with it, as an edit of
+            // its text would (decision 9), or the next sync would take the
+            // document again with the writing.
+            if isGoneElsewhere { save() }
             // What this save's own copy of the document is proof of. The
             // writing's save settles the prose's; nothing settled a
             // document's, so a restore made in one stayed owed for ever.

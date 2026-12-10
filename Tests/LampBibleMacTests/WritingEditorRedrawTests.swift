@@ -200,6 +200,13 @@ struct WritingEditorRedrawTests {
         ] {
             #expect(![editor, model, turns, support].contains { $0.contains(removed) }, "\(removed) is back")
         }
+        // The put-back never writes over a copy restored after the held save
+        // found the writing gone: it is conditional on the copy held (core
+        // `LampWritingSaveOverNewerTests`).
+        #expect(model.contains("self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)"))
+        // An edit of a companion document puts a writing deleted elsewhere
+        // back too.
+        #expect(editor.contains("if isGoneElsewhere { save() }"))
         // An import's undo asks the editors nothing: plain stores.
         #expect(model.contains("in: LampMacWritingImportStore(library: library),"))
         #expect(model.contains("workspace: LampMacWritingImportWorkspace(libraryRootURL: library.rootURL)\n"))
