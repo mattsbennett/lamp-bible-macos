@@ -1939,9 +1939,13 @@ final class LibraryModel: ObservableObject {
     /// always-edit plan). A copy restored meanwhile, newer than `revision`,
     /// is not written over. Never refused for a Delete here: a Delete closes
     /// the writing's editors and waits for their way out before it deletes
-    /// (`deletePersonalDevotional`).
+    /// (`deletePersonalDevotional`). Only a save made while the editor
+    /// still holds the writing puts it back (`mayPutBack`, asked at that
+    /// moment): one from work that outlived the editor, after a Delete here
+    /// or not, writes nothing, as `.newer`.
     func saveHeldWriting(
-        _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date
+        _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date,
+        mayPutBack: @escaping () -> Bool
     ) async throws -> HeldWritingSave {
         // One save, so the review marks are carried once, from the copy
         // held, whichever write lands.
@@ -1949,6 +1953,7 @@ final class LibraryModel: ObservableObject {
         let outcome = try await savingPersonalDevotional(devotional, reviewTexts: reviewTexts) {
             let held = try await self.library.savePersonalDevotional(devotional, overCopySavedAt: revision)
             guard held == .notStored else { return held }
+            guard mayPutBack() else { return .newer }
             guard let restored = try await self.library.savePersonalDevotional(devotional, ifNotNewerThan: revision)
             else { return .newer }
             putBack = true
@@ -2254,9 +2259,11 @@ final class LibraryModel: ObservableObject {
                 guard ContinuousClock.now < deadline else {
                     throw WritingStillSaving(title: devotionals.first { LampExactID($0.id) == LampExactID(id) }?.title ?? id)
                 }
-                try? await Task.sleep(for: .milliseconds(20))
+                try await Task.sleep(for: .milliseconds(20))
             }
         }
+        // Given up while it waited, nothing is deleted.
+        try Task.checkCancellation()
         try await library.deletePersonalDevotional(id: id)
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same

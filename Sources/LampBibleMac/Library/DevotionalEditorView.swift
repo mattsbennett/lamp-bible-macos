@@ -6411,7 +6411,10 @@ struct DevotionalEditorView: View, Equatable {
             }
             do {
                 let outcome: LibraryModel.HeldWritingSave = if let heldRevision {
-                    try await model.saveHeldWriting(devotional, reviewTexts: knownProseTexts, heldAt: heldRevision)
+                    try await model.saveHeldWriting(
+                        devotional, reviewTexts: knownProseTexts, heldAt: heldRevision,
+                        mayPutBack: { [writingHold] in writingHold?.isReleased == false }
+                    )
                 } else {
                     .saved(try await model.savePersonalDevotional(devotional, reviewTexts: knownProseTexts), putBack: false)
                 }

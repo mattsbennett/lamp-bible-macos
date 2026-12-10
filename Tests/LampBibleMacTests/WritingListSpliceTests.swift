@@ -275,7 +275,7 @@ struct WritingListSpliceTests {
         defer { held.release() }
 
         try await model.library.deletePersonalDevotional(id: id)
-        let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision)
+        let outcome = try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, mayPutBack: { true })
 
         guard case .saved(let saved, putBack: true) = outcome else { Issue.record("not put back: \(outcome)"); return }
         #expect(saved.title == "Altar, edited")
@@ -305,7 +305,7 @@ struct WritingListSpliceTests {
         )
         _ = try await model.library.savePersonalDevotional(newer, preserveLastModified: true)
 
-        #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision) == .newer)
+        #expect(try await model.saveHeldWriting(writing(id, title: "Altar, edited"), heldAt: revision, mayPutBack: { true }) == .newer)
         #expect(try await model.library.personalDevotional(id: id)?.title == "Altar, from the phone")
     }
 
@@ -349,6 +349,25 @@ struct WritingListSpliceTests {
         OpenWritingEditors.unregister(writingID: id, token: token)
     }
 
+    /// A save from work that outlived its editor — an assistant's draft
+    /// landing after the hold was given up — puts back no writing deleted
+    /// meanwhile, here or elsewhere: it writes nothing.
+    @Test func aSaveAfterTheHoldIsGivenUpPutsNothingBack() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = freshID()
+        let (held, revision) = try hold(try await model.savePersonalDevotional(writing(id, title: "Altar")))
+        held.release()
+        try await model.library.deletePersonalDevotional(id: id)
+
+        let outcome = try await model.saveHeldWriting(
+            writing(id, title: "Altar, late"), heldAt: revision, mayPutBack: { [held] in !held.isReleased }
+        )
+        #expect(outcome == .newer)
+        #expect(try await model.library.personalDevotional(id: id) == nil)
+        #expect(model.writingsPutBack[LampExactID(id)] == nil)
+    }
+
     /// A Delete of a writing an editor holds closes that editor first, and
     /// deletes once its way out is done: the way out's last save lands,
     /// then the deletion, which stands for sync to carry. No editor opens
@@ -369,7 +388,7 @@ struct WritingListSpliceTests {
             if openedWhileClosing == true { OpenWritingEditors.unregister(writingID: id, token: token) }
             wayOut = Task {
                 defer { held.release() }
-                _ = try await model.saveHeldWriting(writing(id, title: "Altar, last words"), heldAt: revision)
+                _ = try await model.saveHeldWriting(writing(id, title: "Altar, last words"), heldAt: revision, mayPutBack: { true })
             }
         }
         defer { closing.cancel() }

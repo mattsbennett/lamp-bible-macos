@@ -721,11 +721,17 @@ final class WritingWatch {
 /// (`WritingChatTurns.hold`), updated as it saves and given up as it goes.
 @MainActor
 final class WritingHold {
+    /// Given up: the editor's way out is done. A save after it — work that
+    /// outlived the editor, an assistant's draft or a restore — puts back
+    /// no writing deleted meanwhile (`LibraryModel.saveHeldWriting`).
+    private(set) var isReleased = false
+
     func update(revision: Date, digest: String?) {
         WritingChatTurns.update(self, revision: revision, digest: digest)
     }
 
     func release() {
+        isReleased = true
         WritingChatTurns.release(self)
     }
 }
