@@ -2928,7 +2928,7 @@ struct DevotionalEditorView: View, Equatable {
 
                 formatBarSeparator
 
-                editorTextSizeControls
+                editorTextSizeControls(showsTypeface: true)
             }
             .buttonStyle(FormatBarButtonStyle())
             .disabled(!visualEditorIsReady)
@@ -3022,7 +3022,7 @@ struct DevotionalEditorView: View, Equatable {
 
                     formatBarSeparator
 
-                    editorTextSizeControls
+                    editorTextSizeControls(showsTypeface: false)
                 }
                 .buttonStyle(FormatBarButtonStyle())
                 .padding(.horizontal, 16)
@@ -3313,7 +3313,8 @@ struct DevotionalEditorView: View, Equatable {
             showsReview: showsReviewMarks && reviewSession.hasMarks,
             isEditingVisually: isEditingVisually,
             isEditingPrimaryDocument: isEditingPrimaryDocument,
-            canMarkSelectionAsReviewed: canMarkSelectionAsReviewed
+            canMarkSelectionAsReviewed: canMarkSelectionAsReviewed,
+            writingID: identifier
         )
     }
 
@@ -3361,6 +3362,18 @@ struct DevotionalEditorView: View, Equatable {
                     // whichever writing took its place.
                     guard !editorIsGone else { return }
                     action()
+                }
+            },
+            afterSaving: { action in
+                afterPageText {
+                    flushPendingSaves()
+                    Task {
+                        for _ in 0..<200
+                        where savesQueuedOnTheWayOut > 0 || status.saveState == .saving {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        action()
+                    }
                 }
             }
         )
@@ -4480,31 +4493,45 @@ struct DevotionalEditorView: View, Equatable {
         .accessibilityLabel(title)
     }
 
-    private var editorTextSizeControls: some View {
+    private var typefaceMenu: some View {
+        Menu {
+            Picker("Typeface", selection: $writingTypeface) {
+                ForEach(ProseTypeface.allCases) { option in
+                    Label(option.title, systemImage: option.systemImage).tag(option)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Image(systemName: "textformat.size")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .padding(.trailing, 2)
+        .accessibilityLabel("Typeface")
+        .help("Choose the writing's typeface")
+    }
+
+    private var textSizeSymbol: some View {
+        Image(systemName: "textformat.size")
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .padding(.trailing, 2)
+            .accessibilityHidden(true)
+    }
+
+    /// - Parameter showsTypeface: whether the typeface can be chosen: the
+    ///   Markdown pane's face is fixed.
+    private func editorTextSizeControls(showsTypeface: Bool) -> some View {
         let scale = LampTextScale.writingEditorText
         return editorControlGroup("Text Size") {
             // The typeface, chosen where the writing is: the read view's
             // text menu, where it was, no longer shows the writer's own
             // (always-edit plan, decision 6).
-            Menu {
-                Picker("Typeface", selection: $writingTypeface) {
-                    ForEach(ProseTypeface.allCases) { option in
-                        Label(option.title, systemImage: option.systemImage).tag(option)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } label: {
-                Image(systemName: "textformat.size")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .padding(.trailing, 2)
-            .accessibilityLabel("Typeface")
-            .help("Choose the writing's typeface")
+            if showsTypeface { typefaceMenu } else { textSizeSymbol }
             Button {
                 editorFontSize = scale.stepped(editorFontSize, by: -1)
             } label: {
@@ -6824,6 +6851,8 @@ fileprivate struct WritingEditorToolbarState: Equatable {
     var isEditingVisually = true
     var isEditingPrimaryDocument = true
     var canMarkSelectionAsReviewed = false
+    /// The writing's id, a new one's from its first save.
+    var writingID: String?
 
     // What each control reads of it, compared apart, so a change draws only
     // the controls it concerns (`WritingEditorChrome`).
@@ -6891,6 +6920,8 @@ fileprivate struct WritingEditorToolbarActions {
     var stepToChange: (Bool) -> Void = { _ in }
     /// Runs the host's Done once the editor has let its page go.
     var done: (@escaping () -> Void) -> Void = { $0() }
+    /// Runs an action on the stored writing once what is typed is saved.
+    var afterSaving: (@escaping () -> Void) -> Void = { $0() }
 }
 
 /// The writing editor's toolbar, its state and its actions, kept by the view
@@ -6923,6 +6954,9 @@ final class WritingEditorChrome {
     fileprivate private(set) var showsReview = false
     fileprivate private(set) var review: WritingReviewSession?
     fileprivate private(set) var isHeld = false
+    /// The writing the editor in front has open, by its id: a new one's
+    /// once it is first saved. Nil between editors.
+    private(set) var writingID: String?
     @ObservationIgnored fileprivate private(set) var actions = WritingEditorToolbarActions()
     @ObservationIgnored private var holder: UUID?
 
@@ -6949,6 +6983,7 @@ final class WritingEditorChrome {
         update(\.decks, state.deckState)
         update(\.reviewState, state.reviewState)
         update(\.showsReview, state.showsReview)
+        update(\.writingID, state.writingID)
     }
 
     /// Set only when it differs: a set of an equal value still draws every
@@ -6965,11 +7000,19 @@ final class WritingEditorChrome {
         actions = WritingEditorToolbarActions()
         review = nil
         isHeld = false
+        writingID = nil
     }
 
     /// The host's Done, run once the editor in front has let its page go.
     func done(_ action: @escaping () -> Void) {
         if holder == nil { action() } else { actions.done(action) }
+    }
+
+    /// Runs `action` once the editor in front has read its page and saved
+    /// what it held: for an action that reads the stored writing, such as
+    /// Export, or shares it.
+    func afterSaving(_ action: @escaping () -> Void) {
+        if holder == nil { action() } else { actions.afterSaving(action) }
     }
 }
 

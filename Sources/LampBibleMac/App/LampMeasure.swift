@@ -841,29 +841,26 @@ extension LampMeasure {
 extension LampMeasure {
     /// Stepping through the writing list in the library window: rows chosen
     /// one after another, as a reader clicks down the list or holds an arrow
-    /// key, with the first row's editor open (`edits`) or not.
+    /// key, each of the writer's own opening in the editor as it is chosen.
     struct BrowseMeasure {
         let name: String
-        let edits: Bool
         /// The pause before each row is chosen.
         let gap: Duration
     }
 
     static let browseMeasures: [BrowseMeasure] = [
-        // Twelve rows, 600 ms apart, read: each timed from its choosing to the
-        // main thread next going idle ("drawn").
-        BrowseMeasure(name: "writing-browse-reading", edits: false, gap: .milliseconds(600)),
-        // The same with the first row being edited, so each row chosen opens
-        // an editor of its own: "drawn", then "text", its page showing the
-        // writing. Nothing may be written to the clone (`LibraryState`).
-        BrowseMeasure(name: "writing-browse", edits: true, gap: .milliseconds(600)),
+        // Twelve rows, 600 ms apart, each opening an editor of its own:
+        // timed from its choosing to "drawn", the main thread next going
+        // idle, then "text", its page showing the writing. Nothing may be
+        // written to the clone (`LibraryState`).
+        BrowseMeasure(name: "writing-browse", gap: .milliseconds(600)),
         // Twelve rows 40 ms apart, as a held arrow key would choose them, but
         // chosen directly, not through the list's arrow-key handling or its
         // scrolling; editing, timed as one:
         // from the last row being due to its "drawn", and to "settled", its
         // page showing its text; the pages loaded are noted. Nothing may be
         // written.
-        BrowseMeasure(name: "writing-browse-held", edits: true, gap: .milliseconds(40)),
+        BrowseMeasure(name: "writing-browse-held", gap: .milliseconds(40)),
     ]
 
     /// What the harness may do in the library window's writing list, handed
@@ -873,10 +870,8 @@ extension LampMeasure {
         let editableIDs: @MainActor () -> [String]
         /// Chooses a row, as a click does.
         let select: @MainActor (String) -> Void
-        /// Stops editing, as Done does.
-        let stopEditing: @MainActor () -> Void
-        /// Whether a writing is being edited in place.
-        let isEditing: @MainActor () -> Bool
+        /// The writing the pane's editor has open, if any.
+        let openID: @MainActor () -> String?
         /// The library model's count of writing changes.
         let revision: @MainActor () -> Int
     }
@@ -914,6 +909,13 @@ extension LampMeasure {
             try await pause(.milliseconds(250))
             editable = list.editableIDs()
         }
+        // Writing opens on its first row, in the editor if it is the
+        // writer's own: left to settle, and stepped from elsewhere, so the
+        // first row timed loads a page of its own.
+        try await pause(.seconds(2))
+        if let open = list.openID() {
+            editable = editable.filter { $0 != open } + editable.filter { $0 == open }
+        }
         guard editable.count >= 4 else {
             throw MeasureError("the clone's list has \(editable.count) writings to edit; it needs four")
         }
@@ -945,12 +947,7 @@ extension LampMeasure {
         // writing is caught for the first row too.
         let before = try LibraryState(root: root, revision: list.revision())
         // Chosen, the writer's own writing opens in the editor.
-        var window: NSWindow?
-        if measure.edits {
-            window = await page(for: nil, writing: rows[0]) { list.select(rows[0]) }.window
-        } else {
-            list.select(rows[0])
-        }
+        let window = await page(for: nil, writing: rows[0]) { list.select(rows[0]) }.window
         // The toolbar's items, kept from one writing to the next. The items
         // themselves, held until compared: an item freed in a switch could
         // leave its address to its replacement.
@@ -987,7 +984,7 @@ extension LampMeasure {
                 continue
             }
             let sample = recorder.begin(at: due)
-            if measure.edits, measure.gap >= .milliseconds(300) || isLast {
+            do {
                 let itemsBefore = toolbarItems()
                 // The page's load is waited on from before the choosing, so a
                 // page that loads at once is not missed; and only this
@@ -1014,13 +1011,6 @@ extension LampMeasure {
                 // showed: a page slower than the gap would otherwise charge
                 // its wait to the next row.
                 if measure.gap >= .milliseconds(300) { due = clock.now }
-            } else {
-                // Not awaited: the next row is due on its own time.
-                onNextIdle {
-                    sample.reach("drawn", at: $0)
-                    sample.end()
-                }
-                list.select(id)
             }
         }
         // The last row's "drawn", made as the main thread next goes idle,
@@ -1032,20 +1022,10 @@ extension LampMeasure {
             "toolbar items shown": itemsShown,
         ])
 
-        guard measure.edits else { return }
-        // Then the last editor closed, as Done closes it, and the editors'
-        // leaving saves given time to land: a save made only on leaving is
-        // caught for the last row too.
-        list.stopEditing()
-        // Done reads the page before it closes the editor, and the editor's
-        // closing save is counted only as it goes: wait for it to go.
-        let closeDeadline = ContinuousClock.now + .seconds(10)
-        while list.isEditing() {
-            guard ContinuousClock.now < closeDeadline else {
-                throw MeasureError("the last editor was still open ten seconds after Done")
-            }
-            try await pause(.milliseconds(50))
-        }
+        // Then back to the first row, so the last row's editor goes too,
+        // and the editors' leaving saves given time to land: a save made
+        // only on leaving is caught for the last row too.
+        _ = await page(for: nil, writing: rows[0]) { list.select(rows[0]) }
         await mainQueueTurn()
         try await pause(.seconds(3))
         guard LampPendingWrites.shared.isQuiet else {

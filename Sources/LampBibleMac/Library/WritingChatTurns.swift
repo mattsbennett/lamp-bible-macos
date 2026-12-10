@@ -450,7 +450,17 @@ enum WritingChatTurns {
     }
 
     fileprivate static func release(_ hold: WritingHold) {
-        holds[ObjectIdentifier(hold)] = nil
+        guard let held = holds.removeValue(forKey: ObjectIdentifier(hold)) else { return }
+        mayOpen(held.writingID)
+    }
+
+    /// Posted, with a writing's id, as something that kept it from opening
+    /// in an editor ends: an editor letting it go, its last save landing, a
+    /// bar lifting. A pane waiting on it looks again (`WritingPaneChoice`).
+    static let mayOpenNotification = Notification.Name("LampWritingMayOpen")
+
+    static func mayOpen(_ writingID: String) {
+        NotificationCenter.default.post(name: mayOpenNotification, object: writingID)
     }
 
     /// Whether an editor holds a copy of the writing, by its exact id:
@@ -474,6 +484,7 @@ enum WritingChatTurns {
         for id in writingIDs {
             let key = LampExactID(id)
             barred[key] = (barred[key] ?? 1) > 1 ? barred[key]! - 1 : nil
+            if barred[key] == nil { mayOpen(id) }
         }
     }
 

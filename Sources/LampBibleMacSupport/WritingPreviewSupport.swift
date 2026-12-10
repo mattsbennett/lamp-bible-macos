@@ -469,24 +469,30 @@ public enum WritingPaneChoice: Equatable, Sendable {
     case readOpenElsewhere
     /// Shows an installed writing read.
     case read
+    /// Shows bare ground until the writing may open: an editor is still
+    /// saving it on its way out, whose last save an editor opened now could
+    /// miss, or a Delete or an import's undo is weighing it.
+    case wait
 
     /// - Parameters:
     ///   - chosen: the row chosen, or nil, which `List` also writes while
     ///     it lays out, and which leaves an open editor alone.
     ///   - isEditable: whether the writing is the writer's own; nil when
     ///     it is not listed.
-    ///   - isOpenHere: the pane's editor has it already.
-    ///   - isShownInKeyWindow: the window in front shows it already.
+    ///   - isOpenHere: the pane's editor has it already, a new writing's
+    ///     first save included.
     ///   - isBarred: a Delete or an import's undo is weighing it, and an
     ///     editor would be turned away.
     ///   - isOpenElsewhere: an editor in another window has it.
+    ///   - isHeld: an editor has it, open or still saving on its way out.
     public static func of(
-        chosen: String?, isEditable: Bool?, isOpenHere: Bool, isShownInKeyWindow: Bool,
-        isBarred: Bool, isOpenElsewhere: Bool
+        chosen: String?, isEditable: Bool?, isOpenHere: Bool,
+        isBarred: Bool, isOpenElsewhere: Bool, isHeld: Bool
     ) -> WritingPaneChoice {
-        guard chosen != nil, let isEditable, !isOpenHere, !isShownInKeyWindow else { return .nothing }
+        guard chosen != nil, let isEditable, !isOpenHere else { return .nothing }
         guard isEditable else { return .read }
-        if isBarred { return .nothing }
-        return isOpenElsewhere ? .readOpenElsewhere : .edit
+        if isBarred { return .wait }
+        if isOpenElsewhere { return .readOpenElsewhere }
+        return isHeld ? .wait : .edit
     }
 }

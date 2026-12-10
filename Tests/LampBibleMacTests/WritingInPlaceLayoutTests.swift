@@ -98,28 +98,30 @@ struct WritingInPlaceLayoutTests {
         #expect(settle.wait(choosingAt: start + .milliseconds(80) + quiet) == .zero)
     }
 
-    /// The writer's own writing opens in the editor unless another window
-    /// has it, or a Delete or an undo is weighing it; an installed one is
-    /// read; nothing chosen, or what is open already, leaves the pane be.
-    @Test func aChosenWritingOpensEditsOrReads() {
+    /// The writer's own writing opens in the editor, unless another
+    /// window's editor has it (read, with the way there), or an editor is
+    /// still saving it on its way out, or a Delete or an undo is weighing it
+    /// (bare ground, until that ends); an installed one is read; nothing
+    /// chosen, or what is open here already, leaves the pane be.
+    @Test func aChosenWritingOpensEditsReadsOrWaits() {
         func choice(
-            _ chosen: String? = "a", editable: Bool? = true, here: Bool = false, key: Bool = false,
-            barred: Bool = false, elsewhere: Bool = false
+            _ chosen: String? = "a", editable: Bool? = true, here: Bool = false,
+            barred: Bool = false, elsewhere: Bool = false, held: Bool = false
         ) -> WritingPaneChoice {
             WritingPaneChoice.of(
-                chosen: chosen, isEditable: editable, isOpenHere: here, isShownInKeyWindow: key,
-                isBarred: barred, isOpenElsewhere: elsewhere
+                chosen: chosen, isEditable: editable, isOpenHere: here,
+                isBarred: barred, isOpenElsewhere: elsewhere, isHeld: held
             )
         }
         #expect(choice() == .edit)
-        #expect(choice(elsewhere: true) == .readOpenElsewhere)
-        #expect(choice(barred: true) == .nothing)
-        #expect(choice(barred: true, elsewhere: true) == .nothing)
+        #expect(choice(elsewhere: true, held: true) == .readOpenElsewhere)
+        #expect(choice(held: true) == .wait)
+        #expect(choice(barred: true) == .wait)
+        #expect(choice(barred: true, elsewhere: true, held: true) == .wait)
         #expect(choice(editable: false) == .read)
         #expect(choice(editable: false, barred: true) == .read)
         #expect(choice(nil) == .nothing)
         #expect(choice(editable: nil) == .nothing)
-        #expect(choice(here: true) == .nothing)
-        #expect(choice(key: true) == .nothing)
+        #expect(choice(here: true, held: true) == .nothing)
     }
 }

@@ -58,10 +58,9 @@ MEASURES = [
     ("studio-first-draw", 6),
     ("studio-first-draw-later", 6),
     # Stepping through the writing list (`LampMeasure.browseMeasures`). They
-    # write nothing, and those that edit fail if anything was written; before
-    # the measures that type or write into the clone, so they step through the
-    # writings as the library has them.
-    ("writing-browse-reading", 1),
+    # write nothing, and fail if anything was written; before the measures
+    # that type or write into the clone, so they step through the writings as
+    # the library has them.
     ("writing-browse", 1),
     ("writing-browse-held", 1),
     ("writing-typing", 1),

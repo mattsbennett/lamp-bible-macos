@@ -349,6 +349,38 @@ struct WritingListSpliceTests {
         OpenWritingEditors.unregister(writingID: id, token: token)
     }
 
+    /// A pane waiting to open a writing hears when it may: an editor
+    /// letting it go, the last save of one leaving landing, a bar lifting.
+    /// A bar lifted while another still stands says nothing.
+    @MainActor @Test func whatKeepsAWritingClosedSaysWhenItEnds() {
+        let id = freshID(), token = UUID()
+        var heard: [String] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: WritingChatTurns.mayOpenNotification, object: nil, queue: nil
+        ) { note in
+            if let said = note.object as? String, said == id { heard.append(said) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        #expect(OpenWritingEditors.claim(PaneVisibility(), writingID: id, token: token))
+        let hold = WritingChatTurns.hold(id, revision: .distantPast, digest: nil)
+        OpenWritingEditors.unregister(writingID: id, token: token)
+        #expect(heard.count == 1)
+        #expect(WritingChatTurns.isHeld(id))
+        hold.release()
+        #expect(heard.count == 2)
+        #expect(!WritingChatTurns.isHeld(id))
+        hold.release()
+        #expect(heard.count == 2)
+
+        WritingChatTurns.bar([id])
+        WritingChatTurns.bar([id])
+        WritingChatTurns.lift([id])
+        #expect(heard.count == 2)
+        WritingChatTurns.lift([id])
+        #expect(heard.count == 3)
+    }
+
     /// A save from work that outlived its editor — an assistant's draft
     /// landing after the hold was given up — puts back no writing deleted
     /// meanwhile, here or elsewhere: it writes nothing.
