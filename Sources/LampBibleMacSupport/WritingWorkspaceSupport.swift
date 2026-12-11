@@ -2,6 +2,12 @@ import Foundation
 import LampCore
 import LampModuleKit
 
+public typealias DevotionalAgentRevisionKind = LampDevotionalAgentRevisionKind
+public typealias DevotionalAgentRevision = LampDevotionalAgentRevision
+public typealias DevotionalAgentRevisionCompactor = LampDevotionalAgentRevisionCompactor
+public typealias DevotionalAgentRevisionHistory = LampDevotionalAgentRevisionHistory
+public typealias DevotionalAgentRevisionStore = LampDevotionalAgentRevisionStore
+
 /// What the writing editor has open and selected, as the writing chat is
 /// told it.
 ///

@@ -193,9 +193,11 @@ struct XcodeProjectSourcesTests {
             "DeckBuildSupport.swift",
             "DeckPreviewSupport.swift",
             "DeckToolSupport.swift",
-            "AgentRevisionSupport.swift",
             "UnifiedDiffSupport.swift",
             "WritingChangesSupport.swift",
+            // Where a workspace is, and the revision history's names, which
+            // `writing_changes` reads through.
+            "WritingWorkspaceSupport.swift",
             // `add_reading_plan` writes a plan down for Lamp to install, and
             // the form's rules are what tell it the shape to write.
             "ReadingPlanRequestSupport.swift",

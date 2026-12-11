@@ -147,38 +147,6 @@ struct AgentPanePollTests {
         #expect(gate.wantsRead(folder), "a failed read was taken for the history shown")
     }
 
-    /// The history the poll reads is held decoded against the folder's
-    /// identity as well as the count and the newest date. A revision sync
-    /// replaces keeps its own date, so where that is older than the newest
-    /// the count and the date stay put, and the decoded copy held from
-    /// before was served again.
-    @Test func aRevisionReplacedUnderAnOlderDateIsReadAgain() throws {
-        let workspace = try makeWorkspace()
-        defer { try? FileManager.default.removeItem(at: workspace) }
-        let older = Date(timeIntervalSince1970: 1_800_000_000)
-        try DevotionalAgentRevisionStore.record(kind: .agentEdit, before: "One", after: "Two", in: workspace, createdAt: older)
-        try DevotionalAgentRevisionStore.record(
-            kind: .userEdit, before: "Two", after: "Three", in: workspace, createdAt: older.addingTimeInterval(86_400 * 3)
-        )
-        let first = try DevotionalAgentRevisionStore.revisions(in: workspace)
-        #expect(first.map(\.afterMarkdown).sorted() == ["Three", "Two"])
-
-        // Sync's merge: the older file replaced whole, by a rename, its own
-        // date put back.
-        let folder = try revisionFolder(in: workspace)
-        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".json") }.sorted()
-        let file = folder.appendingPathComponent(try #require(names.first))
-        let dated = try #require(LampFileModification.date(of: file))
-        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        #expect(json["afterMarkdown"] as? String == "Two")
-        json["afterMarkdown"] = "Two, as another Mac has it"
-        try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]).write(to: file, options: .atomic)
-        try FileManager.default.setAttributes([.modificationDate: dated], ofItemAtPath: file.path)
-
-        let again = try DevotionalAgentRevisionStore.revisions(in: workspace)
-        #expect(again.map(\.afterMarkdown).sorted() == ["Three", "Two, as another Mac has it"], "the decoded history from before the merge was served")
-    }
-
     /// Every writer of the folder adds, replaces or removes a whole file.
     /// Each moves the folder's identity, a file replaced by one of the same
     /// size dated back to the same moment included.

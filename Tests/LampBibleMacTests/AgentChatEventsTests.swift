@@ -609,54 +609,6 @@ struct AgentChatTurnRevertTests {
     }
 }
 
-/// What one turn changed in the workspace.
-struct AgentTurnEditsTests {
-    @Test func onlyTheAgentsOwnEditsInThatTurnCount() throws {
-        let workspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("turn-edits-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: workspace) }
-
-        let turn = UUID(), earlier = UUID(), later = UUID()
-        func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
-        func record(
-            _ kind: DevotionalAgentRevisionKind, _ before: String, _ after: String,
-            at date: Date, turn: UUID? = nil, document: String = "draft.md"
-        ) throws {
-            _ = try DevotionalAgentRevisionStore.record(
-                kind: kind, turnID: turn, documentPath: document,
-                before: before, after: after, in: workspace, createdAt: date
-            )
-        }
-
-        try record(.agentEdit, "", "First draft", at: at(5), turn: earlier)
-        try record(.agentEdit, "First draft", "Tighter draft", at: at(11), turn: turn)
-        try record(.agentEdit, "Tighter draft", "Tighter still", at: at(14), turn: turn)
-        try record(.agentEdit, "", "A note", at: at(15), turn: turn, document: "notes.md")
-        // Typed by the person while the reply arrived: theirs, not the
-        // turn's, though it happened inside it.
-        try record(.userEdit, "Tighter still", "Tighter still, mine", at: at(16))
-        try record(.agentEdit, "Tighter still, mine", "Later work", at: at(25), turn: later)
-
-        let edits = try DevotionalAgentRevisionStore.agentEdits(in: workspace, forTurn: turn)
-        #expect(Set(edits.keys) == ["draft.md", "notes.md"])
-
-        let before = try DevotionalAgentRevisionStore.stateBefore(turn: turn, in: workspace)
-        #expect(
-            before["draft.md"] == "First draft",
-            "what it said before this turn touched it, not before the one before"
-        )
-        #expect(before["notes.md"] == "")
-
-        // The run before this turn is a separate record, though it is
-        // seconds away and would otherwise have been merged into it.
-        #expect(
-            try DevotionalAgentRevisionStore.stateBefore(turn: earlier, in: workspace)["draft.md"]
-                == ""
-        )
-    }
-}
-
 /// Undoing a turn has to survive the save that follows it.
 ///
 /// Two copies of a conversation are reconciled by union, and a trimmed copy

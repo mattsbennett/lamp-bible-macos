@@ -62,7 +62,6 @@
 		A10000000000000000000218 /* ReaderChapterContentsSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000215 /* ReaderChapterContentsSupport.swift */; };
 		A1000000000000000000021A /* LibraryAdditionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000217 /* LibraryAdditionSupport.swift */; };
 		A10000000000000000000050 /* UnifiedDiffSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000004D /* UnifiedDiffSupport.swift */; };
-		A1000000000000000000004F /* AgentRevisionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000025 /* AgentRevisionSupport.swift */; };
 		A10000000000000000000001 /* LampBibleCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* LampBibleCommands.swift */; };
 		A10000000000000000005E01 /* LampMeasure.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000005E01 /* LampMeasure.swift */; };
 		A10000000000000000000002 /* LampBibleMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* LampBibleMacApp.swift */; };
@@ -153,7 +152,6 @@
 		A10000000000000000000025 /* DevotionalAgentWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000024 /* DevotionalAgentWorkspaceView.swift */; };
 		A00000000000000000000D00 /* DevotionalAgentDraftReconciler.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000D00 /* DevotionalAgentDraftReconciler.swift */; };
 		A10000000000000000000026 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = G10000000000000000000005 /* SwiftTerm */; };
-		A10000000000000000000027 /* AgentRevisionSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000025 /* AgentRevisionSupport.swift */; };
 		A100000000000000000000F9 /* AgentProseTextSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000F9 /* AgentProseTextSupport.swift */; };
 		A10000000000000000000049 /* PresentationDeckSyncSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000043 /* PresentationDeckSyncSupport.swift */; };
 		A1000000000000000000020C /* PresentationPDFExportSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000020D /* PresentationPDFExportSupport.swift */; };
@@ -345,7 +343,6 @@
 		636FA8A2119B7D43B22FDC74 /* CommandPaletteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/CommandPaletteView.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000024 /* DevotionalAgentWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DevotionalAgentWorkspaceView.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000D00 /* DevotionalAgentDraftReconciler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMac/Library/DevotionalAgentDraftReconciler.swift; sourceTree = SOURCE_ROOT; };
-		B10000000000000000000025 /* AgentRevisionSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentRevisionSupport.swift; sourceTree = SOURCE_ROOT; };
 		B100000000000000000000F9 /* AgentProseTextSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/AgentProseTextSupport.swift; sourceTree = SOURCE_ROOT; };
 		B10000000000000000000043 /* PresentationDeckSyncSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/PresentationDeckSyncSupport.swift; sourceTree = SOURCE_ROOT; };
 		B1000000000000000000020D /* PresentationPDFExportSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LampBibleMacSupport/PresentationPDFExportSupport.swift; sourceTree = SOURCE_ROOT; };
@@ -706,7 +703,6 @@
 				B10000000000000000000901 /* LampVisuallyLosslessVideo.swift */,
 				B10000000000000000000902 /* LampVideoPreparation.swift */,
 				B1000000000000000000003B /* BookReadingSupport.swift */,
-				B10000000000000000000025 /* AgentRevisionSupport.swift */,
 				B100000000000000000000F9 /* AgentProseTextSupport.swift */,
 				B10000000000000000000043 /* PresentationDeckSyncSupport.swift */,
 				B1000000000000000000020D /* PresentationPDFExportSupport.swift */,
@@ -1064,7 +1060,6 @@
 				A10000000000000000000902 /* LampVisuallyLosslessVideo.swift in Sources */,
 				A10000000000000000000904 /* LampVideoPreparation.swift in Sources */,
 				A10000000000000000000040 /* BookReadingSupport.swift in Sources */,
-				A10000000000000000000027 /* AgentRevisionSupport.swift in Sources */,
 				A100000000000000000000F9 /* AgentProseTextSupport.swift in Sources */,
 				A10000000000000000000049 /* PresentationDeckSyncSupport.swift in Sources */,
 				A1000000000000000000020C /* PresentationPDFExportSupport.swift in Sources */,
@@ -1129,7 +1124,6 @@
 				A10000000000000000000218 /* ReaderChapterContentsSupport.swift in Sources */,
 				A1000000000000000000021A /* LibraryAdditionSupport.swift in Sources */,
 				A10000000000000000000050 /* UnifiedDiffSupport.swift in Sources */,
-				A1000000000000000000004F /* AgentRevisionSupport.swift in Sources */,
 				A1000000000000000000002A /* main.swift in Sources */,
 				A100000000000000000000F1 /* DeckPreviewSupport.swift in Sources */,
 				A100000000000000000000F4 /* DeckBuildSupport.swift in Sources */,
