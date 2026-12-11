@@ -1782,7 +1782,10 @@ extension LibrarySyncController {
         let fileManager = self.fileManager
         let result = try await LampSyncLibraryPass(
             library: library, store: store, source: source, preferenceSource: preferenceSource,
-            workspace: workspace, defaults: defaults, readingState: readingState, fileManager: fileManager,
+            workspace: workspace, defaults: defaults,
+            // The app's own: its settings are kept in its bundle's domain.
+            defaultsDomain: Bundle.main.bundleIdentifier,
+            readingState: readingState, fileManager: fileManager,
             participant: LampSyncWorkspaceParticipant(
                 libraryRoot: root, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass, fileManager: fileManager
             ),
