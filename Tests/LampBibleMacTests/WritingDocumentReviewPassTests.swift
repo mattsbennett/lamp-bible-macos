@@ -26,8 +26,11 @@ struct WritingDocumentReviewPassTests {
         return (LampLibrary(rootURL: root), root, workspace)
     }
 
-    private func passLibrary(_ library: LampLibrary, workspace: URL) -> LampSyncMacPassLibrary {
-        LampSyncMacPassLibrary(library: library, workspace: workspace) { _ in Data() }
+    private func passLibrary(_ library: LampLibrary, workspace: URL) -> LampSyncLibrarySide {
+        LampSyncLibrarySide(
+            library: library, workspace: workspace,
+            participant: LampSyncWorkspaceParticipant(libraryRoot: library.rootURL)
+        ) { _ in Data() }
     }
 
     /// A marked document, as one device would hold it.

@@ -72,7 +72,21 @@ public struct LampSyncMacPass {
 
     /// Kept by the system log, under the controller's own subsystem and
     /// category, so a pass's lines read as they always have.
-    private static let log = Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "sync")
+    private nonisolated static let log = Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "sync")
+
+    /// Core's lines, in this log: the message public, the detail private.
+    nonisolated static let coreLog: LampSyncLog = { level, message, detail in
+        let type: OSLogType = switch level {
+        case .info: .info
+        case .notice: .default
+        case .warning: .error
+        }
+        if let detail {
+            log.log(level: type, "\(message, privacy: .public) (\(detail, privacy: .private))")
+        } else {
+            log.log(level: type, "\(message, privacy: .public)")
+        }
+    }
 
     /// The highlight set mapping as an older Mac kept it in its defaults.
     private static let iOSHighlightModuleIDsBySetKey = "sync.webdav.iosHighlightModuleIDsBySet"
@@ -107,7 +121,7 @@ public struct LampSyncMacPass {
         )
         // What the pass learns while installing, which it cannot write to the
         // records itself: the pass holds those exclusively while it runs.
-        let learned = LampSyncMacPassLibrary.Learned()
+        let learned = LampSyncLibrarySide.Learned()
         // Copied out before the pass, which holds `records` exclusively while
         // it runs. Inverted for the pass: a tombstone names a module path and
         // deleting the set behind it needs the set's own ID.
@@ -129,9 +143,11 @@ public struct LampSyncMacPass {
             highlightModuleIDs,
             existingSetIDs: try await library.highlightSets().map(\.id)
         )
-        let passLibrary = LampSyncMacPassLibrary(
+        let passLibrary = LampSyncLibrarySide(
             library: library, workspace: staging, fileManager: fileManager, learned: learned,
-            highlightSetIDsByModule: setIDsByModule
+            highlightSetIDsByModule: setIDsByModule,
+            participant: LampSyncWorkspaceParticipant(libraryRoot: library.rootURL, fileManager: fileManager),
+            log: Self.coreLog
         ) { path in
             guard let file = try await store.read(path: path) else {
                 throw LibrarySyncError.incompleteRemoteImport([path])
@@ -317,8 +333,8 @@ public struct LampSyncMacPass {
         highlightModuleIDs: [String: String],
         manifest: LampSyncLibraryManifest,
         agreed: LampSyncFileRecords,
-        passLibrary: LampSyncMacPassLibrary,
-        learned: LampSyncMacPassLibrary.Learned
+        passLibrary: LampSyncLibrarySide,
+        learned: LampSyncLibrarySide.Learned
     ) async throws -> GatheredLibrary {
         var result = GatheredLibrary()
         var candidates: [LampSyncLocalFiles.Candidate] = []
@@ -381,7 +397,7 @@ public struct LampSyncMacPass {
         // somebody to publish a second notes module.
         let produced = Set(candidates.map(\.path))
         for member in manifest.members
-        where member.kind.map(LampSyncMacPassLibrary.mergedIntoTheLibrary.contains) == true
+        where member.kind.map(LampSyncLibrarySide.mergedIntoTheLibrary.contains) == true
             && !produced.contains(member.path) {
             result.gathered.heldWithoutAFile.insert(member.path)
         }
@@ -399,7 +415,7 @@ public struct LampSyncMacPass {
         )
         let media = LampSyncLocalFiles.devotionalMedia(
             for: writings,
-            remoteModuleID: LampSyncMacPassLibrary.remoteWritingModuleID,
+            remoteModuleID: LampSyncLibrarySide.remoteWritingModuleID,
             inLibraryAt: library.rootURL,
             members: mediaMembers,
             fileManager: fileManager
@@ -410,7 +426,7 @@ public struct LampSyncMacPass {
         let notesWithMedia = try await library.personalNotesWithMedia()
         let notePictures = LampSyncLocalFiles.noteMedia(
             for: notesWithMedia,
-            remoteModuleID: LampSyncMacPassLibrary.remoteNotesModuleID,
+            remoteModuleID: LampSyncLibrarySide.remoteNotesModuleID,
             inLibraryAt: library.rootURL,
             members: mediaMembers,
             fileManager: fileManager

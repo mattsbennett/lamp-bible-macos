@@ -76,21 +76,6 @@ extension LibrarySyncControllerPassTests {
         return library
     }
 
-    /// A highlight set is compared by everything its module would carry,
-    /// so a change to one with no highlights, which has no document, is a
-    /// change too: a rename, or a theme, which the set's row doesn't carry.
-    @Test func aHighlightSetIsComparedByAllItsModuleCarries() {
-        let set = LampHighlightSet(id: "set-1", name: "Psalms", translationID: "KJVs", lastModified: Date(timeIntervalSince1970: 1))
-        let renamed = LampHighlightSet(id: "set-1", name: "Songs", translationID: "KJVs", lastModified: Date(timeIntervalSince1970: 2))
-        let theme = LampHighlightTheme(setID: "set-1", color: "FFCC00", style: .highlight, name: "Promises")
-        let state = LampSyncMacPassLibrary.highlightState as (LampHighlightSet, [LampHighlightTheme], Data?) -> String
-        #expect(state(set, [], nil) == state(set, [], nil))
-        #expect(state(set, [], nil) != state(renamed, [], nil), "a rename")
-        #expect(state(set, [], nil) != state(set, [theme], nil), "a theme")
-        #expect(state(set, [], Data("a".utf8)) != state(set, [], Data("b".utf8)), "a highlight")
-        #expect(state(set, [], Data("a".utf8)) != state(set, [], nil))
-    }
-
     /// Something added, never a change to what both sides hold, so taking
     /// the other device's copy in is a merge with no conflict.
     private static func addSomething(to collection: EditableCollection, in library: LampLibrary) async throws {
@@ -115,18 +100,6 @@ extension LibrarySyncControllerPassTests {
         case .highlights: try await !library.verseHighlights(translationID: "KJVs", reference: 19_001_002).isEmpty
         case .writing: try await library.personalDevotionals().contains { $0.id == "epiphany" }
         }
-    }
-
-    /// The export after an install is agreed only where the collection is as
-    /// the gather left it when the import begins, and nothing moved it
-    /// between the import and the export.
-    @Test func anInstallsExportIsAgreedOnlyWhereNothingChangedAroundIt() {
-        let agreed = LampSyncMacPassLibrary.agreed as (Int?, Int, Int, Int) -> Bool
-        #expect(agreed(4, 4, 6, 6))
-        #expect(agreed(nil, 4, 6, 6), "nothing gathered: as before there was a gather")
-        #expect(!agreed(3, 4, 6, 6), "changed between the gather and the import")
-        #expect(!agreed(4, 4, 6, 7), "changed between the import and the export")
-        #expect(!agreed(nil, 4, 6, 7))
     }
 
     /// The Mac holding one collection of `collection`'s kind, published by

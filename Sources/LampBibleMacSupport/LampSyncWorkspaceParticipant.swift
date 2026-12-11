@@ -1,0 +1,109 @@
+import Foundation
+import LampCore
+import LampModuleKit
+
+/// The Mac's writing workspaces, as core's `LampSyncLibrarySide` takes them
+/// in: workspace files, a writing's documents, its sources and the custom
+/// skills, each by the Mac's own stores and ledgers.
+///
+/// Core does what is the same for every client: where a file goes, which
+/// body a document keeps (`LampWritingDocumentStore`), and when a document
+/// deleted here during a pass stays deleted. This is what only the Mac has:
+/// the importer that reads a workspace as a tree, the workspace file ledger
+/// that says what the last sync held, and the editor's record of what a
+/// pass wrote (`WorkspaceDocumentsTakenIn`).
+///
+/// Unchecked because of its `FileManager`, which it only asks, as the pass
+/// library it came out of did.
+public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked Sendable {
+    private let libraryRoot: URL
+    private let fileManager: FileManager
+
+    public init(libraryRoot: URL, fileManager: FileManager = .default) {
+        self.libraryRoot = libraryRoot
+        self.fileManager = fileManager
+    }
+
+    /// Asked each time, as the documents' store always was: finding the root
+    /// also moves a library's workspaces out of their old folder.
+    public var documentsRoot: URL {
+        LampWritingWorkspace.root(libraryRootURL: libraryRoot, fileManager: fileManager)
+    }
+
+    public var deviceName: String { Host.current().localizedName ?? "Mac" }
+
+    /// One call rather than one per file, because the importer reads a tree:
+    /// it resolves each workspace's documents against its context, its
+    /// enabled skills and its file ledger, and a document imported without
+    /// them would be judged against nothing.
+    public func takeInWorkspaceFiles(stagedIn folder: URL) async throws {
+        try await LampWorkspaceSync.importPortableWorkspaces(
+            from: folder, into: libraryRoot, writingFolder: .perFile, fileManager: fileManager
+        )
+    }
+
+    /// Through the store, so the shared object goes when nothing links to it
+    /// any more: a source removed without pruning leaves its bytes in the
+    /// content-addressed store for ever, which is most of what this deletion
+    /// exists to reclaim.
+    ///
+    /// A source this Mac does not have is nothing to do: it may have been
+    /// offloaded, or never fetched here. The offload note goes either way, or
+    /// the gather would go on withholding a member that no longer exists.
+    public func removeContextFile(folder: String, relativePath: String) async throws {
+        try await WorkspaceContextFileStore.removeDeletedSource(
+            relativePath: relativePath,
+            in: documentsRoot.appendingPathComponent(folder, isDirectory: true),
+            libraryRootURL: libraryRoot,
+            fileManager: fileManager
+        )
+    }
+
+    /// On the workspace files' owner, as the reader's own removal is, and
+    /// against the live file: one edited here since it was last agreed is
+    /// kept. A skill no longer whole leaves the writings that used it.
+    public func removeSkillFile(name: String, relativePath: String, agreedDigest: String?) async throws {
+        try await WorkspaceSkillStore.removeDeletedSkillFile(
+            name: name, relativePath: relativePath,
+            in: libraryRoot, agreedDigest: agreedDigest, fileManager: fileManager
+        )
+    }
+
+    /// By the workspace's file ledger, which records what the last sync held.
+    public func lastSyncHeld(document name: String, inFolder folder: String) -> Bool {
+        let key = WorkspaceFileLedger.documentKey(name)
+        return WorkspaceFileLedger.load(in: workspace(folder)).synced.map { synced in
+            synced.keys.contains { WorkspaceFileLedger.normalized($0) == key }
+        } == true
+    }
+
+    /// The editor's poll sees only that a file changed, and between a write
+    /// and its provenance being recorded it would read a pass's work as the
+    /// assistant's, marking the writer's own words from another device.
+    public func willTakeIn(_ body: Data, at path: String) {
+        WorkspaceDocumentsTakenIn.shared.tookIn(body, at: path)
+    }
+
+    /// Noted in the workspace's ledger. Best effort: a ledger that cannot be
+    /// written leaves the next comparison to find it.
+    public func didSync(document name: String, inFolder folder: String) {
+        let workspace = workspace(folder)
+        let file = workspace.appendingPathComponent(name)
+        var ledger = WorkspaceFileLedger.load(in: workspace)
+        // A workspace a pass has just made has no baseline yet, and with
+        // none a document removed before the next export would never be
+        // seen to go: the first comparison only records what is there.
+        if ledger.synced == nil, let files = try? LampWorkspaceSync.workspaceFiles(in: workspace, fileManager: fileManager) {
+            ledger.noteChanges(present: files.mapValues(\.modified))
+        }
+        ledger.noteSynced(
+            WorkspaceFileLedger.documentKey(name),
+            modified: LampFileModification.date(of: file).map(WorkspaceFileLedger.milliseconds)
+        )
+        try? ledger.save(in: workspace)
+    }
+
+    private func workspace(_ folder: String) -> URL {
+        documentsRoot.appendingPathComponent(folder, isDirectory: true)
+    }
+}
