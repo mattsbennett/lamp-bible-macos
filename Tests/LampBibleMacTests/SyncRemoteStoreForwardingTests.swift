@@ -62,6 +62,15 @@ struct SyncRemoteStoreForwardingTests {
         }
     }
 
+    @Test func aPrependedScalarDoesNotDuplicateTheCollectionSlash() async throws {
+        let directory = "BookMedia/notes\u{600}/"
+        let client = try client { request in
+            #expect(request.httpMethod == "MKCOL")
+            return (try self.response(request, 201), Data())
+        }
+        try await client.createDirectory(directory)
+    }
+
     @Test func aBodyIsReadIntoAFileWithItsRevision() async throws {
         let payload = Data("a module's bytes".utf8)
         let client = try client { request in

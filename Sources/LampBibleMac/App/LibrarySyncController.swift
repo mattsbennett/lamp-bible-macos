@@ -1870,7 +1870,7 @@ extension LibrarySyncController {
         // afterwards which file it was has cost real time more than once,
         // and the outcome has carried the paths all along.
         func listed(_ paths: [String], _ verb: String) -> String {
-            let names = paths.prefix(3).map { $0.split(separator: "/").last.map(String.init) ?? $0 }
+            let names = paths.prefix(3).map { LampPath.components($0).last ?? $0 }
             let rest = paths.count - names.count
             return "\(verb) \(paths.count): \(names.joined(separator: ", "))"
                 + (rest > 0 ? " and \(rest) more" : "")

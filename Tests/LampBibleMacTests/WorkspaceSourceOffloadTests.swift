@@ -206,6 +206,23 @@ struct WorkspaceSourceOffloadTests {
         )
     }
 
+    @Test func eachOffloadedPathIsSplitOncePerRefresh() {
+        let folders = (0..<40).map {
+            WorkspaceSourceOffload.DiskEntry(name: "notes\($0)", isDirectory: true, byteCount: nil)
+        }
+        var splits = 0
+        let rows = WorkspaceSourceOffload.rows(
+            onDisk: folders, notHere: ["notes1/\u{FF9E}map.pdf": .offloaded, "notes2": .wanted],
+            leaving: [], obstructed: [], unreadable: [], unaccounted: [],
+            firstComponent: { path in
+                splits += 1
+                return LampPath.components(path).first
+            }
+        )
+        #expect(splits == 2)
+        #expect(rows.filter { $0.state == .folder(holdsSourcesNotHere: true) }.count == 2)
+    }
+
     /// The Context list is a table over two inputs — what the reader did,
     /// and what is on disk — and nothing else. Every row state, enumerated.
     @Test(arguments: ["inside.pdf", "\u{FF9E}inside.pdf", "\u{1F3FB}inside.pdf"])

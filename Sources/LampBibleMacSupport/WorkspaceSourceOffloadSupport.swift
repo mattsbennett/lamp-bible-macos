@@ -638,6 +638,22 @@ extension WorkspaceSourceOffload {
         unreadable: Set<String> = [],
         unaccounted: Set<String> = []
     ) -> [SourceRow] {
+        rows(
+            onDisk: onDisk, notHere: notHere, leaving: leaving, obstructed: obstructed,
+            unreadable: unreadable, unaccounted: unaccounted,
+            firstComponent: { LampPath.components($0).first }
+        )
+    }
+
+    static func rows(
+        onDisk: [DiskEntry],
+        notHere: [String: WorkspaceSourceAct],
+        leaving: Set<String>,
+        obstructed: Set<String>,
+        unreadable: Set<String>,
+        unaccounted: Set<String>,
+        firstComponent: (String) -> String?
+    ) -> [SourceRow] {
         let obstructed = Set(obstructed.map { $0.precomposedStringWithCanonicalMapping })
         let unaccounted = Set(unaccounted.map { $0.precomposedStringWithCanonicalMapping })
         let leaving = Set(leaving.map { $0.precomposedStringWithCanonicalMapping })
@@ -645,6 +661,7 @@ extension WorkspaceSourceOffload {
             notHere.map { ($0.key.precomposedStringWithCanonicalMapping, $0.value) },
             uniquingKeysWith: { first, _ in first }
         )
+        let sourceRoots = Set(notHere.keys.compactMap(firstComponent))
         var rows: [SourceRow] = []
         var shown: Set<String> = []
         var folders: Set<String> = []
@@ -659,7 +676,7 @@ extension WorkspaceSourceOffload {
                 // Under it, or **at** it: a folder that has taken an
                 // offloaded file's own path hides that source, and
                 // `removeContextItem` refuses over the path itself too.
-                let holds = notHere.keys.contains { LampPath.components($0).first == path }
+                let holds = sourceRoots.contains(path)
                 rows.append(SourceRow(relativePath: path, state: .folder(holdsSourcesNotHere: holds)))
             } else {
                 rows.append(SourceRow(

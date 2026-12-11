@@ -40,14 +40,14 @@ public enum LampSyncDiagnostics {
         ]
         var folders: Set<String> = []
         for path in paths {
-            let parts = path.split(separator: "/")
+            let parts = LampPath.components(path)
             guard let first = parts.first, parts.count > 1 else {
                 folders.insert("(the library's own folder)")
                 continue
             }
             let directory = parts.dropLast()
             let twoDeep = directory.prefix(2).joined(separator: "/")
-            folders.insert(fixedSecondComponents.contains(twoDeep) ? twoDeep : String(first))
+            folders.insert(fixedSecondComponents.contains(twoDeep) ? twoDeep : first)
         }
         return folders.sorted().joined(separator: ", ")
     }
@@ -1215,7 +1215,7 @@ public struct LampWebDAVClient: Sendable, LampSyncRemoteStore {
     }
 
     public func createDirectory(_ directory: String) async throws {
-        let path = directory.hasSuffix("/") ? directory : directory + "/"
+        let path = directory.unicodeScalars.last == "/" ? directory : directory + "/"
         try await mapped { try await storage.createDirectory(path) }
     }
 

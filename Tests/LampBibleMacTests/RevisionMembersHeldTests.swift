@@ -74,6 +74,11 @@ struct RevisionMembersHeldTests {
         #expect(folders == "BookMedia, CommentaryMedia, Media, Workspaces/Writing")
     }
 
+    @Test func aMarkCannotExposeAModuleIDInDiagnostics() {
+        let paths = ["BookMedia/\u{301}private/plate.png", "Workspaces/Presentations/\u{FF9E}hope.lampdeck"]
+        #expect(LampSyncDiagnostics.folders(named: paths) == "BookMedia, Workspaces/Presentations")
+    }
+
     /// A bare name is all name, so it gives up none of itself.
     @Test func givesUpNothingForAbareFilename() {
         #expect(!LampSyncDiagnostics.folders(named: ["My Private Doubts.lamp"])

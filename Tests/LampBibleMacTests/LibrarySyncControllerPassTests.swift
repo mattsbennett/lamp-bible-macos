@@ -205,6 +205,16 @@ struct LibrarySyncControllerPassTests {
         #expect(harness.serverPath(of: "history.pdf") == nil, "\(harness.server.paths)")
     }
 
+    @Test func aMarkedUploadIsReportedByFilename() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let name = "\u{FF9E}history.pdf"
+        try await harness.attach(name, "History")
+        #expect(await harness.controller.sync(library: harness.library))
+        let status = try #require(harness.controller.statusMessage)
+        #expect(Data(status.utf8).range(of: Data((" " + name).utf8)) != nil)
+    }
+
     /// A requested source goes back to the server and Download brings the
     /// same bytes home.
     @Test func aSourceGoesAndComesBackTheSameBytes() async throws {
