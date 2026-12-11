@@ -85,17 +85,24 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     /// The editor's poll sees only that a file changed, and between a write
     /// and its provenance being recorded it would read a pass's work as the
     /// assistant's, marking the writer's own words from another device.
+    ///
+    /// Recorded as the editor reads the file, without a byte-order mark, so
+    /// a body that begins with one is still recognised as the pass's.
     public func willTakeIn(_ body: Data, at path: String) {
-        WorkspaceDocumentsTakenIn.shared.tookIn(body, at: path)
+        let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
+        WorkspaceDocumentsTakenIn.shared.tookIn(
+            body.starts(with: mark) ? Data(body.dropFirst(mark.count)) : body, at: path
+        )
     }
 
     /// Noted in the workspace's ledger, on its owner, so a source asked for
-    /// back at the same moment is not written over. Best effort: a ledger
-    /// that cannot be written leaves the next comparison to find it.
+    /// back at the same moment is not written over, and at the date core
+    /// read as the pass left it, not at the file as it is by now. Best
+    /// effort: a ledger that cannot be written leaves the next comparison to
+    /// find it.
     @WritingWorkspaceFiles
-    public func didSync(document name: String, inFolder folder: String) async {
+    public func didSync(document name: String, inFolder folder: String, modified: Date?) async {
         let workspace = workspace(folder)
-        let file = workspace.appendingPathComponent(name)
         var ledger = WorkspaceFileLedger.load(in: workspace)
         // A workspace a pass has just made has no baseline yet, and with
         // none a document removed before the next export would never be
@@ -105,7 +112,7 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
         }
         ledger.noteSynced(
             WorkspaceFileLedger.documentKey(name),
-            modified: LampFileModification.date(of: file).map(WorkspaceFileLedger.milliseconds)
+            modified: modified.map(WorkspaceFileLedger.milliseconds)
         )
         try? ledger.save(in: workspace)
     }

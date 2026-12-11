@@ -61,6 +61,35 @@ struct LampSyncWorkspaceParticipantTests {
         #expect(taken.tookIn("mine, unsent", at: copyPath))
     }
 
+    /// A body beginning with a byte-order mark is known by its text, as the
+    /// editor reads the file, so its poll still takes it for the pass's.
+    @Test func aBodyWithAByteOrderMarkIsKnownByItsText() {
+        let path = "Workspaces/Writing/test-\(UUID().uuidString)/Documents/outline.md"
+        LampSyncWorkspaceParticipant(libraryRoot: FileManager.default.temporaryDirectory)
+            .willTakeIn(Data([0xEF, 0xBB, 0xBF]) + Data("An outline.".utf8), at: path)
+        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("An outline.", at: path))
+    }
+
+    /// Trashed by the writer after a pass put it there and before the pass
+    /// noted it synced: still held at the last sync, so the next export sees
+    /// the writer's deletion and publishes it, rather than the pass taking
+    /// the document back.
+    @Test func aDocumentTrashedBeforeItIsNotedSyncedStaysTheWritersDeletion() async throws {
+        let (_, root, _) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let participant = LampSyncWorkspaceParticipant(libraryRoot: root)
+        let folder = "w-\(UUID().uuidString)"
+        let landed = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.createDirectory(
+            at: participant.documentsRoot.appendingPathComponent(folder, isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        await participant.didSync(document: "outline.md", inFolder: folder, modified: landed)
+
+        #expect(await participant.lastSyncHeld(document: "outline.md", inFolder: folder))
+    }
+
     /// A document arrives into the writing's workspace, where the editor's
     /// tabs read it; both changed, this Mac's edits are kept beside the
     /// server's copy and nothing goes back up at the path.
