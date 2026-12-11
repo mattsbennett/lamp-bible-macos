@@ -87,6 +87,8 @@ struct WorkspaceFileDeletionSyncTests {
         let outgoing = macs.root.appendingPathComponent("out", isDirectory: true)
         try await LampWorkspaceSync.exportPortableWorkspaces(from: macs.a, to: outgoing, installID: "mac")
         #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.isEmpty)
+        let baseline = try #require(WorkspaceFileLedger.load(in: workspace(macs.a)).synced)
+        #expect(baseline[WorkspaceFileLedger.documentKey(leadingMark)] == nil)
 
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent("outline.md"))
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent(leadingMark))
@@ -103,7 +105,6 @@ struct WorkspaceFileDeletionSyncTests {
         let recorded = Set(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.keys)
         #expect(recorded == [
             try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: "outline.md"),
-            try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: leadingMark),
             try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: "R\u{F6}mer.md"),
         ])
     }
@@ -2075,11 +2076,52 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(times[path] != nil, "the plan can tell a replacement from the deleted copy")
     }
 
-    @Test func aRemovedSourcesMemberKeepsItsLeadingMark() throws {
+    @Test func aLeadingMarkIsSkippedDuringGatherAndRemoval() async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let context = folder.appendingPathComponent("context", isDirectory: true)
         let name = "\u{301}history.pdf"
+        let file = context.appendingPathComponent(name)
         let key = WorkspaceFileLedger.contextKey(name)
-        let expected = try LampWritingWorkspaceLayout.contextPath(folder: devotional, relativePath: name)
-        #expect(WorkspaceContextFileStore.contextMember(forKey: key, folder: devotional) == expected)
+        #expect(WorkspaceContextFileStore.contextMember(forKey: key, folder: devotional) == nil)
+        try write("kept", to: context.appendingPathComponent("kept.pdf"), at: 0)
+        let before = LampSyncLocalWork.workspaceMarks(inLibraryAt: macs.a, includingWorkspaceFiles: true)
+        try write("ignored", to: file, at: 0)
+        try write("ignored", to: context.appendingPathComponent("notes/" + name), at: 0)
+        let skill = WorkspaceSkillStore.catalogDirectory(in: macs.a).appendingPathComponent("series-planner")
+        try write("ignored", to: skill.appendingPathComponent("\u{301}outline.md"), at: 0)
+        #expect(LampSyncLocalWork.workspaceMarks(inLibraryAt: macs.a, includingWorkspaceFiles: true) == before)
+        #expect(await WorkspaceSourceOffload.contextRelativePaths(in: folder) == ["kept.pdf"])
+
+        let candidates = try await LampSyncLocalFiles.workspaceFiles(
+            inLibraryAt: macs.a, stagingIn: macs.root.appendingPathComponent("staging")
+        )
+        let paths = candidates.map(\.path)
+        #expect(paths.contains("Workspaces/Writing/\(devotional)/Context/kept.pdf"))
+        #expect(!paths.contains { $0.unicodeScalars.contains("\u{301}") })
+        let baseline = try #require(WorkspaceFileLedger.load(in: folder).synced)
+        #expect(Array(baseline.keys) == ["Context/kept.pdf"])
+
+        try await WorkspaceContextFileStore.removeContextItem(at: file, from: folder, libraryRootURL: macs.a)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try await WorkspaceContextFileStore.removeContextItem(
+            at: context.appendingPathComponent("notes", isDirectory: true), from: folder, libraryRootURL: macs.a
+        )
+        #expect(WorkspaceFileLedger.load(in: folder).deletedAt.isEmpty)
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.isEmpty)
+    }
+
+    @Test func aLeadingMarkInAnIncomingTreeIsSkipped() async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let incoming = macs.root.appendingPathComponent("incoming", isDirectory: true)
+        let context = incoming.appendingPathComponent("Workspaces/Writing/\(devotional)/Context")
+        try write("ignored", to: context.appendingPathComponent("\u{301}history.pdf"), at: 0)
+        try write("ignored", to: context.appendingPathComponent("\u{301}notes/other.pdf"), at: 0)
+        try write("kept", to: context.appendingPathComponent("kept.pdf"), at: 0)
+        try await LampWorkspaceSync.importPortableWorkspaces(from: incoming, into: macs.a, writingFolder: .perFile)
+        #expect(await contextFiles(macs.a) == ["kept.pdf"])
     }
 
     /// Removing a source queues it for the **server**, so the store stops

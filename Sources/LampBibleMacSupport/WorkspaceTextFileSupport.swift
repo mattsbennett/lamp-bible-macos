@@ -147,6 +147,7 @@ public enum WorkspaceContextFileStore {
         )
         let item = itemURL.standardizedFileURL
         guard item.deletingLastPathComponent() == contextDirectory,
+              !LampWritingWorkspaceLayout.startsWithMark(item.lastPathComponent),
               fileManager.fileExists(atPath: item.path) else { return }
         // Resolved, not just string-compared. A nested directory that is a
         // symbolic link out of the workspace can satisfy a prefix check while
@@ -249,7 +250,8 @@ public enum WorkspaceContextFileStore {
             let relative = String(path.dropFirst(prefix.count))
             // A tool's output was never published (`decisions/0023`); its
             // removal is not news for the server.
-            guard !relative.isEmpty, !LampWritingWorkspaceLayout.isToolOutput(relativePath: relative)
+            guard !relative.isEmpty, !LampWritingWorkspaceLayout.hasPartStartingWithMark(relative),
+                  !LampWritingWorkspaceLayout.isToolOutput(relativePath: relative)
             else { return nil }
             return WorkspaceFileLedger.contextKey(relative)
         }

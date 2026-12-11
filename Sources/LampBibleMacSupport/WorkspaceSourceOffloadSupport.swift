@@ -314,6 +314,10 @@ extension WorkspaceSourceOffload {
             guard let values = try? file.resourceValues(forKeys: [
                 .isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey,
             ]) else { continue }
+            if LampWritingWorkspaceLayout.startsWithMark(file.lastPathComponent) {
+                enumerator.skipDescendants()
+                continue
+            }
             // A tool's output is not a source (`decisions/0023`), and a
             // `node_modules` is thousands of files to walk past every sweep.
             if values.isDirectory == true, values.isSymbolicLink != true,

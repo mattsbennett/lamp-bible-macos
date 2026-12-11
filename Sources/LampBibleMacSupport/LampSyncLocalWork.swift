@@ -46,6 +46,7 @@ extension LampSyncLocalWork {
         if includingWorkspaceFiles {
             marks.merge(
                 fileMarks(under: WorkspaceSkillStore.catalogDirectory(in: root), from: root, fileManager: fileManager)
+                    .filter { !LampWritingWorkspaceLayout.hasPartStartingWithMark($0.key) }
             ) { first, _ in first }
         }
 
