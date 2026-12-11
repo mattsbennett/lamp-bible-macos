@@ -376,6 +376,46 @@ extension LibrarySyncControllerPassTests {
 
     // MARK: The lock
 
+    enum ServerInventory: String, CaseIterable, Sendable {
+        case offloaded, wanted, markedWorkspace, malformedKey, unreadableLedger, ordinarySource, empty
+    }
+
+    @Test(arguments: ServerInventory.allCases)
+    func onlyAConfirmedEmptyInventoryAllowsChangingServers(_ inventory: ServerInventory) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        let lock = OffloadLock(source: SyncHarness.source, account: "user:\(SyncHarness.username)")
+        harness.defaults.set(try JSONEncoder().encode(lock), forKey: "sync.offloadLock")
+        try #require(controller.destinationIsLocked)
+
+        let workspace = inventory == .markedWorkspace ? harness.workspace("\u{301}talk") : harness.workspace
+        var ledger = LampWorkspaceFileLedger()
+        switch inventory {
+        case .offloaded: ledger.noteOffloaded("Context/notes/\u{301}maps/book.pdf")
+        case .wanted: ledger.noteWanted("Context/\u{102B}history.pdf")
+        case .malformedKey: ledger.noteWanted("history.pdf")
+        case .markedWorkspace, .unreadableLedger, .ordinarySource: ledger.noteOffloaded("Context/history.pdf")
+        case .empty: break
+        }
+        try await ledger.save(in: workspace)
+        if inventory == .unreadableLedger {
+            try Data("damaged".utf8).write(to: workspace.appendingPathComponent(".lamp/sync-files.json"))
+        }
+
+        await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        let other = "https://lamp.invalid/elsewhere/"
+        controller.endpoint = other
+        if inventory == .empty {
+            #expect(!controller.destinationIsLocked)
+            #expect(controller.endpoint == other)
+        } else {
+            #expect(controller.destinationIsLocked)
+            #expect(controller.endpoint == SyncHarness.endpoint)
+            #expect(controller.errorMessage != nil)
+        }
+    }
+
     enum Setter: String, CaseIterable, Sendable {
         case username, endpoint, workspaceSync, forget
     }
