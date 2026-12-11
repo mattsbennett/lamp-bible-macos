@@ -214,8 +214,13 @@ public struct LampSyncMacPass {
                 manifest = bundle.manifest
                 preparedFrom = bundle
                 plannedSettings = try settings.receive(bundle)
+                let root = library.rootURL
+                let fileManager = self.fileManager
                 try await LampSyncBundleLedgers.apply(
-                    bundle, to: library, fileManager: self.fileManager
+                    bundle, to: library, fileManager: fileManager,
+                    afterRemovingDecks: {
+                        try? LampPresentationDeckSync.pruneUnreferencedAssets(in: root, fileManager: fileManager)
+                    }
                 )
                 // Read after applying, so what goes back up includes what was
                 // just taken in, and read here because the update's change

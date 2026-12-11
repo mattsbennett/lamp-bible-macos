@@ -434,7 +434,7 @@ struct LampSyncLocalWorkTests {
         #expect(bundle.planProgress != nil)
         #expect(bundle.deckDeletions != nil)
 
-        try await LampSyncBundleLedgers.apply(bundle, to: library)
+        try await LampSyncBundleLedgers.apply(bundle, to: library, afterRemovingDecks: {})
 
         let after = try await work(library, root)
         #expect(after.files == before.files, "a pass rewrote a file it was watching")
@@ -513,7 +513,7 @@ struct LampSyncLocalWorkTests {
         elsewhere.record("sunday", at: Date(timeIntervalSince1970: 1_650_000_000))
         bundle.deckDeletions = try elsewhere.encoded()
 
-        let applied = try await LampSyncBundleLedgers.apply(bundle, to: library)
+        let applied = try await LampSyncBundleLedgers.apply(bundle, to: library, afterRemovingDecks: {})
 
         #expect(applied.decksRemoved == ["sunday"])
         let after = try await work(library, root)
