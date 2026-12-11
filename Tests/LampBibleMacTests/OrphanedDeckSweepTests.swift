@@ -15,6 +15,8 @@ import Testing
 /// which reaches this Mac as a ledger entry and nothing else.
 struct OrphanedDeckSweepTests {
     private let base = Date(timeIntervalSince1970: 1_800_000_000)
+    /// When the sweeps run: after everything these tests date.
+    private var sweptAt: Date { base.addingTimeInterval(86_400) }
 
     private func library() throws -> URL {
         let url = FileManager.default.temporaryDirectory
@@ -64,7 +66,7 @@ struct OrphanedDeckSweepTests {
         let removed = try LampPresentationDeckSync.removeDecksOfDeletedWritings(
             heldWritingIDs: ["W2"],
             deletedWritings: ledgerDeleting("W1", at: 60),
-            in: library
+            in: library, now: sweptAt
         )
         #expect(removed.count == 1)
         #expect(try titles(in: library) == ["Kept"])
@@ -80,7 +82,7 @@ struct OrphanedDeckSweepTests {
         let removed = try LampPresentationDeckSync.removeDecksOfDeletedWritings(
             heldWritingIDs: [],
             deletedWritings: ledgerDeleting("W1", at: 60),
-            in: library
+            in: library, now: sweptAt
         )
         #expect(removed.count == 1)
         #expect(try titles(in: library) == ["From scripture"])
@@ -92,12 +94,34 @@ struct OrphanedDeckSweepTests {
         let library = try library()
         let gone = try deck("Gone", of: "W1", in: library, savedAt: 0)
         try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: [], deletedWritings: ledgerDeleting("W1", at: 60), in: library
+            heldWritingIDs: [], deletedWritings: ledgerDeleting("W1", at: 60), in: library, now: sweptAt
         )
         let recorded = try LampPresentationDeckSync.deletions(in: library).deletedAt[gone.id]
         // The writing's own time, to the second, not the moment of the sweep:
         // the ledgers count in different units and a slip would be silent.
         #expect(recorded == base.addingTimeInterval(60))
+    }
+
+    /// A writing's deletion is stamped after the copy it removed, which can
+    /// be dated ahead of this clock. Its decks' tombstone is never later than
+    /// the sweep, or a deck saved here afterwards, even one restored with its
+    /// writing, would be taken at the next pass.
+    @Test func adeckTombstoneIsNeverLaterThanTheSweep() throws {
+        let library = try library()
+        let gone = try deck("Gone", of: "W1", in: library, savedAt: 0)
+        let sweep = base.addingTimeInterval(60)
+        try LampPresentationDeckSync.removeDecksOfDeletedWritings(
+            heldWritingIDs: [], deletedWritings: ledgerDeleting("W1", at: 600), in: library, now: sweep
+        )
+        #expect(try LampPresentationDeckSync.deletions(in: library).deletedAt[gone.id] == sweep)
+
+        // Saved again after the sweep, with its writing back: it stays.
+        let url = try LampPresentationDeckStore(rootURL: library).save(gone)
+        try FileManager.default.setAttributes(
+            [.modificationDate: base.addingTimeInterval(120)], ofItemAtPath: url.path
+        )
+        _ = try LampPresentationDeckSync.applyDeletions(LampPresentationDeckDeletionLedger(), in: library)
+        #expect(try titles(in: library) == ["Gone"])
     }
 
     /// A writing's identifier is not spelled the same on every platform.
@@ -107,7 +131,7 @@ struct OrphanedDeckSweepTests {
         let removed = try LampPresentationDeckSync.removeDecksOfDeletedWritings(
             heldWritingIDs: [],
             deletedWritings: ledgerDeleting("9adb692a-fe3c-4291-a012-074ffdb3ac53", at: 60),
-            in: library
+            in: library, now: sweptAt
         )
         #expect(removed.count == 1)
         #expect(try titles(in: library).isEmpty)
@@ -121,7 +145,7 @@ struct OrphanedDeckSweepTests {
         let library = try library()
         try deck("Untouched", of: "W1", in: library, savedAt: 0)
         let removed = try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: [], deletedWritings: LampPersonalDeletionLedger(), in: library
+            heldWritingIDs: [], deletedWritings: LampPersonalDeletionLedger(), in: library, now: sweptAt
         )
         #expect(removed.isEmpty)
         #expect(try titles(in: library) == ["Untouched"])
@@ -132,7 +156,7 @@ struct OrphanedDeckSweepTests {
         let library = try library()
         try deck("Kept", of: "W1", in: library, savedAt: 0)
         let removed = try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: ["W1"], deletedWritings: ledgerDeleting("W1", at: 60), in: library
+            heldWritingIDs: ["W1"], deletedWritings: ledgerDeleting("W1", at: 60), in: library, now: sweptAt
         )
         #expect(removed.isEmpty)
         #expect(try titles(in: library) == ["Kept"])
@@ -145,7 +169,7 @@ struct OrphanedDeckSweepTests {
         let library = try library()
         try deck("Edited since", of: "W1", in: library, savedAt: 120)
         let removed = try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: [], deletedWritings: ledgerDeleting("W1", at: 60), in: library
+            heldWritingIDs: [], deletedWritings: ledgerDeleting("W1", at: 60), in: library, now: sweptAt
         )
         #expect(removed.isEmpty)
         #expect(try titles(in: library) == ["Edited since"])
@@ -155,7 +179,7 @@ struct OrphanedDeckSweepTests {
         let library = try library()
         try deck("Standalone", of: nil, in: library, savedAt: 0)
         let removed = try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: [], deletedWritings: ledgerDeleting("W1", at: 60), in: library
+            heldWritingIDs: [], deletedWritings: ledgerDeleting("W1", at: 60), in: library, now: sweptAt
         )
         #expect(removed.isEmpty)
         #expect(try titles(in: library) == ["Standalone"])
@@ -167,11 +191,11 @@ struct OrphanedDeckSweepTests {
         try deck("Gone", of: "W1", in: library, savedAt: 0)
         let ledger = ledgerDeleting("W1", at: 60)
         #expect(try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: [], deletedWritings: ledger, in: library
+            heldWritingIDs: [], deletedWritings: ledger, in: library, now: sweptAt
         ).count == 1)
         let after = try LampPresentationDeckSync.deletions(in: library)
         #expect(try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: [], deletedWritings: ledger, in: library
+            heldWritingIDs: [], deletedWritings: ledger, in: library, now: sweptAt
         ).isEmpty)
         #expect(try LampPresentationDeckSync.deletions(in: library) == after)
     }

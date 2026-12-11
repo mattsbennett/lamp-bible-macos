@@ -124,7 +124,8 @@ public enum LampPresentationDeckSync {
         heldWritingIDs: Set<String>,
         deletedWritings: LampPersonalDeletionLedger,
         in libraryRoot: URL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        now: Date = Date()
     ) throws -> [String] {
         // Folded, because a writing's identifier is not spelled the same on
         // every platform and both the ledger and a deck's source are matched
@@ -151,8 +152,13 @@ public enum LampPresentationDeckSync {
             // The writing's own time, not now: a deck edited since is newer
             // than its writing's deletion and survives, which is the rule
             // already in force for a deck deleted on another Mac. The ledger
-            // counts in milliseconds and this one in seconds.
-            incoming.record(deck.id, at: Date(timeIntervalSince1970: Double(when) / 1000))
+            // counts in milliseconds and this one in seconds. But never
+            // later than now: a writing's deletion is stamped after the copy
+            // it removed, which can be dated ahead of this clock, and a deck
+            // tombstone that far on would take a deck saved here afterwards,
+            // even one restored with its writing.
+            let deleted = Date(timeIntervalSince1970: Double(when) / 1000)
+            incoming.record(deck.id, at: min(deleted, now))
         }
         guard !incoming.isEmpty else { return [] }
 
