@@ -190,6 +190,21 @@ struct LibrarySyncControllerPassTests {
         #expect(harness.server.writes.count == written, "\(harness.server.writes.dropFirst(written))")
     }
 
+    /// With workspace sync off, a pass publishes a writing's documents and
+    /// nothing else of its workspace (`decisions/0024`): the setting reaches
+    /// core's pass through the participant.
+    @Test func withWorkspaceSyncOffAPassSendsTheDocumentsAlone() async throws {
+        let harness = try SyncHarness(workspaceSync: false)
+        defer { harness.tearDown() }
+        try await harness.attach("history.pdf", "Daniell, 1870")
+        try Data("# Outline".utf8).write(to: harness.workspace.appendingPathComponent("outline.md"))
+
+        #expect(await harness.controller.sync(library: harness.library))
+
+        #expect(harness.server.paths.contains { $0.hasSuffix("/Documents/outline.md") }, "\(harness.server.paths)")
+        #expect(harness.serverPath(of: "history.pdf") == nil, "\(harness.server.paths)")
+    }
+
     /// A requested source goes back to the server and Download brings the
     /// same bytes home.
     @Test func aSourceGoesAndComesBackTheSameBytes() async throws {
