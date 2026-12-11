@@ -247,8 +247,7 @@ public enum LampWorkspaceSync {
             // failed after writing it — is checked here, before the gather
             // answers its act.
             fileLedger.checkReturns(inContextOf: workspace, sayChanged: false)
-            let deleted = fileLedger.noteChanges(present: try workspaceFiles(in: workspace, fileManager: fileManager)
-                .mapValues(\.modified))
+            let deleted = try fileLedger.noteChanges(in: workspace, fileManager: fileManager)
             try recordDocumentDeletions(deleted, inWorkspace: workspace, libraryRoot: libraryRoot, fileManager: fileManager)
             if readable != nil { try fileLedger.save(in: workspace) }
             if includingWorkspaceFiles, !fileLedger.isEmpty {
@@ -328,8 +327,7 @@ public enum LampWorkspaceSync {
             let readableLedger = WorkspaceFileLedger.loadIfReadable(in: workspace)
             var fileLedger = readableLedger ?? WorkspaceFileLedger()
             fileLedger.checkReturns(inContextOf: workspace, sayChanged: false)
-            let deleted = fileLedger.noteChanges(present: try workspaceFiles(in: workspace, fileManager: fileManager)
-                .mapValues(\.modified))
+            let deleted = try fileLedger.noteChanges(in: workspace, fileManager: fileManager)
             try recordDocumentDeletions(deleted, inWorkspace: workspace, libraryRoot: libraryRoot, fileManager: fileManager)
             fileLedger.merge(WorkspaceFileLedger.portable(
                 in: portableWorkspace.appendingPathComponent(WorkspaceFileLedger.portableFilename)
@@ -1038,7 +1036,7 @@ extension LampWorkspaceSync {
     public static func sourcesOnlyOnTheServer(
         inLibraryAt libraryRoot: URL,
         fileManager: FileManager = .default
-    ) -> [String]? {
+    ) -> LampWorkspaceSources.ServerSourceInventory {
         LampWorkspaceSources.sourcesOnlyOnTheServer(inLibraryAt: libraryRoot, fileManager: fileManager)
     }
 

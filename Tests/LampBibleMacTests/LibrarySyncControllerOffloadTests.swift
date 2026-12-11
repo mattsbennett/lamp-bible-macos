@@ -376,6 +376,25 @@ extension LibrarySyncControllerPassTests {
 
     // MARK: The lock
 
+    @Test func aKnownOffloadEstablishesTheLockEvenWithAMalformedKey() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        try #require(!controller.destinationIsLocked)
+        var ledger = LampWorkspaceFileLedger()
+        ledger.noteOffloaded("Context/history.pdf")
+        ledger.noteWanted("history.pdf")
+        try await ledger.save(in: harness.workspace)
+
+        await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        let member = "Workspaces/Writing/\(harness.workspace.lastPathComponent)/Context/history.pdf"
+        #expect(controller.sourcesOnlyOnTheServer == [member])
+        #expect(controller.destinationIsLocked)
+        controller.endpoint = "https://lamp.invalid/elsewhere/"
+        #expect(controller.endpoint == SyncHarness.endpoint)
+        #expect(controller.errorMessage != nil)
+    }
+
     enum ServerInventory: String, CaseIterable, Sendable {
         case offloaded, wanted, markedWorkspace, malformedKey, unreadableLedger, ordinarySource, empty
     }

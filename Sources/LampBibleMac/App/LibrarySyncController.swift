@@ -208,17 +208,17 @@ final class LibrarySyncController: ObservableObject {
 
     func refreshSourcesOnlyOnTheServer(library: LampLibrary) async {
         let root = library.rootURL
-        // Unreadable leaves things as they were: not a reason to lift a lock.
-        guard let read = await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: root) else {
-            Self.log.error("Could not read which sources are only on the server; the lock stays as it is")
-            return
+        let inventory = await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: root)
+        if !inventory.isComplete {
+            Self.log.error("Could not identify every source held only on the server")
+            guard !inventory.members.isEmpty else { return }
         }
-        sourcesOnlyOnTheServer = read
+        sourcesOnlyOnTheServer = inventory.members
         let removalsQueued = LampSyncRemovedModules.load(fromLibraryAt: root, fileManager: fileManager)
             .removedAt.keys.contains(where: LampWorkspaceSync.namesAsource)
-        if sourcesOnlyOnTheServer.isEmpty, !removalsQueued, !isOffloading {
+        if inventory.isConfirmedEmpty, !removalsQueued, !isOffloading {
             if offloadLock != nil { offloadLock = nil }
-        } else if offloadLock == nil, !sourcesOnlyOnTheServer.isEmpty, let current = currentSource {
+        } else if offloadLock == nil, !inventory.members.isEmpty, let current = currentSource {
             // Held but never written down — from a build before this. The
             // server sync talks to now is the one they can only have gone to;
             // the account is filled in by the next pass there.

@@ -1005,7 +1005,7 @@ struct WorkspaceFileDeletionSyncTests {
 
         await LampWorkspaceSync.noteSourcesTheServerDoesNotName(inLibraryAt: macs.a, members: [kept], deleted: [])
         #expect(await LampWorkspaceSync.unaccountedSourceNames(in: workspaceURL) == ["gone.pdf"])
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a)?.count == 2, "the lock still holds")
+        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a).members.count == 2, "the lock still holds")
 
         // Removing a source the server still names does nothing.
         try await WorkspaceContextFileStore.forgetSourceNoLongerOnTheServer(relativePath: "kept.pdf", in: workspaceURL)
@@ -1493,7 +1493,7 @@ struct WorkspaceFileDeletionSyncTests {
         try await macs.sync(from: macs.b, to: macs.a)
 
         #expect(try Data(contentsOf: ledgerFile) == damaged, "left exactly as it was")
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.b) == nil)
+        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.b).isComplete == false)
     }
 
     /// A folder's removal is queued for the server before its acts are
