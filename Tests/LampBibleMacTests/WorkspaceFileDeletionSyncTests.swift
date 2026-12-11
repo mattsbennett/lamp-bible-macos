@@ -1789,6 +1789,27 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(rest.read == 0)
     }
 
+    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"),
+          arguments: [WorkspaceFileLedger.SourceAct.offloaded, .wanted])
+    func anUnreadableFileCannotReplaceAnOutstandingAct(_ act: WorkspaceFileLedger.SourceAct) async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let workspaceURL = workspace(macs.a)
+        let file = workspaceURL.appendingPathComponent("context/history.pdf")
+        try write("here", to: file, at: 0)
+        var ledger = WorkspaceFileLedger()
+        ledger.acts["Context/history.pdf"] = act
+        try await ledger.save(in: workspaceURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+
+        await #expect(throws: WorkspaceContextFileStore.OffloadError.notAsource("history.pdf")) {
+            try await WorkspaceContextFileStore.queueOffload(relativePath: "history.pdf", in: workspaceURL)
+        }
+        #expect(WorkspaceFileLedger.load(in: workspaceURL).acts["Context/history.pdf"] == act)
+        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a).members.count == 1)
+    }
+
     /// A request to offload is made about a file that is here, or not made.
     @Test func arequestNeedsAfileToBeAbout() async throws {
         let macs = try Macs(devotional: devotional)

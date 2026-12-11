@@ -132,7 +132,7 @@ final class LibrarySyncController: ObservableObject {
         set {
             guard newValue != syncsWorkspaceFiles else { return }
             guard newValue || !destinationIsLocked else {
-                errorMessage = """
+                errorMessage = destinationLockNotice ?? """
                     Some sources are only on the server. Download them before \
                     turning off workspace sync, or they'd be left there.
                     """
@@ -144,15 +144,31 @@ final class LibrarySyncController: ObservableObject {
         }
     }
 
-    /// Sources this Mac holds only on the server, as member paths — what the
-    /// Settings notice counts. Kept current after every pass, and whenever a
-    /// pane offloads, downloads or removes a source.
-    @Published private(set) var sourcesOnlyOnTheServer: [String] = []
+    /// Publish known members and completeness together. Until the first
+    /// refresh, a saved lock alone cannot tell us why it is held.
+    @Published private(set) var serverSourceInventory: LampWorkspaceSources.ServerSourceInventory?
+
+    var sourcesOnlyOnTheServer: [String] { serverSourceInventory?.members ?? [] }
+
+    /// Settings lists known downloads separately, even when some records could not be read.
+    var destinationLockNotice: String? {
+        guard destinationIsLocked else { return nil }
+        guard let inventory = serverSourceInventory else { return "The sync destination is locked." }
+        guard inventory.isComplete else {
+            return "Lamp couldn't read every offload record, so the sync destination stays locked."
+        }
+        guard inventory.members.isEmpty else { return nil }
+        if isOffloading { return "The sync destination is locked while Lamp offloads sources." }
+        return """
+            A source removal is still waiting to reach the current sync \
+            server. Let it sync before changing where Lamp syncs.
+            """
+    }
 
     /// The server this Mac's offloads went to, while any are outstanding.
     ///
     /// The lock on where sync points (owner's decision, `decisions/0021`) is
-    /// *this*, not the list above. It is written before the first unlink, so
+    /// *this*, not the inventory above. It is written before the first unlink, so
     /// it holds from the moment a copy is about to go rather than from the
     /// next time the list is read; and it names the server, rather than
     /// inferring one from records that are only memories of past uploads.
@@ -211,9 +227,8 @@ final class LibrarySyncController: ObservableObject {
         let inventory = await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: root)
         if !inventory.isComplete {
             Self.log.error("Could not identify every source held only on the server")
-            guard !inventory.members.isEmpty else { return }
         }
-        sourcesOnlyOnTheServer = inventory.members
+        serverSourceInventory = inventory
         let removalsQueued = LampSyncRemovedModules.load(fromLibraryAt: root, fileManager: fileManager)
             .removedAt.keys.contains(where: LampWorkspaceSync.namesAsource)
         if inventory.isConfirmedEmpty, !removalsQueued, !isOffloading {
@@ -270,17 +285,12 @@ final class LibrarySyncController: ObservableObject {
 
     private func sayWhyTheDestinationIsLocked() {
         let count = sourcesOnlyOnTheServer.count
-        errorMessage = count == 0
-            ? """
-              A source removal is still waiting to reach the current sync \
-              server. Let it sync before changing where Lamp syncs.
-              """
-            : """
-              \(count == 1 ? "A source is" : "\(count) sources are") only on the \
-              current sync server. Download \(count == 1 ? "it" : "them") before \
-              changing where Lamp syncs, or \(count == 1 ? "it" : "they") would be \
-              left behind.
-              """
+        errorMessage = destinationLockNotice ?? """
+            \(count == 1 ? "A source is" : "\(count) sources are") only on the \
+            current sync server. Download \(count == 1 ? "it" : "them") before \
+            changing where Lamp syncs, or \(count == 1 ? "it" : "they") would be \
+            left behind.
+            """
     }
 
     /// The server a provider would sync with, from what is remembered for it.

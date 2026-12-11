@@ -339,7 +339,7 @@ public enum WorkspaceContextFileStore {
             .appendingPathComponent(relativePath)
         // Bound to the file it is about, or not made: a request with no file
         // to bind would go to whatever is put at the path next.
-        guard LampWorkspaceSync.isHere(relativePath, inContextOf: workspaceURL),
+        guard LampWorkspaceSources.isReadableSource(relativePath, in: workspaceURL),
               let identity = try? LampFileIdentity(regularFileAt: file)
         else { throw OffloadError.notAsource(relativePath) }
         ledger.noteLeaving(

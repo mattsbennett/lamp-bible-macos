@@ -1205,19 +1205,10 @@ private struct ReaderSettingsView: View {
                                 )
                             }
                         }
-                        if syncController.destinationIsLocked,
-                           syncController.sourcesOnlyOnTheServer.isEmpty {
-                            // Held by a removal not yet carried to the server:
-                            // sent after a switch, it would reach the wrong one.
-                            Text(
-                                """
-                                A source you removed is still on its way to this \
-                                server. Where Lamp syncs can change once it has \
-                                synced.
-                                """
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if let notice = syncController.destinationLockNotice {
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         Picker(
                             "Provider",
@@ -1330,7 +1321,7 @@ private struct ReaderSettingsView: View {
                             || (syncController.syncsWorkspaceFiles && syncController.destinationIsLocked))
                         .help(
                             syncController.syncsWorkspaceFiles && syncController.destinationIsLocked
-                                ? "Download the sources that are only on the server first."
+                                ? syncController.destinationLockNotice ?? "Download the sources that are only on the server first."
                                 : "Sources, agent chats, revision history and custom skills"
                         )
                         Text("""

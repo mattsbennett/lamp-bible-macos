@@ -389,10 +389,34 @@ extension LibrarySyncControllerPassTests {
         await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
         let member = "Workspaces/Writing/\(harness.workspace.lastPathComponent)/Context/history.pdf"
         #expect(controller.sourcesOnlyOnTheServer == [member])
+        #expect(controller.serverSourceInventory?.isComplete == false)
         #expect(controller.destinationIsLocked)
         controller.endpoint = "https://lamp.invalid/elsewhere/"
         #expect(controller.endpoint == SyncHarness.endpoint)
-        #expect(controller.errorMessage != nil)
+        let notice = "Lamp couldn't read every offload record, so the sync destination stays locked."
+        #expect(controller.errorMessage == notice)
+
+        let file = harness.contextFile("history.pdf")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("returned".utf8).write(to: file)
+        let relaunched = LibrarySyncController(defaults: harness.defaults, passwords: harness.passwords.seam)
+        for current in [controller, relaunched] {
+            await current.refreshSourcesOnlyOnTheServer(library: harness.library)
+            #expect(current.sourcesOnlyOnTheServer.isEmpty)
+            #expect(current.serverSourceInventory?.isComplete == false)
+            #expect(current.destinationIsLocked)
+            #expect(current.destinationLockNotice == notice)
+            current.endpoint = "https://lamp.invalid/elsewhere/"
+            #expect(current.endpoint == SyncHarness.endpoint)
+            #expect(current.errorMessage == notice)
+        }
+
+        ledger.forgetAct("history.pdf")
+        try await ledger.save(in: harness.workspace)
+        await relaunched.refreshSourcesOnlyOnTheServer(library: harness.library)
+        #expect(relaunched.serverSourceInventory?.isConfirmedEmpty == true)
+        #expect(!relaunched.destinationIsLocked)
+        #expect(relaunched.destinationLockNotice == nil)
     }
 
     enum ServerInventory: String, CaseIterable, Sendable {
