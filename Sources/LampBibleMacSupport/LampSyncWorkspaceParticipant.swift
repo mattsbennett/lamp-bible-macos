@@ -36,8 +36,9 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     /// it resolves each workspace's documents against its context, its
     /// enabled skills and its file ledger, and a document imported without
     /// them would be judged against nothing.
+    @WritingWorkspaceFiles
     public func takeInWorkspaceFiles(stagedIn folder: URL) async throws {
-        try await LampWorkspaceSync.importPortableWorkspaces(
+        try LampWorkspaceSync.importPortableWorkspaces(
             from: folder, into: libraryRoot, writingFolder: .perFile, fileManager: fileManager
         )
     }
@@ -50,8 +51,9 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     /// A source this Mac does not have is nothing to do: it may have been
     /// offloaded, or never fetched here. The offload note goes either way, or
     /// the gather would go on withholding a member that no longer exists.
+    @WritingWorkspaceFiles
     public func removeContextFile(folder: String, relativePath: String) async throws {
-        try await WorkspaceContextFileStore.removeDeletedSource(
+        try WorkspaceContextFileStore.removeDeletedSource(
             relativePath: relativePath,
             in: documentsRoot.appendingPathComponent(folder, isDirectory: true),
             libraryRootURL: libraryRoot,
@@ -62,15 +64,18 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     /// On the workspace files' owner, as the reader's own removal is, and
     /// against the live file: one edited here since it was last agreed is
     /// kept. A skill no longer whole leaves the writings that used it.
+    @WritingWorkspaceFiles
     public func removeSkillFile(name: String, relativePath: String, agreedDigest: String?) async throws {
-        try await WorkspaceSkillStore.removeDeletedSkillFile(
+        try WorkspaceSkillStore.removeDeletedSkillFile(
             name: name, relativePath: relativePath,
             in: libraryRoot, agreedDigest: agreedDigest, fileManager: fileManager
         )
     }
 
-    /// By the workspace's file ledger, which records what the last sync held.
-    public func lastSyncHeld(document name: String, inFolder folder: String) -> Bool {
+    /// By the workspace's file ledger, which records what the last sync
+    /// held, read on its owner.
+    @WritingWorkspaceFiles
+    public func lastSyncHeld(document name: String, inFolder folder: String) async -> Bool {
         let key = WorkspaceFileLedger.documentKey(name)
         return WorkspaceFileLedger.load(in: workspace(folder)).synced.map { synced in
             synced.keys.contains { WorkspaceFileLedger.normalized($0) == key }
@@ -84,9 +89,11 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
         WorkspaceDocumentsTakenIn.shared.tookIn(body, at: path)
     }
 
-    /// Noted in the workspace's ledger. Best effort: a ledger that cannot be
-    /// written leaves the next comparison to find it.
-    public func didSync(document name: String, inFolder folder: String) {
+    /// Noted in the workspace's ledger, on its owner, so a source asked for
+    /// back at the same moment is not written over. Best effort: a ledger
+    /// that cannot be written leaves the next comparison to find it.
+    @WritingWorkspaceFiles
+    public func didSync(document name: String, inFolder folder: String) async {
         let workspace = workspace(folder)
         let file = workspace.appendingPathComponent(name)
         var ledger = WorkspaceFileLedger.load(in: workspace)

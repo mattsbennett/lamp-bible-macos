@@ -31,6 +31,36 @@ struct LampSyncWorkspaceParticipantTests {
         return url
     }
 
+    /// The editor's record of what a pass wrote hears of each body the pass
+    /// puts in a workspace, the server's at the document's name and this
+    /// Mac's kept as a copy, so its poll marks neither as the assistant's.
+    @Test func eachBodyAPassWritesIsKnownAsThePasss() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pass = passLibrary(library, workspace: workspace)
+        let writingID = "w-\(UUID().uuidString)"
+        let path = try LampWritingWorkspaceLayout.documentPath(writingID: writingID, name: "outline.md")
+        let outline = LampWritingWorkspace.url(libraryRootURL: root, writingID: writingID)
+            .appendingPathComponent("outline.md")
+        let taken = WorkspaceDocumentsTakenIn.shared
+
+        _ = try await pass.install(path, from: try documentFile("theirs, first", in: workspace), agreedDigest: nil)
+        #expect(taken.tookIn("theirs, first", at: path))
+
+        try Data("mine, unsent".utf8).write(to: outline)
+        _ = try await pass.install(
+            path, from: try documentFile("theirs, second", in: workspace),
+            agreedDigest: LampSyncContentRevision.digest(for: Data("theirs, first".utf8))
+        )
+        let copy = try #require(
+            LampWritingDocumentStore(rootURL: LampWritingWorkspace.root(libraryRootURL: root))
+                .documents(writingID: writingID).first { $0.isKeptCopy }
+        )
+        let copyPath = try LampWritingWorkspaceLayout.documentPath(writingID: writingID, name: copy.name)
+        #expect(taken.tookIn("theirs, second", at: path))
+        #expect(taken.tookIn("mine, unsent", at: copyPath))
+    }
+
     /// A document arrives into the writing's workspace, where the editor's
     /// tabs read it; both changed, this Mac's edits are kept beside the
     /// server's copy and nothing goes back up at the path.

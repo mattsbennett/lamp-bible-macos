@@ -35,6 +35,8 @@ struct WorkspaceFileOwnershipTests {
         let publicOnly: Bool
         /// Name to the reason it is outside the owner.
         let outsideTheOwner: [String: String]
+        /// What opens a function on it, where that is not a static one.
+        var prefixes: [String]? = nil
     }
 
     private static let surfaces: [Surface] = [
@@ -109,6 +111,20 @@ struct WorkspaceFileOwnershipTests {
             ]
         ),
         Surface(
+            label: "LampSyncWorkspaceParticipant",
+            file: "Sources/LampBibleMacSupport/LampSyncWorkspaceParticipant.swift",
+            declaration: "struct LampSyncWorkspaceParticipant",
+            publicOnly: true,
+            outsideTheOwner: [
+                "willTakeIn": """
+                    records a body in the editor's memory and touches no file; \
+                    core says it under the document store's lock, where it must \
+                    not wait on the owner.
+                    """,
+            ],
+            prefixes: ["public func "]
+        ),
+        Surface(
             label: "LampWorkspaceSync",
             file: "Sources/LampBibleMacSupport/SyncSupport.swift",
             declaration: "enum LampWorkspaceSync",
@@ -154,10 +170,10 @@ struct WorkspaceFileOwnershipTests {
         let start = try #require(source.range(of: surface.declaration))
         let end = try #require(source.range(of: "\n}\n", range: start.upperBound..<source.endIndex))
         let lines = source[start.upperBound..<end.lowerBound].components(separatedBy: "\n")
-        let prefixes = surface.publicOnly
+        let prefixes = surface.prefixes ?? (surface.publicOnly
             ? ["public static func "]
             : ["static func ", "private static func ", "fileprivate static func ",
-               "public static func "]
+               "public static func "])
         var found: [(String, Bool)] = []
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
