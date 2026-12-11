@@ -1,4 +1,5 @@
 import Foundation
+import LampCore
 import LampModuleKit
 
 /// Putting a writing's sources back on the server once the writing has been
@@ -374,6 +375,14 @@ public struct ServerObservation: Equatable, Sendable {
         self.listed = listed ?? members
         self.deleted = deleted
         self.at = at
+    }
+
+    /// What core's pass saw, labelled with who the server was reached as.
+    public init(_ observed: LampSyncLibraryPass.Observation, account: String) {
+        self.init(
+            source: observed.source, account: account, members: observed.members,
+            listed: observed.listed, deleted: observed.deleted, at: observed.at
+        )
     }
 
     /// The same look, with membership and deletions as the manifest the pass

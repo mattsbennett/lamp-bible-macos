@@ -121,6 +121,11 @@ struct WorkspaceFileOwnershipTests {
                     core says it under the document store's lock, where it must \
                     not wait on the owner.
                     """,
+                "namesASource": "reads a published path and opens nothing",
+                "skillFileSavedAt": """
+                    compares a digest it is handed with the records it is handed, \
+                    and opens nothing.
+                    """,
             ],
             prefixes: ["public func "]
         ),

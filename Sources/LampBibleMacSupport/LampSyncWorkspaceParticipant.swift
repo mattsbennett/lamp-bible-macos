@@ -18,9 +18,12 @@ import LampModuleKit
 public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked Sendable {
     private let libraryRoot: URL
     private let fileManager: FileManager
+    /// Read once, where the pass starts (`WorkspaceFilesSync`).
+    public let syncsWorkspaceFiles: Bool
 
-    public init(libraryRoot: URL, fileManager: FileManager = .default) {
+    public init(libraryRoot: URL, syncsWorkspaceFiles: Bool = true, fileManager: FileManager = .default) {
         self.libraryRoot = libraryRoot
+        self.syncsWorkspaceFiles = syncsWorkspaceFiles
         self.fileManager = fileManager
     }
 
@@ -121,5 +124,57 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
 
     private func workspace(_ folder: String) -> URL {
         documentsRoot.appendingPathComponent(folder, isDirectory: true)
+    }
+
+    // MARK: - What a pass gathers
+
+    /// By the workspace exporter, which knows the published shape
+    /// (`LampSyncLocalFiles.workspaceFiles`).
+    @WritingWorkspaceFiles
+    public func workspaceCandidates(stagingIn folder: URL) async throws -> [LampSyncLocalFiles.Candidate] {
+        try LampSyncLocalFiles.workspaceFiles(
+            inLibraryAt: libraryRoot, stagingIn: folder,
+            includingWorkspaceFiles: syncsWorkspaceFiles, fileManager: fileManager
+        )
+    }
+
+    /// Read from each workspace's ledger, never from what is missing: absence
+    /// is not a fact about intent.
+    @WritingWorkspaceFiles
+    public func offloadedSources() async -> Set<String> {
+        LampWorkspaceSync.offloadedSources(inLibraryAt: libraryRoot, fileManager: fileManager)
+    }
+
+    /// The revisions compaction folded into the one that replaced them.
+    @WritingWorkspaceFiles
+    public func membersHeldWithoutAFile(members: [String], heldAsFiles: Set<String>) async -> Set<String> {
+        LampWorkspaceSync.revisionMembersHeldWithoutAFile(
+            members: members, heldAsFiles: heldAsFiles, inLibraryAt: libraryRoot, fileManager: fileManager
+        )
+    }
+
+    @WritingWorkspaceFiles
+    public func queueToolOutput(amongMembers members: [(path: String, presentSince: Int64?)]) async throws -> [String] {
+        try LampSyncRemovedModules.queueToolOutput(
+            amongMembers: members, inLibraryAt: libraryRoot, fileManager: fileManager
+        )
+    }
+
+    public func namesASource(_ path: String) -> Bool {
+        LampWorkspaceSync.namesAsource(path)
+    }
+
+    @WritingWorkspaceFiles
+    public func sourceAttachmentTimes() async -> [String: Int64] {
+        LampWorkspaceSync.sourceAttachmentTimes(inLibraryAt: libraryRoot, fileManager: fileManager)
+    }
+
+    public func skillFileSavedAt(
+        _ path: String, digest: String, agreed: LampSyncFileRecords, source: String,
+        deletedAt: Int64?, now: Int64
+    ) -> Int64? {
+        WorkspaceSkillStore.skillFileSavedAt(
+            path, digest: digest, agreed: agreed, source: source, deletedAt: deletedAt, now: now
+        )
     }
 }

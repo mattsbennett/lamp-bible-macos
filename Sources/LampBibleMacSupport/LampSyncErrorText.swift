@@ -51,3 +51,65 @@ public enum LampSyncErrorText {
         }
     }
 }
+
+/// Why the Mac's sync stopped, where the reason is the Mac's own: its
+/// settings, its keychain and the Move. The pass's own are core's
+/// (`LampSyncLibraryPass.PassError`).
+public enum LibrarySyncError: LocalizedError {
+    case providerNotConfigured
+    case folderNotConfigured
+    case invalidWebDAVURL
+    /// The keychain refused to hold the WebDAV password.
+    case passwordNotStored(OSStatus)
+    /// A password may be stored and could not be read.
+    case passwordNotRead(OSStatus)
+    /// Sources are only on the server, reached another way than this.
+    case offloadsHeldElsewhere
+    case missingRemoteRevision(String)
+    case archiveUnreadable
+    case libraryMovedOn
+    case oldLibraryNotKept(String)
+    case oldLibraryRefused
+    case notMovedYet
+
+    public var errorDescription: String? {
+        switch self {
+        case .providerNotConfigured: "Choose a sync provider first."
+        case .passwordNotStored(let status):
+            // Named rather than numbered where macOS has a name for it: the
+            // common causes are a locked login keychain or a denied prompt,
+            // and both have messages a person can act on.
+            """
+            Your password could not be saved to the keychain\
+            \(SecCopyErrorMessageString(status, nil).map { " (\($0))" } ?? " (error \(status))").
+            Sync is otherwise set up; unlock your login keychain and enter it again.
+            """
+        case .passwordNotRead(let status):
+            """
+            Your WebDAV password couldn't be read from the keychain\
+            \(SecCopyErrorMessageString(status, nil).map { " (\($0))" } ?? " (error \(status))").
+            Lamp didn't sync rather than connect without it. Unlock your login keychain and try again.
+            """
+        case .offloadsHeldElsewhere:
+            """
+            Some sources are only on the server, and Lamp is now set to reach it as \
+            a different account from the one they were put there as, so it didn't \
+            sync. Sign in as that account again, or download them first.
+            """
+        case .folderNotConfigured: "Choose an iCloud Drive or local folder for sync."
+        case .invalidWebDAVURL: "Enter a valid HTTP or HTTPS WebDAV folder URL."
+        case .archiveUnreadable:
+            "Sync stopped before publishing because the remote library could not be read. Publishing now would have written over it as though it were not there. Nothing was changed; try again."
+        case .missingRemoteRevision(let path):
+            "Sync stopped because the server did not provide an ETag for \(path)."
+        case .notMovedYet:
+            "This library is still in the older layout, so it was not synced. Move it to the new one from Sync settings, after updating Lamp Bible on your other devices."
+        case .libraryMovedOn:
+            "The library on the server changed after the last sync, so the move was not started. Nothing was changed. Sync Now again, then move."
+        case .oldLibraryRefused:
+            "The server wouldn't keep a copy of the old library, so the move was not started. Nothing was changed."
+        case .oldLibraryNotKept(let path):
+            "Lamp couldn't confirm a copy of the old library was kept on the server: “\(path)” there isn't it, so the move was not started. Nothing was changed. If that file is left from an earlier try, move it aside on the server, then move again."
+        }
+    }
+}

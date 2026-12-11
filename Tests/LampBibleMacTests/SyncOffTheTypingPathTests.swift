@@ -18,11 +18,23 @@ struct SyncOffTheTypingPathTests {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    /// Across the controller and the pass it hands the library to
-    /// (`LampSyncMacPass`), each on the main actor.
+    /// Core's pass, beside this repo, which the controller hands the
+    /// library to.
+    private func corePass() throws -> String {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("lamp-bible-core/Sources/LampCore/LampSyncLibraryPass.swift")
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// Across the controller and the pass it hands the library to (core's
+    /// `LampSyncLibraryPass`), each on the main actor.
     @Test func theSyncRecordsAreReadAndWrittenAwayFromTheMainThread() throws {
         let controller = try source("App/LibrarySyncController.swift")
-        let pass = try source("LampSyncMacPass.swift", in: "LampBibleMacSupport")
+        let pass = try corePass()
         let reads = [controller, pass].flatMap { $0.components(separatedBy: "LampSyncFileRecords.load(").dropLast() }
         #expect(reads.count == 2, "the records are read \(reads.count) times")
         for before in reads {
@@ -35,8 +47,13 @@ struct SyncOffTheTypingPathTests {
         #expect(pass.components(separatedBy: "await Self.saveRecords(records,").count == 3)
         let save = try #require(pass.range(of: "private static func saveRecords("))
         let body = pass[save.upperBound...].prefix(500)
-        #expect(body.contains("LampPendingWrites.shared.beginLasting()"), "a quit can land in the middle of a write")
-        #expect(body.contains("defer { LampPendingWrites.shared.endLasting() }"))
+        #expect(body.contains("hold.begin()"), "a quit can land in the middle of a write")
+        #expect(body.contains("defer { hold.end() }"))
+        // And the hold core is handed is the one quitting waits for.
+        let handed = try #require(controller.range(of: "holdWhileSavingRecords: .init("))
+        let hold = controller[handed.upperBound...].prefix(200)
+        #expect(hold.contains("begin: { LampPendingWrites.shared.beginLasting() }"))
+        #expect(hold.contains("end: { LampPendingWrites.shared.endLasting() }"))
         let detached = try #require(body.range(of: "Task.detached {"))
         #expect(body[detached.upperBound...].prefix(120).contains(".save(toLibraryAt:"), "the records are written on the main thread")
     }

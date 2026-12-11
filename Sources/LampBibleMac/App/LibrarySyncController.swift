@@ -1085,7 +1085,26 @@ final class LibrarySyncController: ObservableObject {
     var remoteCheckQuiet: TimeInterval = 15
     /// Every pass's start, finish and failure, kept by the system log rather
     /// than printed: a pass that never finishes left no trace otherwise.
-    private static let log = Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "sync")
+    private nonisolated static let log = Logger(subsystem: "com.neus.Lamp-Bible.macOS", category: "sync")
+
+    /// Core's pass's lines, in this log: the message public, the detail
+    /// private.
+    nonisolated static let coreLog: LampSyncLog = { level, message, detail in
+        let type: OSLogType = switch level {
+        case .info: .info
+        case .notice: .default
+        case .warning: .error
+        }
+        if let detail {
+            log.log(level: type, "\(message, privacy: .public) (\(detail, privacy: .private))")
+        } else {
+            log.log(level: type, "\(message, privacy: .public)")
+        }
+    }
+
+    /// The highlight set mapping as an older Mac kept it in its defaults,
+    /// which the pass seeds its records from.
+    private static let iOSHighlightModuleIDsBySetKey = "sync.webdav.iosHighlightModuleIDsBySet"
 
 
     /// The digests this session has taken, for the library it is open on.
@@ -1758,12 +1777,28 @@ extension LibrarySyncController {
         syncsWorkspaceFilesThisPass = syncsWorkspaceFiles
         statusMessage = "Syncing…"
         tookInLastPass = []
-        let result = try await LampSyncMacPass(
+        let account = accountOfThisPass
+        let root = library.rootURL
+        let fileManager = self.fileManager
+        let result = try await LampSyncLibraryPass(
             library: library, store: store, source: source, preferenceSource: preferenceSource,
             workspace: workspace, defaults: defaults, fileManager: fileManager,
-            syncsWorkspaceFiles: syncsWorkspaceFilesThisPass, account: accountOfThisPass,
-            digests: digestCache(forLibraryAt: library.rootURL),
-            observe: { [weak self] in self?.pendingObservation = $0 }
+            participant: LampSyncWorkspaceParticipant(
+                libraryRoot: root, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass, fileManager: fileManager
+            ),
+            digests: digestCache(forLibraryAt: root),
+            seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
+            log: Self.coreLog,
+            // A record of an upload lost to a quit reads, next pass, as
+            // someone else's copy, so quitting waits for the records.
+            holdWhileSavingRecords: .init(
+                begin: { LampPendingWrites.shared.beginLasting() },
+                end: { LampPendingWrites.shared.endLasting() }
+            ),
+            afterRemovingDecks: {
+                _ = try? LampPresentationDeckSync.pruneUnreferencedAssets(in: root, fileManager: fileManager)
+            },
+            observe: { [weak self] in self?.pendingObservation = ServerObservation($0, account: account) }
         ).run()
         if let merge = result.preferences {
             reportDisputedPreferences(merge)
