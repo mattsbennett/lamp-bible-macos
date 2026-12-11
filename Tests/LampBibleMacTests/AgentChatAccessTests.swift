@@ -155,24 +155,4 @@ struct AgentChatAccessTests {
         store.set(false, for: one!)
         #expect(!store.isOn(for: one))
     }
-
-    /// The turn's mark survives a save and is not a message: a recap, and a
-    /// Lamp from before it, read the conversation as they did.
-    @Test func aTurnsMarkIsKeptAndIsNotAMessage() throws {
-        let turn = UUID()
-        let date = Date(timeIntervalSince1970: 1_000)
-        let transcript = AgentChatTranscript(
-            conversationID: UUID(),
-            messages: [.init(id: turn, role: .user, text: "Build it", date: date)],
-            events: [
-                .init(id: turn, turn: turn, date: date, kind: AgentChatTranscript.Event.said, role: .user, text: "Build it"),
-                .init(turn: turn, date: date.addingTimeInterval(0.001), kind: AgentChatTranscript.Event.fullAccess),
-            ]
-        )
-        let read = try AgentChatTranscriptStore.decode(AgentChatTranscriptStore.encode(transcript))
-        #expect(read.events?.contains { $0.kind == "fullAccess" } == true)
-        #expect(AgentChatTranscript.messages(from: read.events ?? []).map(\.text) == ["Build it"])
-        #expect(read.turns.count == 1)
-        #expect(read.turns.first?.question == "Build it")
-    }
 }

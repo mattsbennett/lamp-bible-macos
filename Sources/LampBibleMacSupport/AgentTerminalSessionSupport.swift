@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LampCore
 import LampModuleKit
 
 // Terminal mode runs a provider's own interactive CLI, so Lamp never sees the
