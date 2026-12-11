@@ -64,16 +64,6 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
         )
     }
 
-    /// By the workspace's file ledger, which records what the last sync
-    /// held, read on its owner.
-    @WritingWorkspaceFiles
-    public func lastSyncHeld(document name: String, inFolder folder: String) async -> Bool {
-        let key = WorkspaceFileLedger.documentKey(name)
-        return WorkspaceFileLedger.load(in: workspace(folder)).synced.map { synced in
-            synced.keys.contains { WorkspaceFileLedger.normalized($0) == key }
-        } == true
-    }
-
     /// The editor's poll sees only that a file changed, and between a write
     /// and its provenance being recorded it would read a pass's work as the
     /// assistant's, marking the writer's own words from another device.
@@ -89,32 +79,6 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
         WorkspaceDocumentsTakenIn.shared.tookIn(text, at: path)
     }
 
-    /// Noted in the workspace's ledger, on its owner, so a source asked for
-    /// back at the same moment is not written over, and at the date core
-    /// read as the pass left it, not at the file as it is by now. Best
-    /// effort: a ledger that cannot be written leaves the next comparison to
-    /// find it.
-    @WritingWorkspaceFiles
-    public func didSync(document name: String, inFolder folder: String, modified: Date?) async {
-        let workspace = workspace(folder)
-        var ledger = WorkspaceFileLedger.load(in: workspace)
-        // A workspace a pass has just made has no baseline yet, and with
-        // none a document removed before the next export would never be
-        // seen to go: the first comparison only records what is there.
-        if ledger.synced == nil, let files = try? LampWorkspaceSync.workspaceFiles(in: workspace, fileManager: fileManager) {
-            ledger.noteChanges(present: files.mapValues(\.modified))
-        }
-        ledger.noteSynced(
-            WorkspaceFileLedger.documentKey(name),
-            modified: modified.map(WorkspaceFileLedger.milliseconds)
-        )
-        try? ledger.save(in: workspace)
-    }
-
-    private func workspace(_ folder: String) -> URL {
-        documentsRoot.appendingPathComponent(folder, isDirectory: true)
-    }
-
     // MARK: - What a pass gathers
 
     /// By the workspace exporter, which knows the published shape
@@ -125,29 +89,5 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
             inLibraryAt: libraryRoot, stagingIn: folder,
             includingWorkspaceFiles: syncsWorkspaceFiles, fileManager: fileManager
         )
-    }
-
-    /// Read from each workspace's ledger, never from what is missing: absence
-    /// is not a fact about intent.
-    @WritingWorkspaceFiles
-    public func offloadedSources() async -> Set<String> {
-        LampWorkspaceSync.offloadedSources(inLibraryAt: libraryRoot, fileManager: fileManager)
-    }
-
-    /// The revisions compaction folded into the one that replaced them.
-    @WritingWorkspaceFiles
-    public func membersHeldWithoutAFile(members: [String], heldAsFiles: Set<String>) async -> Set<String> {
-        LampWorkspaceSync.revisionMembersHeldWithoutAFile(
-            members: members, heldAsFiles: heldAsFiles, inLibraryAt: libraryRoot, fileManager: fileManager
-        )
-    }
-
-    public func namesASource(_ path: String) -> Bool {
-        LampWorkspaceSync.namesAsource(path)
-    }
-
-    @WritingWorkspaceFiles
-    public func sourceAttachmentTimes() async -> [String: Int64] {
-        LampWorkspaceSync.sourceAttachmentTimes(inLibraryAt: libraryRoot, fileManager: fileManager)
     }
 }

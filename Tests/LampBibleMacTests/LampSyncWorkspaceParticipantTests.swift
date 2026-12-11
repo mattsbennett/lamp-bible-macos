@@ -6,9 +6,9 @@ import Testing
 
 /// A writing's documents through core's `LampSyncLibrarySide` and the Mac's
 /// workspaces (`LampSyncWorkspaceParticipant`): where a document lands, the
-/// copy kept when both sides changed it, and the ledger that says a document
-/// deleted here stays deleted. Core holds the order the participant is told
-/// things in (`LampSyncLibrarySideTests`); this holds the Mac's answers.
+/// copy kept when both sides changed it, and what the editor records about
+/// the bodies a pass wrote. Core holds the order and the ledger in
+/// `LampSyncLibrarySideTests`.
 struct LampSyncWorkspaceParticipantTests {
     private func makeLibrary() throws -> (library: LampLibrary, root: URL, workspace: URL) {
         let root = FileManager.default.temporaryDirectory
@@ -78,26 +78,6 @@ struct LampSyncWorkspaceParticipantTests {
         let latin1 = Data("Caf\u{E9}".data(using: .isoLatin1)!)
         LampSyncWorkspaceParticipant(libraryRoot: FileManager.default.temporaryDirectory).willTakeIn(latin1, at: path)
         #expect(WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: path) == nil, "no lossy baseline")
-    }
-
-    /// Trashed by the writer after a pass put it there and before the pass
-    /// noted it synced: still held at the last sync, so the next export sees
-    /// the writer's deletion and publishes it, rather than the pass taking
-    /// the document back.
-    @Test func aDocumentTrashedBeforeItIsNotedSyncedStaysTheWritersDeletion() async throws {
-        let (_, root, _) = try makeLibrary()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let participant = LampSyncWorkspaceParticipant(libraryRoot: root)
-        let folder = "w-\(UUID().uuidString)"
-        let landed = Date(timeIntervalSince1970: 1_700_000_000)
-        try FileManager.default.createDirectory(
-            at: participant.documentsRoot.appendingPathComponent(folder, isDirectory: true),
-            withIntermediateDirectories: true
-        )
-
-        await participant.didSync(document: "outline.md", inFolder: folder, modified: landed)
-
-        #expect(await participant.lastSyncHeld(document: "outline.md", inFolder: folder))
     }
 
     /// A document arrives into the writing's workspace, where the editor's

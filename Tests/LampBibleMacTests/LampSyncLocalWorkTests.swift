@@ -129,7 +129,7 @@ struct LampSyncLocalWorkTests {
     /// reading that counted those would find work left behind by every pass,
     /// and this Mac would sync, notice its own writing, and sync again for as
     /// long as the app stayed open.
-    @Test func whatAPassWritesBesideAWorkspaceIsNotWork() throws {
+    @Test func whatAPassWritesBesideAWorkspaceIsNotWork() async throws {
         let library = try makeLibrary()
         defer { try? fileManager.removeItem(at: library) }
         let workspace = library.appendingPathComponent("AgentWorkspaces/Writing/Advent")
@@ -137,7 +137,7 @@ struct LampSyncLocalWorkTests {
 
         var ledger = WorkspaceFileLedger.load(in: workspace)
         ledger.noteChanges(present: ["Documents/notes.md": 1])
-        try ledger.save(in: workspace)
+        try await ledger.save(in: workspace)
         try write("{}", to: workspace.appendingPathComponent(".lamp/revisions/1.json"))
         try write("{}", to: workspace.appendingPathComponent(".lamp/native-chat-claude.json"))
 

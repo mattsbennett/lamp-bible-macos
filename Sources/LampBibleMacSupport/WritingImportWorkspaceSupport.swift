@@ -235,6 +235,7 @@ public enum WritingImportWorkspaceFiles {
     /// next pass. A failure throws, and the undo keeps its record and says
     /// so; asked again, it finds the source gone and records nothing, so a
     /// published source comes back on the next pass rather than be lost.
+    @WritingWorkspaceFiles
     private static func recordRemoval(
         of name: String, in workspace: URL, ledger: inout WorkspaceFileLedger, libraryRootURL: URL
     ) throws {

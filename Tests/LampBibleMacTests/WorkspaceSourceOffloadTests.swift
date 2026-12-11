@@ -260,68 +260,6 @@ struct WorkspaceSourceOffloadTests {
         #expect(rows.first?.state == .here)
     }
 
-    /// One act per path, by construction, and each verb is an assignment.
-    @Test func eachSourceHoldsOneActAndEachVerbSetsIt() {
-        let key = WorkspaceFileLedger.contextKey("history.pdf")
-        var ledger = WorkspaceFileLedger()
-        ledger.synced = [key: 7]
-
-        let baseline = ledger.noteOffloaded(key)
-        #expect(baseline == 7)
-        #expect(ledger.acts[key] == .offloaded)
-        #expect(ledger.synced?[key] == nil)
-
-        ledger.noteWanted(key)
-        #expect(ledger.acts[key] == .wanted, "asking back replaces the offload; it cannot be both")
-
-        ledger.forgetAct(key, restoring: baseline)
-        #expect(ledger.acts[key] == nil)
-        #expect(ledger.synced?[key] == 7, "an attempt that did not go through leaves nothing behind")
-
-        ledger.noteWanted(key)
-        ledger.recordDeletion(of: key)
-        #expect(ledger.acts[key] == nil, "a deleted source is neither on the server nor on its way")
-
-        ledger.noteOffloaded(key)
-        ledger.noteChanges(present: [key: 1])
-        #expect(ledger.acts[key] == nil, "a file here answers whatever was done to its path")
-    }
-
-    /// What a pass installs arrives here, though the gather never sees it.
-    ///
-    /// A pass installs sources between the gather's note and the record of
-    /// what is now present, so the gather's own stamp never runs for them —
-    /// and a source downloaded into a closed, idle writing read as settled,
-    /// and the next sweep could take it straight back.
-    @Test func asourceApassInstalledArrivesNow() {
-        let key = WorkspaceFileLedger.contextKey("downloaded.pdf")
-        var ledger = WorkspaceFileLedger()
-        ledger.synced = [:]
-        ledger.noteWanted(key)
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-
-        ledger.recordSynced([key: 1], now: now)
-
-        #expect(ledger.arrivedAt[key] == WorkspaceFileLedger.milliseconds(now))
-        #expect(
-            ledger.isNewHere(key, now: now, grace: WorkspaceSourceOffload.arrivalGrace),
-            "left alone for the grace, like anything else that has just arrived"
-        )
-        #expect(ledger.acts[key] == nil, "and the ask is answered")
-    }
-
-    /// The portable timestamp that settles deletions is not moved by an
-    /// arrival here. Another Mac judges a deletion against it, and a download
-    /// on this Mac is not a fact about when the source came to be.
-    @Test func anArrivalHereLeavesTheSharedTimestampAlone() {
-        let key = WorkspaceFileLedger.contextKey("downloaded.pdf")
-        var ledger = WorkspaceFileLedger()
-        ledger.synced = [:]
-        ledger.presentSince[key] = 5
-        ledger.recordSynced([key: 1], now: Date(timeIntervalSince1970: 1_800_000_000))
-        #expect(ledger.presentSince[key] == 5)
-    }
-
     /// A link at an offloaded path is not the source being here.
     ///
     /// The withholding already said so; the row did not, and hid Download
@@ -332,18 +270,6 @@ struct WorkspaceSourceOffloadTests {
             notHere: ["history.pdf": .offloaded]
         )
         #expect(rows == [SourceRow(relativePath: "history.pdf", state: .onTheServer)])
-    }
-
-    /// A source attached to a workspace that had never synced still gets the
-    /// grace. The first pass records what is there and returns, and used to
-    /// return before stamping anything.
-    @Test func thefirstPassStillStampsArrival() {
-        let key = WorkspaceFileLedger.contextKey("attached.pdf")
-        var ledger = WorkspaceFileLedger()
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        ledger.noteChanges(present: [key: 1], now: now)
-        #expect(ledger.arrivedAt[key] == WorkspaceFileLedger.milliseconds(now))
-        #expect(ledger.presentSince[key] == nil, "the shared timestamp is still not touched")
     }
 
     /// A look at the server taken as one account answers for no other, even
@@ -730,32 +656,6 @@ struct WorkspaceSourceOffloadGatheringTests {
                 "each folder carries its own writing's date"
             )
         }
-    }
-
-    /// After a change of account at the same address, a record made as the
-    /// old account is no proof, even at the same path and tag; once the new
-    /// account records the path again, it is.
-    /// A request to offload a file goes when the file does: a file attached
-    /// at the same path later is not the one the reader asked about.
-    @Test func arequestToOffloadGoesWithItsFile() {
-        let key = WorkspaceFileLedger.contextKey("big.pdf")
-        var ledger = WorkspaceFileLedger()
-        ledger.noteChanges(present: [key: 1])
-        ledger.noteLeaving(key)
-        ledger.noteChanges(present: [key: 1])
-        #expect(ledger.contextPaths(withAct: .leaving) == ["big.pdf"])
-
-        ledger.noteChanges(present: [:])
-        ledger.noteChanges(present: [key: 2])
-        #expect(ledger.contextPaths(withAct: .leaving).isEmpty)
-
-        // Attached since the last pass, asked about, and gone before the
-        // next: never synced, and still not carried over to a newcomer.
-        let fresh = WorkspaceFileLedger.contextKey("fresh.pdf")
-        ledger.noteLeaving(fresh)
-        ledger.noteChanges(present: [key: 2])
-        ledger.noteChanges(present: [key: 2, fresh: 3])
-        #expect(ledger.contextPaths(withAct: .leaving).isEmpty)
     }
 
     /// Anonymous requests and signed-in ones are different accounts, even

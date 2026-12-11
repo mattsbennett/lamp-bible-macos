@@ -224,7 +224,7 @@ struct WritingImportWorkspaceTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         var ledger = WorkspaceFileLedger()
         ledger.acts[WorkspaceFileLedger.contextKey("research/flood.txt")] = .offloaded
-        try ledger.save(in: f.workspaceURL)
+        try await ledger.save(in: f.workspaceURL)
         let plan = try await plan(f)
         #expect(plan.items[1].workspace?.files.map(\.plan) == [.add, .nameTaken, .add])
     }
@@ -282,7 +282,7 @@ struct WritingImportWorkspaceTests {
         try FileManager.default.removeItem(at: f.workspaceURL.appendingPathComponent("context/research/maps/ararat.pdf"))
         var ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
         ledger.acts[WorkspaceFileLedger.contextKey("research/maps/ararat.pdf")] = .offloaded
-        try ledger.save(in: f.workspaceURL)
+        try await ledger.save(in: f.workspaceURL)
         let first = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
         #expect(first.keptFiles == ["research/maps/ararat.pdf was let go to the server since the import, so it was left there."])
         #expect(first.kept == ["The Days of Noah"])
@@ -291,7 +291,7 @@ struct WritingImportWorkspaceTests {
         // writing goes on the next undo.
         ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
         ledger.acts = [:]
-        try ledger.save(in: f.workspaceURL)
+        try await ledger.save(in: f.workspaceURL)
         #expect(try await f.workspace.workspaceHoldsFiles(writingID: "days-of-noah") == false)
         let second = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
         #expect(second.undone == ["The Days of Noah"])
@@ -459,7 +459,7 @@ struct WritingImportWorkspaceTests {
         // Published, then gone from this Mac by other means.
         var ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
         ledger.synced = [WorkspaceFileLedger.contextKey("research/flood.txt"): 1]
-        try ledger.save(in: f.workspaceURL)
+        try await ledger.save(in: f.workspaceURL)
         try FileManager.default.removeItem(at: f.workspaceURL.appendingPathComponent("context/research/flood.txt"))
         let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
         #expect(undone.goneFiles == ["research/flood.txt"])

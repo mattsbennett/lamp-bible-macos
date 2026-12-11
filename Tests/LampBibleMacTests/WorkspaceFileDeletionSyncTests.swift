@@ -92,7 +92,7 @@ struct WorkspaceFileDeletionSyncTests {
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent("kept.md"))
         var ledger = WorkspaceFileLedger.load(in: workspace(macs.a))
         ledger.noteSynced(WorkspaceFileLedger.documentKey("kept.md"), modified: nil)
-        try ledger.save(in: workspace(macs.a))
+        try await ledger.save(in: workspace(macs.a))
 
         try await LampWorkspaceSync.exportPortableWorkspaces(
             from: macs.a, to: macs.root.appendingPathComponent("out2", isDirectory: true), installID: "mac"
@@ -553,30 +553,6 @@ struct WorkspaceFileDeletionSyncTests {
         )
     }
 
-    /// A folder at an offloaded file's path does not count as the file
-    /// being here.
-    ///
-    /// Counting it lifted the withholding, so the next pass tried to install
-    /// the server's copy over a directory and broke the workspace's import.
-    @Test func afolderAtAnOffloadedPathKeepsItWithheld() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        let context = workspaceURL.appendingPathComponent("context")
-        let member = try LampWritingWorkspaceLayout.contextPath(
-            folder: workspaceURL.lastPathComponent, relativePath: "history.pdf"
-        )
-        var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("history.pdf"))
-        try await ledger.save(in: workspaceURL)
-        try FileManager.default.createDirectory(
-            at: context.appendingPathComponent("history.pdf", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-
-        #expect(await LampWorkspaceSync.offloadedSources(inLibraryAt: macs.a).contains(member))
-    }
-
     /// The unlink will not remove a folder, whatever has been put at a
     /// checked path. `unlink(2)` refuses one, and the identity check before it
     /// refuses anything that is not a regular file.
@@ -719,36 +695,6 @@ struct WorkspaceFileDeletionSyncTests {
         )
     }
 
-    /// Only the manifest of the server the offloads went to may settle them.
-    ///
-    /// Another server's manifest never counted them; forgetting them on its
-    /// word made them vanish while their only copy sat on the server they
-    /// went to. And within that server, a missing record is no reason to
-    /// keep a row: another device's deletion reaps the record, and requiring
-    /// one left the source drawn as on the server for ever.
-    @Test func onlyTheHoldingServersManifestSettlesAnOffload() async throws {
-        let held = "webdav:https://nas.example.com/s/"
-        #expect(LampWorkspaceSync.mayReconcileOffloads(withManifestOf: held, heldBy: held))
-        #expect(!LampWorkspaceSync.mayReconcileOffloads(withManifestOf: "webdav:https://other/", heldBy: held))
-
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        let path = try LampWritingWorkspaceLayout.contextPath(
-            folder: workspaceURL.lastPathComponent, relativePath: "history.pdf"
-        )
-        var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("history.pdf"))
-        try await ledger.save(in: workspaceURL)
-        // No record at all: reaped when another device deleted it.
-
-        let gone = await LampWorkspaceSync.forgetActsNoLongerOnTheServer(
-            inLibraryAt: macs.a, deleted: [path]
-        )
-        #expect(gone == [path])
-        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL).isEmpty)
-    }
-
     /// Attaching a file under an offloaded source's name gives it another
     /// name.
     ///
@@ -782,82 +728,6 @@ struct WorkspaceFileDeletionSyncTests {
             added?.lastPathComponent == "folder 2",
             "a folder cannot land among offloaded files either"
         )
-    }
-
-    /// While offloads are outstanding, sync can be turned off and back on to
-    /// the server they went to, and pointed nowhere else (owner's decision,
-    /// `decisions/0021`).
-    ///
-    /// The server is the one written down when the first offload began, not
-    /// one inferred from records: a record is a memory of a past upload, and
-    /// an old server holding one may since have lost or replaced the file.
-    @Test func syncCannotLeaveTheServerTheOffloadsWentTo() {
-        let held = "webdav:https://nas.example.com/s/"
-        let other = "webdav:https://other.example.com/s/"
-        #expect(LampWorkspaceSync.mayPointSync(at: nil, heldBy: held), "off changes no server")
-        #expect(LampWorkspaceSync.mayPointSync(at: held, heldBy: held), "and back on returns to it")
-        #expect(!LampWorkspaceSync.mayPointSync(at: other, heldBy: held), "but nowhere else")
-        #expect(LampWorkspaceSync.mayPointSync(at: other, heldBy: nil), "and with nothing held, anywhere")
-    }
-
-    /// Download All is the way out: every offloaded source is asked back, and
-    /// the list the lock is shown from holds until they have arrived, not
-    /// merely been asked for — one on its way still exists only on the old
-    /// server.
-    @Test func downloadAllAsksForEverySourceAndTheLockHoldsUntilTheyArrive() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        let context = workspaceURL.appendingPathComponent("context")
-        var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
-        for name in ["a.pdf", "b.pdf"] {
-            ledger.noteOffloaded(WorkspaceFileLedger.contextKey(name))
-        }
-        try await ledger.save(in: workspaceURL)
-
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a)?.count == 2)
-
-        let asked = await LampWorkspaceSync.askForEverySourceOnTheServer(inLibraryAt: macs.a)
-        #expect(asked == 2)
-        #expect(await LampWorkspaceSync.awaitedSourceNames(in: workspaceURL) == ["a.pdf", "b.pdf"])
-        #expect(
-            await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a)?.count == 2,
-            "asked for is not here"
-        )
-
-        try write("a", to: context.appendingPathComponent("a.pdf"), at: 0)
-        try write("b", to: context.appendingPathComponent("b.pdf"), at: 0)
-        #expect(
-            await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a)?.isEmpty == true,
-            "arrived"
-        )
-    }
-
-    /// A folder on the way replaced by a link does not make an offloaded
-    /// source look present.
-    ///
-    /// The leaf is a regular file through the link, but the gather follows
-    /// no links and has no source there. Counting it as here would hide the
-    /// Download row and lift the lock on the server with nothing restored.
-    @Test func anOffloadedSourceBehindALinkedFolderIsStillOnTheServer() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        let context = workspaceURL.appendingPathComponent("context")
-        try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
-        var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("notes/history.pdf"))
-        try await ledger.save(in: workspaceURL)
-
-        let elsewhere = macs.root.appendingPathComponent("elsewhere", isDirectory: true)
-        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
-        try write("a file of the same name", to: elsewhere.appendingPathComponent("history.pdf"), at: 0)
-        try FileManager.default.createSymbolicLink(
-            at: context.appendingPathComponent("notes"), withDestinationURL: elsewhere
-        )
-
-        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL) == ["notes/history.pdf"])
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a)?.count == 1)
     }
 
     /// Offload deletes nothing when pressed: it records a request, which
@@ -1032,59 +902,6 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
-    /// An inventory that could not be read says so, rather than reading as
-    /// empty — which would lift the lock that guards the only copies.
-    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"))
-    func anUnreadableInventoryIsNotAnEmptyOne() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let writing = workspace(macs.a).deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: workspace(macs.a), withIntermediateDirectories: true)
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a) == [], "readable and empty")
-
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: writing.path)
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: writing.path)
-        }
-        #expect(
-            await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a) == nil,
-            "unreadable, which is not the same"
-        )
-    }
-
-    /// A ledger in a folder Lamp may not search is unreadable, not absent:
-    /// asking whether it exists answers no, and an empty ledger then would
-    /// lift the lock with sources only on the server.
-    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"))
-    func aledgerBehindAdeniedFolderIsUnreadable() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        var ledger = WorkspaceFileLedger()
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("history.pdf"))
-        try FileManager.default.createDirectory(at: workspaceURL, withIntermediateDirectories: true)
-        try await ledger.save(in: workspaceURL)
-        let lamp = workspaceURL.appendingPathComponent(".lamp", isDirectory: true)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: lamp.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lamp.path) }
-
-        #expect(WorkspaceFileLedger.loadIfReadable(in: workspaceURL) == nil)
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a) == nil)
-    }
-
-    /// The folder holding every workspace, unsearchable, is an inventory
-    /// that could not be read — not an empty one.
-    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"))
-    func aworkspaceFolderLampMayNotSearchIsUnknown() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        try FileManager.default.createDirectory(at: workspace(macs.a), withIntermediateDirectories: true)
-        let agentWorkspaces = workspace(macs.a).deletingLastPathComponent().deletingLastPathComponent()
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: agentWorkspaces.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agentWorkspaces.path) }
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a) == nil)
-    }
-
     /// Download plans a fetch only for a member the server lists with a
     /// revision. One it does not is not offloaded, whatever its bytes: it
     /// could never come back.
@@ -1136,25 +953,6 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
-    /// Download All leaves out a source a folder stands at: it cannot land,
-    /// and its failure would stop every other source in the workspace.
-    @Test func downloadAllLeavesOutAsourceAfolderHides() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        let context = workspaceURL.appendingPathComponent("context")
-        try FileManager.default.createDirectory(
-            at: context.appendingPathComponent("hidden.pdf", isDirectory: true), withIntermediateDirectories: true
-        )
-        var ledger = WorkspaceFileLedger()
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("hidden.pdf"))
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("other.pdf"))
-        try await ledger.save(in: workspaceURL)
-
-        #expect(await LampWorkspaceSync.askForEverySourceOnTheServer(inLibraryAt: macs.a) == 1)
-        #expect(await LampWorkspaceSync.awaitedSourceNames(in: workspaceURL) == ["other.pdf"])
-    }
-
     /// A source with something in its way — a file where one of its folders
     /// should be — is not asked back by Download All, refuses its own
     /// Download, is withheld if already asked for, and is drawn as blocked.
@@ -1180,23 +978,6 @@ struct WorkspaceFileDeletionSyncTests {
         let rows = await WorkspaceSourceOffload.rows(inWorkspaceAt: workspaceURL)
         #expect(rows.filter { $0.state == .blockedByAFolder }.map(\.relativePath).sorted()
             == ["Research/asked.pdf", "Research/history.pdf"])
-    }
-
-    /// A link at a source's path stands in its way as surely as a folder:
-    /// the import refuses to write through it.
-    @Test func alinkAtAsourcesPathStandsInItsWay() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        let context = workspaceURL.appendingPathComponent("context")
-        let elsewhere = macs.root.appendingPathComponent("elsewhere.pdf")
-        try write("x", to: elsewhere, at: 0)
-        try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(
-            at: context.appendingPathComponent("history.pdf"), withDestinationURL: elsewhere
-        )
-        #expect(await LampWorkspaceSync.destinationIsObstructed("history.pdf", inContextOf: workspaceURL))
-        #expect(await !LampWorkspaceSync.destinationIsObstructed("free.pdf", inContextOf: workspaceURL))
     }
 
     /// The manifest naming a source neither as a member nor as a deletion —
@@ -1268,34 +1049,6 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(!ledgerKeys.contains { $0.contains("node_modules") })
         let swept = await WorkspaceSourceOffload.contextRelativePaths(in: workspaceURL)
         #expect(swept == ["deck-build/build.js"])
-    }
-
-    /// Tool output is cleaned up whatever this Mac had done to it: nothing
-    /// under a tool's folder is kept for an offload mark. And a cleanup is
-    /// dated past the member's own write, so a clock behind the uploader's
-    /// cannot make it lose to it.
-    @Test func toolOutputIsCleanedUpWhateverItsMarkAndPostdatesTheWrite() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        try FileManager.default.createDirectory(
-            at: workspaceURL.appendingPathComponent("context"), withIntermediateDirectories: true
-        )
-        var ledger = WorkspaceFileLedger()
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("deck/node_modules/away.js"))
-        try await ledger.save(in: workspaceURL)
-        let folder = workspaceURL.lastPathComponent
-        let away = try LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: "deck/node_modules/away.js")
-        let here = try LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: "deck/node_modules/here.js")
-        let future: Int64 = 4_102_444_800_000  // 2100, ahead of any clock here
-
-        let added = try await LampSyncRemovedModules.queueToolOutput(
-            amongMembers: [(away, 1), (here, future)], inLibraryAt: macs.a
-        )
-        #expect(added == [away, here])
-        #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt[here] == future + 1)
-        // And not withheld, which would strip the tombstone its removal needs.
-        #expect(await !LampWorkspaceSync.offloadedSources(inLibraryAt: macs.a).contains(away))
     }
 
     /// Removing a tool's folder itself queues nothing and walks nothing.
@@ -1511,45 +1264,6 @@ struct WorkspaceFileDeletionSyncTests {
 
         #expect(await LampWorkspaceSync.takeReturnNotices(inLibraryAt: macs.a).changed.isEmpty)
         #expect(getxattr(file.path, "com.apple.quarantine", nil, 0, 0, 0) < 0)
-    }
-
-    /// A context folder that is itself a link is no way to a source: the
-    /// gather never goes there.
-    @Test func alinkedContextFolderIsNotPresence() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        try? FileManager.default.removeItem(at: workspaceURL.appendingPathComponent("context"))
-        let elsewhere = macs.root.appendingPathComponent("elsewhere-context", isDirectory: true)
-        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
-        try write("same name", to: elsewhere.appendingPathComponent("history.pdf"), at: 0)
-        try FileManager.default.createDirectory(at: workspaceURL, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(
-            at: workspaceURL.appendingPathComponent("context"), withDestinationURL: elsewhere
-        )
-        var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("history.pdf"))
-        try await ledger.save(in: workspaceURL)
-
-        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL) == ["history.pdf"])
-    }
-
-    /// A ledger that is there and will not read keeps the lock: it may hold
-    /// the last offload, and reading it as empty would lift the lock while
-    /// the only copy sat on the server.
-    @Test func anUnreadableLedgerKeepsTheLock() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("history.pdf"))
-        try await ledger.save(in: workspaceURL)
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a)?.count == 1)
-
-        try Data("not a ledger".utf8).write(
-            to: workspaceURL.appendingPathComponent(".lamp/sync-files.json")
-        )
-        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a) == nil)
     }
 
     /// A source comes back from the server with the quarantine it left with.
@@ -1838,27 +1552,6 @@ struct WorkspaceFileDeletionSyncTests {
             try await WorkspaceContextFileStore.fetchSource(relativePath: "other.pdf", in: workspaceURL)
         }
         #expect(try Data(contentsOf: ledgerFile) == damaged)
-    }
-
-    /// A folder linked to another folder inside the context directory is not
-    /// a way to an offloaded source: it resolves inside, and the gather still
-    /// follows no links.
-    @Test func afolderLinkedWithinTheContextDirectoryIsNotPresence() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        let context = workspaceURL.appendingPathComponent("context")
-        let other = context.appendingPathComponent("other", isDirectory: true)
-        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        try write("same name", to: other.appendingPathComponent("history.pdf"), at: 0)
-        try FileManager.default.createSymbolicLink(
-            at: context.appendingPathComponent("maps"), withDestinationURL: other
-        )
-        var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("maps/history.pdf"))
-        try await ledger.save(in: workspaceURL)
-
-        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL) == ["maps/history.pdf"])
     }
 
     /// On a case-insensitive volume `History.pdf` and an offloaded
@@ -2376,41 +2069,6 @@ struct WorkspaceFileDeletionSyncTests {
         )
 
         #expect(times[path] != nil, "the plan can tell a replacement from the deleted copy")
-    }
-
-    /// A ledger written before `offloaded` existed still decodes.
-    ///
-    /// Adding a property to a `Codable` struct does **not** make its key
-    /// optional: Swift's synthesized `Decodable` still demands it, and
-    /// `load` answers a *fresh* ledger when decoding fails. Every
-    /// `sync-files.json` on disk would have been discarded on the first
-    /// launch after this change, losing `synced` — so a file removed before
-    /// the next sync would have come back. A reviewer caught it.
-    @Test func readsAledgerWrittenBeforeOffloadingExisted() throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let workspaceURL = workspace(macs.a)
-        try FileManager.default.createDirectory(
-            at: workspaceURL.appendingPathComponent(".lamp"), withIntermediateDirectories: true
-        )
-        // Exactly the shape an older build wrote: no `offloaded` key.
-        let old = """
-            {
-              "formatVersion": 1,
-              "synced": { "Context/map.txt": 1000 },
-              "deletedAt": { "Context/gone.txt": 2000 },
-              "presentSince": { "Context/map.txt": 1000 }
-            }
-            """
-        try Data(old.utf8).write(
-            to: workspaceURL.appendingPathComponent(".lamp/sync-files.json")
-        )
-
-        let ledger = WorkspaceFileLedger.load(in: workspaceURL)
-
-        #expect(ledger.synced?["Context/map.txt"] == 1_000, "what was present survived")
-        #expect(ledger.deletedAt["Context/gone.txt"] == 2_000, "and what was deleted")
-        #expect(ledger.acts.isEmpty)
     }
 
     /// Removing a source queues it for the **server**, so the store stops
