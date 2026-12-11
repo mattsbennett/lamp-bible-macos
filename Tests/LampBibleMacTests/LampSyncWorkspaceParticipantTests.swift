@@ -70,6 +70,16 @@ struct LampSyncWorkspaceParticipantTests {
         #expect(WorkspaceDocumentsTakenIn.shared.tookIn("An outline.", at: path))
     }
 
+    /// A body that is not UTF-8 is not recorded, since the editor does not
+    /// read it: a lossy reading would be the baseline a later review of the
+    /// file starts from.
+    @Test func aBodyThatIsNotUTF8IsNotRecorded() {
+        let path = "Workspaces/Writing/test-\(UUID().uuidString)/Documents/outline.md"
+        let latin1 = Data("Caf\u{E9}".data(using: .isoLatin1)!)
+        LampSyncWorkspaceParticipant(libraryRoot: FileManager.default.temporaryDirectory).willTakeIn(latin1, at: path)
+        #expect(WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: path) == nil, "no lossy baseline")
+    }
+
     /// Trashed by the writer after a pass put it there and before the pass
     /// noted it synced: still held at the last sync, so the next export sees
     /// the writer's deletion and publishes it, rather than the pass taking

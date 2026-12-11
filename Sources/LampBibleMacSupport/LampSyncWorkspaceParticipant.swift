@@ -87,12 +87,14 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     /// assistant's, marking the writer's own words from another device.
     ///
     /// Recorded as the editor reads the file, without a byte-order mark, so
-    /// a body that begins with one is still recognised as the pass's.
+    /// a body that begins with one is still recognised as the pass's; and
+    /// not at all where it is not UTF-8, which the editor does not read, so
+    /// no lossy reading of it becomes the baseline a later review starts from.
     public func willTakeIn(_ body: Data, at path: String) {
         let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
-        WorkspaceDocumentsTakenIn.shared.tookIn(
-            body.starts(with: mark) ? Data(body.dropFirst(mark.count)) : body, at: path
-        )
+        let text = body.starts(with: mark) ? Data(body.dropFirst(mark.count)) : body
+        guard String(data: text, encoding: .utf8) != nil else { return }
+        WorkspaceDocumentsTakenIn.shared.tookIn(text, at: path)
     }
 
     /// Noted in the workspace's ledger, on its owner, so a source asked for
