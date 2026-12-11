@@ -108,6 +108,25 @@ struct WorkspaceFileOwnershipTests {
             publicOnly: true,
             outsideTheOwner: [:]
         ),
+        Surface(
+            label: "LampWorkspaceSync extension",
+            file: "Sources/LampBibleMacSupport/SyncSupport.swift",
+            declaration: "extension LampWorkspaceSync",
+            publicOnly: true,
+            outsideTheOwner: [
+                "namesAsource": "reads a published path after the gather has described the workspace, opening nothing",
+                "mayReconcileOffloads": "compares two server names it is handed and opens nothing",
+                "mayPointSync": """
+                    compares two server names it is handed and opens nothing. Settings call it on the main actor \
+                    as a change is made, and a hop to the owner there would cost a frame.
+                    """,
+                "claimableRevisionMembers": """
+                    compares two sets of paths it is handed and opens nothing. Its name is distinct from \
+                    revisionMembersHeldWithoutAFile, which reads the workspace's history on the owner. \
+                    This test exempts by name, so an overload would exempt the reader too.
+                    """,
+            ]
+        ),
     ]
 
     private static func source(_ relativePath: String) throws -> String {
