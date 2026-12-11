@@ -79,7 +79,9 @@ struct WorkspaceFileDeletionSyncTests {
         let macs = try Macs(devotional: devotional)
         defer { macs.remove() }
         let decomposed = "Ro\u{308}mer.md"
+        let leadingMark = "\u{301}outline.md"
         try write("outline", to: workspace(macs.a).appendingPathComponent("outline.md"), at: 0)
+        try write("marked", to: workspace(macs.a).appendingPathComponent(leadingMark), at: 0)
         try write("notes", to: workspace(macs.a).appendingPathComponent(decomposed), at: 0)
         try write("kept", to: workspace(macs.a).appendingPathComponent("kept.md"), at: 0)
         let outgoing = macs.root.appendingPathComponent("out", isDirectory: true)
@@ -87,6 +89,7 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.isEmpty)
 
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent("outline.md"))
+        try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent(leadingMark))
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent(decomposed))
         // Removed by a pass carrying out another device's deletion.
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent("kept.md"))
@@ -100,6 +103,7 @@ struct WorkspaceFileDeletionSyncTests {
         let recorded = Set(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.keys)
         #expect(recorded == [
             try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: "outline.md"),
+            try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: leadingMark),
             try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: "R\u{F6}mer.md"),
         ])
     }
@@ -2069,6 +2073,13 @@ struct WorkspaceFileDeletionSyncTests {
         )
 
         #expect(times[path] != nil, "the plan can tell a replacement from the deleted copy")
+    }
+
+    @Test func aRemovedSourcesMemberKeepsItsLeadingMark() throws {
+        let name = "\u{301}history.pdf"
+        let key = WorkspaceFileLedger.contextKey(name)
+        let expected = try LampWritingWorkspaceLayout.contextPath(folder: devotional, relativePath: name)
+        #expect(WorkspaceContextFileStore.contextMember(forKey: key, folder: devotional) == expected)
     }
 
     /// Removing a source queues it for the **server**, so the store stops

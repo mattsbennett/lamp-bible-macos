@@ -558,10 +558,8 @@ public enum LampWorkspaceSync {
     static func recordDocumentDeletions(
         _ keys: [String], inWorkspace workspace: URL, libraryRoot: URL, fileManager: FileManager
     ) throws {
-        let prefix = WorkspaceFileLedger.documentKey("")
         let paths = keys.compactMap { key -> String? in
-            guard key.hasPrefix(prefix) else { return nil }
-            let name = String(key.dropFirst(prefix.count))
+            guard let name = WorkspaceFileLedger.documentName(forKey: key) else { return nil }
             // Never one still there, however its name is spelled.
             guard !fileManager.fileExists(atPath: workspace.appendingPathComponent(name).path) else { return nil }
             return try? LampWritingWorkspaceLayout.documentPath(folder: workspace.lastPathComponent, name: name)

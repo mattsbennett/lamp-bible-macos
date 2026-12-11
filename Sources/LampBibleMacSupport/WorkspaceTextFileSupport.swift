@@ -217,12 +217,7 @@ public enum WorkspaceContextFileStore {
         // two would leave an offloaded child gone from the list with nothing
         // telling the server, and the lock on where sync points free to lift.
         let folder = workspaceURL.lastPathComponent
-        let members = allKeys.compactMap { key -> String? in
-            let relative = String(key.dropFirst(WorkspaceFileLedger.contextKey("").count))
-            return try? LampWritingWorkspaceLayout.contextPath(
-                folder: folder, relativePath: relative
-            )
-        }
+        let members = allKeys.compactMap { contextMember(forKey: $0, folder: folder) }
         if !members.isEmpty {
             let now = WorkspaceFileLedger.milliseconds(Date())
             try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL, fileManager: fileManager) { removed in
@@ -232,6 +227,11 @@ public enum WorkspaceContextFileStore {
 
         for key in allKeys { ledger.recordDeletion(of: key) }
         try ledger.save(in: workspaceURL)
+    }
+
+    static func contextMember(forKey key: String, folder: String) -> String? {
+        guard let relative = WorkspaceFileLedger.contextPath(forKey: key) else { return nil }
+        return try? LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: relative)
     }
 
     /// The published keys of every regular file at or under `item`.
