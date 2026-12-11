@@ -305,7 +305,6 @@ extension WorkspaceSourceOffload {
         fileManager: FileManager = .default
     ) -> [String] {
         let context = workspace.appendingPathComponent("context", isDirectory: true)
-        let prefix = context.standardizedFileURL.path + "/"
         guard let enumerator = fileManager.enumerator(
             at: context, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
         ) else { return [] }
@@ -326,10 +325,8 @@ extension WorkspaceSourceOffload {
                 continue
             }
             guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            let path = file.standardizedFileURL.path
-            guard path.hasPrefix(prefix) else { continue }
-            let relative = String(path.dropFirst(prefix.count))
-            if !relative.isEmpty { paths.append(relative) }
+            guard let relative = LampPath.relativePath(of: file, under: context) else { continue }
+            paths.append(relative)
         }
         return paths.sorted()
     }
@@ -494,12 +491,12 @@ public struct VerifiedSource: Equatable, Sendable {
     /// and `AT_SYMLINK_NOFOLLOW` guard only the last component, so a folder
     /// on the way moved out and replaced by a link would otherwise lead the
     /// unlink to the same file in its new place (`decisions/0012`).
-    let resolvedContext: String
+    let resolvedContext: URL
 
     public var digest: String { read.digest }
 
     fileprivate init(
-        relativePath: String, file: URL, read: LampVerifiedFileRead, resolvedContext: String
+        relativePath: String, file: URL, read: LampVerifiedFileRead, resolvedContext: URL
     ) {
         self.relativePath = relativePath
         self.file = file
@@ -510,8 +507,8 @@ public struct VerifiedSource: Equatable, Sendable {
     /// Whether the file still resolves inside the context directory it was
     /// read in.
     var isStillInside: Bool {
-        LampWorkspaceSync.reachesWithoutALink(relativePath, under: URL(fileURLWithPath: resolvedContext))
-            && file.resolvingSymlinksInPath().path.hasPrefix(resolvedContext + "/")
+        LampWorkspaceSync.reachesWithoutALink(relativePath, under: resolvedContext)
+            && LampPath.relativePath(of: file.resolvingSymlinksInPath(), under: resolvedContext) != nil
     }
 
     /// Opens the source once and reads its identity and digest from that
@@ -523,9 +520,9 @@ public struct VerifiedSource: Equatable, Sendable {
     @WritingWorkspaceFiles
     static func verify(relativePath: String, inContext context: URL) -> VerifiedSource? {
         let file = context.appendingPathComponent(relativePath)
-        let resolvedContext = context.resolvingSymlinksInPath().path
+        let resolvedContext = context.resolvingSymlinksInPath()
         guard LampWorkspaceSync.reachesWithoutALink(relativePath, under: context),
-              file.resolvingSymlinksInPath().path.hasPrefix(resolvedContext + "/"),
+              LampPath.relativePath(of: file.resolvingSymlinksInPath(), under: resolvedContext) != nil,
               let read = try? LampVerifiedFileRead.read(file)
         else { return nil }
         return VerifiedSource(
@@ -662,7 +659,7 @@ extension WorkspaceSourceOffload {
                 // Under it, or **at** it: a folder that has taken an
                 // offloaded file's own path hides that source, and
                 // `removeContextItem` refuses over the path itself too.
-                let holds = notHere.keys.contains { $0 == path || $0.hasPrefix(path + "/") }
+                let holds = notHere.keys.contains { LampPath.components($0).first == path }
                 rows.append(SourceRow(relativePath: path, state: .folder(holdsSourcesNotHere: holds)))
             } else {
                 rows.append(SourceRow(

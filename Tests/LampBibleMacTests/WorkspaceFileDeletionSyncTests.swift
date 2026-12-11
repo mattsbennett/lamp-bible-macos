@@ -706,13 +706,14 @@ struct WorkspaceFileDeletionSyncTests {
     /// The disk shows the path free. Given it, the new file would have been
     /// published over the server's copy on the next pass — the reader's
     /// offloaded source overwritten by something else, unasked.
-    @Test func anAttachmentDoesNotTakeAnOffloadedSourcesName() async throws {
+    @Test(arguments: ["inside.pdf", "\u{FF9E}inside.pdf"])
+    func anAttachmentDoesNotTakeAnOffloadedSourcesName(_ child: String) async throws {
         let macs = try Macs(devotional: devotional)
         defer { macs.remove() }
         let workspaceURL = workspace(macs.a)
         var ledger = await WorkspaceFileLedger.load(in: workspaceURL)
         ledger.noteOffloaded(WorkspaceFileLedger.contextKey("notes.pdf"))
-        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("folder/inside.pdf"))
+        ledger.noteOffloaded(WorkspaceFileLedger.contextKey("folder/" + child))
         try await ledger.save(in: workspaceURL)
 
         let outside = macs.root.appendingPathComponent("incoming", isDirectory: true)
@@ -1628,7 +1629,9 @@ struct WorkspaceFileDeletionSyncTests {
 
     /// A folder holding a source that is only on the server is not removed:
     /// that would delete the only copy. Download it first (`decisions/0022`).
-    @Test func afolderHoldingAnOffloadedSourceWaitsForItsDownload() async throws {
+    @Test(arguments: ["offloaded.pdf", "\u{FF9E}offloaded.pdf"])
+    func afolderHoldingAnOffloadedSourceWaitsForItsDownload(_ child: String) async throws {
+        let relative = "notes/" + child
         let macs = try Macs(devotional: devotional)
         defer { macs.remove() }
         let workspaceURL = workspace(macs.a)
@@ -1636,29 +1639,29 @@ struct WorkspaceFileDeletionSyncTests {
         let notes = context.appendingPathComponent("notes", isDirectory: true)
         try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
         try write("kept", to: notes.appendingPathComponent("stays.pdf"), at: 0)
-        try write("gone", to: notes.appendingPathComponent("offloaded.pdf"), at: 0)
+        try write("gone", to: notes.appendingPathComponent(child), at: 0)
 
         let source = LampSyncFileRecords.webDAVSource(URL(string: "https://dav.example.com/s/")!)
         let offloadedPath = try LampWritingWorkspaceLayout.contextPath(
-            folder: workspaceURL.lastPathComponent, relativePath: "notes/offloaded.pdf"
+            folder: workspaceURL.lastPathComponent, relativePath: relative
         )
         var records = LampSyncFileRecords()
         records.recordUpload(
             offloadedPath, in: source,
             digest: try LampSyncContentRevision.digest(
-                forFileAt: notes.appendingPathComponent("offloaded.pdf")
+                forFileAt: notes.appendingPathComponent(child)
             ),
             revision: "\"r1\""
         )
         records.confirmRecorded([offloadedPath: "\"r1\""], in: source)
         try records.save(toLibraryAt: macs.a)
         _ = try await WorkspaceContextFileStore.offloadSources(
-            ["notes/offloaded.pdf"], in: workspaceURL, libraryRootURL: macs.a,
+            [relative], in: workspaceURL, libraryRootURL: macs.a,
             observation: everythingRecorded(in: source, library: macs.a),
             server: serverAsUploaded(in: source, library: macs.a)
         )
 
-        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL) == ["notes/offloaded.pdf"])
+        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL) == [relative])
 
         await #expect(throws: WorkspaceContextFileStore.OffloadError.waitsForDownload("notes")) {
             try await WorkspaceContextFileStore.removeContextItem(
@@ -1667,7 +1670,7 @@ struct WorkspaceFileDeletionSyncTests {
         }
         #expect(FileManager.default.fileExists(atPath: notes.appendingPathComponent("stays.pdf").path))
         #expect(await LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.isEmpty)
-        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL) == ["notes/offloaded.pdf"])
+        #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL) == [relative])
     }
 
     /// The server's copy is the proof: an offload goes only where the copy
@@ -2164,6 +2167,45 @@ struct WorkspaceFileDeletionSyncTests {
         )
 
         #expect(times[path] != nil, "the plan can tell a replacement from the deleted copy")
+    }
+
+    @Test(arguments: ["\u{FF9E}", "\u{1F3FB}"])
+    func aSourceKeepsItsExactPathThroughGatherAndMerge(_ first: String) async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let context = folder.appendingPathComponent("context", isDirectory: true)
+        let paths = [first + "history.pdf", first + "maps/" + first + "book.pdf"]
+        for path in paths { try write(path, to: context.appendingPathComponent(path), at: 0) }
+
+        let candidates = try await LampSyncLocalFiles.workspaceFiles(
+            inLibraryAt: macs.a, stagingIn: macs.root.appendingPathComponent("staging")
+        )
+        let swept = await WorkspaceSourceOffload.contextRelativePaths(in: folder)
+        for path in paths {
+            let member = "Workspaces/Writing/\(devotional)/Context/" + path
+            #expect(candidates.contains { $0.path.utf8.elementsEqual(member.utf8) })
+            #expect(swept.contains { $0.utf8.elementsEqual(path.utf8) })
+            let verified = try #require(await VerifiedSource.verify(relativePath: path, inContext: context))
+            #expect(verified.isStillInside)
+        }
+
+        try await macs.sync(from: macs.a, to: macs.b)
+        let received = await contextFiles(macs.b)
+        for path in paths {
+            #expect(received.contains { $0.utf8.elementsEqual(path.utf8) })
+            let file = workspace(macs.b).appendingPathComponent("context/" + path)
+            #expect(try Data(contentsOf: file) == Data(path.utf8))
+        }
+        for name in [paths[0], first + "maps"] {
+            try await WorkspaceContextFileStore.removeContextItem(
+                at: context.appendingPathComponent(name), from: folder, libraryRootURL: macs.a
+            )
+        }
+        let deleted = WorkspaceFileLedger.load(in: folder).deletedAt
+        for path in paths {
+            #expect(deleted.keys.contains { $0.utf8.elementsEqual(("Context/" + path).utf8) })
+        }
     }
 
     @Test func aLeadingMarkIsSkippedDuringGatherAndRemoval() async throws {

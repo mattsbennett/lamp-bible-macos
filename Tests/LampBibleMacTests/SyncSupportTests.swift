@@ -40,6 +40,9 @@ import Testing
         #expect(throws: LampSyncError.self) {
             _ = try client.makeRequest(method: "GET", filename: "../secrets")
         }
+        #expect(throws: LampSyncError.self) {
+            _ = try client.makeRequest(method: "GET", filename: "folder/\u{301}library.lampsync")
+        }
     }
 
     @Test func rewritesPersonalArchiveModuleIDForIOS() throws {

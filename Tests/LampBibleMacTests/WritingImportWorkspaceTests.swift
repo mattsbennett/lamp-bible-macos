@@ -219,6 +219,36 @@ struct WritingImportWorkspaceTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: gOutside.path).isEmpty)
     }
 
+    @Test func aSourceCannotLandAboveOrBelowAnOffloadedName() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let id = "\u{301}talk"
+        let workspace = LampWritingWorkspace.url(libraryRootURL: f.libraryRoot, writingID: id)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        func state(_ name: String, held: String) -> LampWritingImportWorkspaceState {
+            let file = LampWritingImportWorkspaceFile(
+                kind: .source, path: name, name: name, bytes: 1, root: f.folder, relativePath: name, byteLimit: 10
+            )
+            return WritingImportWorkspaceState.state(
+                of: file, writingID: id, libraryRootURL: f.libraryRoot,
+                offloaded: [WritingImportWorkspaceState.fold(held)]
+            )
+        }
+        let nested = "notes/\u{FF9E}history.pdf"
+        #expect(state(nested, held: "NOTES") != .free)
+        #expect(state("NOTES", held: nested) != .free)
+        #expect(state("note", held: nested) == .free)
+        #expect(state("notebook", held: "notes") == .free)
+
+        // If the slash before the generated folder disappears, openat
+        // would follow this intermediate link despite O_NOFOLLOW.
+        let writing = workspace.deletingLastPathComponent()
+        let moved = f.root.appendingPathComponent("moved", isDirectory: true)
+        try FileManager.default.moveItem(at: writing, to: moved)
+        try FileManager.default.createSymbolicLink(at: writing, withDestinationURL: moved)
+        #expect(state("notebook", held: "notes") != .free)
+    }
+
     @Test func aNameAnOffloadedSourceHoldsIsTaken() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }

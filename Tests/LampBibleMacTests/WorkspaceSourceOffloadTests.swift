@@ -208,7 +208,8 @@ struct WorkspaceSourceOffloadTests {
 
     /// The Context list is a table over two inputs — what the reader did,
     /// and what is on disk — and nothing else. Every row state, enumerated.
-    @Test func everyRowComesFromWhatWasDoneAndWhatIsHere() {
+    @Test(arguments: ["inside.pdf", "\u{FF9E}inside.pdf", "\u{1F3FB}inside.pdf"])
+    func everyRowComesFromWhatWasDoneAndWhatIsHere(_ child: String) {
         typealias Entry = WorkspaceSourceOffload.DiskEntry
         let rows = WorkspaceSourceOffload.rows(
             onDisk: [
@@ -221,7 +222,7 @@ struct WorkspaceSourceOffloadTests {
             notHere: [
                 "away.pdf": .offloaded,
                 "coming.pdf": .wanted,
-                "notes/inside.pdf": .offloaded,
+                "notes/" + child: .offloaded,
             ]
         )
         #expect(rows == [
@@ -231,11 +232,11 @@ struct WorkspaceSourceOffloadTests {
             SourceRow(relativePath: "empty", state: .folder(holdsSourcesNotHere: false)),
             SourceRow(relativePath: "here.pdf", state: .here, byteCount: 10),
             SourceRow(relativePath: "notes", state: .folder(holdsSourcesNotHere: true)),
-            SourceRow(relativePath: "notes/inside.pdf", state: .onTheServer),
+            SourceRow(relativePath: "notes/" + child, state: .onTheServer),
         ])
         #expect(
             rows.filter(\.removalWaitsForDownload).map(\.relativePath)
-                == ["away.pdf", "coming.pdf", "notes", "notes/inside.pdf"],
+                == ["away.pdf", "coming.pdf", "notes", "notes/" + child],
             """
             Remove asks first exactly where it would delete something with no \
             copy on this Mac — including a folder that looks empty but holds \

@@ -64,9 +64,7 @@ public enum WorkspaceContextFileStore {
         let reserved = Set(
             ledger.contextActs()
                 .filter { $0.value != .leaving }.keys.compactMap {
-                    $0.split(separator: "/", maxSplits: 1).first.map {
-                        String($0).precomposedStringWithCanonicalMapping.lowercased()
-                    }
+                    LampPath.components($0).first?.precomposedStringWithCanonicalMapping.lowercased()
                 }
         )
 
@@ -146,16 +144,17 @@ public enum WorkspaceContextFileStore {
             fileManager: fileManager
         )
         let item = itemURL.standardizedFileURL
-        guard item.deletingLastPathComponent() == contextDirectory,
+        guard let relative = LampPath.relativePath(of: item, under: contextDirectory),
+              !relative.unicodeScalars.contains("/"),
               !LampWritingWorkspaceLayout.startsWithMark(item.lastPathComponent),
               fileManager.fileExists(atPath: item.path) else { return }
         // Resolved, not just string-compared. A nested directory that is a
         // symbolic link out of the workspace can satisfy a prefix check while
         // naming a file somewhere else entirely, and this removes what it
         // names (`decisions/0010`: a pass deals only in ordinary files).
-        guard item.resolvingSymlinksInPath().path
-            .hasPrefix(contextDirectory.resolvingSymlinksInPath().path + "/")
-        else { return }
+        guard LampPath.relativePath(
+            of: item.resolvingSymlinksInPath(), under: contextDirectory.resolvingSymlinksInPath()
+        ) != nil else { return }
 
         // Every source about to go, by its published key, taken *before* the
         // removal while the files are still there to enumerate.
@@ -171,16 +170,13 @@ public enum WorkspaceContextFileStore {
         guard var ledger = WorkspaceFileLedger.loadIfReadable(in: workspaceURL) else {
             throw WorkspaceFileLedger.UnreadableLedger()
         }
-        let relative = String(
-            item.standardizedFileURL.path.dropFirst(contextDirectory.standardizedFileURL.path.count + 1)
-        )
         // A folder holding a source with no copy here is not removed: that
         // would delete the only copy, on the server, which is the one thing
         // this feature never does on a click (`decisions/0022`). Download it
         // first. At the folder's own path too — a folder that has taken an
         // offloaded file's place hides it.
         for (path, act) in ledger.contextActs() where act != .leaving {
-            guard path == relative || (isFolder && path.hasPrefix(relative + "/")) else { continue }
+            guard path == relative || (isFolder && LampPath.components(path).first == relative) else { continue }
             guard LampWorkspaceSources.isReadableSource(path, in: workspaceURL, fileManager: fileManager)
             else { throw OffloadError.waitsForDownload(relative) }
         }
@@ -240,14 +236,11 @@ public enum WorkspaceContextFileStore {
     private static func publishedKeys(
         under item: URL, below contextDirectory: URL, fileManager: FileManager
     ) -> [String] {
-        let prefix = contextDirectory.standardizedFileURL.path + "/"
         func key(_ url: URL) -> String? {
-            let path = url.standardizedFileURL.path
-            guard path.hasPrefix(prefix) else { return nil }
-            let relative = String(path.dropFirst(prefix.count))
+            guard let relative = LampPath.relativePath(of: url, under: contextDirectory) else { return nil }
             // A tool's output was never published (`decisions/0023`); its
             // removal is not news for the server.
-            guard !relative.isEmpty, !LampWritingWorkspaceLayout.hasPartStartingWithMark(relative),
+            guard !LampWritingWorkspaceLayout.hasPartStartingWithMark(relative),
                   !LampWritingWorkspaceLayout.isToolOutput(relativePath: relative)
             else { return nil }
             return WorkspaceFileLedger.contextKey(relative)
@@ -808,8 +801,9 @@ public enum WorkspaceContextFileStore {
         guard let values = try? file.resourceValues(forKeys: [
             .isRegularFileKey, .isSymbolicLinkKey,
         ]), values.isRegularFile == true, values.isSymbolicLink != true,
-              file.resolvingSymlinksInPath().path
-                .hasPrefix(contextDirectory.resolvingSymlinksInPath().path + "/")
+              LampPath.relativePath(
+                of: file.resolvingSymlinksInPath(), under: contextDirectory.resolvingSymlinksInPath()
+              ) != nil
         else { return }
         try removeSyncedContextFile(
             at: file, libraryRootURL: libraryRootURL, fileManager: fileManager
@@ -1172,7 +1166,7 @@ public enum WorkspaceContextFileStore {
     }
 
     private static func isContained(_ item: URL, in directory: URL) -> Bool {
-        item == directory || item.path.hasPrefix(directory.path + "/")
+        item.path.utf8.elementsEqual(directory.path.utf8) || LampPath.relativePath(of: item, under: directory) != nil
     }
 
     private static func unsafeContextItemError() -> CocoaError {

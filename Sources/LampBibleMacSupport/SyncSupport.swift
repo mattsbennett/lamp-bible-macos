@@ -253,7 +253,7 @@ public enum LampWorkspaceSync {
             if includingWorkspaceFiles, !fileLedger.isEmpty {
                 // Possibly all that's left of the workspace to send. Written,
                 // not placed: these bytes exist nowhere else.
-                let published = Self.path(
+                let published = LampPath.relativePath(
                     of: portableWorkspace
                         .appendingPathComponent(WorkspaceFileLedger.portableFilename),
                     under: backupRoot
@@ -482,7 +482,7 @@ public enum LampWorkspaceSync {
             // An unreadable transcript stays where it is rather than spreading.
             guard let transcript = try? AgentChatTranscriptStore.decode(Data(contentsOf: url))
             else { continue }
-            let published = Self.path(
+            let published = LampPath.relativePath(
                 of: destination.appendingPathComponent(url.lastPathComponent), under: root ?? destination
             )
             // Written where the record can tell two published paths apart,
@@ -621,7 +621,6 @@ public enum LampWorkspaceSync {
                 ],
                 options: [.skipsHiddenFiles]
               ) else { return }
-        let prefix = source.standardizedFileURL.path + "/"
         for case let url as URL in enumerator {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey])
             if values.isSymbolicLink == true || LampWritingWorkspaceLayout.startsWithMark(url.lastPathComponent) {
@@ -638,11 +637,12 @@ public enum LampWorkspaceSync {
             guard values.isRegularFile == true else { continue }
             if let allowedExtensions,
                !allowedExtensions.contains(url.pathExtension.lowercased()) { continue }
-            let path = url.standardizedFileURL.path
-            guard path.hasPrefix(prefix) else { throw LampSyncError.unsafeArchivePath }
+            guard let relativePath = LampPath.relativePath(of: url, under: source) else {
+                throw LampSyncError.unsafeArchivePath
+            }
             try copyPreservingModificationDate(
                 from: url,
-                to: destination.appendingPathComponent(String(path.dropFirst(prefix.count))),
+                to: destination.appendingPathComponent(relativePath),
                 recordingUnder: root,
                 into: record,
                 staging: staging,
@@ -666,7 +666,6 @@ public enum LampWorkspaceSync {
                 ],
                 options: [.skipsHiddenFiles]
               ) else { return }
-        let prefix = source.standardizedFileURL.path + "/"
         for case let url as URL in enumerator {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             if values.isSymbolicLink == true || LampWritingWorkspaceLayout.startsWithMark(url.lastPathComponent) {
@@ -676,9 +675,9 @@ public enum LampWorkspaceSync {
             guard values.isRegularFile == true else { continue }
             if let allowedExtensions,
                !allowedExtensions.contains(url.pathExtension.lowercased()) { continue }
-            let path = url.standardizedFileURL.path
-            guard path.hasPrefix(prefix) else { throw LampSyncError.unsafeArchivePath }
-            let relativePath = String(path.dropFirst(prefix.count))
+            guard let relativePath = LampPath.relativePath(of: url, under: source) else {
+                throw LampSyncError.unsafeArchivePath
+            }
             if let shouldSkip, shouldSkip(relativePath, modificationTime(of: url)) { continue }
             try mergeFile(
                 from: url,
@@ -795,7 +794,7 @@ public enum LampWorkspaceSync {
         staging: Bool = false,
         fileManager: FileManager
     ) throws {
-        guard let record, let root, let path = Self.path(of: destination, under: root) else {
+        guard let record, let root, let path = LampPath.relativePath(of: destination, under: root) else {
             try copyPreservingModificationDate(
                 from: source, to: destination, fileManager: fileManager
             )
@@ -835,14 +834,6 @@ public enum LampWorkspaceSync {
     /// Holds the staged copies of files a pass publishes from a snapshot.
     /// Hidden, so a tree walk that skips hidden files does not meet it.
     private static let stagedDirectoryName = ".staged"
-
-    /// Where `destination` sits inside `root`, or nil if it does not.
-    private static func path(of destination: URL, under root: URL) -> String? {
-        let prefix = root.standardizedFileURL.path + "/"
-        let path = destination.standardizedFileURL.path
-        guard path.hasPrefix(prefix) else { return nil }
-        return String(path.dropFirst(prefix.count))
-    }
 
     private static func copyPreservingModificationDate(
         from source: URL,
@@ -1244,7 +1235,7 @@ public struct LampWebDAVClient: Sendable, LampSyncRemoteStore {
     }
 
     private func validateFilename(_ filename: String) throws {
-        guard !filename.contains("/"), !filename.contains("..") else {
+        guard !filename.unicodeScalars.contains("/"), !filename.contains("..") else {
             throw LampSyncError.unsafeArchivePath
         }
     }

@@ -34,7 +34,7 @@ public enum WritingImportWorkspaceState {
     static func openWorkspace(writingID: String, libraryRootURL: URL) throws -> Int32? {
         var folder = open(libraryRootURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard folder >= 0 else { return nil }
-        for part in LampWritingWorkspace.steps(writingID: writingID).split(separator: "/").map(String.init) {
+        for part in LampPath.components(LampWritingWorkspace.steps(writingID: writingID)) {
             let next = openat(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             let failure = errno
             close(folder)
@@ -149,8 +149,11 @@ public enum WritingImportWorkspaceState {
                 ? .sameBytes
                 : .taken("The writing\u{2019}s workspace already has a different \(there). It was left as it is.")
         case .source:
-            let landing = fold(file.name)
-            if offloaded.contains(where: { $0 == landing || $0.hasPrefix(landing + "/") || landing.hasPrefix($0 + "/") }) {
+            let landing = LampPath.components(file.name).map(fold)
+            if offloaded.contains(where: {
+                let held = LampPath.components($0)
+                return held.starts(with: landing) || landing.starts(with: held)
+            }) {
                 return .taken("A source of the writing at \(file.name), or around it, is on the server and not on this Mac. It was left as it is.")
             }
             var folder = dup(workspace)
