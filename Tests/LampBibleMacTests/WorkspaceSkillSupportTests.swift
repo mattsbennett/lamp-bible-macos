@@ -651,11 +651,11 @@ struct WorkspaceSkillStoreTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.prepareWorkspaces()
-        let before = LampSyncLocalWork.marks(inLibraryAt: fixture.libraryRoot)
+        let before = LampSyncLocalWork.marks(inLibraryAt: fixture.libraryRoot, includingWorkspaceFiles: true)
         try await WorkspaceSkillStore.setBuiltInSkill(
             "sola-scriptura", on: false, in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot
         )
-        #expect(LampSyncLocalWork.marks(inLibraryAt: fixture.libraryRoot) != before)
+        #expect(LampSyncLocalWork.marks(inLibraryAt: fixture.libraryRoot, includingWorkspaceFiles: true) != before)
     }
 
     /// A new skill is saved even where a writing's selection can't be read:

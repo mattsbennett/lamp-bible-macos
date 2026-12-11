@@ -90,21 +90,21 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     }
 
     /// Where this pass puts each commentary's pictures, built by the gather
-    /// from what it read (`CommentaryMediaPlacement`), so placing a picture
+    /// from what it read (`LampCommentaryMediaPlacement`), so placing a picture
     /// asks the library nothing.
     public final class Placement: @unchecked Sendable {
         private let lock = NSLock()
-        private var _placement: CommentaryMediaPlacement?
+        private var _placement: LampCommentaryMediaPlacement?
 
         public init() {}
 
-        public func set(_ placement: CommentaryMediaPlacement) {
+        public func set(_ placement: LampCommentaryMediaPlacement) {
             lock.withLock { _placement = placement }
         }
 
         /// The gather's, or one made here once from the folders on disk, for
         /// a pass library used without a gather.
-        func current(orMake make: () -> CommentaryMediaPlacement) -> CommentaryMediaPlacement {
+        func current(orMake make: () -> LampCommentaryMediaPlacement) -> LampCommentaryMediaPlacement {
             lock.withLock {
                 if let placement = _placement { return placement }
                 let made = make()
@@ -572,9 +572,9 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
 
     /// The gather's placement, or one made from the folders on disk where
     /// no gather set one.
-    private var commentaryMediaPlacement: CommentaryMediaPlacement {
+    private var commentaryMediaPlacement: LampCommentaryMediaPlacement {
         placement.current {
-            CommentaryMediaPlacement(
+            LampCommentaryMediaPlacement(
                 libraryRoot: library.rootURL, commentariesHere: [], remotePaths: [], fileManager: fileManager
             )
         }

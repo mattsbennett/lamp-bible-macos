@@ -471,8 +471,8 @@ public struct LampSyncMacPass {
             // publishes the first copies, from `Media/Commentaries/<module>`.
             // Where each commentary's pictures go, decided once for the pass
             // from what is read here, so installing a picture asks the library
-            // nothing (`CommentaryMediaPlacement`).
-            let placement = CommentaryMediaPlacement(
+            // nothing (`LampCommentaryMediaPlacement`).
+            let placement = LampCommentaryMediaPlacement(
                 libraryRoot: mediaRoot,
                 commentariesHere: commentariesHere,
                 remotePaths: remotePaths,

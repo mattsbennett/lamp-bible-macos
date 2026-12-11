@@ -334,7 +334,7 @@ struct MacScaleMeasurementTests {
             )
             let fromCache = timed { LampSyncLocalFiles.describe(again, digests: cache) }
             let fixed = again.filter(\.isFixedAtItsPath).count
-            let marks = timed { LampSyncLocalWork.marks(inLibraryAt: libraryRoot) }
+            let marks = timed { LampSyncLocalWork.marks(inLibraryAt: libraryRoot, includingWorkspaceFiles: true) }
             let bytes = Self.files(under: scratch)
             // And the same export the old way — copying everything into
             // scratch, which is what `0008` removed — so the files are

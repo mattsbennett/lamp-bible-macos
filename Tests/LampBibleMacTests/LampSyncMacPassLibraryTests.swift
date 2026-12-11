@@ -299,7 +299,7 @@ struct LampSyncMacPassLibraryTests {
         try #require(!FileManager.default.fileExists(atPath: databases.path))
         let paths = (1...314).map { "CommentaryMedia/esvsb/plate-\($0).png" }
         let placement = LampSyncMacPassLibrary.Placement()
-        placement.set(CommentaryMediaPlacement(libraryRoot: root, commentariesHere: ["esvsb"], remotePaths: paths))
+        placement.set(LampCommentaryMediaPlacement(libraryRoot: root, commentariesHere: ["esvsb"], remotePaths: paths))
         let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, placement: placement) { _ in Data() }
 
         for path in paths { try await pass.install(path, from: incoming) }
@@ -317,7 +317,7 @@ struct LampSyncMacPassLibraryTests {
         let (library, root, workspace) = try makeLibrary()
         defer { try? FileManager.default.removeItem(at: root) }
         let placement = LampSyncMacPassLibrary.Placement()
-        placement.set(CommentaryMediaPlacement(
+        placement.set(LampCommentaryMediaPlacement(
             libraryRoot: root, commentariesHere: ["R"], remotePaths: ["CommentaryMedia/R/one.png"]
         ))
         let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, placement: placement) { _ in Data() }
@@ -407,7 +407,7 @@ struct LampSyncMacPassLibraryTests {
         let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, exclusiveMoves: moves) { _ in Data() }
         let picture = workspace.appendingPathComponent("downloaded-picture")
         try Data("theirs".utf8).write(to: picture)
-        let before = LampSyncLocalWork.marks(inLibraryAt: root)
+        let before = LampSyncLocalWork.marks(inLibraryAt: root, includingWorkspaceFiles: true)
 
         for _ in 0..<3 {
             await #expect(throws: POSIXError.self) {
@@ -415,7 +415,7 @@ struct LampSyncMacPassLibraryTests {
             }
         }
 
-        #expect(LampSyncLocalWork.marks(inLibraryAt: root) == before)
+        #expect(LampSyncLocalWork.marks(inLibraryAt: root, includingWorkspaceFiles: true) == before)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
@@ -428,7 +428,7 @@ struct LampSyncMacPassLibraryTests {
         let commentaries = root.appendingPathComponent("Media/Commentaries", isDirectory: true)
         try FileManager.default.createDirectory(at: commentaries.appendingPathComponent("R"), withIntermediateDirectories: true)
         let placement = LampSyncMacPassLibrary.Placement()
-        placement.set(CommentaryMediaPlacement(
+        placement.set(LampCommentaryMediaPlacement(
             libraryRoot: root, commentariesHere: ["R"], remotePaths: ["CommentaryMedia/R/one.png", "CommentaryMedia/R/two.png"]
         ))
         let pass = LampSyncMacPassLibrary(library: library, workspace: workspace, placement: placement) { _ in Data() }
