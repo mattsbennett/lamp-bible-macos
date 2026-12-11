@@ -2038,13 +2038,15 @@ final class LibraryModel: ObservableObject {
     /// back the copy it wrote, and two saves of one writing can finish in
     /// either order, so the question "which of these is the current body?"
     /// has one honest answer and it is the database's. The first version
-    /// compared the two `lastModified` dates to the second, which a writing
-    /// synced from a device whose clock runs ahead defeats: the save
-    /// succeeds, its stamp is *behind* the copy already in the list, and the
-    /// list would have kept the old body while the file held the new one —
-    /// and the editor's own check for a newer copy would then have restored
-    /// that stale body over what was typed. Found by a Codex review. A read
-    /// is 0.2 ms against 125 ms for the list, so there is nothing to defend.
+    /// compared the two `lastModified` dates to the second. When a save was
+    /// dated by the clock alone, a writing synced from a device whose clock
+    /// ran ahead defeated that: the save's stamp came out *behind* the copy
+    /// already in the list, which kept the old body while the file held the
+    /// new one, and the editor's own check for a newer copy then restored
+    /// that stale body over what was typed. Found by a Codex review. A save
+    /// is now dated after the copy it replaces, but the read still answers
+    /// without leaning on how stamps are chosen, and costs 0.2 ms against
+    /// 125 ms for the list, so there is nothing to defend.
     ///
     /// In the order the library gives writings out in
     /// (`LampDevotional.libraryOrder`), not an order of this app's own, or
