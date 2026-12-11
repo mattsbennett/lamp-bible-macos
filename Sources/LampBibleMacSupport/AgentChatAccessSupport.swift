@@ -1,4 +1,5 @@
 import Foundation
+import LampCore
 
 /// What a chat turn may do without asking.
 ///

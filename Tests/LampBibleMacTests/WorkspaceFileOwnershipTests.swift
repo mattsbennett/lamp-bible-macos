@@ -275,20 +275,14 @@ struct WorkspaceFileOwnershipTests {
         )
     }
 
-    /// The owner has to exist, be its own actor rather than the main one wearing
-    /// a new name, and live where the sync pass can see it.
+    /// The owner is core's own actor (core holds it to that,
+    /// `LampWritingWorkspaceOwnershipTests`), and this app's name for it is
+    /// that actor, not another wearing its name.
     @Test func theOwnerIsItsOwnActor() throws {
         let source = try Self.source(
             "Sources/LampBibleMacSupport/WorkspaceTextFileSupport.swift"
         )
-        #expect(source.contains("@globalActor"))
-        #expect(source.contains("public actor WritingWorkspaceFiles"))
-        let declaration = try #require(
-            source.range(of: "actor WritingWorkspaceFiles").map { source[..<$0.lowerBound] }
-        )
-        #expect(
-            !declaration.hasSuffix("@MainActor\npublic "),
-            "The owner serialises file work; on the main actor it would serialise drawing with it."
-        )
+        #expect(source.contains("public typealias WritingWorkspaceFiles = LampWritingWorkspaceFiles"))
+        #expect(!source.contains("actor WritingWorkspaceFiles"), "a second owner")
     }
 }

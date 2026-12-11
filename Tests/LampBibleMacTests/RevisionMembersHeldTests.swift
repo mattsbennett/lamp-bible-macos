@@ -1,4 +1,5 @@
 import Foundation
+import LampCore
 @testable import LampBibleMacSupport
 import Testing
 

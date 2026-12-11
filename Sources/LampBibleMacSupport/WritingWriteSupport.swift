@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LampCore
 
 /// Changing a writing's draft from outside Lamp.
 ///

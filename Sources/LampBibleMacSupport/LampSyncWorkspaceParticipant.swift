@@ -153,13 +153,6 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
         )
     }
 
-    @WritingWorkspaceFiles
-    public func queueToolOutput(amongMembers members: [(path: String, presentSince: Int64?)]) async throws -> [String] {
-        try LampSyncRemovedModules.queueToolOutput(
-            amongMembers: members, inLibraryAt: libraryRoot, fileManager: fileManager
-        )
-    }
-
     public func namesASource(_ path: String) -> Bool {
         LampWorkspaceSync.namesAsource(path)
     }

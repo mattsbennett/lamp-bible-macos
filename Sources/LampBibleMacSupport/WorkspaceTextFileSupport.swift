@@ -3,29 +3,9 @@ import Foundation
 import LampCore
 import LampModuleKit
 
-/// The one owner of a writing workspace's files.
-///
-/// Preparing a workspace writes the policy, the helper's configuration, the
-/// skills and the instructions; the assistant pane writes the context, the
-/// brief and a skill beside them; and a sync pass takes a whole workspace in,
-/// merging its documents and context and rewriting its skills selection. Those
-/// are the same files, and one writing can be open in two panes while a phone's
-/// turn is a third caller, so they need one owner or they tear each other's
-/// work.
-///
-/// That owner is deliberately not the main actor. The work is files, not
-/// drawing, and holding it on the thread that draws made every preparation a
-/// run of frames the window could not paint. The serialisation is what matters,
-/// not which actor provides it.
-///
-/// It lives here, in Support, because the sync pass writes live workspaces too
-/// and cannot see into LampBibleMac. `WorkspaceFileOwnershipTests` holds every
-/// writer to it, since in this project's Swift 5 mode an unannotated writer is
-/// only a warning — and then runs on whoever called it.
-@globalActor
-public actor WritingWorkspaceFiles {
-    public static let shared = WritingWorkspaceFiles()
-}
+/// The one owner of a writing workspace's tree, core's
+/// (`LampWritingWorkspaceFiles`), under the name this app's code calls it.
+public typealias WritingWorkspaceFiles = LampWritingWorkspaceFiles
 
 /// A UTF-8 Markdown or text document stored directly inside an agent workspace.
 public struct WorkspaceTextFileSnapshot: Equatable, Identifiable, Sendable {
@@ -1478,54 +1458,5 @@ public enum WorkspaceContextFileStore {
         CocoaError(.fileWriteNoPermission, userInfo: [
             NSLocalizedDescriptionKey: "Context items must be regular files or directories without symbolic links.",
         ])
-    }
-}
-
-/// Removing tool output from a writing's sources, kept here with the actor
-/// it runs on: the record itself is core's (`LampSyncRemovedModules`), and
-/// workspaces are still the Mac's.
-public extension LampSyncRemovedModules {
-    /// Queues for removal every member that is a tool's output under a
-    /// writing's sources (`LampWritingWorkspaceLayout.isToolOutput`) and is
-    /// not queued yet, as a reader's removal of it would be. Such files are
-    /// no longer gathered (`decisions/0023`), and a member left on the server
-    /// with nothing here would be planned as a download on every pass.
-    ///
-    /// Written only when something was added: this file's date is what tells
-    /// this Mac it has work to publish, and rewriting it on every pass is how
-    /// a Mac once synced every six seconds. Returns what was added.
-    ///
-    /// Dated past the member's own write, however this Mac's clock reads: a
-    /// deletion dated before the write it means to remove loses to it, and
-    /// the file would be fetched instead of removed.
-    ///
-    /// On `WritingWorkspaceFiles`, as the reader's own removals are queued,
-    /// so neither overwrites the other's entry.
-    @discardableResult
-    @WritingWorkspaceFiles
-    static func queueToolOutput(
-        amongMembers members: [(path: String, presentSince: Int64?)],
-        inLibraryAt libraryRoot: URL,
-        at date: Date = Date(),
-        fileManager: FileManager = .default
-    ) throws -> [String] {
-        // Offloaded or not: tool output is not a source, and nothing under
-        // it is kept for an act. None is gathered or offloaded any more, and
-        // keeping one an older build had offloaded cost two review rounds a
-        // check that could delete the wrong copy (`decisions/0023`).
-        let toolOutput = members.filter { member in
-            LampWritingWorkspaceLayout.contextFile(ofPath: member.path).map {
-                LampWritingWorkspaceLayout.isToolOutput(relativePath: $0.relativePath)
-            } ?? false
-        }
-        guard !toolOutput.isEmpty else { return [] }
-        let now = Int64(date.timeIntervalSince1970 * 1_000)
-        return try update(inLibraryAt: libraryRoot, fileManager: fileManager) { records in
-            let fresh = toolOutput.filter { records.removedAt[$0.path] == nil }.sorted { $0.path < $1.path }
-            for member in fresh {
-                records.record(member.path, at: max(now, (member.presentSince ?? .min) &+ 1))
-            }
-            return fresh.map(\.path)
-        }
     }
 }
