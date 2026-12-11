@@ -376,6 +376,75 @@ extension LibrarySyncControllerPassTests {
 
     // MARK: The lock
 
+    @Test(arguments: ["history.pdf", "Context/a\\b.pdf", "Context/\u{301}history.pdf"])
+    func anUnrepresentableActAloneEstablishesTheLock(_ key: String) async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        try #require(!controller.destinationIsLocked)
+        var ledger = LampWorkspaceFileLedger()
+        ledger.noteWanted(key)
+        try await ledger.save(in: harness.workspace)
+
+        await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        #expect(controller.sourcesOnlyOnTheServer.isEmpty)
+        #expect(controller.serverSourceInventory?.unrepresentableCount == 1)
+        #expect(controller.destinationIsLocked)
+        let relaunched = LibrarySyncController(defaults: harness.defaults, passwords: harness.passwords.seam)
+        #expect(relaunched.destinationIsLocked)
+        relaunched.endpoint = "https://lamp.invalid/elsewhere/"
+        #expect(relaunched.endpoint == SyncHarness.endpoint)
+    }
+
+    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"))
+    func settingsSeparatesBlockedFilesFromDownloadAll() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        let file = harness.contextFile("blocked.pdf")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("local".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        var ledger = LampWorkspaceFileLedger()
+        ledger.noteOffloaded("Context/blocked.pdf")
+        try await ledger.save(in: harness.workspace)
+
+        await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        #expect(controller.destinationIsLocked)
+        #expect(controller.sourcesOnlyOnTheServer.isEmpty)
+        let notice = try #require(controller.destinationLockNotice)
+        #expect(notice.contains("Blocked") && notice.contains("blocked.pdf"))
+        #expect(notice.contains("Lamp can't read this file; restore access or move it aside"))
+        controller.endpoint = "https://lamp.invalid/elsewhere/"
+        #expect(controller.errorMessage == notice)
+
+        ledger.noteOffloaded("Context/away.pdf")
+        try await ledger.save(in: harness.workspace)
+        await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        let member = "Workspaces/Writing/\(harness.workspace.lastPathComponent)/Context/away.pdf"
+        #expect(controller.sourcesOnlyOnTheServer == [member])
+        #expect(controller.destinationLockNotice == notice)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        #expect(controller.destinationLockNotice == nil)
+        #expect(controller.sourcesOnlyOnTheServer == [member])
+    }
+
+    @Test func aFailedReadAloneDoesNotEstablishALock() async throws {
+        let harness = try SyncHarness()
+        defer { harness.tearDown() }
+        let controller = try #require(harness.controller)
+        try await LampWorkspaceFileLedger().save(in: harness.workspace)
+        try Data("damaged".utf8).write(to: harness.workspace.appendingPathComponent(".lamp/sync-files.json"))
+
+        await controller.refreshSourcesOnlyOnTheServer(library: harness.library)
+        let inventory = try #require(controller.serverSourceInventory)
+        #expect(inventory.hasReadFailure)
+        #expect(!inventory.hasOutstandingActs)
+        #expect(!controller.destinationIsLocked)
+    }
+
     @Test func aKnownOffloadEstablishesTheLockEvenWithAMalformedKey() async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }
@@ -393,7 +462,7 @@ extension LibrarySyncControllerPassTests {
         #expect(controller.destinationIsLocked)
         controller.endpoint = "https://lamp.invalid/elsewhere/"
         #expect(controller.endpoint == SyncHarness.endpoint)
-        let notice = "Lamp couldn't read every offload record, so the sync destination stays locked."
+        let notice = "Lamp can't identify a source in a writing's offload record, so the sync destination stays locked."
         #expect(controller.errorMessage == notice)
 
         let file = harness.contextFile("history.pdf")

@@ -374,8 +374,10 @@ public enum LampWorkspaceSync {
                     try fileManager.removeItem(at: file.url)
                 }
             }
-            fileLedger.recordSynced(try workspaceFiles(in: workspace, fileManager: fileManager)
-                .mapValues(\.modified))
+            fileLedger.recordSynced(
+                try workspaceFiles(in: workspace, fileManager: fileManager).mapValues(\.modified),
+                in: workspace, fileManager: fileManager
+            )
             // A source that has come back is checked against what left.
             fileLedger.checkReturns(inContextOf: workspace, sayChanged: true)
             if readableLedger != nil { try fileLedger.save(in: workspace) }

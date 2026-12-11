@@ -1789,6 +1789,69 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(rest.read == 0)
     }
 
+    @Test(arguments: [WorkspaceFileLedger.SourceAct.offloaded, .wanted])
+    func offloadCannotReplaceAMalformedAct(_ act: WorkspaceFileLedger.SourceAct) async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let name = "a\\b.pdf"
+        let key = WorkspaceFileLedger.contextKey(name)
+        try write("literal", to: folder.appendingPathComponent("context/" + name), at: 0)
+        var ledger = WorkspaceFileLedger()
+        ledger.acts[key] = act
+        try await ledger.save(in: folder)
+
+        await #expect(throws: WorkspaceContextFileStore.OffloadError.notAsource(name)) {
+            try await WorkspaceContextFileStore.queueOffload(relativePath: name, in: folder)
+        }
+        await #expect(throws: WorkspaceContextFileStore.OffloadError.waitsForDownload(name)) {
+            try await WorkspaceContextFileStore.removeContextItem(
+                at: folder.appendingPathComponent("context/" + name), from: folder, libraryRootURL: macs.a
+            )
+        }
+        #expect(WorkspaceFileLedger.loadIfReadable(in: folder)?.acts[key] == act)
+        #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a).unrepresentableCount == 1)
+    }
+
+    @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"),
+          arguments: [WorkspaceFileLedger.SourceAct.offloaded, .wanted])
+    func importAnswersOnlyReadableValidSources(_ act: WorkspaceFileLedger.SourceAct) async throws {
+        // Lose access as consolidation places the local link, after the
+        // initial gather and before the importer records what landed.
+        final class LoseAccess: FileManager {
+            override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+                try super.moveItem(at: srcURL, to: dstURL)
+                if dstURL.lastPathComponent == "blocked.pdf" {
+                    try setAttributes([.posixPermissions: 0o000], ofItemAtPath: dstURL.path)
+                }
+            }
+        }
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let incoming = macs.root.appendingPathComponent("incoming", isDirectory: true)
+        let context = incoming.appendingPathComponent("Workspaces/Writing/\(devotional)/Context")
+        let blocked = folder.appendingPathComponent("context/blocked.pdf")
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: blocked.path) }
+        var ledger = WorkspaceFileLedger()
+        for name in ["a\\b.pdf", "blocked.pdf", "returned.pdf"] {
+            try write(name, to: context.appendingPathComponent(name), at: 0)
+            ledger.acts[WorkspaceFileLedger.contextKey(name)] = act
+        }
+        try await ledger.save(in: folder)
+
+        try await LampWorkspaceSync.importPortableWorkspaces(
+            from: incoming, into: macs.a, writingFolder: .perFile, fileManager: LoseAccess()
+        )
+        let saved = try #require(WorkspaceFileLedger.loadIfReadable(in: folder))
+        #expect(saved.synced?.count == 3)
+        #expect(!FileManager.default.isReadableFile(atPath: blocked.path))
+        #expect(saved.acts == ["Context/a\\b.pdf": act, "Context/blocked.pdf": act])
+        let inventory = await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a)
+        #expect(inventory.unrepresentableCount == 1)
+        #expect(inventory.unreadableMembers == ["Workspaces/Writing/\(devotional)/Context/blocked.pdf"])
+    }
+
     @Test(.enabled(if: geteuid() != 0, "root is not refused by permission bits"),
           arguments: [WorkspaceFileLedger.SourceAct.offloaded, .wanted])
     func anUnreadableFileCannotReplaceAnOutstandingAct(_ act: WorkspaceFileLedger.SourceAct) async throws {
@@ -1808,6 +1871,12 @@ struct WorkspaceFileDeletionSyncTests {
         }
         #expect(WorkspaceFileLedger.load(in: workspaceURL).acts["Context/history.pdf"] == act)
         #expect(await LampWorkspaceSync.sourcesOnlyOnTheServer(inLibraryAt: macs.a).members.count == 1)
+        let rows = await WorkspaceSourceOffload.rows(inWorkspaceAt: workspaceURL)
+        #expect(rows == [SourceRow(relativePath: "history.pdf", state: .unreadable)])
+        #expect(await LampWorkspaceSync.offloadedSources(inLibraryAt: macs.a).count == 1)
+        await #expect(throws: WorkspaceContextFileStore.OffloadError.destinationObstructed("history.pdf")) {
+            try await WorkspaceContextFileStore.fetchSource(relativePath: "history.pdf", in: workspaceURL)
+        }
     }
 
     /// A request to offload is made about a file that is here, or not made.

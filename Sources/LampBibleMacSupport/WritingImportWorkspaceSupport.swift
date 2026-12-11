@@ -202,7 +202,7 @@ public enum WritingImportWorkspaceFiles {
             let name = file.name
             let path = context.appendingPathComponent(name).path
             var probe = stat()
-            guard LampWorkspaceSync.isHere(name, inContextOf: workspace) else {
+            guard LampWorkspaceSources.isReadableSource(name, in: workspace) else {
                 // A source not here is never recorded as deleted: what is on
                 // the server stays, and comes back if it was published.
                 if let act, act != .leaving { return .notHere }

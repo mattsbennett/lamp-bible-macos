@@ -559,7 +559,7 @@ private struct DevotionalAgentContextFile: Identifiable, Equatable {
     var isOffloaded: Bool { row.state == .onTheServer }
     var isAwaited: Bool { row.state == .comingBack }
     var isLeaving: Bool { row.state == .leaving }
-    var isBlocked: Bool { row.state == .blockedByAFolder }
+    var isBlocked: Bool { row.state == .blockedByAFolder || row.state == .unreadable }
     var isGoneFromTheServer: Bool { row.state == .noLongerOnTheServer }
     var removalWaitsForDownload: Bool { row.removalWaitsForDownload }
 }
@@ -2925,6 +2925,11 @@ struct DevotionalAgentWorkspaceView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .help("The server's library no longer names this source, so it can't be downloaded. Remove it from the list once you're sure you don't need it.")
+            } else if file.row.state == .unreadable {
+                Text("Blocked")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .help("Lamp can't read this file; restore access or move it aside.")
             } else if file.isBlocked {
                 // On the server, hidden by a folder at its path: no download
                 // can land until the folder moves.

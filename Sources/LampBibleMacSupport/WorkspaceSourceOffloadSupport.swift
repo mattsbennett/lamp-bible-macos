@@ -559,6 +559,8 @@ public struct SourceRow: Equatable, Sendable, Identifiable {
         /// until the folder is moved. Drawn beside the folder's own row so
         /// the reader can see what it hides.
         case blockedByAFolder
+        /// A local regular file holds the path but cannot answer the act.
+        case unreadable
         /// Away from this Mac, and the server's manifest no longer names it:
         /// nothing can bring it back. The reader may remove it from the list.
         case noLongerOnTheServer
@@ -584,7 +586,7 @@ public struct SourceRow: Equatable, Sendable, Identifiable {
     public var isHere: Bool {
         switch state {
         case .here, .leaving, .folder: true
-        case .onTheServer, .comingBack, .blockedByAFolder, .noLongerOnTheServer: false
+        case .onTheServer, .comingBack, .blockedByAFolder, .unreadable, .noLongerOnTheServer: false
         }
     }
     /// Whether Remove waits for a Download first: the row, or something
@@ -593,7 +595,7 @@ public struct SourceRow: Equatable, Sendable, Identifiable {
     /// it is not offered (`decisions/0022`).
     public var removalWaitsForDownload: Bool {
         switch state {
-        case .onTheServer, .comingBack, .blockedByAFolder, .noLongerOnTheServer,
+        case .onTheServer, .comingBack, .blockedByAFolder, .unreadable, .noLongerOnTheServer,
              .folder(holdsSourcesNotHere: true): true
         case .here, .leaving, .folder(holdsSourcesNotHere: false): false
         }
@@ -636,6 +638,7 @@ extension WorkspaceSourceOffload {
         notHere: [String: WorkspaceSourceAct],
         leaving: Set<String> = [],
         obstructed: Set<String> = [],
+        unreadable: Set<String> = [],
         unaccounted: Set<String> = []
     ) -> [SourceRow] {
         let obstructed = Set(obstructed.map { $0.precomposedStringWithCanonicalMapping })
@@ -650,6 +653,9 @@ extension WorkspaceSourceOffload {
         var folders: Set<String> = []
         for entry in onDisk where entry.isDirectory || entry.isRegularFile {
             let path = entry.name.precomposedStringWithCanonicalMapping
+            // An unreadable file with an outstanding act has one blocked
+            // row below. It cannot be offered for Offload or Remove.
+            if unreadable.contains(path) { continue }
             shown.insert(path)
             if entry.isDirectory {
                 folders.insert(path)
@@ -669,7 +675,9 @@ extension WorkspaceSourceOffload {
         for (path, act) in notHere where act != .leaving {
             // Beside a folder at its path too: its Remove from List is the
             // only way the row, and the lock it holds, go.
-            if unaccounted.contains(path) {
+            if unreadable.contains(path) {
+                rows.append(SourceRow(relativePath: path, state: .unreadable))
+            } else if unaccounted.contains(path) {
                 rows.append(SourceRow(relativePath: path, state: .noLongerOnTheServer))
             } else if folders.contains(path) || obstructed.contains(path) {
                 rows.append(SourceRow(relativePath: path, state: .blockedByAFolder))
@@ -715,6 +723,11 @@ extension WorkspaceSourceOffload {
             leaving: Set(LampWorkspaceSync.leavingSourceNames(in: workspace, fileManager: fileManager)),
             obstructed: Set(notHere.keys.filter {
                 LampWorkspaceSync.destinationIsObstructed($0, inContextOf: workspace)
+            }),
+            // Of the acts a readable copy has not answered, distinguish a
+            // regular file already at the path from a folder or link.
+            unreadable: Set(notHere.keys.filter {
+                LampWorkspaceSync.isHere($0, inContextOf: workspace, fileManager: fileManager)
             }),
             unaccounted: LampWorkspaceSync.unaccountedSourceNames(in: workspace)
         )

@@ -179,13 +179,10 @@ public enum WorkspaceContextFileStore {
         // this feature never does on a click (`decisions/0022`). Download it
         // first. At the folder's own path too — a folder that has taken an
         // offloaded file's place hides it.
-        if isFolder {
-            let notHere = ledger.contextActs()
-                .filter { $0.value != .leaving }
-                .keys
-                .filter { $0 == relative || $0.hasPrefix(relative + "/") }
-                .filter { !LampWorkspaceSync.isHere($0, inContextOf: workspaceURL, fileManager: fileManager) }
-            guard notHere.isEmpty else { throw OffloadError.waitsForDownload(relative) }
+        for (path, act) in ledger.contextActs() where act != .leaving {
+            guard path == relative || (isFolder && path.hasPrefix(relative + "/")) else { continue }
+            guard LampWorkspaceSources.isReadableSource(path, in: workspaceURL, fileManager: fileManager)
+            else { throw OffloadError.waitsForDownload(relative) }
         }
 
         let digests = try regularFileDigests(including: item, fileManager: fileManager)
@@ -335,12 +332,13 @@ public enum WorkspaceContextFileStore {
     @WritingWorkspaceFiles
     public static func queueOffload(relativePath: String, in workspaceURL: URL) throws {
         var ledger = WorkspaceFileLedger.load(in: workspaceURL)
-        let file = workspaceURL.appendingPathComponent("context", isDirectory: true)
-            .appendingPathComponent(relativePath)
+        guard LampWorkspaceSources.isReadableSource(relativePath, in: workspaceURL)
+        else { throw OffloadError.notAsource(relativePath) }
         // Bound to the file it is about, or not made: a request with no file
         // to bind would go to whatever is put at the path next.
-        guard LampWorkspaceSources.isReadableSource(relativePath, in: workspaceURL),
-              let identity = try? LampFileIdentity(regularFileAt: file)
+        let file = workspaceURL.appendingPathComponent("context", isDirectory: true)
+            .appendingPathComponent(relativePath)
+        guard let identity = try? LampFileIdentity(regularFileAt: file)
         else { throw OffloadError.notAsource(relativePath) }
         ledger.noteLeaving(
             WorkspaceFileLedger.contextKey(relativePath),
@@ -613,6 +611,11 @@ public enum WorkspaceContextFileStore {
                 skipped[verified.relativePath] = .withdrawn
                 continue
             }
+            // The server read suspended. A local copy that no longer answers
+            // an outstanding act must not replace it with a fresh offload.
+            guard LampWorkspaceSources.isReadableSource(
+                verified.relativePath, in: workspaceURL, fileManager: fileManager
+            ) else { skipped[verified.relativePath] = .notAsource; continue }
             let baseline = ledger.noteOffloaded(key)
             // What left, so a copy coming back can be told from another one.
             ledger.offloadedDigest[key] = verified.digest
@@ -632,8 +635,8 @@ public enum WorkspaceContextFileStore {
                 // pruning failure throws over a source that has gone — and
                 // forgetting the act then would leave an absent member
                 // unwithheld, which the plan reads as a download.
-                if LampWorkspaceSync.isHere(
-                    verified.relativePath, inContextOf: workspaceURL, fileManager: fileManager
+                if LampWorkspaceSources.isReadableSource(
+                    verified.relativePath, in: workspaceURL, fileManager: fileManager
                 ) {
                     ledger.forgetAct(key, restoring: baseline)
                     // A request the reader made survives a failed unlink,
@@ -875,7 +878,7 @@ public enum WorkspaceContextFileStore {
               workspace.lastPathComponent != ".",
               workspace.lastPathComponent != ".." else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [
-                NSLocalizedDescriptionKey: "Context can only be stored in a Lamp devotional workspace.",
+                NSLocalizedDescriptionKey: "Context can only be stored in a Lamp writing workspace.",
             ])
         }
 

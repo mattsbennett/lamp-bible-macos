@@ -148,15 +148,26 @@ final class LibrarySyncController: ObservableObject {
     /// refresh, a saved lock alone cannot tell us why it is held.
     @Published private(set) var serverSourceInventory: LampWorkspaceSources.ServerSourceInventory?
 
-    var sourcesOnlyOnTheServer: [String] { serverSourceInventory?.members ?? [] }
+    /// Settings offers Download All only for sources without an unreadable local copy.
+    var sourcesOnlyOnTheServer: [String] {
+        guard let inventory = serverSourceInventory else { return [] }
+        return inventory.members.filter { !inventory.unreadableMembers.contains($0) }
+    }
 
     /// Settings lists known downloads separately, even when some records could not be read.
     var destinationLockNotice: String? {
         guard destinationIsLocked else { return nil }
         guard let inventory = serverSourceInventory else { return "The sync destination is locked." }
-        guard inventory.isComplete else {
-            return "Lamp couldn't read every offload record, so the sync destination stays locked."
+        var notices = inventory.unreadableMembers.sorted().map { member in
+            "Blocked — \(member)\nLamp can't read this file; restore access or move it aside."
         }
+        if inventory.unrepresentableCount > 0 {
+            notices.append("Lamp can't identify a source in a writing's offload record, so the sync destination stays locked.")
+        }
+        if inventory.hasReadFailure {
+            notices.append("Lamp couldn't read every offload record, so the sync destination stays locked.")
+        }
+        if !notices.isEmpty { return notices.joined(separator: "\n") }
         guard inventory.members.isEmpty else { return nil }
         if isOffloading { return "The sync destination is locked while Lamp offloads sources." }
         return """
@@ -233,7 +244,7 @@ final class LibrarySyncController: ObservableObject {
             .removedAt.keys.contains(where: LampWorkspaceSync.namesAsource)
         if inventory.isConfirmedEmpty, !removalsQueued, !isOffloading {
             if offloadLock != nil { offloadLock = nil }
-        } else if offloadLock == nil, !inventory.members.isEmpty, let current = currentSource {
+        } else if offloadLock == nil, inventory.hasOutstandingActs, let current = currentSource {
             // Held but never written down — from a build before this. The
             // server sync talks to now is the one they can only have gone to;
             // the account is filled in by the next pass there.
