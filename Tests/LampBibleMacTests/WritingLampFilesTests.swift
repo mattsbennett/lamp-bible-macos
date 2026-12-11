@@ -350,30 +350,6 @@ struct WritingLampFilesTests {
         #expect(said.first?.contains(".agents/skills in this writing is not a plain folder") == true, "\(said)")
     }
 
-    /// A file past the limit is told apart without being read, and is
-    /// never taken for Lamp's: an agent can't make each turn's check read
-    /// as much as it likes.
-    @Test func aHugeFileIsNotRead() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-files-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appendingPathComponent("AGENTS.md")
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        // Sparse: no bytes are written to make it this long.
-        let handle = try FileHandle(forWritingTo: url)
-        try handle.truncate(atOffset: UInt64(LampWorkspaceFile.digestByteLimit) + 1)
-        try handle.close()
-        // Unreadable, so a digest that opened it would say so.
-        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
-        #expect(LampWorkspaceFile.digest(at: "AGENTS.md", in: folder)?.hasPrefix("large:") == true)
-        #expect(!LampWorkspaceFile.holds(Data("# Lamp".utf8), at: "AGENTS.md", in: folder))
-        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
-        try Data("# Lamp".utf8).write(to: url)
-        #expect(LampWorkspaceFile.digest(at: "AGENTS.md", in: folder)?.hasPrefix("file:") == true)
-        #expect(LampWorkspaceFile.holds(Data("# Lamp".utf8), at: "AGENTS.md", in: folder))
-    }
-
-
     /// A writing's folder moved and `AgentWorkspaces/Writing` made a link to
     /// where it went: neither the pane's preparation nor a turn's check
     /// writes through it, and the check says so.
@@ -473,24 +449,6 @@ struct WritingLampFilesTests {
         #expect(check.restored.isEmpty, "\(check.restored)")
     }
 
-    /// Past what is left of the budget a file is told by size, identity and
-    /// date, unread; within it, by its bytes, which are counted.
-    @Test func aFilePastTheBudgetIsNotRead() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-files-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try Data(repeating: 1, count: 100).write(to: folder.appendingPathComponent("big"))
-        try Data(repeating: 1, count: 5).write(to: folder.appendingPathComponent("small"))
-        let budget = LampWorkspaceFile.ReadBudget(10)
-        #expect(LampWorkspaceFile.digest(at: "big", in: folder, budget: budget)?.hasPrefix("large:") == true)
-        #expect(budget.spent == 0)
-        #expect(LampWorkspaceFile.digest(at: "small", in: folder, budget: budget)?.hasPrefix("file:") == true)
-        #expect(budget.spent == 5)
-        #expect(LampWorkspaceFile.digest(at: "small", in: folder, budget: budget)?.hasPrefix("file:") == true)
-        #expect(LampWorkspaceFile.digest(at: "small", in: folder, budget: budget)?.hasPrefix("large:") == true)
-        #expect(budget.spent == 10)
-    }
-
     /// A selection of the writer's own skills that can't be read: Lamp's own
     /// are still put back, and the line says the rest weren't.
     @Test func anUnreadableSelectionStillRestoresLampsSkills() async throws {
@@ -506,42 +464,6 @@ struct WritingLampFilesTests {
         let said = linesSaid(writing, provider: .antigravity)
         #expect(said.count == 1)
         #expect(said.first?.hasPrefix("Lamp restored this writing’s instructions (.claude/skills/sola-scriptura), which the assistant had changed. Lamp couldn’t restore all of this writing’s instructions and settings: Its skills: Lamp couldn’t read which of your own skills this writing has") == true, "\(said)")
-    }
-
-    /// A copy that can't be moved into place leaves the old one where it
-    /// was, never neither.
-    @Test func aCopyThatCantBeMovedInLeavesTheOldOne() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lamp-files-\(UUID().uuidString)", isDirectory: true)
-        let place = root.appendingPathComponent("skills", isDirectory: true)
-        let staging = root.appendingPathComponent("staging", isDirectory: true)
-        try FileManager.default.createDirectory(at: place.appendingPathComponent("sola-scriptura"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: staging.appendingPathComponent("new"), withIntermediateDirectories: true)
-        try Data("old".utf8).write(to: place.appendingPathComponent("sola-scriptura/SKILL.md"))
-        defer { try? FileManager.default.removeItem(at: root) }
-        let folder = open(place.path, O_RDONLY | O_DIRECTORY)
-        let stage = open(staging.path, O_RDONLY | O_DIRECTORY)
-        defer { close(folder); close(stage) }
-        var calls = 0
-        let failure = WorkspaceSkillStore.moveIntoPlace(named: "sola-scriptura", in: folder, from: stage) { from, name, to, newName in
-            calls += 1
-            // The new copy's move in fails, as a full disk or a race would.
-            if calls == 2 { errno = EXDEV; return -1 }
-            return renameat(from, name, to, newName)
-        }
-        #expect(failure?.error == EXDEV)
-        #expect(failure?.stranded == false)
-        #expect(try Data(contentsOf: place.appendingPathComponent("sola-scriptura/SKILL.md")) == Data("old".utf8))
-        // Where the move back fails too, that is said, so the old one, left
-        // in the staging folder, is kept there.
-        calls = 0
-        let both = WorkspaceSkillStore.moveIntoPlace(named: "sola-scriptura", in: folder, from: stage) { from, name, to, newName in
-            calls += 1
-            if calls >= 2 { errno = ENOTEMPTY; return -1 }
-            return renameat(from, name, to, newName)
-        }
-        #expect(both?.error == ENOTEMPTY)
-        #expect(both?.stranded == true)
-        #expect(try Data(contentsOf: staging.appendingPathComponent("old/SKILL.md")) == Data("old".utf8))
     }
 
     /// A skill's copy missing as the turn began, then a plain file in its

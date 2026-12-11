@@ -52,12 +52,7 @@ public enum AgentChatAccessRule {
     /// places a writing's workspace and `WritingChatTurns.mcpConfiguration`
     /// reads it back.
     public static func isWritingWorkspace(_ workspace: URL) -> Bool {
-        let folder = workspace.standardizedFileURL
-        let id = folder.lastPathComponent
-        let writing = folder.deletingLastPathComponent()
-        let workspaces = writing.deletingLastPathComponent()
-        return !id.isEmpty && id != "/" && id != ".." && writing.lastPathComponent == "Writing"
-            && workspaces.lastPathComponent == "AgentWorkspaces"
+        LampWritingWorkspace.isWritingWorkspace(workspace)
     }
 }
 

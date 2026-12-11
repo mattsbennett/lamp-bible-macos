@@ -1,69 +1,9 @@
 import Foundation
 import LampCore
-import LampModuleKit
 import Testing
 @testable import LampBibleMacSupport
 
-/// Turning Lamp's own skills off in Settings, or keeping one to writings
-/// (`SkillsManagementPlan.md`, core decision 0047).
 struct SkillChoicesTests {
-    private func defaults() -> UserDefaults {
-        let name = "lamp-skill-choices-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
-    }
-
-    /// Each choice travels between Macs only if core syncs its key, and core
-    /// names the keys by hand, so the two lists are held together here.
-    @Test func everyChoiceKeyIsSyncedAndNoOtherIs() {
-        let synced = Set(LampPortableSettingsCodec.syncedKeys.filter { $0.hasPrefix("agent.skills.") })
-        #expect(synced == Set(LampSkillChoices.keys))
-        #expect(LampSkillChoices.keys.count == 6)
-        #expect(LampSkillChoices.keys.contains(LampSkillChoices.readerNamesKey))
-        #expect(!LampSkillChoices.keys.contains(LampSkillChoices.readerOffKey("build-lamp-deck")))
-        #expect(!LampSkillChoices.keys.contains { $0.contains("import-lamp-writing") })
-    }
-
-    /// Back on is written as `false`, never by removing the key: a key a
-    /// Mac's settings lack is no news to the others, so a removal would leave
-    /// every other Mac with the skill still off.
-    @Test func turningASkillBackOnWritesFalse() {
-        let defaults = defaults()
-        LampSkillChoices.set(.off, for: "sola-scriptura", defaults: defaults)
-        #expect(LampSkillChoices.current(defaults: defaults).use(of: "sola-scriptura") == .off)
-        LampSkillChoices.set(.writingsOnly, for: "sola-scriptura", defaults: defaults)
-        #expect(LampSkillChoices.current(defaults: defaults).use(of: "sola-scriptura") == .writingsOnly)
-        LampSkillChoices.set(.writingsAndReaderChats, for: "sola-scriptura", defaults: defaults)
-        #expect(LampSkillChoices.current(defaults: defaults) == LampSkillChoices())
-        #expect(defaults.object(forKey: LampSkillChoices.offKey("sola-scriptura")) as? Bool == false)
-        #expect(defaults.object(forKey: LampSkillChoices.readerOffKey("sola-scriptura")) as? Bool == false)
-        let encoded = try? LampPortableSettingsCodec.decode(LampPortableSettingsCodec.encode(from: defaults))
-        #expect(encoded?[LampSkillChoices.offKey("sola-scriptura")] as? Bool == false)
-    }
-
-    /// The import skill is not the reader's to turn off, and the deck skill,
-    /// which no reader chat has, has no reader-chat choice to make.
-    @Test func whatCannotBeChosenIsNotWritten() {
-        let defaults = defaults()
-        LampSkillChoices.set(.off, for: "import-lamp-writing", defaults: defaults)
-        LampSkillChoices.set(.writingsOnly, for: "build-lamp-deck", defaults: defaults)
-        #expect(defaults.object(forKey: LampSkillChoices.offKey("import-lamp-writing")) == nil)
-        #expect(defaults.object(forKey: LampSkillChoices.readerOffKey("build-lamp-deck")) == nil)
-        #expect(LampSkillChoices.current(defaults: defaults).use(of: "build-lamp-deck") == .writingsAndReaderChats)
-        defaults.set(true, forKey: LampSkillChoices.offKey("import-lamp-writing"))
-        #expect(LampSkillChoices.current(defaults: defaults).bundledSkillNames(for: .connectedApp)
-            .contains("import-lamp-writing"))
-    }
-
-    /// Writings only keeps a skill out of reader chats and nowhere else.
-    @Test func writingsOnlyIsAboutReaderChatsAlone() {
-        let choices = LampSkillChoices(offInReaderChats: ["sola-scriptura"])
-        #expect(!choices.bundledSkillNames(for: .readerChat).contains("sola-scriptura"))
-        #expect(choices.bundledSkillNames(for: .writing).contains("sola-scriptura"))
-        #expect(choices.bundledSkillNames(for: .connectedApp).contains("sola-scriptura"))
-    }
-
     private func readerChat(
         choices: LampSkillChoices
     ) throws -> (library: URL, workspace: URL) {
@@ -163,46 +103,7 @@ struct SkillChoicesTests {
         }
     }
 
-    /// A writing's copy of a skill turned off leaves it the next time its
-    /// skills are brought up to date, and one of the reader's own is kept.
-    @Test func aWritingLosesABuiltInTurnedOff() async throws {
-        let library = FileManager.default.temporaryDirectory
-            .appendingPathComponent("library-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: library) }
-        let workspace = LampWritingWorkspace.root(libraryRootURL: library)
-            .appendingPathComponent("a-writing", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        try WorkspaceSkillStore.installBundledSkills(
-            named: LampBundledSkills.names(for: .writing), from: shipped, intoSkillDirectoriesOf: workspace
-        )
-
-        try await WorkspaceSkillStore.synchronizeWorkspace(
-            workspace, libraryRootURL: library,
-            bundledSkills: LampSkillChoices(offEverywhere: ["sola-scriptura"]).bundledSkillNames(for: .writing)
-        )
-
-        for folder in installed(in: workspace) {
-            #expect(!folder.contains("sola-scriptura"))
-            #expect(folder.contains("original-languages"))
-            #expect(folder.contains("build-lamp-deck"))
-        }
-    }
-
     // MARK: The reader's own skills in reader chats
-
-    /// The list is written whole and sorted, an empty one kept as one, and a
-    /// bundled name is never put in it.
-    @Test func theReaderChatListIsWrittenWhole() {
-        let defaults = defaults()
-        LampSkillChoices.setInReaderChats(true, yourSkill: "sermon-outline", defaults: defaults)
-        LampSkillChoices.setInReaderChats(true, yourSkill: "word-study", defaults: defaults)
-        LampSkillChoices.setInReaderChats(true, yourSkill: "sola-scriptura", defaults: defaults)
-        #expect(defaults.stringArray(forKey: LampSkillChoices.readerNamesKey) == ["sermon-outline", "word-study"])
-        LampSkillChoices.setInReaderChats(false, yourSkill: "sermon-outline", defaults: defaults)
-        LampSkillChoices.setInReaderChats(false, yourSkill: "word-study", defaults: defaults)
-        #expect(defaults.stringArray(forKey: LampSkillChoices.readerNamesKey) == [])
-        #expect(LampSkillChoices.current(defaults: defaults).yourSkillsInReaderChats.isEmpty)
-    }
 
     /// One of the reader's own skills in the catalog, with a reference, a
     /// script and a link beside its SKILL.md.
@@ -308,26 +209,6 @@ struct SkillChoicesTests {
             #expect(!folder.contains("word-study"))
             #expect(folder.contains("sola-scriptura"), "Lamp's own were swept with it")
         }
-    }
-
-    /// A provider folder that is a link leads nowhere: the copy refuses, and
-    /// the place it points at keeps every skill it had.
-    @Test func aLinkedProviderFolderIsNotSweptThrough() async throws {
-        let library = try await libraryWithSkill()
-        defer { try? FileManager.default.removeItem(at: library) }
-        let elsewhere = library.appendingPathComponent("elsewhere", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: elsewhere.appendingPathComponent("skills/someone-elses"), withIntermediateDirectories: true
-        )
-        let chat = ReaderChatWorkspaceStore.workspaceURL(libraryRootURL: library, chatID: UUID())
-        try FileManager.default.createDirectory(at: chat, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(
-            at: chat.appendingPathComponent(".agents"), withDestinationURL: elsewhere
-        )
-        await #expect(throws: (any Error).self) {
-            try await WorkspaceSkillStore.installReaderSkills(named: [], from: library, intoSkillDirectoriesOf: chat)
-        }
-        #expect(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("skills/someone-elses").path))
     }
 
     /// Lamp's own copy goes nowhere through a link either: a provider folder

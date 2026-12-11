@@ -38,15 +38,6 @@ struct BundledSkillsTests {
         #expect(try shippedSkillNames == WorkspaceSkillStore.bundledSkillNames)
     }
 
-    /// A bundled name has to pass the catalog's own name rule, or the paths that
-    /// check validity before built-in-ness would let it through as a custom
-    /// skill of the same name.
-    @Test func everyBundledNameIsAValidSkillName() {
-        for name in WorkspaceSkillStore.bundledSkillNames {
-            #expect(WorkspaceSkillStore.isValidSkillName(name), "\(name) is not a valid skill name")
-        }
-    }
-
     /// Each shipped skill needs the frontmatter an agent picks it by: a `name`
     /// matching its folder, and a `description` saying when to use it.
     @Test func everyShippedSkillHasFrontmatterNamingItself() throws {

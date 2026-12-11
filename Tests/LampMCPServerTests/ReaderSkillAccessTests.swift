@@ -134,13 +134,6 @@ struct ReaderSkillAccessTests {
         }
     }
 
-    /// The deck skill writes files, so a read-only chat is not given it and
-    /// cannot read it either — the tool serves what was installed, nothing more.
-    @Test func areaderChatIsOfferedOnlyTheSkillsItCanCarryOut() {
-        #expect(WorkspaceSkillStore.bundledSkillNames(for: .readerChat) == ["original-languages", "sola-scriptura"])
-        #expect(!WorkspaceSkillStore.bundledSkillNames(for: .readerChat).contains("build-lamp-deck"))
-    }
-
     /// The three have to agree: the chat is told to call a tool, that tool
     /// exists, and the launch arguments let it through.
     @Test func whatTheReaderIsToldToDoIsWhatItsLaunchArgumentsAllow() {

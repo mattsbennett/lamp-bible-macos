@@ -59,29 +59,6 @@ struct WorkspaceFileOwnershipTests {
             ]
         ),
         Surface(
-            label: "WorkspaceSkillStore",
-            file: "Sources/LampBibleMacSupport/WorkspaceSkillSupport.swift",
-            declaration: "enum WorkspaceSkillStore",
-            publicOnly: true,
-            outsideTheOwner: [
-                "catalogDirectory": "builds a path",
-                "selectionURL": "builds a path",
-                "bundledSkillNames": "reads Lamp's table of its own skills, touching nothing",
-                "isReferencePath": "checks a path it is handed, touching nothing",
-                "skillFileSavedAt": "compares a digest it is handed with records it is handed, touching nothing",
-                "isValidSkillName": "checks a name, touching nothing",
-                "isPlainSkill": "reads a skill folder to compare it, writing nothing; the Terminal check calls it on the owner",
-                "codexSkillsDirectory": "builds a path",
-                "claudeSkillsDirectory": "builds a path",
-                "installBundledSkills": """
-                    installs into whatever skills directories it is given, and \
-                    the reader's chat workspaces are its other caller. The \
-                    writing-workspace paths that reach it are on the owner \
-                    themselves.
-                    """,
-            ]
-        ),
-        Surface(
             label: "WorkspaceContextFileStore",
             file: "Sources/LampBibleMacSupport/WorkspaceTextFileSupport.swift",
             declaration: "enum WorkspaceContextFileStore",
@@ -122,10 +99,6 @@ struct WorkspaceFileOwnershipTests {
                     not wait on the owner.
                     """,
                 "namesASource": "reads a published path and opens nothing",
-                "skillFileSavedAt": """
-                    compares a digest it is handed with the records it is handed, \
-                    and opens nothing.
-                    """,
             ],
             prefixes: ["public func "]
         ),

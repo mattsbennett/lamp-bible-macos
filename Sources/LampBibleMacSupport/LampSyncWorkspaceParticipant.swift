@@ -3,8 +3,8 @@ import LampCore
 import LampModuleKit
 
 /// The Mac's writing workspaces, as core's `LampSyncLibrarySide` takes them
-/// in: workspace files, a writing's documents, its sources and the custom
-/// skills, each by the Mac's own stores and ledgers.
+/// in: workspace files, a writing's documents and its sources, by the
+/// Mac's importer and ledgers.
 ///
 /// Core does what is the same for every client: where a file goes, which
 /// body a document keeps (`LampWritingDocumentStore`), and when a document
@@ -61,17 +61,6 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
             in: documentsRoot.appendingPathComponent(folder, isDirectory: true),
             libraryRootURL: libraryRoot,
             fileManager: fileManager
-        )
-    }
-
-    /// On the workspace files' owner, as the reader's own removal is, and
-    /// against the live file: one edited here since it was last agreed is
-    /// kept. A skill no longer whole leaves the writings that used it.
-    @WritingWorkspaceFiles
-    public func removeSkillFile(name: String, relativePath: String, agreedDigest: String?) async throws {
-        try WorkspaceSkillStore.removeDeletedSkillFile(
-            name: name, relativePath: relativePath,
-            in: libraryRoot, agreedDigest: agreedDigest, fileManager: fileManager
         )
     }
 
@@ -160,14 +149,5 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     @WritingWorkspaceFiles
     public func sourceAttachmentTimes() async -> [String: Int64] {
         LampWorkspaceSync.sourceAttachmentTimes(inLibraryAt: libraryRoot, fileManager: fileManager)
-    }
-
-    public func skillFileSavedAt(
-        _ path: String, digest: String, agreed: LampSyncFileRecords, source: String,
-        deletedAt: Int64?, now: Int64
-    ) -> Int64? {
-        WorkspaceSkillStore.skillFileSavedAt(
-            path, digest: digest, agreed: agreed, source: source, deletedAt: deletedAt, now: now
-        )
     }
 }
