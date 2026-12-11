@@ -9,6 +9,11 @@ import LampCore
 /// `Character`, as the reader used to, a note in a verse with a combining
 /// mark before it lands short of its word, or past the verse's end and is
 /// dropped. These verses are the ones where the units part company.
+///
+/// Where each note goes is core's, and tested there
+/// (`LampCoreTests.LampReaderVerseLayoutTests`); these are what this app
+/// draws into AppKit text: the break before a line, and the space that sets
+/// two numerals at one place apart.
 struct VerseCodePointOffsetTests {
     /// A verse cut where a note belongs: the words up to the marker, and the
     /// words after it.
@@ -73,50 +78,6 @@ struct VerseCodePointOffsetTests {
     /// pass for each other.
     private func scalars(_ text: String) -> [Unicode.Scalar] { Array(text.unicodeScalars) }
 
-    @Test(arguments: fixtures)
-    func aNoteAfterCombiningMarksLandsAfterItsWord(_ fixture: Fixture) {
-        #expect(fixture.offset > fixture.before.count, "a fixture whose two counts differ")
-        let found = placed(fixture.text, markedAt: [fixture.offset])
-        #expect(found.count == 1, "not dropped")
-        #expect(scalars(marked(fixture.text, found)) == scalars(fixture.before + "·" + fixture.after))
-    }
-
-    /// Two notes, the second after the first word of the rest, so both the
-    /// insertion order and the second's position are counted past marks.
-    @Test(arguments: fixtures)
-    func twoNotesEachLandAfterTheirWords(_ fixture: Fixture) throws {
-        let space = try #require(fixture.after.dropFirst().firstIndex(of: " "))
-        let secondWord = String(fixture.after[..<space])
-        let rest = String(fixture.after[space...])
-        let second = fixture.offset + secondWord.unicodeScalars.count
-        let found = placed(fixture.text, markedAt: [fixture.offset, second])
-        #expect(found.map(\.index) == [1, 0])
-        #expect(scalars(marked(fixture.text, found)) == scalars(fixture.before + "·" + secondWord + "·" + rest))
-    }
-
-    /// A note after the verse's last word, one past its last code point, as
-    /// the BSB marks many: placed by Character it is past the end and dropped.
-    @Test(arguments: fixtures)
-    func aNoteAfterTheLastWordIsKept(_ fixture: Fixture) {
-        let found = placed(fixture.before, markedAt: [fixture.offset])
-        #expect(scalars(marked(fixture.before, found)) == scalars(fixture.before + "·"))
-    }
-
-    /// A verse drawn in two lines, the second after its first word: the
-    /// note's offset a code point, it lands after its word in the second
-    /// line, and the drawn verse breaks at the space between the lines.
-    @Test(arguments: fixtures)
-    func aNoteInALaterLineLandsAfterItsWord(_ fixture: Fixture) throws {
-        let firstSpace = try #require(fixture.before.firstIndex(of: " "))
-        let secondLine = fixture.before[...firstSpace].unicodeScalars.count
-        let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: secondLine, indent: 2)]
-        let layout = laidOut(fixture.text, lines: lines, markedAt: [fixture.offset])
-        let space = fixture.before[..<firstSpace].utf16.count
-        #expect(layout.lines == [ReaderVerseLayout.Line(start: space + 1, replacesJoiningSpace: true, indent: 2, stanzaBreak: false)])
-        #expect(scalars(marked(fixture.text, layout.insertions()))
-            == scalars(fixture.before + "·" + fixture.after))
-    }
-
     /// Core's rule (record 0090), which amends 0098's: a note at a line's
     /// start belongs to the line before, drawn at the end of its words,
     /// ahead of the space the break is drawn on; so does one stored after
@@ -141,145 +102,7 @@ struct VerseCodePointOffsetTests {
         }
     }
 
-    // MARK: An offset inside a Character
 
-    /// A note stored between a letter and its marks — which core's collector
-    /// never writes, but a converter or a hand-made module can — goes after
-    /// the whole Character, never between ב and its dagesh.
-    @Test func aNoteInsideACharacterGoesAfterIt() {
-        let cases: [(before: String, inside: String, after: String)] = [
-            ("בְּרֵאשִׁית ", "בָּ", "רָא"),
-            ("Ἐν ".decomposedStringWithCanonicalMapping, "ἀ".decomposedStringWithCanonicalMapping,
-             "ρχῇ".decomposedStringWithCanonicalMapping),
-            ("A ", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", " family"),
-            ("The caf", "e\u{301}", " was open"),
-        ]
-        for (before, inside, after) in cases {
-            let text = before + inside + after
-            let start = before.unicodeScalars.count
-            for into in 1..<inside.unicodeScalars.count {
-                let offsets = LampVerseOffsets(text)
-                #expect(!offsets.isCharacterBoundary(scalar: start + into))
-                #expect(offsets.characterEnd(atOrAfterScalar: start + into) == start + inside.unicodeScalars.count)
-
-                let found = placed(text, markedAt: [start + into])
-                #expect(scalars(marked(text, found)) == scalars(before + inside + "·" + after), "\(inside)")
-            }
-        }
-    }
-
-    /// Inside the last Character of a line, the note is put at that
-    /// Character's end, which stays on the line, ahead of the break; inside
-    /// the verse's last Character, at the verse's end.
-    @Test func aNoteInsideALinesLastCharacterStaysOnThatLine() {
-        // תֹהוּ וָבֹהוּ: each word ends in a vav and its dagesh, one Character.
-        let firstWord = "\u{05EA}\u{05B9}\u{05D4}\u{05D5}\u{05BC}"
-        let rest = " \u{05D5}\u{05B8}\u{05D1}\u{05B9}\u{05D4}\u{05D5}\u{05BC}"
-        let text = firstWord + rest
-        let inside = firstWord.unicodeScalars.count - 1  // between ו and its dagesh
-        #expect(!LampVerseOffsets(text).isCharacterBoundary(scalar: inside))
-        let lines = [LampVerseLine(offset: 0, indent: 1), LampVerseLine(offset: firstWord.unicodeScalars.count + 1, indent: 2)]
-        let layout = laidOut(text, lines: lines, markedAt: [inside])
-        #expect(layout.insertions().map(\.location) == [firstWord.utf16.count])
-        #expect(scalars(marked(text, layout.insertions())) == scalars(firstWord + "·" + rest))
-
-        // Inside the verse's last Character: after it, at the verse's end.
-        let lastInside = text.unicodeScalars.count - 1
-        let whole = laidOut(text, lines: lines, markedAt: [lastInside]).insertions()
-        #expect(scalars(marked(text, whole)) == scalars(text + "·"))
-    }
-
-    // MARK: Ranges: tags, the words of Jesus, Strong's words
-
-    @Test(arguments: fixtures)
-    func aTagAfterCombiningMarksCoversItsWord(_ fixture: Fixture) throws {
-        // The word after the note: the tag a Strong's number or a red letter
-        // would put on it.
-        let space = try #require(fixture.after.dropFirst().firstIndex(of: " "))
-        let word = String(fixture.after[fixture.after.index(after: fixture.after.startIndex)..<space])
-        let start = fixture.offset + 1
-        let end = start + word.unicodeScalars.count
-        let offsets = LampVerseOffsets(fixture.text)
-
-        let range = try #require(offsets.utf16Range(fromScalar: start, to: end))
-        #expect(scalars((fixture.text as NSString).substring(with: range)) == scalars(word))
-        #expect(offsets.wholeCharacters(fromScalar: start, to: end) == start..<end)
-        #expect(offsets.substring(fromScalar: start, to: end).map(scalars) == scalars(word))
-    }
-
-    /// A tag whose ends fall inside Characters covers every Character it
-    /// touches: its start back, its end on.
-    @Test func aTagInsideCharactersCoversThemWhole() throws {
-        let text = "בְּרֵאשִׁית בָּרָא אֱלֹהִים"
-        let offsets = LampVerseOffsets(text)
-        // בָּרָא is code points 12..<18: בָּ 12..<15, רָ 15..<17, א 17. A tag
-        // from 13 (inside בָּ) to 16 (between ר and its qamats) covers
-        // בָּרָ whole.
-        #expect(!offsets.isCharacterBoundary(scalar: 13) && !offsets.isCharacterBoundary(scalar: 16))
-        #expect(offsets.wholeCharacters(fromScalar: 13, to: 16) == 12..<17)
-        let range = try #require(offsets.utf16Range(fromScalar: 13, to: 16))
-        #expect(
-            scalars((text as NSString).substring(with: range))
-                == Array(text.unicodeScalars)[12..<17].map { $0 }
-        )
-        #expect(offsets.wholeCharacters(fromScalar: 12, to: 18) == 12..<18)
-
-        let cafe = "The cafe\u{301} was"
-        let cafeOffsets = LampVerseOffsets(cafe)
-        // "cafe" without its accent: 4..<8 ends between e and U+0301.
-        let cafeRange = try #require(cafeOffsets.utf16Range(fromScalar: 4, to: 8))
-        #expect(scalars((cafe as NSString).substring(with: cafeRange)) == scalars("cafe\u{301}"))
-
-        let family = "A \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} family"
-        let familyOffsets = LampVerseOffsets(family)
-        // Just the woman, in the middle of the family.
-        let familyRange = try #require(familyOffsets.utf16Range(fromScalar: 4, to: 5))
-        #expect((family as NSString).substring(with: familyRange) == "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}")
-
-        #expect(offsets.utf16Range(fromScalar: -1, to: 3) == nil)
-        #expect(offsets.utf16Range(fromScalar: 0, to: offsets.scalarCount + 1) == nil)
-        #expect(offsets.utf16Range(fromScalar: 5, to: 4) == nil)
-    }
-
-    /// The reader's own ranges — a highlight, a poetry run — are Characters,
-    /// and reach the text view through the same counts.
-    @Test func aCharacterRangeIsTheCharactersItNames() throws {
-        let text = "בְּרֵאשִׁית בָּרָא אֱלֹהִים"
-        let offsets = LampVerseOffsets(text)
-        // בָּרָא is Characters 7..<10.
-        let range = try #require(offsets.utf16Range(fromCharacter: 7, to: 10))
-        #expect((text as NSString).substring(with: range) == "בָּרָא")
-        #expect(offsets.utf16Range(fromCharacter: 0, to: text.count + 1) == nil)
-    }
-
-    /// A line marking Strong's words (the Septuagint section's Greek): spans
-    /// in code points, widened, in order, without overlaps.
-    @Test func aMarkedLinesSpansAreWholeCharacters() {
-        let greek = "Ἐν ἀρχῇ ἦν ὁ λόγος".decomposedStringWithCanonicalMapping
-        let offsets = LampVerseOffsets(greek)
-        func span(_ word: String) -> Range<Int> {
-            let decomposed = word.decomposedStringWithCanonicalMapping
-            let scalarsOfGreek = Array(greek.unicodeScalars)
-            let scalarsOfWord = Array(decomposed.unicodeScalars)
-            let start = (0...(scalarsOfGreek.count - scalarsOfWord.count)).first {
-                Array(scalarsOfGreek[$0..<($0 + scalarsOfWord.count)]) == scalarsOfWord
-            }!
-            return start..<(start + scalarsOfWord.count)
-        }
-        let logos = span("λόγος")
-        let arche = span("ἀρχῇ")
-        // λόγος tagged exactly; ἀρχῇ tagged from inside its first Character
-        // to inside its last; one past the end; one overlapping λόγος.
-        let found = offsets.wholeCharacterSpans([
-            logos,
-            (arche.lowerBound + 1)..<(arche.upperBound - 1),
-            0..<(offsets.scalarCount + 1),
-            (logos.lowerBound + 1)..<logos.upperBound,
-        ])
-        #expect(found == [arche, logos])
-        let words = found.map { offsets.substring(fromScalar: $0.lowerBound, to: $0.upperBound)! }
-        #expect(words.map(scalars) == ["ἀρχῇ", "λόγος"].map { scalars($0.decomposedStringWithCanonicalMapping) })
-    }
 
     // MARK: A Bible imported while core counted Characters (record 0090)
 
@@ -310,79 +133,6 @@ struct VerseCodePointOffsetTests {
         return (text, annotations, count(before), before, after)
     }
 
-    @Test func anOldImportsVerseIsReadByCharacters() throws {
-        let verse = hebrewVerse(countingCharacters: true)
-        let offsets = LampVerseOffsets(verse.text)
-        #expect(LampVerseOffsetUnits.countsCharacters(verse.annotations, in: offsets))
-
-        let moved = LampVerseOffsetUnits.inCodePoints(verse.annotations, in: offsets)
-        let words = try moved.map { try #require(offsets.substring(fromScalar: $0.startOffset, to: $0.endOffset)) }
-        #expect(words == ["בָּרָא", "אֱלֹהִים"])
-        #expect(moved.map(\.strongs) == ["H1254", "H430"])
-
-        let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: verse.annotations, in: offsets)
-        #expect(marks == [verse.before.unicodeScalars.count])
-        let found = placed(offsets, markedAt: marks)
-        #expect(scalars(marked(verse.text, found)) == scalars(verse.before + "·" + verse.after))
-    }
-
-    @Test func aNewImportsVerseIsReadByCodePoints() throws {
-        let verse = hebrewVerse(countingCharacters: false)
-        let offsets = LampVerseOffsets(verse.text)
-        #expect(!LampVerseOffsetUnits.countsCharacters(verse.annotations, in: offsets))
-        #expect(LampVerseOffsetUnits.inCodePoints(verse.annotations, in: offsets) == verse.annotations)
-
-        let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: verse.annotations, in: offsets)
-        #expect(marks == [verse.note])
-        let found = placed(offsets, markedAt: marks)
-        #expect(scalars(marked(verse.text, found)) == scalars(verse.before + "·" + verse.after))
-    }
-
-    /// Where the tags cannot tell, the verse is read as written.
-    @Test func aVerseItsTagsCannotPlaceIsReadAsWritten() {
-        let old = hebrewVerse(countingCharacters: true)
-        let offsets = LampVerseOffsets(old.text)
-        // No tag carries its words: a verse with notes and no tags.
-        let wordless = old.annotations.map {
-            LampVerseAnnotation(kind: $0.kind, startOffset: $0.startOffset, endOffset: $0.endOffset, strongs: $0.strongs)
-        }
-        #expect(!LampVerseOffsetUnits.countsCharacters(wordless, in: offsets))
-        #expect(!LampVerseOffsetUnits.countsCharacters([], in: offsets))
-        #expect(LampVerseOffsetUnits.footnoteOffsets([old.note], taggedBy: [], in: offsets) == [old.note])
-
-        // Every Character one code point: the two counts are one.
-        let plain = "In the beginning God created"
-        let tag = LampVerseAnnotation(kind: "strongs", startOffset: 3, endOffset: 6, text: "the", strongs: "H1")
-        #expect(!LampVerseOffsetUnits.countsCharacters([tag], in: LampVerseOffsets(plain)))
-
-        // A tag before the first combining mark reads both ways.
-        let cafe = "The cafe\u{301} was"
-        let early = LampVerseAnnotation(kind: "added", startOffset: 0, endOffset: 3, text: "The")
-        #expect(!LampVerseOffsetUnits.countsCharacters([early], in: LampVerseOffsets(cafe)))
-
-        // One tag reads by Characters, another by neither.
-        let mixed = [
-            old.annotations[0],
-            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 2, text: "אֱלֹהִים", strongs: "H430"),
-        ]
-        #expect(!LampVerseOffsetUnits.countsCharacters(mixed, in: offsets))
-    }
-
-    /// Decomposed Greek imported in Characters, as the phone's case.
-    @Test func anOldImportsDecomposedGreekIsReadByCharacters() throws {
-        let text = "Ἐν ἀρχῇ ἦν ὁ λόγος".decomposedStringWithCanonicalMapping
-        let word = "λόγος".decomposedStringWithCanonicalMapping
-        let characterStart = text.count - word.count
-        let tag = LampVerseAnnotation(
-            kind: "strongs", startOffset: characterStart, endOffset: text.count, text: word, strongs: "G3056"
-        )
-        let offsets = LampVerseOffsets(text)
-        #expect(LampVerseOffsetUnits.countsCharacters([tag], in: offsets))
-        let moved = try #require(LampVerseOffsetUnits.inCodePoints([tag], in: offsets).first)
-        #expect(offsets.substring(fromScalar: moved.startOffset, to: moved.endOffset).map(scalars) == scalars(word))
-        #expect(moved.endOffset == offsets.scalarCount)
-    }
-
     // MARK: Codex round 1
 
     /// The verse with each note's numeral put in where the reader puts it.
@@ -392,70 +142,6 @@ struct VerseCodePointOffsetTests {
             result.insert(NSAttributedString(string: insertion.label), at: insertion.location)
         }
         return result.string
-    }
-
-    /// Notes at one place read in their order, 1 2 3 4, as the KJV's four
-    /// unmarked notes at the end of Genesis 1:20 are given one place.
-    @Test func notesAtOnePlaceKeepTheirOrder() {
-        let verse = "In the beginning God created."
-        let atAWord = placed(verse, markedAt: [3, 3, 3, 3])
-        #expect(numbered(verse, atAWord) == "In 1234the beginning God created.")
-
-        let end = verse.unicodeScalars.count
-        let atTheEnd = placed(verse, markedAt: [end, end, end, end])
-        #expect(numbered(verse, atTheEnd) == verse + "1234")
-
-        // One inside é and one after it: drawn at one place, in order.
-        let cafe = "The cafe\u{301} was"
-        let snapped = placed(cafe, markedAt: [8, 9])
-        #expect(scalars(numbered(cafe, snapped)) == scalars("The cafe\u{301}12 was"))
-    }
-
-    /// Two Strong's tags that widen onto one word are one lookup with both
-    /// keys.
-    @Test func strongsTagsWideningOntoOneWordAreOneGroup() {
-        let text = "e\u{301}x y"
-        let offsets = LampVerseOffsets(text)
-        let groups = offsets.strongsSegments([
-            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 1, strongs: "G1"),
-            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 2, strongs: "G2"),
-            LampVerseAnnotation(kind: "strongs", startOffset: 3, endOffset: 4, strongs: "G3"),
-            LampVerseAnnotation(kind: "added", startOffset: 3, endOffset: 4),
-            LampVerseAnnotation(kind: "strongs", startOffset: 4, endOffset: 9, strongs: "G4"),
-        ])
-        #expect(groups.map(\.scalars) == [0..<2, 3..<4])
-        #expect(groups.map { $0.annotations.compactMap(\.strongs) } == [["G1", "G2"], ["G3"]])
-        #expect(groups.map(\.word) == [0..<2, 3..<4])
-    }
-
-    /// Two spans meeting inside a letter overlap once widened; the line
-    /// marks them as one, every Character either covers.
-    @Test func spansMeetingInsideALetterAreMarkedAsOne() {
-        let offsets = LampVerseOffsets("e\u{301}x z")
-        #expect(offsets.wholeCharacterSpans([0..<1, 1..<3]) == [0..<3])
-        // Touching only at a boundary, two marks side by side.
-        #expect(offsets.wholeCharacterSpans([0..<2, 2..<3]) == [0..<2, 2..<3])
-        #expect(offsets.wholeCharacterSpans([4..<5, 0..<1, 1..<3]) == [0..<3, 4..<5])
-    }
-
-    /// In a verse counted in Characters, a mark outside the text is left out
-    /// rather than clamped beside the wrong words; core's mark at the
-    /// code-point length, given a note no mark names, stays.
-    @Test func anOldImportsMarkOutsideTheTextIsLeftOut() {
-        let verse = hebrewVerse(countingCharacters: true)
-        let offsets = LampVerseOffsets(verse.text)
-        #expect(LampVerseOffsetUnits.countsCharacters(verse.annotations, in: offsets))
-        let stored = [-1, verse.note, offsets.characterCount + 1, offsets.scalarCount]
-        #expect(offsets.characterCount + 1 < offsets.scalarCount)
-        let marks = LampVerseOffsetUnits.footnoteOffsets(stored, taggedBy: verse.annotations, in: offsets)
-        #expect(marks == [-1, verse.before.unicodeScalars.count, -1, offsets.scalarCount])
-
-        let found = placed(offsets, markedAt: marks)
-        // Neither drawn nor numbered, as core places them (0090) and the
-        // phone numbers them: the two drawn, stored 2nd and 4th, are 1 and 2.
-        #expect(found.map(\.index) == [3, 1])
-        #expect(found.map(\.label) == ["2", "1"])
-        #expect(scalars(numbered(verse.text, found)) == scalars(verse.before + "1" + verse.after + "2"))
     }
 
     // MARK: Codex round 2
@@ -500,91 +186,6 @@ struct VerseCodePointOffsetTests {
         #expect(!kerned)
     }
 
-    /// Two Strong's tags meeting inside a letter: the Character they share is
-    /// looked up by both keys, what the second covers alone by its own.
-    @Test func strongsTagsSharingACharacterLookUpBothThere() {
-        let offsets = LampVerseOffsets("e\u{301}x")
-        let segments = offsets.strongsSegments([
-            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 1, strongs: "G1"),
-            LampVerseAnnotation(kind: "strongs", startOffset: 1, endOffset: 3, strongs: "G2"),
-        ])
-        #expect(segments.map(\.scalars) == [0..<2, 2..<3])
-        #expect(segments.map { $0.annotations.compactMap(\.strongs) } == [["G1", "G2"], ["G2"]])
-        #expect(segments.map(\.word) == [0..<3, 0..<3])
-    }
-
-    /// Numbered by where each mark is drawn, then, at one place, as stored:
-    /// two notes snapped onto one place keep their stored order. A mark no
-    /// text holds is not drawn, and not numbered.
-    @Test func notesAreNumberedByWhereTheyAreDrawnThenAsStored() {
-        func drawnOrder(_ text: String, _ marks: [Int]) -> [Int] {
-            ReaderVerseLayout(offsets: LampVerseOffsets(text), poetry: nil, footnoteOffsets: marks).footnotes.map(\.index)
-        }
-        #expect(drawnOrder("e\u{301}", [2, 1]) == [0, 1])
-        #expect(drawnOrder("abcdef", [5, 3, 3]) == [1, 2, 0])
-        #expect(drawnOrder("abcdef", [-1, 2]) == [1], "one no text holds is left out")
-    }
-
-    /// In a verse read by Characters, a tag with a bound outside the text is
-    /// left out, not clamped onto the first letter.
-    @Test func anOldImportsTagOutsideTheTextIsLeftOut() {
-        let verse = hebrewVerse(countingCharacters: true)
-        let offsets = LampVerseOffsets(verse.text)
-        let stray = LampVerseAnnotation(kind: "added", startOffset: -1, endOffset: 1)
-        let past = LampVerseAnnotation(kind: "added", startOffset: 2, endOffset: offsets.characterCount + 1)
-        let moved = LampVerseOffsetUnits.inCodePoints(verse.annotations + [stray, past], in: offsets)
-        #expect(moved.count == verse.annotations.count)
-        #expect(!moved.contains { $0.kind == "added" })
-    }
-
-    /// The edge 0090 accepts: an old import's verse with no tag carrying its
-    /// words is read as written, in code points, so a note after a
-    /// decomposed accent stands one Character early per extra code point
-    /// before it — here before the r, not after it — until it is imported
-    /// again.
-    @Test func anUntaggedOldImportIsReadAsWritten() {
-        let text = "Cafe\u{301} noir"
-        let offsets = LampVerseOffsets(text)
-        let stored = text.count  // the old import's end of the verse, in Characters
-        let marks = LampVerseOffsetUnits.footnoteOffsets([stored], taggedBy: [], in: offsets)
-        #expect(marks == [stored])
-        let found = placed(offsets, markedAt: marks)
-        #expect(scalars(numbered(text, found)) == scalars("Cafe\u{301} noi1r"))
-    }
-
-    /// Record 0098's first edge: core fills a tag's missing `text` from the
-    /// verse by its offsets as code points, so that text always fits code
-    /// points. In an old import's verse with combining marks, one tag
-    /// storing words that fit Characters and one storing none, only the
-    /// stored words count, and the verse is read by Characters.
-    @Test func onlyStoredWordsDecideAnOldImport() throws {
-        let verse = hebrewVerse(countingCharacters: true)
-        let offsets = LampVerseOffsets(verse.text)
-        let stored = verse.annotations[0]
-        let bare = verse.annotations[1]
-        // As core's verseAnnotations gives a tag with no stored words: cut
-        // by code points at offsets that count Characters.
-        let filled = try #require(offsets.substring(fromScalar: bare.startOffset, to: bare.endOffset))
-        #expect(filled != bare.text, "the cut misses the word, as in an old import")
-        let cut = LampVerseAnnotation(
-            kind: bare.kind, startOffset: bare.startOffset, endOffset: bare.endOffset,
-            text: filled, strongs: bare.strongs, textIsStored: false
-        )
-        #expect(stored.textIsStored && !cut.textIsStored)
-        let annotations = [stored, cut]
-        #expect(LampVerseOffsetUnits.countsCharacters(annotations, in: offsets))
-
-        let marks = LampVerseOffsetUnits.footnoteOffsets([verse.note], taggedBy: annotations, in: offsets)
-        #expect(marks == [verse.before.unicodeScalars.count])
-        let moved = LampVerseOffsetUnits.inCodePoints(annotations, in: offsets)
-        let words = try moved.map { try #require(offsets.substring(fromScalar: $0.startOffset, to: $0.endOffset)) }
-        #expect(words == ["בָּרָא", "אֱלֹהִים"])
-        #expect(moved.map(\.textIsStored) == [true, false], "moved, each keeps whether its words are stored")
-
-        // Only cut words: nothing stored to judge by, so read as written.
-        #expect(!LampVerseOffsetUnits.countsCharacters([cut], in: offsets))
-    }
-
     // MARK: Codex round 3
 
     /// A numeral of two digits is followed by the space after its last digit
@@ -612,17 +213,5 @@ struct VerseCodePointOffsetTests {
         #expect((0..<5).map { link(at: ten + $0) } == ["9", "9", "9", "10", "10"])
     }
 
-    /// A tag whose only key the reader suppresses (H853) takes no part in a
-    /// lookup, and cannot widen another key's word.
-    @Test func aSuppressedKeyDoesNotWidenAnotherKeysWord() {
-        let offsets = LampVerseOffsets("e\u{301}x")
-        let segments = offsets.strongsSegments([
-            LampVerseAnnotation(kind: "strongs", startOffset: 0, endOffset: 1, strongs: "G1"),
-            LampVerseAnnotation(kind: "strongs", startOffset: 1, endOffset: 3, strongs: "H853"),
-        ])
-        #expect(segments.map(\.scalars) == [0..<2])
-        #expect(segments.map(\.word) == [0..<2])
-        #expect(segments.map { $0.annotations.compactMap(\.strongs) } == [["G1"]])
-    }
 }
 

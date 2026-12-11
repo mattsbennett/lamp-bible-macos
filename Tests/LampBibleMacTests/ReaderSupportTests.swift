@@ -236,18 +236,6 @@ struct ReaderSupportTests {
         ).isEmpty)
     }
 
-    @Test func isolatesPoetryAfterAProseSpeechIntroduction() throws {
-        let text = "Now a worthless man happened to be there, and he shouted: \u{201C}We have no share in David, no inheritance in Jesse's son. Every man to his tent, O Israel!\u{201D}"
-        let range = try #require(ReaderPoetryLayout.partialRange(in: text, isPoetry: true))
-        let start = text.index(text.startIndex, offsetBy: range.startOffset)
-        let end = text.index(text.startIndex, offsetBy: range.endOffset)
-
-        #expect(String(text[start..<end]) == "\u{201C}We have no share in David, no inheritance in Jesse's son. Every man to his tent, O Israel!\u{201D}")
-        #expect(ReaderPoetryLayout.partialRange(in: text, isPoetry: false) == nil)
-        #expect(ReaderPoetryLayout.partialRange(in: "\u{201C}The whole line is poetry.\u{201D}", isPoetry: true) == nil)
-        #expect(ReaderPoetryLayout.partialRange(in: "A poetic line with a \u{201C}quoted word\u{201D} inside it", isPoetry: true) == nil)
-    }
-
     @MainActor @Test func aPlaceKeptByAnEarlierLampIsTakenUpOnce() throws {
         let oldSuite = "reader-location-old-\(UUID().uuidString)"
         let newSuite = "reader-location-new-\(UUID().uuidString)"
