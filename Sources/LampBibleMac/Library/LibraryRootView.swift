@@ -250,7 +250,7 @@ struct LibraryRootView: View {
         }
         .onChange(of: readerTabs) { _, tabs in
             guard hasRestoredReaderTabs, let readerSession else { return }
-            ReaderTabSessionStore.save(tabs, session: readerSession)
+            ReaderTabSessionStore.save(tabs, session: readerSession, defaults: ReaderTabSessionStore.store)
         }
         .onChange(of: searchTabs) { _, tabs in
             guard hasRestoredSearchTabs, let readerSession else { return }
@@ -677,6 +677,7 @@ struct LibraryRootView: View {
         readerTabs = ReaderTabSessionStore.load(
             session: readerSession,
             resumingLastSession: isResumingReaderSession,
+            defaults: ReaderTabSessionStore.store,
             translationIDs: Set(model.translations.map(\.id)),
             fallbackLocation: model.readerLocation
         )
