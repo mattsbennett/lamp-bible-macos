@@ -1,5 +1,6 @@
 import Foundation
 import LampCore
+import LampModuleKit
 
 /// Tells the writer's edits in Slide Studio apart from Lamp's own changes to a
 /// deck, so an agent can be warned before it overwrites them.

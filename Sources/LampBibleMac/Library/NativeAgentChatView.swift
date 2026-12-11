@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import LampModuleKit
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif

@@ -1,4 +1,5 @@
 import Foundation
+import LampModuleKit
 
 /// A reader chat carried into a new writing: once, one way.
 ///

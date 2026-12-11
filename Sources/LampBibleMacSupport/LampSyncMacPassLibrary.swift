@@ -201,34 +201,10 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         highlightState(synced.set, themes: synced.themes, document: synced.document?.jsonData)
     }
 
-    /// The calls that put a picture in place without replacing anything,
-    /// each answering 0 or the `errno` it failed with. The system's by
-    /// default; a test hands in ones that fail as a volume without them does.
-    public struct ExclusiveMoves: Sendable {
-        /// Moves a file to where nothing is (`renamex_np` with `RENAME_EXCL`).
-        public var rename: @Sendable (_ from: String, _ to: String) -> Int32
-        /// Gives a file a second name where nothing is (`link(2)`).
-        public var link: @Sendable (_ from: String, _ to: String) -> Int32
-        /// Moves a file, over whatever is there (`rename(2)`): asked only
-        /// where neither of the others is supported, and only once the place
-        /// is seen empty.
-        public var plainRename: @Sendable (_ from: String, _ to: String) -> Int32
-
-        public init(
-            rename: @escaping @Sendable (String, String) -> Int32,
-            link: @escaping @Sendable (String, String) -> Int32,
-            plainRename: @escaping @Sendable (String, String) -> Int32 = { Darwin.rename($0, $1) == 0 ? 0 : errno }
-        ) {
-            self.rename = rename
-            self.link = link
-            self.plainRename = plainRename
-        }
-
-        public static let system = ExclusiveMoves(
-            rename: { renamex_np($0, $1, UInt32(RENAME_EXCL)) == 0 ? 0 : errno },
-            link: { Darwin.link($0, $1) == 0 ? 0 : errno }
-        )
-    }
+    /// The calls that put a picture in place without replacing anything:
+    /// core's (`LampExclusivePlacement`), so a test can hand in ones that
+    /// fail as a volume without them does.
+    public typealias ExclusiveMoves = LampExclusivePlacement.Moves
 
     /// What a pass learns from the files it installs, for the caller to keep.
     ///
@@ -261,7 +237,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     public let placement: Placement
     /// Set by the gather; see `Gathered`.
     let gathered = Gathered()
-    private let beforePlacingAPicture: ((URL) -> Void)?
+    private let beforePlacingAPicture: (@Sendable (URL) -> Void)?
     private let exclusiveMoves: ExclusiveMoves
 
     /// `workspace` is a scratch directory for this pass; `readRemote` fetches
@@ -273,7 +249,7 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
         learned: Learned = Learned(),
         highlightSetIDsByModule: [String: String] = [:],
         placement: Placement = Placement(),
-        beforePlacingAPicture: ((URL) -> Void)? = nil,
+        beforePlacingAPicture: (@Sendable (URL) -> Void)? = nil,
         exclusiveMoves: ExclusiveMoves = .system,
         readRemote: @escaping (String) async throws -> Data
     ) {
@@ -571,83 +547,28 @@ public struct LampSyncMacPassLibrary: LampSyncPassLibrary {
     /// failing to go in would start a pass for ever. Where that folder is on
     /// another volume than the picture's (`EXDEV`), it is staged beside its
     /// place after all, and the folder's date put back if it does not go in.
-    ///
-    /// A volume without an exclusive rename, as SMB's is: a second name for
-    /// the staged copy, which `link` gives only where nothing is. Without
-    /// links either, the place is looked at and, still empty, the staged
-    /// copy renamed in. A file put there in the instant between the look and
-    /// the rename would be replaced; that is the one window left, on such a
-    /// volume alone, and the bytes at the final path are still never partial.
+    /// How it goes in, on a volume without an exclusive rename too, is core's
+    /// `LampExclusivePlacement`.
     ///
     /// `beforePlacingAPicture` runs between staging and the move, for a test
     /// to put something in the place mid-install.
     private func placeIfAbsent(_ url: URL, at destination: URL, remotePath: String) throws {
-        if try isHeld(url, at: destination, remotePath: remotePath) { return }
-        let folder = destination.deletingLastPathComponent()
-        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let staging = library.rootURL.appendingPathComponent(Self.stagingFolderName, isDirectory: true)
-        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
-        var incoming = staging.appendingPathComponent(UUID().uuidString)
-        try fileManager.copyItem(at: url, to: incoming)
-        var folderDate: Date?
-        var placed = false
-        defer {
-            try? fileManager.removeItem(at: incoming)
-            if !placed, let folderDate {
-                try? fileManager.setAttributes([.modificationDate: folderDate], ofItemAtPath: folder.path)
-            }
+        let placement = LampExclusivePlacement(
+            stagingFolder: library.rootURL.appendingPathComponent(Self.stagingFolderName, isDirectory: true),
+            moves: exclusiveMoves,
+            beforeMoving: beforePlacingAPicture
+        )
+        switch try placement.place(copyOf: url, at: destination) {
+        case .placed, .alreadyHere: return
+        case .leftAlone(.otherBytes): throw PassError.anotherPictureIsHere(remotePath)
+        case .leftAlone(.notAFile): throw PassError.occupied(remotePath)
         }
-        beforePlacingAPicture?(destination)
-        var failure = exclusiveMoves.rename(incoming.path, destination.path)
-        if failure == EXDEV {
-            folderDate = (try? fileManager.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
-            let beside = folder.appendingPathComponent("\(Self.stagingFolderName)-\(UUID().uuidString)")
-            try fileManager.moveItem(at: incoming, to: beside)
-            incoming = beside
-            failure = exclusiveMoves.rename(incoming.path, destination.path)
-        }
-        if Self.isUnsupported(failure) {
-            failure = exclusiveMoves.link(incoming.path, destination.path)
-        }
-        if Self.isUnsupported(failure) {
-            if try isHeld(url, at: destination, remotePath: remotePath) {
-                placed = true
-                return
-            }
-            failure = exclusiveMoves.plainRename(incoming.path, destination.path)
-        }
-        if failure == 0 {
-            placed = true
-            return
-        }
-        guard failure == EEXIST, try isHeld(url, at: destination, remotePath: remotePath) else {
-            throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
-        }
-        placed = true
     }
 
     /// Sync's own folder at the library's root, where a picture is staged
     /// before it goes in (`placeIfAbsent`), and the prefix of one staged
     /// beside its place. Hidden, and nothing `LampSyncLocalWork` reads.
     public static let stagingFolderName = ".lamp-sync-staging"
-
-    /// The `errno` a volume answers for a call it does not support.
-    private static func isUnsupported(_ failure: Int32) -> Bool {
-        failure == ENOTSUP || failure == EINVAL || failure == EPERM || failure == EOPNOTSUPP
-    }
-
-    /// Whether what is at `destination` is already this picture: true for
-    /// the same bytes, false for nothing there, and a refusal for anything
-    /// else.
-    private func isHeld(_ url: URL, at destination: URL, remotePath: String) throws -> Bool {
-        guard let type = try? fileManager.attributesOfItem(atPath: destination.path)[.type] as? FileAttributeType
-        else { return false }
-        guard type == .typeRegular else { throw PassError.occupied(remotePath) }
-        guard try LampSyncContentRevision.digest(forFileAt: destination)
-            == LampSyncContentRevision.digest(forFileAt: url)
-        else { throw PassError.anotherPictureIsHere(remotePath) }
-        return true
-    }
 
     /// The gather's placement, or one made from the folders on disk where
     /// no gather set one.
