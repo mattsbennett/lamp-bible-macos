@@ -18,6 +18,42 @@ import Testing
 /// SwiftUI panel, popovers and `.task`s are not run.
 @MainActor
 struct TranslationDrawingReviewTests {
+    /// A translation with footnotes and cross-references, as core's
+    /// `LampReaderApparatusTests` compiles one.
+    static let apparatusSource = #"""
+        {
+          "meta": {
+            "schemaVersion": "1.0", "id": "APP", "type": "translation",
+            "name": "Apparatus", "abbreviation": "APP", "language": "en"
+          },
+          "books": [{
+            "id": "John", "name": "John", "number": 43, "testament": "NT",
+            "chapters": [
+              {"chapter": 1, "verses": [
+                {"v": 1, "ref": 43001001,
+                 "content": {"text": "In the beginning was the Word", "footnote_refs": [{"id": "f1", "offset": 16}]},
+                 "footnotes": [{"id": "f1", "content": "Or at the first"}]},
+                {"v": 2, "ref": 43001002, "content": {"text": "He was in the beginning with God"},
+                 "crossReferences": [{"label": "a", "offset": 23, "refs": [{"sv": 1001001}]}]},
+                {"v": 3, "ref": 43001003, "content": {"text": "בְּרֵאשִׁית בָּרָא אֱלֹהִים"},
+                 "footnotes": [{"id": "f3", "content": "Hebrew: in a beginning"}]},
+                {"v": 4, "ref": 43001004,
+                 "content": {"text": "In him was life, and the life was light", "footnote_refs": [
+                   {"id": "missing", "offset": 6}, {"id": "f4", "offset": 15}
+                 ]},
+                 "footnotes": [{"id": "f4", "content": "Or in it"}]},
+                {"v": 5, "ref": 43001005, "content": {"text": "The light shines in the darkness"}}
+              ]},
+              {"chapter": 2, "verses": [
+                {"v": 1, "ref": 43002001,
+                 "content": {"text": "On the third day there was a wedding", "footnote_refs": [{"id": "g1", "offset": 17}]},
+                 "footnotes": [{"id": "g1", "content": "That is, the Tuesday"}]}
+              ]}
+            ]
+          }]
+        }
+        """#
+
     // MARK: A plan reading
 
     /// One plan rule for every link that moves the reader: a verse in no
@@ -79,10 +115,10 @@ struct TranslationDrawingReviewTests {
         for url in [first, second] {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
-        try Self.compile(TranslationApparatusLoadTests.source, to: first)
+        try Self.compile(Self.apparatusSource, to: first)
         // The second edition words verse 1 otherwise, and marks its note
         // after "In".
-        try Self.compile(TranslationApparatusLoadTests.source
+        try Self.compile(Self.apparatusSource
             .replacingOccurrences(of: #""In the beginning was the Word""#, with: #""In the beginning was the Word of life""#)
             .replacingOccurrences(of: #"{"id": "f1", "offset": 16}"#, with: #"{"id": "f1", "offset": 2}"#),
             to: second)

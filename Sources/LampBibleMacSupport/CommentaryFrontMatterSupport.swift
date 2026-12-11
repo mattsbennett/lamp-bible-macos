@@ -197,24 +197,14 @@ public enum CommentaryReturnReason: Equatable, Sendable {
     }
 }
 
-/// A commentary's installed file as it stands: what tells one install from
-/// the next over the same id. Installing replaces the file, so its size,
-/// modification time or file number changes, where the module's id, name and
-/// metadata may not.
-public struct CommentaryModuleRevision: Hashable, Sendable {
-    public let size: UInt64
-    public let modified: Date
-    public let fileNumber: UInt64
+/// A commentary's installed file as it stands, as core keeps any module's
+/// (`LampModuleRevision`), under the name this app's code calls it.
+public typealias CommentaryModuleRevision = LampModuleRevision
 
-    public init(size: UInt64, modified: Date, fileNumber: UInt64) {
-        self.size = size
-        self.modified = modified
-        self.fileNumber = fileNumber
-    }
-
+public extension LampModuleRevision {
     /// The file at `url` as it stands now, read by `stat` rather than from a
     /// URL's cached resource values; nil where it cannot be read.
-    public init?(fileAt url: URL) {
+    init?(fileAt url: URL) {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let modified = attributes[.modificationDate] as? Date else { return nil }
         self.init(
