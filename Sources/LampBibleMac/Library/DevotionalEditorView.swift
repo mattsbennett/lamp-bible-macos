@@ -99,13 +99,11 @@ private struct WorkspaceEditTrigger: Equatable {
 }
 
 struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
-    let url: URL
-    /// Where the file sits inside the workspace. This is the document's
-    /// identity — a file opened by hand can live in a subdirectory, where its
-    /// name alone would not tell it apart from another of the same name — and
-    /// it is also the path its revisions are recorded under, which for the
-    /// top-level files that have always been listed is the filename as before.
-    let relativePath: String
+    /// The opening path stays with the page, its outstanding reads, the tab
+    /// and its history. Only the route used for display and file access moves.
+    let id: String
+    var url: URL
+    var relativePath: String
     var text: String
     var persistedText: String
     var selection = NSRange(location: 0, length: 0)
@@ -125,13 +123,13 @@ struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
         isHandOpened: Bool = false
     ) {
         self.url = url
-        self.relativePath = relativePath ?? url.lastPathComponent
+        self.id = relativePath ?? url.lastPathComponent
+        self.relativePath = id
         self.text = text
         self.persistedText = persistedText
         self.isHandOpened = isHandOpened
     }
 
-    var id: String { relativePath }
     var isDirty: Bool { text != persistedText }
     var hasExternalConflict: Bool { externalText != nil || wasRemovedExternally }
 }
@@ -198,6 +196,8 @@ enum WorkspaceConflictSettling: Equatable {
         return pageMayHoldTyping ? .readPageFirst : .clear
     }
 }
+
+enum WorkspaceConflictAnswer { case useFile, keepMine }
 
 /// What the editor says about a document in conflict with its file, in one
 /// place: the bar over the document, the tab's mark and menu, and the status
@@ -2560,7 +2560,8 @@ struct DevotionalEditorView: View, Equatable {
     /// would put its document back if it were dropped.
     private func isListedCompanion(_ id: String) -> Bool {
         let listed = (try? DevotionalAgentWorkspaceFiles.companions(in: workspaceURL)) ?? []
-        return listed.contains { workspaceRelativePath(of: $0.url) == id }
+        guard let document = workspaceDocuments.first(where: { $0.id == id }) else { return false }
+        return !WorkspaceListing.matches([document.url], to: listed.map(\.url), in: workspaceURL).isEmpty
     }
 
     /// Whether `id` is a document the writer can move to the Trash: one of
@@ -2620,7 +2621,7 @@ struct DevotionalEditorView: View, Equatable {
         let wasClosed = closedTabs.contains(id)
         let turn = agentChatTurn
         workspaceDocumentError = nil
-        trashing.insert(id)
+        trashing.insert(document.relativePath)
         workspaceDocuments.remove(at: index)
         closedTabs.remove(id)
         changedWhileClosed.remove(id)
@@ -2629,7 +2630,7 @@ struct DevotionalEditorView: View, Equatable {
         LampPendingWrites.shared.begin()
         Task { [workspace = workspaceURL] in
             defer {
-                trashing.remove(id)
+                trashing.remove(document.relativePath)
                 LampPendingWrites.shared.end()
             }
             do {
@@ -2664,45 +2665,17 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
-    private enum ConflictAnswer { case useFile, keepMine }
-
-    /// Answers a document's conflict with its file, from the bar over it or
-    /// its tab's menu, once the page's text is in: the writer's last words
-    /// are in the document before either version is chosen, so taking the
-    /// file's files them in the history, and keeping theirs writes them.
-    ///
-    /// Only the conflict the writer was shown. One that changed while the
-    /// page was read — the file changed again, or went — is left for them
-    /// to answer: "Use the File’s Version" must not turn into closing a tab.
-    private func answerConflict(_ id: String, _ answer: ConflictAnswer) {
-        guard let shown = workspaceDocuments.first(where: { $0.id == id }),
-              shown.hasExternalConflict else { return }
-        let removed = shown.wasRemovedExternally
-        let fileText = shown.externalText
+    private func answerConflict(_ id: String, _ answer: WorkspaceConflictAnswer) {
         // Taking a removal closes the tab, which is a navigation of its own.
         if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
-        afterPageText {
-            onceThePageHasAnswered(id, until: Date().addingTimeInterval(2)) {
-                guard let now = workspaceDocuments.first(where: { $0.id == id }),
-                      now.hasExternalConflict,
-                      now.wasRemovedExternally == removed,
-                      now.externalText == fileText
-                else { return }
-                // And the file still as the conflict shows it: one changed
-                // since the last look, or back after going, is a new
-                // conflict, which the next look shows. Keeping the writer's
-                // words over it would write over a version never seen.
-                let live = try? String(contentsOf: now.url, encoding: .utf8)
-                guard removed ? live == nil : live == fileText else {
-                    refreshWorkspaceDocuments()
-                    return
-                }
-                switch answer {
-                case .useFile: acceptExternalWorkspaceDocument(id)
-                case .keepMine: saveWorkspaceDocument(id, force: true)
-                }
-            }
-        }
+        workspace.answerConflict(
+            id, answer,
+            afterPageText: { afterPageText($0) },
+            afterReadBack: { onceThePageHasAnswered(id, until: Date().addingTimeInterval(2), $0) },
+            refresh: refreshWorkspaceDocuments,
+            useFile: acceptExternalWorkspaceDocument,
+            keepMine: { saveWorkspaceDocument($0, force: true) }
+        )
     }
 
     /// Text going to the page, from the host or a file taken from disk,
@@ -2880,7 +2853,7 @@ struct DevotionalEditorView: View, Equatable {
             if let pending = pendingChatReveal, pending.documentID != selected { pendingChatReveal = nil }
             if let reveal = bodyReveal, reveal.documentID != selected { bodyReveal = nil }
         }
-        .onChange(of: closedTabs) { _, closed in
+        .onChange(of: WritingWorkspaceTabs.closedPaths(closedTabs, in: workspaceDocuments)) { _, closed in
             WritingClosedTabs().setClosed(closed, inWriting: identifier)
         }
         // ⌘W: see `WritingCloseTabKey`.
@@ -4503,7 +4476,10 @@ struct DevotionalEditorView: View, Equatable {
     /// rather than as raw filenames. Computed over all of them at once because
     /// two files can format to one title, and then both show their paths.
     private var workspaceDocumentTitles: [String: String] {
-        WorkspaceDocumentTitle.titles(for: workspaceDocuments.map(\.relativePath))
+        let titles = WorkspaceDocumentTitle.titles(for: workspaceDocuments.map(\.relativePath))
+        return Dictionary(uniqueKeysWithValues: workspaceDocuments.map {
+            ($0.id, titles[$0.relativePath] ?? WorkspaceDocumentTitle.formatted($0.relativePath))
+        })
     }
 
     /// This writing's documents as its chat links them: the writing itself
@@ -4512,7 +4488,7 @@ struct DevotionalEditorView: View, Equatable {
         var tabs = [LampWritingWorkspace.draftFilename: "Main Prose"]
         let titles = workspaceDocumentTitles
         for document in workspaceDocuments {
-            tabs[document.relativePath] = titles[document.relativePath]
+            tabs[document.relativePath] = titles[document.id]
                 ?? WorkspaceDocumentTitle.formatted(document.relativePath)
         }
         return WritingChatDocuments(workspace: workspaceURL, tabs: tabs)
@@ -4570,7 +4546,7 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func title(of document: DevotionalWorkspaceEditorDocument) -> String {
-        workspaceDocumentTitles[document.relativePath]
+        workspaceDocumentTitles[document.id]
             ?? WorkspaceDocumentTitle.formatted(document.relativePath)
     }
 
@@ -4975,19 +4951,13 @@ struct DevotionalEditorView: View, Equatable {
 
     private func openCreatedDocument(_ snapshot: WorkspaceTextFileSnapshot) {
         let needsDevotionalRecord = !model.devotionals.contains { isThisWriting($0) }
-        if !workspaceDocuments.contains(where: { $0.id == snapshot.id }) {
-            workspaceDocuments.append(DevotionalWorkspaceEditorDocument(
-                url: snapshot.url,
-                text: snapshot.contents,
-                persistedText: snapshot.contents
-            ))
-            workspaceDocuments.sort {
-                $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
-            }
+        guard let id = workspace.open(snapshot, in: workspaceURL, byHand: false) else { return }
+        workspaceDocuments.sort {
+            $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
         }
         workspaceIsAvailable = true
         workspaceDocumentsInitialized = true
-        selectWorkspaceDocument(snapshot.id)
+        selectWorkspaceDocument(id)
         if needsDevotionalRecord {
             // The library requires one authored field for a durable record.
             // A neutral title keeps an outline-first workspace reachable
@@ -5125,21 +5095,11 @@ struct DevotionalEditorView: View, Equatable {
                     workspaceDocumentError = "\(snapshot.url.lastPathComponent) is being moved to the Trash."
                     continue
                 }
-                if let existing = workspaceDocuments.first(where: { $0.id == path }) {
-                    // Every one chosen opens its tab, not only the last,
-                    // which is the one brought to the front.
-                    closedTabs.remove(existing.id)
-                    opened = existing.id
-                    continue
+                // Every one chosen opens its tab, even if only the last comes forward.
+                if let id = workspace.open(snapshot, in: workspaceURL, byHand: true) {
+                    closedTabs.remove(id)
+                    opened = id
                 }
-                workspaceDocuments.append(DevotionalWorkspaceEditorDocument(
-                    url: snapshot.url,
-                    relativePath: path,
-                    text: snapshot.contents,
-                    persistedText: snapshot.contents,
-                    isHandOpened: true
-                ))
-                opened = path
             } catch {
                 workspaceDocumentError = error.localizedDescription
             }
@@ -5552,13 +5512,7 @@ struct DevotionalEditorView: View, Equatable {
         guard !diskLookWaitsOnPage, !workspacePoll.isReading else { return }
         let workspace = workspaceURL
         guard let known = WorkspaceKnown.of(
-            workspaceDocuments.map {
-                WorkspaceKnown.Document(
-                    id: $0.id, persistedText: $0.persistedText, inConflict: $0.externalText != nil,
-                    removed: $0.wasRemovedExternally, closed: closedTabs.contains($0.id),
-                    failed: $0.errorMessage != nil
-                )
-            },
+            workspaceDocuments, closed: closedTabs,
             in: workspace, available: workspaceIsAvailable,
             initialized: workspaceDocumentsInitialized, trashing: !trashing.isEmpty
         ) else {
@@ -5653,10 +5607,10 @@ struct DevotionalEditorView: View, Equatable {
             // A hand-opened file is not in the listing, so it brings its own
             // snapshot (`WorkspaceRead`); without one the loop below would
             // call it deleted.
-            let allSnapshots = snapshots + read.reopened
-            let snapshotIDs = Set(allSnapshots.compactMap { workspaceRelativePath(of: $0.url) })
-
-            var documents = workspaceDocuments
+            let listing = WorkspaceListing(
+                snapshots + read.reopened, in: workspaceURL, holding: workspaceDocuments, ignoring: trashing
+            )
+            var documents = listing.documents
             var pending: [String: [PendingWorkspaceRevision]] = [:]
             /// The documents an external change reached, with the text that
             /// reached them: marked below, in the same stretch that applies
@@ -5666,16 +5620,15 @@ struct DevotionalEditorView: View, Equatable {
             var taking: (id: String, text: String)?
 
 
-            for snapshot in allSnapshots {
-                let path = workspaceRelativePath(of: snapshot.url) ?? snapshot.id
-                guard !trashing.contains(path) else { continue }
-                if let index = documents.firstIndex(where: { $0.id == path }) {
-                    let document = documents[index]
+            for (index, snapshot) in listing.files {
+                let document = documents[index]
+                let id = document.id
+                if index < workspaceDocuments.count {
                     switch WorkspaceDiskChange.of(
                         disk: snapshot.contents,
                         persisted: document.persistedText,
                         text: document.text,
-                        pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(path)
+                        pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(id)
                     ) {
                     case .none:
                         documents[index].wasRemovedExternally = false
@@ -5683,7 +5636,7 @@ struct DevotionalEditorView: View, Equatable {
                             text: document.text,
                             externalText: document.externalText,
                             disk: snapshot.contents,
-                            pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(path)
+                            pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(id)
                         ) {
                         case .keep:
                             break
@@ -5694,7 +5647,7 @@ struct DevotionalEditorView: View, Equatable {
                             return
                         }
                     case .caughtUp:
-                        pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
+                        pending[id] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
                         documents[index].persistedText = snapshot.contents
                         documents[index].externalText = nil
@@ -5707,17 +5660,17 @@ struct DevotionalEditorView: View, Equatable {
                         // file: without it the undo saw only the draft,
                         // put that back, and left this change in place
                         // while taking away the question that made it.
-                        pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
+                        pending[id] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
                         documents[index].persistedText = snapshot.contents
                         documents[index].externalText = snapshot.contents
                         documents[index].wasRemovedExternally = false
                         documents[index].errorMessage = nil
                     case .adopt:
-                        pending[path] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
+                        pending[id] = externalRevisions(for: document, after: snapshot.contents, turn: turn)
                         marking.append((document, snapshot.contents))
-                        if closedTabs.contains(path) { changedWhileClosed.insert(path) }
-                        if holdsPage(for: path) { taking = (path, snapshot.contents) }
+                        if closedTabs.contains(id) { changedWhileClosed.insert(id) }
+                        if holdsPage(for: id) { taking = (id, snapshot.contents) }
                         documents[index].text = snapshot.contents
                         documents[index].persistedText = snapshot.contents
                         documents[index].externalText = nil
@@ -5736,19 +5689,13 @@ struct DevotionalEditorView: View, Equatable {
                     }
                 } else {
                     if workspaceDocumentsInitialized, supportsRevisionHistory(snapshot.url) {
-                        pending[path] = [PendingWorkspaceRevision(
+                        pending[id] = [PendingWorkspaceRevision(
                             kind: .agentEdit,
                             before: "",
                             after: snapshot.contents,
                             turnID: turn
                         )]
                     }
-                    let appearing = DevotionalWorkspaceEditorDocument(
-                        url: snapshot.url,
-                        relativePath: path,
-                        text: snapshot.contents,
-                        persistedText: snapshot.contents
-                    )
                     // A document the assistant wrote from nothing is all
                     // of it unread. It arrives already persisted, so no
                     // later poll ever sees it change: unmarked here, a
@@ -5761,15 +5708,14 @@ struct DevotionalEditorView: View, Equatable {
                         // the document as it now stands gives the marking
                         // the same text before and after, and core rightly
                         // makes no mark of a change that is not one.
-                        var fromNothing = appearing
+                        var fromNothing = document
                         fromNothing.persistedText = ""
                         marking.append((fromNothing, snapshot.contents))
                     }
-                    documents.append(appearing)
                 }
             }
 
-            for index in documents.indices where !snapshotIDs.contains(documents[index].id) {
+            for index in listing.omitted {
                 // A file the agent removed is a change that turn made, and
                 // one an undo cannot put back — so it has to be in the
                 // history for the undo to refuse rather than restore the
@@ -7651,7 +7597,7 @@ final class WritingWorkspaceDocuments {
         }
         // A missing file can still have a tab holding the writer's words.
         // Reserve names with the same comparison as the file store.
-        guard !all.contains(where: { $0.id.caseInsensitiveCompare(filename) == .orderedSame }),
+        guard !all.contains(where: { $0.relativePath.caseInsensitiveCompare(filename) == .orderedSame }),
               !creating.contains(where: { $0.caseInsensitiveCompare(filename) == .orderedSame }) else {
             finish(.failure(CocoaError(.fileWriteFileExists, userInfo: [
                 NSLocalizedDescriptionKey: "A document named \(filename) is already open or being created."
@@ -7682,6 +7628,45 @@ final class WritingWorkspaceDocuments {
         didSet { failedOperationDocument = nil }
     }
     private var failedOperationDocument: String?
+
+    func open(_ snapshot: WorkspaceTextFileSnapshot, in workspace: URL, byHand: Bool) -> String? {
+        let listing = WorkspaceListing([snapshot], in: workspace, holding: all, byHand: byHand)
+        guard let index = listing.files.first?.index else { return nil }
+        set(listing.documents)
+        return all[index].id
+    }
+
+    /// The bar and the tab menu answer only the conflict visible at the
+    /// click. A page read can itself be superseded by a pending read-back.
+    /// Both must finish before either action takes the writer's current words.
+    func answerConflict(
+        _ id: String, _ answer: WorkspaceConflictAnswer,
+        afterPageText: (@escaping () -> Void) -> Void,
+        afterReadBack: @escaping (@escaping () -> Void) -> Void,
+        refresh: @escaping () -> Void,
+        useFile: @escaping (String) -> Void,
+        keepMine: @escaping (String) -> Void
+    ) {
+        guard let shown = all.first(where: { $0.id == id }), shown.hasExternalConflict else { return }
+        let removed = shown.wasRemovedExternally
+        let fileText = shown.externalText
+        afterPageText {
+            afterReadBack {
+                guard let now = self.all.first(where: { $0.id == id }),
+                      now.hasExternalConflict, now.wasRemovedExternally == removed,
+                      now.externalText == fileText else { return }
+                let live = try? String(contentsOf: now.url, encoding: .utf8)
+                guard removed ? live == nil : live == fileText else {
+                    refresh()
+                    return
+                }
+                switch answer {
+                case .useFile: useFile(now.id)
+                case .keepMine: keepMine(now.id)
+                }
+            }
+        }
+    }
 
     func acceptExternal(_ id: String) {
         guard let index = all.firstIndex(where: { $0.id == id }) else { return }
@@ -8260,6 +8245,18 @@ struct WorkspaceKnown: Sendable {
     /// the workspace: the text it last knew the file to hold.
     let saved: [String: String]
 
+    static func of(
+        _ documents: [DevotionalWorkspaceEditorDocument], closed: Set<String>,
+        in workspace: URL, available: Bool, initialized: Bool, trashing: Bool
+    ) -> WorkspaceKnown? {
+        of(documents.map {
+            Document(
+                id: $0.relativePath, persistedText: $0.persistedText, inConflict: $0.externalText != nil,
+                removed: $0.wasRemovedExternally, closed: closed.contains($0.id), failed: $0.errorMessage != nil
+            )
+        }, in: workspace, available: available, initialized: initialized, trashing: trashing)
+    }
+
     /// What a read can be compared with, or nil where a look would act on
     /// more than the disk's difference from the documents, so only a look
     /// can tell what it would do: before the first look; while a file goes
@@ -8296,10 +8293,12 @@ enum WorkspaceHint {
         guard read.available == known.available, let companions = try? read.companions.get() else {
             return true
         }
+        // The read already reconciled hand-opened routes with this listing.
+        // A new spelling needs one look even when the words are unchanged.
         let files = companions + read.reopened
         guard files.count == known.saved.count else { return true }
         for file in files {
-            guard let path = WorkspaceTextFileStore.relativePath(of: file.url, in: known.workspace),
+            guard let path = LampPath.relativePath(of: file.url, under: known.workspace),
                   let saved = known.saved[path], saved == file.contents
             else { return true }
         }
@@ -8320,12 +8319,34 @@ struct WorkspaceRead: Sendable {
     ) -> WorkspaceRead {
         let available = FileManager.default.fileExists(atPath: workspace.path)
         let companions = Result { try DevotionalAgentWorkspaceFiles.companions(in: workspace, excluding: creating) }
-        let listed = Set(((try? companions.get()) ?? []).compactMap {
-            WorkspaceTextFileStore.relativePath(of: $0.url, in: workspace)
-        })
-        let reopened = handOpened
-            .filter { !listed.contains($0.relativePath) && !creating.contains($0.relativePath) }
-            .compactMap { try? WorkspaceTextFileStore.openableSnapshot(at: $0.url, in: workspace) }
+        let listed = WorkspaceListing.matches(
+            handOpened.map(\.url), to: ((try? companions.get()) ?? []).map(\.url), in: workspace
+        )
+        let found = Set(listed.values)
+        var names: [URL: [String]] = [:]
+        var reopened: [WorkspaceTextFileSnapshot] = []
+        for (index, file) in handOpened.enumerated() where !found.contains(index) {
+            guard !creating.contains(file.relativePath),
+                  let snapshot = try? WorkspaceTextFileStore.openableSnapshot(at: file.url, in: workspace)
+            else { continue }
+            // Outside the listing the old route still opens after a rename.
+            // Ask its directory for the spelling, once per directory per read.
+            let parent = file.url.deletingLastPathComponent()
+            if names[parent] == nil {
+                names[parent] = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+            }
+            let entries = names[parent] ?? []
+            if !entries.contains(file.url.lastPathComponent) {
+                let candidates = entries.filter {
+                    $0.caseInsensitiveCompare(file.url.lastPathComponent) == .orderedSame
+                }.map { parent.appendingPathComponent($0, isDirectory: false) }
+                if let index = WorkspaceListing.matches([file.url], to: candidates, in: workspace).keys.first {
+                    reopened.append(WorkspaceTextFileSnapshot(url: candidates[index], contents: snapshot.contents))
+                    continue
+                }
+            }
+            reopened.append(snapshot)
+        }
         return WorkspaceRead(available: available, companions: companions, reopened: reopened)
     }
 }

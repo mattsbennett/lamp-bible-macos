@@ -1,4 +1,6 @@
 import Foundation
+import LampCore
+import LampModuleKit
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -16,6 +18,20 @@ import LampBibleMacSupport
 /// recorded for an undo of the turn, still marked for review, and still
 /// saved. Only the rank leaves it out.
 enum WritingWorkspaceTabs {
+    /// Only paths survive the editor. Within it the tab keeps its opening
+    /// identity, including while closed or awaiting a page's last report.
+    static func closedPaths(
+        _ closed: Set<String>, in documents: [DevotionalWorkspaceEditorDocument]
+    ) -> Set<String> {
+        guard !closed.isEmpty else { return [] }
+        var paths = closed
+        for document in documents where document.id != document.relativePath && closed.contains(document.id) {
+            paths.remove(document.id)
+            paths.insert(document.relativePath)
+        }
+        return paths
+    }
+
     /// A document as the rank decides about it.
     struct Document: Equatable {
         let id: String
@@ -142,5 +158,90 @@ enum WorkspaceDocumentDeletion {
             steps.append(Step(kind: .userEdit, before: onDisk, after: "", isTheTurns: false))
         }
         return steps
+    }
+}
+
+/// Match an entire listing before deciding which documents appeared or
+/// disappeared. A hand-opened file uses the same rule for a single entry.
+struct WorkspaceListing {
+    typealias Document = DevotionalWorkspaceEditorDocument
+    let documents: [Document]
+    let files: [(index: Int, snapshot: WorkspaceTextFileSnapshot)]
+    let omitted: [Int]
+
+    init(
+        _ snapshots: [WorkspaceTextFileSnapshot], in workspace: URL, holding open: [Document],
+        byHand: Bool = false, ignoring: Set<String> = []
+    ) {
+        var seen = Set<String>()
+        let candidates = snapshots.compactMap { snapshot -> (path: String, file: WorkspaceTextFileSnapshot)? in
+            guard let path = LampPath.relativePath(of: snapshot.url, under: workspace),
+                  !ignoring.contains(path), seen.insert(path).inserted else { return nil }
+            return (path, snapshot)
+        }
+        let matches = Self.matches(open.map(\.url), to: candidates.map(\.file.url), in: workspace)
+        var found = Set(matches.values)
+        let reserved = Dictionary(uniqueKeysWithValues: open.indices.map { (open[$0].id, $0) })
+        var next = open
+        var entries: [(Int, WorkspaceTextFileSnapshot)] = []
+        for (offset, candidate) in candidates.enumerated() {
+            let (path, snapshot) = candidate
+            if let index = matches[offset] {
+                if next[index].relativePath != path {
+                    next[index].url = snapshot.url
+                    next[index].relativePath = path
+                }
+                entries.append((index, snapshot))
+            } else if let owner = reserved[path] {
+                // An ambiguous rename back must neither reuse a live page's
+                // identity nor declare its file gone. Retry on the next look.
+                found.insert(owner)
+            } else {
+                entries.append((next.count, snapshot))
+                next.append(Document(
+                    url: snapshot.url, relativePath: path, text: snapshot.contents,
+                    persistedText: snapshot.contents, isHandOpened: byHand
+                ))
+            }
+        }
+        documents = next
+        files = entries
+        omitted = open.indices.filter { !found.contains($0) }
+    }
+
+    /// Candidate index to open index. Exact paths have first claim. A fold
+    /// narrows the search only, and ambiguity on either side rules it out.
+    static func matches(
+        _ open: [URL], to candidates: [URL], in workspace: URL,
+        ignoresCase: (URL) -> Bool = WritingImportWorkspaceState.volumeIgnoresCase,
+        identity: (URL) throws -> LampFileIdentity = LampFileIdentity.init(regularFileAt:)
+    ) -> [Int: Int] {
+        guard !open.isEmpty, !candidates.isEmpty else { return [:] }
+        var paths: [String: Int] = [:]
+        for i in open.indices { paths[open[i].standardizedFileURL.path] = i }
+        var result: [Int: Int] = [:]
+        for i in candidates.indices { result[i] = paths[candidates[i].standardizedFileURL.path] }
+        guard result.count < open.count, result.count < candidates.count else { return result }
+
+        func key(_ url: URL) -> String {
+            let name = url.lastPathComponent.folding(options: .caseInsensitive, locale: nil)
+            return url.standardizedFileURL.deletingLastPathComponent().path + "/" + name
+        }
+        let found = Set(result.values)
+        let omitted = Dictionary(grouping: open.indices.filter { !found.contains($0) }) { key(open[$0]) }
+        let added = Dictionary(grouping: candidates.indices.filter { result[$0] == nil }) { key(candidates[$0]) }
+        for (folded, indices) in added {
+            guard indices.count == 1, let previous = omitted[folded], previous.count == 1 else { continue }
+            let old = open[previous[0]]
+            let new = candidates[indices[0]]
+            guard (try? LampWritingDocumentStore.openedFileIsPresent(at: old, in: workspace)) == true,
+                  (try? LampWritingDocumentStore.openedFileIsPresent(at: new, in: workspace)) == true,
+                  ignoresCase(new.deletingLastPathComponent()),
+                  let before = try? identity(old),
+                  let after = try? identity(new),
+                  before.place == after.place else { continue }
+            result[indices[0]] = previous[0]
+        }
+        return result
     }
 }

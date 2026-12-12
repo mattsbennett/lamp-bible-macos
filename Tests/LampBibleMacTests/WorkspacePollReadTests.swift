@@ -1,4 +1,6 @@
 import Foundation
+import LampModuleKit
+import LampBibleMacSupport
 import Testing
 @testable import LampBibleMac
 
@@ -232,5 +234,206 @@ struct WorkspacePollReadTests {
         #expect(source.components(separatedBy: "WorkspaceRead.of(").count == 3, "a read is made elsewhere")
         let monitor = try #require(source.range(of: "private func monitorWorkspaceDocuments()"))
         #expect(source[monitor.upperBound...].prefix(400).contains("pollWorkspace()"))
+    }
+}
+
+extension WorkspacePollReadTests {
+    private func baseline(_ documents: WritingWorkspaceDocuments, in root: URL) throws -> WorkspaceKnown {
+        try #require(WorkspaceKnown.of(
+            documents.all, closed: [], in: root, available: true, initialized: true, trashing: false
+        ))
+    }
+
+    @Test func aSelectedPageKeepsItsTypingAcrossARenameAndItsClosedTabFollows() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
+        let workspace = WritingWorkspaceDocuments()
+        let old = root.appendingPathComponent("outline.md")
+        let new = root.appendingPathComponent("Outline.md")
+        var held = DevotionalWorkspaceEditorDocument(url: old, text: "typing", persistedText: "An outline.")
+        held.selection = NSRange(location: 2, length: 3)
+        workspace.set([held])
+        let selected = held.id
+        let page = workspace.surfaceTextBinding(selected) { true }
+        let reads = PageReleaseReads()
+        reads.schedule = { _, _ in }
+        let key = "editor/" + selected
+        let pending = reads.begin(key)
+        reads.whenSettled(key) { page.wrappedValue = "late typing" }
+
+        try FileManager.default.moveItem(at: old, to: new)
+        let read = WorkspaceRead.of(root, handOpened: [])
+        #expect(WorkspaceHint.mightDiffer(read, from: try baseline(workspace, in: root)))
+        let listing = WorkspaceListing(try read.companions.get(), in: root, holding: workspace.all)
+        #expect(listing.omitted.isEmpty)
+        #expect(listing.files.map(\.index) == [0])
+        workspace.set(listing.documents)
+        try #require(workspace.all.count == 1)
+        let renamed = workspace.all[0]
+        #expect(renamed.id == selected)
+        #expect(renamed.relativePath == "Outline.md")
+        #expect(renamed.url.standardizedFileURL.path == new.standardizedFileURL.path)
+        #expect(renamed.selection == held.selection)
+        #expect(renamed.text == "typing")
+        #expect(renamed.persistedText == "An outline.")
+        #expect(workspace.dirty == [selected])
+        #expect(reads.isOwed("editor/" + renamed.id))
+        reads.end(key, pending)
+        #expect(workspace.all[0].text == "late typing")
+        page.wrappedValue = "further typing"
+        #expect(workspace.all[0].text == "further typing")
+        #expect(!WorkspaceHint.mightDiffer(read, from: try baseline(workspace, in: root)))
+        _ = try #require(workspace.save(workspace.all[0], in: root, closed: false))
+        #expect(try String(contentsOf: new, encoding: .utf8) == "further typing")
+
+        let closed: Set<String> = [selected]
+        let changed: Set<String?> = [selected]
+        #expect(WritingWorkspaceTabs.closedPaths(closed, in: workspace.all) == ["Outline.md"])
+        try FileManager.default.moveItem(at: new, to: root.appendingPathComponent("OUTLINE.md"))
+        let again = WorkspaceRead.of(root, handOpened: [])
+        let second = WorkspaceListing(try again.companions.get(), in: root, holding: workspace.all)
+        workspace.set(second.documents)
+        #expect(workspace.all.map(\.id) == [selected])
+        #expect(WritingWorkspaceTabs.closedPaths(closed, in: workspace.all) == ["OUTLINE.md"])
+        let shown = WritingWorkspaceTabs.shown(
+            documents: workspace.all.map { .init(id: $0.id, needsShowing: $0.isDirty) },
+            closed: closed, proseIsClosed: false, selected: nil
+        )
+        #expect(shown == [nil])
+        #expect(WritingWorkspaceTabs.menuRows(
+            documents: workspace.all.map(\.id), titles: [:], shown: shown, changedWhileClosed: changed
+        ).last?.changedWhileClosed == true)
+        #expect(!WorkspaceHint.mightDiffer(again, from: try baseline(workspace, in: root)))
+    }
+
+    @Test func openingEitherSpellingByHandKeepsTheConflictAndThePollReadsOnlyOnce() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
+        let workspace = WritingWorkspaceDocuments()
+        let old = root.appendingPathComponent("outline.md")
+        let new = root.appendingPathComponent("Outline.md")
+        var held = DevotionalWorkspaceEditorDocument(
+            url: old, text: "typing", persistedText: "An outline.", isHandOpened: true
+        )
+        held.externalText = held.persistedText
+        workspace.set([held])
+        try FileManager.default.moveItem(at: old, to: new)
+        let read = WorkspaceRead.of(root, handOpened: [(held.relativePath, old)])
+        #expect(read.reopened.isEmpty)
+        let chosen = try WorkspaceTextFileStore.openableSnapshot(at: new, in: root)
+        #expect(workspace.open(chosen, in: root, byHand: true) == held.id)
+        #expect(workspace.all.count == 1)
+        #expect(workspace.all.first?.relativePath == "Outline.md")
+        #expect(workspace.all.first?.externalText == held.externalText)
+        #expect(workspace.all.first?.text == "typing")
+        #expect(workspace.all.first?.isHandOpened == true)
+    }
+
+    @Test func aNestedFileOpenedByHandFollowsTheDirectoryEntry() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
+        let old = notes(in: root)[0]
+        let held = DevotionalWorkspaceEditorDocument(
+            url: old.url, relativePath: old.relativePath, text: "typing", persistedText: "A source.", isHandOpened: true
+        )
+        try FileManager.default.moveItem(at: old.url, to: root.appendingPathComponent("sources/Notes.md"))
+        let read = WorkspaceRead.of(root, handOpened: [old])
+        let listing = WorkspaceListing(read.reopened, in: root, holding: [held])
+        #expect(listing.omitted.isEmpty)
+        #expect(listing.documents.map(\.relativePath) == ["sources/Notes.md"])
+        #expect(listing.documents.first?.text == "typing")
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func exactPathsWinAndAmbiguousFoldsStaySeparate() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = root.appendingPathComponent("outline.md")
+        let first = root.appendingPathComponent("Outline.md")
+        let second = root.appendingPathComponent("OUTLINE.md")
+        #expect(WorkspaceListing.matches([old], to: [first, old], in: root) == [1: 0])
+        #expect(WorkspaceListing.matches([old], to: [first, second], in: root).isEmpty)
+        #expect(WorkspaceListing.matches([old, second], to: [first], in: root).isEmpty)
+        #expect(WorkspaceListing.matches([old], to: [first], in: root, ignoresCase: { _ in false }).isEmpty)
+        let other = root.appendingPathComponent("sources/Outline.md")
+        try FileManager.default.linkItem(at: old, to: other)
+        #expect(WorkspaceListing.matches([old], to: [other], in: root).isEmpty)
+    }
+
+    @Test func distinctFilesStaySeparateEvenWhenTheirNamesFoldTogether() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Back the two case-sensitive directory entries with separate real
+        // files even when the test runner's volume ignores case.
+        let old = root.appendingPathComponent("outline.md")
+        let new = root.appendingPathComponent("Outline.md")
+        let backing = root.appendingPathComponent("sources/Outline.md")
+        try write("two", to: "sources/Outline.md", in: root)
+        let first = try WorkspaceTextFileStore.openableSnapshot(at: old, in: root)
+        let second = WorkspaceTextFileSnapshot(url: new, contents: try String(contentsOf: backing, encoding: .utf8))
+        let held = DevotionalWorkspaceEditorDocument(url: old, text: "typing", persistedText: first.contents)
+        let listing = WorkspaceListing([second, first], in: root, holding: [held])
+        #expect(listing.files.map(\.index) == [1, 0])
+        #expect(listing.documents.map(\.text) == ["typing", "two"])
+        // Even if a volume reports that it ignores case, a fold alone
+        // cannot merge two different files.
+        for ignoresCase in [false, true] {
+            let matches = WorkspaceListing.matches(
+                [old], to: [new], in: root, ignoresCase: { _ in ignoresCase },
+                identity: { try LampFileIdentity(regularFileAt: $0 == new ? backing : $0) }
+            )
+            #expect(matches.isEmpty)
+        }
+    }
+
+    enum Omission: CaseIterable { case unreadable, deleted, linked }
+
+    @Test(arguments: Omission.allCases)
+    func aFailedOrMissingReadNeverSuppliesAnAlias(_ reason: Omission) throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = root.appendingPathComponent("outline.md")
+        let held = DevotionalWorkspaceEditorDocument(url: old, text: "typing", persistedText: "An outline.")
+        try FileManager.default.removeItem(at: old)
+        switch reason {
+        case .unreadable: try Data([0xff]).write(to: old)
+        case .deleted: break
+        case .linked: try FileManager.default.createSymbolicLink(at: old, withDestinationURL: notes(in: root)[0].url)
+        }
+        let read = WorkspaceRead.of(root, handOpened: [(held.relativePath, old)])
+        let listing = WorkspaceListing(try read.companions.get() + read.reopened, in: root, holding: [held])
+        #expect(listing.omitted == [0])
+        #expect(listing.files.isEmpty)
+        #expect(listing.documents == [held])
+    }
+
+    @Test func anUnprovenRenameBackCannotReuseAPagesIdentity() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("outline.md")
+        var held = DevotionalWorkspaceEditorDocument(url: original, text: "typing", persistedText: "An outline.")
+        held.url = root.appendingPathComponent("Outline.md")
+        held.relativePath = "Outline.md"
+        let ambiguous = [original, root.appendingPathComponent("OUTLINE.md")].map {
+            WorkspaceTextFileSnapshot(url: $0, contents: "on disk")
+        }
+        let listing = WorkspaceListing(ambiguous, in: root, holding: [held])
+        #expect(listing.documents.filter { $0.id == held.id } == [held])
+        #expect(listing.omitted.isEmpty)
+    }
+
+    @Test func anAliasThroughALinkedDirectoryIsNeverAdopted() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let link = root.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("sources"))
+        let old = link.appendingPathComponent("notes.md")
+        let new = link.appendingPathComponent("Notes.md")
+        #expect(WorkspaceListing.matches([old], to: [new], in: root, ignoresCase: { _ in true }).isEmpty)
+        #expect(WorkspaceRead.of(root, handOpened: [("linked/notes.md", old)]).reopened.isEmpty)
     }
 }

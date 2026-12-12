@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import LampBibleMac
 
@@ -80,5 +81,87 @@ struct WorkspaceConflictTests {
         #expect(removed.useFile == "Close Tab")
         #expect(removed.keepMine == "Keep It")
         #expect(WorkspaceConflictWording.of(removed: false) != removed)
+    }
+}
+
+@MainActor
+struct WorkspaceConflictAnswerTests {
+    private final class Gate {
+        var resume: (() -> Void)?
+    }
+
+    @Test(arguments: [WorkspaceConflictAnswer.keepMine, .useFile])
+    func bothWaitsPrecedeTheAnswerAndTheLastTypingCounts(_ answer: WorkspaceConflictAnswer) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try "disk".write(to: url, atomically: true, encoding: .utf8)
+        let workspace = WritingWorkspaceDocuments()
+        var document = DevotionalWorkspaceEditorDocument(url: url, text: "mine", persistedText: "disk")
+        document.externalText = "disk"
+        workspace.set([document])
+        let binding = workspace.surfaceTextBinding(document.id) { true }
+        let page = Gate()
+        let readBack = Gate()
+        var discarded: [String] = []
+        workspace.answerConflict(
+            document.id, answer,
+            afterPageText: { page.resume = $0 },
+            afterReadBack: { readBack.resume = $0 },
+            refresh: { Issue.record("The file hasn't changed") },
+            useFile: { id in
+                discarded.append(binding.wrappedValue)
+                workspace.acceptExternal(id)
+            },
+            keepMine: { id in
+                guard let current = workspace.all.first(where: { $0.id == id }) else {
+                    Issue.record("The selected document is missing")
+                    return
+                }
+                _ = workspace.save(current, in: url.deletingLastPathComponent(), closed: false, force: true)
+            }
+        )
+        #expect(page.resume != nil)
+        #expect(readBack.resume == nil)
+        #expect(workspace.all == [document])
+        binding.wrappedValue = "first read"
+        page.resume?()
+        #expect(readBack.resume != nil)
+        #expect(workspace.all.first?.hasExternalConflict == true)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "disk")
+        binding.wrappedValue = "last typing"
+        readBack.resume?()
+        let kept = answer == .keepMine ? "last typing" : "disk"
+        #expect(try String(contentsOf: url, encoding: .utf8) == kept)
+        #expect(workspace.all.first?.text == kept)
+        #expect(workspace.all.first?.hasExternalConflict == false)
+        #expect(discarded == (answer == .useFile ? ["last typing"] : []))
+    }
+
+    @Test(arguments: [WorkspaceConflictAnswer.useFile, .keepMine])
+    func aNewConflictWhileWaitingNeedsItsOwnAnswer(_ answer: WorkspaceConflictAnswer) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let workspace = WritingWorkspaceDocuments()
+        let page = Gate()
+        let readBack = Gate()
+        var document = DevotionalWorkspaceEditorDocument(url: url, text: "mine", persistedText: "shown")
+        document.externalText = "shown"
+        workspace.set([document])
+        workspace.answerConflict(
+            document.id, answer,
+            afterPageText: { page.resume = $0 },
+            afterReadBack: { readBack.resume = $0 },
+            refresh: { Issue.record("The conflict already changed") },
+            useFile: { _ in Issue.record("Accepted a different file") },
+            keepMine: { _ in Issue.record("Overwrote a different file") }
+        )
+        // Both the document and the file agree on the new conflict.
+        // Only capturing the original before either wait protects it.
+        try "later".write(to: url, atomically: true, encoding: .utf8)
+        document.externalText = "later"
+        workspace.set([document])
+        page.resume?()
+        readBack.resume?()
+        #expect(workspace.all == [document])
     }
 }
