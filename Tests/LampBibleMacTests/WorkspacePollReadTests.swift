@@ -460,11 +460,18 @@ extension WorkspacePollReadTests {
         for index in 0..<1024 {
             try Data().write(to: root.appendingPathComponent("sources/other-\(index).rst"))
         }
+        let baseline = try known(in: root)
+        // Search without read: the file opens by name, but the folder can't
+        // be listed, so a lookup that scanned its 1,025 names finds nothing.
+        let sources = root.appendingPathComponent("sources", isDirectory: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o311], ofItemAtPath: sources.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sources.path) }
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: sources.path)) == nil)
         var inspected = 0
         for _ in 0..<4 {
             let read = WorkspaceRead.of(root, handOpened: notes(in: root), inspectedName: { _ in inspected += 1 })
             #expect(read.reopened.map(\.contents) == ["A source."])
-            #expect(!WorkspaceHint.mightDiffer(read, from: try known(in: root)))
+            #expect(!WorkspaceHint.mightDiffer(read, from: baseline))
         }
         #expect(inspected == 4)
     }
