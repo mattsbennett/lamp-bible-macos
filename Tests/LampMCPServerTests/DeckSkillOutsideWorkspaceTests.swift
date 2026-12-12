@@ -45,15 +45,19 @@ struct DeckSkillOutsideWorkspaceTests {
             arguments: ["name": .string("build-lamp-deck"), "file": .string("references/deck-format.md")]
         )
         #expect(format.isError != true, "the deck format was refused: \(text(format))")
-        #expect(text(format).contains("# Lamp presentation deck format"))
+        let guide = try #require(format.structuredContent?.objectValue?["text"]?.stringValue)
+        #expect(guide.contains("# Lamp presentation deck format"))
+        let writingChanges = try #require(guide.components(separatedBy: "\n## ").first {
+            $0.hasPrefix("What has changed in the writing\n")
+        })
         let description = try #require(LampMCPToolCatalog.workspaceTools.first { $0.name == "writing_changes" }?.description)
         for source in [LampWritingChanges.Source.editor, .agent, .restoration, .recoveredTyping] {
-            #expect(text(format).contains(source.rawValue))
+            #expect(writingChanges.contains("`\(source.rawValue)`"))
             #expect(description.contains(source.rawValue))
         }
 
         for source in [LampWritingChanges.Source.incomingChange, .conflictAnswer] {
-            #expect(!text(format).contains(source.rawValue))
+            #expect(!writingChanges.contains("`\(source.rawValue)`"))
             #expect(!description.contains(source.rawValue))
         }
 

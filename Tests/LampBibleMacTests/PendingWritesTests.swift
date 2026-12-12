@@ -734,6 +734,32 @@ struct PendingWritesTests {
         #expect(try Data(contentsOf: url) == Data("Corrected".utf8))
     }
 
+    @Test func historyOffersCopyAndSaveForABaselineWithNullCharacters() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        let path = "outline.md"
+        let url = try editor.open(path, typed: "My last sentence.")
+        try Data("a\0b".utf8).write(to: url)
+        editor.leave()
+        await editor.finish()
+        try Data("Replaced again".utf8).write(to: url)
+
+        let revision = try #require(try editor.history(path).first)
+        let before = DevotionalAgentRevisionHistoryView.versionActions(for: revision, snapshot: .before)
+        #expect(before.restore == nil)
+        let recovery = try #require(before.recovery)
+        var issues: [String] = []
+        WorkspaceRecoverySheet.copyText(recovery, issues: &issues) { $0 == "a\0b" }
+        #expect(issues.isEmpty)
+        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(recovery, named: "Before", in: editor.workspace)
+        #expect(try Data(contentsOf: new.url) == Data("ab".utf8))
+        #expect(try Data(contentsOf: url) == Data("Replaced again".utf8))
+        #expect(try editor.history(path).first?.beforeMarkdown == "a\0b")
+        let after = DevotionalAgentRevisionHistoryView.versionActions(for: revision)
+        #expect(after.restore == "My last sentence.")
+        #expect(after.recovery == revision)
+    }
+
     @Test func historyOffersCopyAndSaveForTypingWithNullCharacters() async throws {
         let editor = try ExitEditor()
         defer { editor.remove() }
@@ -742,6 +768,8 @@ struct PendingWritesTests {
         editor.leave()
         await editor.finish()
         let revision = try #require(try editor.history(path).first)
+        let before = DevotionalAgentRevisionHistoryView.versionActions(for: revision, snapshot: .before)
+        #expect(before.restore == "Original" && before.recovery == nil)
         let actions = DevotionalAgentRevisionHistoryView.versionActions(for: revision)
         #expect(actions.restore == nil)
         let recovery = try #require(actions.recovery)

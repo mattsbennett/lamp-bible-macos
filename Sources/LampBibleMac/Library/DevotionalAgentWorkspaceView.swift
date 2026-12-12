@@ -4216,20 +4216,27 @@ struct DevotionalAgentRevisionHistoryView: View {
                             .lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
+                        let before = Self.versionActions(for: revision, snapshot: .before)
+                        if let recovery = before.recovery {
+                            HStack {
+                                Text("Before this change")
+                                Spacer()
+                                recoveryButtons(for: recovery)
+                            }
+                            .controlSize(.small)
+                        }
                         HStack {
+                            if before.recovery != nil { Text("After this change") }
                             Spacer()
-                            Button(revision.kind == .restoration ? "Undo Restore" : "Undo This Change") {
-                                restore(revision.beforeMarkdown)
-                                dismiss()
+                            if let markdown = before.restore {
+                                Button(revision.kind == .restoration ? "Undo Restore" : "Undo This Change") {
+                                    restore(markdown)
+                                    dismiss()
+                                }
                             }
                             let actions = Self.versionActions(for: revision)
                             if let recovery = actions.recovery {
-                                Button("Copy Text") {
-                                    WorkspaceRecoverySheet.copyText(recovery, issues: &copyIssues)
-                                }
-                                .buttonStyle(.lampSecondary)
-                                Button("Save as New Document…") { selectedRecovery = recovery }
-                                    .buttonStyle(.lampProminent)
+                                recoveryButtons(for: recovery)
                             }
                             if let markdown = actions.restore {
                                 Button("Restore This Version") {
@@ -4252,9 +4259,32 @@ struct DevotionalAgentRevisionHistoryView: View {
         }
     }
 
+    @ViewBuilder
+    private func recoveryButtons(for recovery: DevotionalAgentRevision) -> some View {
+        Button("Copy Text") {
+            WorkspaceRecoverySheet.copyText(recovery, issues: &copyIssues)
+        }
+        .buttonStyle(.lampSecondary)
+        Button("Save as New Document…") { selectedRecovery = recovery }
+            .buttonStyle(.lampProminent)
+    }
+
+    enum Snapshot { case before, after }
+
     static func versionActions(
-        for revision: DevotionalAgentRevision
+        for revision: DevotionalAgentRevision, snapshot: Snapshot = .after
     ) -> (recovery: DevotionalAgentRevision?, restore: String?) {
+        if snapshot == .before {
+            let baseline = revision.beforeMarkdown
+            guard revision.kind == .recoveredTyping, baseline.utf8.contains(0) else { return (nil, baseline) }
+            // Copy and Save read the after snapshot. Give them the baseline
+            // for this export only, leaving both sides of the revision intact.
+            let copy = DevotionalAgentRevision(
+                id: revision.id, createdAt: revision.createdAt, kind: revision.kind,
+                documentPath: revision.documentPath, beforeMarkdown: baseline, afterMarkdown: baseline
+            )
+            return (copy, nil)
+        }
         guard revision.kind == .recoveredTyping else { return (nil, revision.afterMarkdown) }
         return (revision, revision.afterMarkdown.utf8.contains(0) ? nil : revision.afterMarkdown)
     }
