@@ -69,9 +69,13 @@ extension WorkspaceDocumentTrashTests {
     @Test func trashRefusesANullPreimageAndObstructsUndo() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         try f.write("A\0B")
         #expect(f.observer.prepareTrash(f.editor.all[0], turn: f.turn) == nil)
         #expect(try Data(contentsOf: f.file) == Data("A\0B".utf8))
+        try f.write("A")
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
+        #expect(f.observer.outstanding.isEmpty)
         #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
         #expect(try await f.history().isEmpty)
     }

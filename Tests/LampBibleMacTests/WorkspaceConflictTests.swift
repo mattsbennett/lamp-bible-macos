@@ -160,31 +160,41 @@ struct WorkspaceConflictAnswerTests {
 
     @Test(arguments: [WorkspaceConflictAnswer.useFile, .keepMine])
     func aNewConflictWhileWaitingNeedsItsOwnAnswer(_ answer: WorkspaceConflictAnswer) async throws {
+        // Staging retains the page reader until it either rejects the
+        // answer or asks for the page again. Drive every read it requests.
+        final class Pages {
+            let requests: AsyncStream<() -> Void>.Continuation
+            init(_ requests: AsyncStream<() -> Void>.Continuation) { self.requests = requests }
+            deinit { requests.finish() }
+        }
         let fixture = try ObservationFixture()
         defer { fixture.remove() }
         let url = fixture.file
         let workspace = fixture.editor
-        let page = Gate()
-        let readBack = Gate()
+        let pages = AsyncStream<() -> Void>.makeStream()
         var document = DevotionalWorkspaceEditorDocument(url: url, text: "mine", persistedText: "shown")
         document.externalText = "shown"
         workspace.set([document])
         workspace.answerConflict(
             document.id, answer,
-            afterPageText: { page.resume = $0 },
-            afterReadBack: { readBack.resume = $0 },
+            afterPageText: { [reader = Pages(pages.continuation)] in reader.requests.yield($0) },
+            afterReadBack: { $0() },
             refresh: { Issue.record("The conflict already changed") },
             useFile: { _ in Issue.record("Accepted a different file") },
             keepMine: { _, _ in Issue.record("Overwrote a different file"); return nil }
         )
-        await page.wait()
-        // Both the document and the file agree on the new conflict.
-        // Only capturing the original before either wait protects it.
-        try "later".write(to: url, atomically: true, encoding: .utf8)
-        document.externalText = "later"
-        workspace.set([document])
-        page.resume?()
-        readBack.resume?()
+        var reads = 0
+        for await resume in pages.stream {
+            reads += 1
+            if reads == 1 {
+                // Both the document and the file agree on the new conflict.
+                try "later".write(to: url, atomically: true, encoding: .utf8)
+                document.externalText = "later"
+                workspace.set([document])
+            }
+            resume()
+        }
+        #expect(reads == 1)
         #expect(workspace.all == [document])
     }
 }

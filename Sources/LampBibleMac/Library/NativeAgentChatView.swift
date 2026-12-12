@@ -4017,17 +4017,18 @@ final class NativeAgentChatModel: ObservableObject {
         runLaunch = AgentChatSessionContinuity.Launch(knownTranscript, conversationID: conversationID)
         addedThisRun = [userMessage.id]
         messages.append(userMessage)
-        currentTurn = userMessage.id
         record(
             AgentChatTranscript.Event.said, role: .user,
-            text: prompt, at: userMessage.date
+            text: prompt, at: userMessage.date, turn: userMessage.id
         )
         // Said in the transcript, under the question and in the same first
         // save, so a turn sent to act without asking reads as one afterwards:
         // what Lamp asked for, marked even for a turn stopped before it
         // started, never missing from one that acted. Just after the
         // question, so it is drawn after it.
-        if access == .full { record(AgentChatTranscript.Event.fullAccess, at: userMessage.date.addingTimeInterval(0.001)) }
+        if access == .full {
+            record(AgentChatTranscript.Event.fullAccess, at: userMessage.date.addingTimeInterval(0.001), turn: userMessage.id)
+        }
         let loadingID = shown.count == 2 ? shown[1].id : UUID()
         loadingMessageID = loadingID
         messages.append(NativeAgentChatMessage(
@@ -4061,8 +4062,6 @@ final class NativeAgentChatModel: ObservableObject {
             messages.removeAll { $0.id == userMessage.id || $0.id == loadingID }
             events.removeAll { $0.turn == userMessage.id }
             loadingMessageID = nil
-            currentTurn = nil
-            endedTurn = nil
             runningTurnAccess = .standard
             runningTurnOrigin = .mac
             runningTurnKey = nil
@@ -4078,6 +4077,9 @@ final class NativeAgentChatModel: ObservableObject {
             return false
         }
 
+        // A refused queued message keeps its ID. Only a send that will
+        // run may open a turn and earn verification under that ID.
+        currentTurn = userMessage.id
         streamTask?.cancel()
         streamTask = showReplyAsItArrives()
 
@@ -5187,17 +5189,17 @@ final class NativeAgentChatModel: ObservableObject {
 
     /// Writes down one thing that happened, against the turn in progress.
     ///
-    /// Outside a turn there is nothing to hang it on, so nothing is kept —
-    /// which is right: what happens between turns is the app's, not the
-    /// conversation's.
+    /// The first save supplies the proposed turn before the run starts.
+    /// Later events belong to the running turn only.
     private func record(
         _ kind: String,
         role: AgentChatTranscript.Role? = nil,
         name: String? = nil,
         text: String? = nil,
-        at date: Date = Date()
+        at date: Date = Date(),
+        turn: UUID? = nil
     ) {
-        guard let recordingTurn else { return }
+        guard let recordingTurn = turn ?? recordingTurn else { return }
         events.append(AgentChatTranscript.Event(
             id: kind == AgentChatTranscript.Event.said && role == .user ? recordingTurn : UUID(),
             turn: recordingTurn, date: date, kind: kind, role: role, name: name, text: text

@@ -444,18 +444,24 @@ final class WorkspaceObservation {
     var outstanding: [URL] { publications.outstanding + Array(unreadable.values) }
     fileprivate(set) var initialized = false
 
+    // A route can survive a case-only rename that draft undo cannot reverse.
+    private struct ListedFile: Hashable {
+        let route: Data
+        let spelling: Data
+    }
+
     // The very same subscription must span both authoritative looks.
     // Dropping the candidate is final, even if a later retry repairs history.
     private struct Turn {
         let id: UUID
-        let routes: Set<Data>
+        let files: Set<ListedFile>
         let batches: Int
         let producerSpills: Int
         let historySpills: Int
     }
     private var candidate: Turn?
     private var atBoundary = false
-    private var listed: Set<Data>?
+    private var listed: Set<ListedFile>?
     private var incomplete = false
 
     func boundary(ending: UUID?, starting: UUID?, look: () throws -> Void) rethrows {
@@ -477,7 +483,7 @@ final class WorkspaceObservation {
         }
         candidate = nil
         guard let listed, !incomplete, outstanding.isEmpty else { return }
-        if let previous, previous.id == ending, previous.routes == listed {
+        if let previous, previous.id == ending, previous.files == listed {
             // Join the same queue as the last look. No proof can get ahead
             // of its revisions or survive a failed batch followed by a retry.
             history.reserve { [history, publications, workspace] in
@@ -490,7 +496,7 @@ final class WorkspaceObservation {
             }
         }
         if let starting {
-            candidate = Turn(id: starting, routes: listed, batches: batches,
+            candidate = Turn(id: starting, files: listed, batches: batches,
                              producerSpills: producerSpills, historySpills: historySpills)
         }
     }
@@ -515,7 +521,12 @@ final class WorkspaceObservation {
             invalidateTurn()
             return
         }
-        if atBoundary { listed = Set(listing.files.map { LampDocumentPublication.route($0.snapshot.url) }) }
+        if atBoundary {
+            listed = Set(listing.files.map { file in
+                let url = file.snapshot.url
+                return ListedFile(route: LampDocumentPublication.route(url), spelling: Data(url.lastPathComponent.utf8))
+            })
+        }
     }
 
     var review: WritingReviewChanges?
@@ -775,6 +786,9 @@ final class WorkspaceObservation {
                 let installed = pair.after.flatMap(WorkspaceTextFileStore.editableText)
                 if pair.after != nil && installed == nil {
                     invalidateTurn()
+                    // Exit can consume this publication without another
+                    // readable look. Preserve its preimage as a snapshot.
+                    if let before { append(.recoveredTyping, to: before, event: change.id) }
                     continue
                 }
                 switch change.source {
@@ -783,7 +797,7 @@ final class WorkspaceObservation {
                     // Save an observer's last readable words separately
                     // when the bytes replaced could not be decoded.
                     if pair.before != nil, before == nil, previous != nil {
-                        append(.recoveredTyping, to: previous)
+                        if entries.last?.kind != .recoveredTyping { append(.recoveredTyping, to: previous) }
                         previous = nil
                     }
                     // Reuse the producer's spill only when the editor didn't

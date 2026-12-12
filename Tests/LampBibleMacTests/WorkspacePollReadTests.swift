@@ -540,6 +540,20 @@ extension WorkspacePollReadTests {
         #expect(revisions.contains { $0.afterMarkdown == held.text && $0.resolvedDocumentPath == reopenedPath })
     }
 
+    @Test func aCaseOnlyRenameWithoutAnEditPreventsTurnVerification() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(f.root) else { return }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
+        let renamed = f.root.appendingPathComponent("Outline.md")
+        try FileManager.default.moveItem(at: f.file, to: renamed)
+        #expect(LampDocumentPublication.route(f.file) == LampDocumentPublication.route(renamed))
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
+        #expect(f.editor.all.map(\.relativePath) == ["Outline.md"])
+        #expect(try await f.history().isEmpty)
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
+    }
+
     @Test func aTurnThatRenamesAndEditsAHandOpenedFileCannotUndoOnlyTheDraft() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -573,7 +587,8 @@ extension WorkspacePollReadTests {
             Issue.record("The companion was missed and undo was allowed")
             return
         }
-        #expect(reason.contains("Notes.rst"))
+        let refusal = await WorkspaceHistoryWriter.writer(in: root).refusal(for: [turn])
+        #expect(reason == refusal)
         #expect(try await DevotionalAgentWorkspaceStore.readDraft(from: root) == "Changed")
     }
 }
@@ -1208,6 +1223,24 @@ extension WorkspacePollReadTests {
 }
 
 extension WorkspacePollReadTests {
+    @Test(arguments: [Data([0xff]), Data("A\0B".utf8)])
+    func exitPreservesTheReadablePreimageOfAMalformedDownload(_ bytes: Data) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let change = try await LampWritingDocumentStore.mergeDownloaded(
+            bytes, modified: Date(timeIntervalSince1970: 3_000_000_000), at: f.file, fileManager: .default
+        )
+        let publication = try #require(change)
+        #expect(await f.observer.drainForExit(turn: f.turn))
+        #expect(await !f.observer.drainForExit(turn: f.turn))
+        let history = try await f.history()
+        #expect(history.map(\.kind) == [.recoveredTyping])
+        #expect(history.first?.id == publication.id)
+        #expect(history.first?.beforeMarkdown == "A" && history.first?.afterMarkdown == "A")
+        #expect(history.first?.turnID == nil)
+        #expect(try Data(contentsOf: f.file) == bytes)
+    }
+
     @Test func aSharedPublicationHasOnePreimageAcrossAMalformedGap() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }

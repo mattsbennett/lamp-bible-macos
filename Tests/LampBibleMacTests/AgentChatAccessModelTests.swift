@@ -356,6 +356,43 @@ struct AgentChatFullAccessTurnTests {
         model.turnOffFullAccess()
     }
 
+    @Test func aRefusedQueuedSendCannotVerifyItsRetry() async throws {
+        let workspace = try writingWorkspace()
+        defer { try? FileManager.default.removeItem(at: root(of: workspace)) }
+        let f = try ObservationFixture(workspace: workspace)
+        let fake = try fakeCodex(in: root(of: workspace))
+        let model = try chat(in: workspace, running: fake.script)
+        defer { model.turnOffFullAccess() }
+        let id = try #require(model.enqueue("Build the deck"))
+        var retrying = false
+        var starts: [UUID] = [], ends: [UUID] = []
+        model.observeTurn(for: "pane", boundary: { ending, starting in
+            if let starting { starts.append(starting) }
+            if let ending { ends.append(ending) }
+            if retrying && ending != nil { f.observer.invalidateTurn() }
+            do { try f.editor.turnBoundary(in: workspace, ending: ending, starting: starting) }
+            catch { Issue.record(error) }
+        }) { _ in }
+        defer { model.stopObservingTurn(for: "pane") }
+        func attempt() async -> Bool {
+            await model.send("Build the deck", contextualPrompt: "Build the deck", messageID: id,
+                             inConversation: model.conversationID, notifiesWhenDone: false)
+        }
+        let transcript = AgentChatTranscriptStore.url(providerID: AIProviderCLI.codex.rawValue, in: workspace)
+        try FileManager.default.createDirectory(at: transcript, withIntermediateDirectories: true)
+        #expect(await !attempt())
+        #expect(read(fake.launched).isEmpty && model.queued.map(\.id) == [id])
+        #expect(starts.isEmpty && ends.isEmpty)
+        #expect(await f.observer.history.refusal(for: [id]) != nil)
+
+        try FileManager.default.removeItem(at: transcript)
+        retrying = true
+        #expect(await attempt())
+        #expect(!read(fake.launched).isEmpty && model.queued.isEmpty)
+        #expect(starts == [id] && ends == [id])
+        #expect(await f.observer.history.refusal(for: [id]) != nil)
+    }
+
     /// The mark is what Lamp asked for, saved with the question in the
     /// turn's first save: on disk before the provider starts.
     @Test func theMarkIsSavedWithTheQuestionBeforeTheTurnStarts() async throws {
