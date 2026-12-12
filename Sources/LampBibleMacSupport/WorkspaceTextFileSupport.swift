@@ -841,14 +841,15 @@ public enum WorkspaceContextFileStore {
         guard fileManager.fileExists(atPath: contextDirectory.path),
               let enumerator = fileManager.enumerator(
                 at: contextDirectory,
-                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey],
                 options: []
               ) else { return }
 
         let acts = WorkspaceFileLedger.load(in: workspaceURL).contextActs()
         for case let file as URL in enumerator {
-            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            if values.isSymbolicLink == true {
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey])
+            if values.isSymbolicLink == true ||
+                (values.isDirectory == true && LampWritingWorkspaceLayout.toolFolders.contains(file.lastPathComponent)) {
                 enumerator.skipDescendants()
                 continue
             }

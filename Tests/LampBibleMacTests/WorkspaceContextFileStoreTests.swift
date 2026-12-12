@@ -1,5 +1,7 @@
 import Foundation
+import Synchronization
 import Testing
+@testable import LampCore
 @testable import LampBibleMacSupport
 
 struct WorkspaceContextFileStoreTests {
@@ -146,6 +148,27 @@ struct WorkspaceContextFileStoreTests {
         )
         let read = try WorkspaceTextFileStore.observeOpened(at: file, in: fixture.firstWorkspace)
         #expect(read.text == "held" && read.generation == 1)
+    }
+
+    @Test func consolidationTakesNoLocksInsideToolFolders() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let context = fixture.firstWorkspace.appendingPathComponent("context")
+        for path in ["node_modules/pkg/index.js", "project/.git/HEAD", "venv"] {
+            let file = context.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: file)
+        }
+        let locked = Mutex<[String]>([])
+        try await FileLocks.$onAcquisition.withValue({ file in
+            locked.withLock { $0.append(file.lastPathComponent) }
+        }) {
+            try await WorkspaceContextFileStore.consolidate(
+                in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot
+            )
+        }
+        // A regular file named like a tool folder is still a source.
+        #expect(locked.withLock { $0 } == ["venv"])
     }
 
     @Test func consolidatesStandaloneFilesRestoredBySync() async throws {
