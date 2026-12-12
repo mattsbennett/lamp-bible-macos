@@ -335,94 +335,12 @@ extension LampWritingReviewTexts {
     }
 }
 
-/// Where the marks are changed by a save's carry and by an assistant's draft
-/// taken in: one at a time, in the order they were asked for, off the main
-/// actor. In order, a carry asked for before a turn's draft was taken in is
-/// done before the draft's marks are made, so it can never take the turn's
-/// new marks back to the text before it; off the main actor, the whole
-/// manuscript compared, and the wait on the marks file's lock, are not the
-/// writer's to feel. Each counts as a pending write, so quitting waits.
+/// Each run counts as a pending write, so quitting waits.
 @MainActor
-final class WritingReviewWork {
-    static let shared = WritingReviewWork()
-    private var last: Task<Void, Never>?
-
-    /// Reserve a document write before a case rename can move its record.
-    /// Prose has its own save reservations and may itself be filling one.
-    func writing<Value: Sendable>(
-        document: String?, _ work: @escaping @Sendable () -> Value
-    ) -> Task<Value, Never> {
-        guard document != nil else { return Task.detached(priority: .userInitiated, operation: work) }
-        let previous = last
-        let write = Task.detached(priority: .userInitiated) {
-            await previous?.value
-            return work()
-        }
-        last = Task.detached { _ = await write.value }
-        return write
-    }
-
-    func run(_ work: @escaping @Sendable () async -> Void) {
-        let previous = last
+enum WritingReviewWork {
+    static let shared = LampWritingReviewWork {
         LampPendingWrites.shared.begin()
-        last = Task.detached(priority: .utility) {
-            await previous?.value
-            await work()
-            await MainActor.run { LampPendingWrites.shared.end() }
-        }
-    }
-
-    /// A place in line taken now, for work only known later: a save takes
-    /// its place before it waits on the database, so a turn's draft taken in
-    /// meanwhile is marked after its carry, never before. Filled with the
-    /// work once known, or given up, and either way the line moves on.
-    struct Reservation: Sendable {
-        fileprivate let continuation: AsyncStream<@Sendable () async -> Void>.Continuation
-
-        func fill(_ work: @escaping @Sendable () async -> Void) {
-            continuation.yield(work)
-            continuation.finish()
-        }
-
-        func giveUp() {
-            continuation.finish()
-        }
-    }
-
-    /// How long a place in line waits to be filled before the line moves
-    /// on without it: far past any save, and short of a queue stopped for
-    /// good by a place nobody fills. Work filled in after that is dropped,
-    /// not run late: behind what was queued after it, it would be the stale
-    /// writer the line exists to prevent. (The stream is finished as the
-    /// place gives up, and a finished stream discards what it is given.)
-    var reservationPatience: Duration = .seconds(120)
-
-    func reserve() -> Reservation {
-        let (stream, continuation) = AsyncStream<@Sendable () async -> Void>.makeStream()
-        let patience = reservationPatience
-        run {
-            let work = await withTaskGroup(of: (@Sendable () async -> Void)?.self) { group in
-                group.addTask {
-                    for await work in stream { return work }
-                    return nil
-                }
-                group.addTask {
-                    try? await Task.sleep(for: patience)
-                    return nil
-                }
-                let first = await group.next() ?? nil
-                group.cancelAll()
-                continuation.finish()
-                return first
-            }
-            await work?()
-        }
-        return Reservation(continuation: continuation)
-    }
-
-    /// Returns once everything asked for so far is done.
-    func drained() async {
-        await last?.value
+        return { LampPendingWrites.shared.end() }
     }
 }
 

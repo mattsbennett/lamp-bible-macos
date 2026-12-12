@@ -948,29 +948,6 @@ struct WritingReviewSessionTests {
         #expect(session.isUnshown)
     }
 
-    @Test func aPlaceInLineIsFilledInOrderAndGivingUpMovesTheLineOn() async {
-        let log = Log()
-        let first = WritingReviewWork.shared.reserve()
-        WritingReviewWork.shared.run { await log.add("second") }
-        let third = WritingReviewWork.shared.reserve()
-        third.giveUp()
-        first.fill { await log.add("first") }
-        await WritingReviewWork.shared.drained()
-        #expect(await log.entries == ["first", "second"])
-    }
-
-    @Test func workFilledInAfterItsPlaceGaveUpIsDroppedNotRunLate() async {
-        let work = WritingReviewWork()
-        work.reservationPatience = .zero
-        let log = Log()
-        let late = work.reserve()
-        work.run { await log.add("after") }
-        await work.drained()
-        late.fill { await log.add("late") }
-        await work.drained()
-        #expect(await log.entries == ["after"])
-    }
-
     // MARK: - Owed records, retried
 
     /// The way out retries owed records twice, once at once and once the
@@ -1059,10 +1036,5 @@ struct WritingReviewSessionTests {
         obligations.settled(whole.id, for: "w")
         obligations.wrote(whole.id)
         #expect(obligations.takeForWriting(takenWhole, for: key) == nil, "settled, so nothing is left to record")
-    }
-
-    private actor Log {
-        var entries: [String] = []
-        func add(_ entry: String) { entries.append(entry) }
     }
 }

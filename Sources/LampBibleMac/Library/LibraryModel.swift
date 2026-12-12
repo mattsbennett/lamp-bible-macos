@@ -2003,7 +2003,7 @@ final class LibraryModel: ObservableObject {
         // save waits on the database: a turn's draft taken in meanwhile is
         // then marked after this carry, which cannot take its marks back.
         let carry = reviewCarry(for: devotional.id)
-        let slot = carry.map { _ in reserveReviewCarry(for: devotional.id) }
+        let slot = carry.map { _ in reviewSaves.reserveCarry(for: devotional.id) }
         let outcome: LampHeldWritingSave
         do {
             outcome = try await write()
@@ -2023,7 +2023,15 @@ final class LibraryModel: ObservableObject {
             }
             return outcome
         }
-        if let carry, let slot { carryReviewMarks(carry, to: saved, from: reviewTexts, in: slot) }
+        if let carry, let slot {
+            slot.saved(
+                in: carry.store, from: { carry.previous.displayMarkdown }, to: { saved.displayMarkdown },
+                known: reviewTexts, stillStored: { [library] current in
+                    guard let stored = try? await library.personalDevotional(id: saved.id) else { return false }
+                    return stored.displayMarkdown == current
+                }
+            )
+        }
         // The writing is written, and the copy read back is what the list
         // should show, so it is put in its place rather than the whole list
         // being read again. Autosave fires a second and a half after a
@@ -2128,67 +2136,9 @@ final class LibraryModel: ObservableObject {
         return (store, previous)
     }
 
-    private func reserveReviewCarry(for writingID: String) -> (reservation: WritingReviewWork.Reservation, generation: Int) {
-        let generation = (reviewSaveGeneration[writingID] ?? 0) + 1
-        reviewSaveGeneration[writingID] = generation
-        return (WritingReviewWork.shared.reserve(), generation)
-    }
-
-    /// How many saves of each writing have asked for a carry, counted as
-    /// each takes its place in line: dates cannot order them, since a save
-    /// is stamped to the fraction of a second and stored to the second.
-    private var reviewSaveGeneration: [String: Int] = [:]
-    /// The latest of those saves that went through. A carry runs only while
-    /// no later save did: one that failed or was refused carries nothing,
-    /// and supersedes nothing.
-    private var reviewSavedGeneration: [String: Int] = [:]
-
-    /// Carries the writing's review marks across an edit, so the rest of a
-    /// marked passage the writer typed into stays marked and their own words
-    /// do not. Off the main actor — both bodies are rendered and the whole
-    /// manuscript compared — and in the order the saves were made. Most
-    /// saves touch no mark, and then nothing is written.
-    ///
-    /// Every save comes through here, an assistant's draft taken in among
-    /// them; its marks were made as it was taken in, and the carry leaves a
-    /// mark already standing where it was made.
-    private func carryReviewMarks(
-        _ carry: (store: LampWritingReviewStore, previous: LampDevotional), to saved: LampDevotional,
-        from known: [String], in slot: (reservation: WritingReviewWork.Reservation, generation: Int)
-    ) {
-        // The versions the saver held, a clear's among them: each mark is
-        // carried from the text it is anchored in. A mark anchored in a text
-        // the saver never held (another window's draft not yet saved, the
-        // phone's body) is left for that text's own save, unless its words
-        // stand once in one of these.
-        let generation = slot.generation
-        let library = library
-        reviewSavedGeneration[saved.id] = max(reviewSavedGeneration[saved.id] ?? 0, generation)
-        slot.reservation.fill { [weak self] in
-            // Overtaken: a newer save of this writing went through, and its
-            // carry takes each mark from its own text.
-            let overtaken = await MainActor.run { (self?.reviewSavedGeneration[saved.id] ?? 0) > generation }
-            guard !overtaken,
-                  let url = try? carry.store.url(writingID: saved.id),
-                  FileManager.default.fileExists(atPath: url.path)
-            else { return }
-            let current = saved.displayMarkdown
-            // A body sync brought since is newer than this save's, and its
-            // marks are not this save's to carry to the older text.
-            guard let stored = try? await library.personalDevotional(id: saved.id),
-                  stored.displayMarkdown == current
-            else { return }
-            // Carried even when this save's body did not move (its details
-            // did): it may have overtaken a carry still in line for a text
-            // save, whose marks then come from the texts known. A carry that
-            // moves nothing writes nothing.
-            let previous = carry.previous.displayMarkdown
-            _ = try? carry.store.update(writingID: saved.id) { $0.carryingToText(current, from: known + [previous]) }
-            await MainActor.run { WritingReviewTexts.shared.remember(current, for: saved.id) }
-        }
-    }
-
-
+    private let reviewSaves = LampWritingReviewWork.Saves(
+        work: WritingReviewWork.shared, texts: WritingReviewTexts.shared
+    )
 
     /// Re-splits the writing across any deck whose notes follow it, and reports
     /// each split into the writing's agent workspace.
