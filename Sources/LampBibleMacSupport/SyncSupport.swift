@@ -379,7 +379,9 @@ public enum LampWorkspaceSync {
                 if WorkspaceFileLedger.isContextKey(key) {
                     try WorkspaceContextFileStore.removeSyncedContextFile(
                         at: file.url, libraryRootURL: libraryRoot, fileManager: fileManager
-                    )
+                    ) {
+                        fileLedger.isDeleted(key, modified: $0)
+                    }
                 } else {
                     try LampWritingDocumentStore.removeDownloaded(at: file.url, fileManager: fileManager) {
                         fileLedger.isDeleted(key, modified: $0)

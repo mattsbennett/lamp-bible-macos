@@ -806,15 +806,23 @@ public enum WorkspaceContextFileStore {
         )
     }
 
+    @TaskLocal static var beforeContextRemoval: (@Sendable (URL) throws -> Void)?
+
     @WritingWorkspaceFiles
     static func removeSyncedContextFile(
         at fileURL: URL,
         libraryRootURL: URL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        ifDeleted: (Int64) -> Bool = { _ in true }
     ) throws {
-        let digests = try regularFileDigests(including: fileURL, fileManager: fileManager)
-        try LampWritingDocumentStore.removeDownloaded(at: fileURL, fileManager: fileManager)
-        try pruneObjects(withDigests: digests, libraryRootURL: libraryRootURL, fileManager: fileManager)
+        try beforeContextRemoval?(fileURL)
+        guard let removed = try LampWritingDocumentStore.removeDownloaded(
+            at: fileURL, fileManager: fileManager, ifDeleted: ifDeleted
+        )?.before.data else { return }
+        try pruneObjects(
+            withDigests: [LampSyncContentRevision.digest(for: removed)],
+            libraryRootURL: libraryRootURL, fileManager: fileManager
+        )
     }
 
     /// Replaces standalone context files (for example, files restored from sync)

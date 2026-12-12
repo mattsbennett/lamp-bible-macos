@@ -300,6 +300,57 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(await contextFiles(macs.b) == ["map.txt"])
     }
 
+    @Test func aContextSaveAfterTheDeletionCheckSurvivesImport() async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let file = folder.appendingPathComponent("context/map.txt")
+        try write("Old", to: file, at: 0)
+        let incoming = macs.root.appendingPathComponent("incoming")
+        let portable = incoming.appendingPathComponent("Workspaces/Writing/\(devotional)")
+        try FileManager.default.createDirectory(at: portable, withIntermediateDirectories: true)
+        var ledger = WorkspaceFileLedger()
+        ledger.recordDeletion(of: WorkspaceFileLedger.contextKey("map.txt"), now: base.addingTimeInterval(1))
+        try await ledger.portable.write(to: portable.appendingPathComponent(WorkspaceFileLedger.portableFilename))
+
+        let watch = LampDocumentPublication.watch(file)
+        let later = base.addingTimeInterval(2)
+        try await WorkspaceContextFileStore.$beforeContextRemoval.withValue({ url in
+            try WorkspaceTextFileStore.writeOpened("Later", to: url, in: folder)
+            try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: url.path)
+        }) {
+            try await LampWorkspaceSync.importPortableWorkspaces(from: incoming, into: macs.a, writingFolder: .perFile)
+        }
+        #expect(watch.latest?.source == .localSave)
+        #expect(try Data(contentsOf: file) == Data("Later".utf8))
+    }
+
+    @Test func aManifestDeletionPrunesTheObjectActuallyRemoved() async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let file = folder.appendingPathComponent("context/map.pdf")
+        let replacement = folder.appendingPathComponent("context/new.pdf")
+        try write("Old", to: file, at: 0)
+        try write("New", to: replacement, at: 1)
+        try await WorkspaceContextFileStore.consolidate(in: folder, libraryRootURL: macs.a)
+        let objects = macs.a.appendingPathComponent("AgentWorkspaces/.ContextObjects")
+        let new = Data("New".utf8)
+        let object = objects.appendingPathComponent(LampSyncContentRevision.digest(for: new))
+        try #require(FileManager.default.fileExists(atPath: object.path))
+        let watch = LampDocumentPublication.watch(file)
+        try await WorkspaceContextFileStore.$beforeContextRemoval.withValue({ url in
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: replacement, to: url)
+        }) {
+            try await WorkspaceContextFileStore.removeDeletedSource(
+                relativePath: "map.pdf", in: folder, libraryRootURL: macs.a
+            )
+        }
+        #expect(watch.latest?.before.data == new)
+        #expect(!FileManager.default.fileExists(atPath: object.path))
+    }
+
     // MARK: - Offloading
 
     /// A source is not offloaded unless the server has it.
@@ -1951,9 +2002,9 @@ struct WorkspaceFileDeletionSyncTests {
         // Lose access as consolidation places the local link, after the
         // initial gather and before the importer records what landed.
         final class LoseAccess: FileManager {
-            override func moveItem(at srcURL: URL, to dstURL: URL) throws {
-                try super.moveItem(at: srcURL, to: dstURL)
-                if dstURL.lastPathComponent == "blocked.pdf" {
+            override func linkItem(at srcURL: URL, to dstURL: URL) throws {
+                try super.linkItem(at: srcURL, to: dstURL)
+                if try Data(contentsOf: dstURL) == Data("blocked.pdf".utf8) {
                     try setAttributes([.posixPermissions: 0o000], ofItemAtPath: dstURL.path)
                 }
             }
