@@ -809,7 +809,7 @@ public enum WorkspaceContextFileStore {
                 // removal. Preserve an error from the unlink itself.
                 var unlinking = false
                 do {
-                    try LampWritingDocumentStore.removeDownloaded(at: file, unlinkSource: { bytes in
+                    let publication = try LampWritingDocumentStore.removeDownloaded(at: file, unlinkSource: { bytes in
                         if !verified.read.identityIsTrusted || afterSourceRehash != nil {
                             guard LampSyncContentRevision.digest(for: bytes) == verified.digest
                             else { throw UnlinkRefusal() }
@@ -817,8 +817,12 @@ public enum WorkspaceContextFileStore {
                         }
                         unlinking = true
                         try unlinkVerifiedFile(verified)
-                        removed = verified.digest
                     }, ifDeleted: { _ in true })
+                    if publication != nil {
+                        removed = verified.digest
+                    } else if try LampWritingDocumentStore.openedFileIsPresent(at: file, in: workspaceURL) {
+                        throw LampSyncBundlePass.ChangedDuringPass()
+                    }
                 } catch is UnlinkRefusal {
                     throw LampSyncBundlePass.ChangedDuringPass()
                 } catch where !unlinking {
@@ -826,13 +830,13 @@ public enum WorkspaceContextFileStore {
                 }
             }
         }
-        if let removed {
-            try pruneObjects(withDigests: [removed], libraryRootURL: libraryRootURL, fileManager: fileManager)
-        }
         if var ledger {
             ledger.forgetAct(key)
             ledger.noteSynced(key, modified: nil)
             try ledger.save(in: workspaceURL)
+        }
+        if let removed {
+            try pruneObjects(withDigests: [removed], libraryRootURL: libraryRootURL, fileManager: fileManager)
         }
     }
 

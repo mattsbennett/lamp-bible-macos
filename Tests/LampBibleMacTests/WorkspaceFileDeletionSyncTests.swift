@@ -1,6 +1,7 @@
 import Foundation
 @testable import LampCore
-import LampModuleKit
+@testable import LampModuleKit
+import Synchronization
 import Testing
 @testable import LampBibleMacSupport
 
@@ -327,7 +328,7 @@ struct WorkspaceFileDeletionSyncTests {
 
     @Test(arguments: [
         "changed", "reattached", "unreadable", "unchanged", "absent", "no record",
-        "source import", "ledger import", "failed read", "unsafe context",
+        "source import", "ledger import", "failed read", "unsafe context", "direct gather",
     ])
     @WritingWorkspaceFiles
     func aManifestRemovalChecksAgainOnTheOwner(_ scenario: String) async throws {
@@ -359,6 +360,21 @@ struct WorkspaceFileDeletionSyncTests {
         var gathered = LampSyncBundlePass.Gathered()
         gathered.local = [.init(path: path, kind: .workspaceFile, url: file, digest: digest)]
         gathered.extraListing[path] = revision
+        if scenario == "direct gather" {
+            // A caller with only the original save time and bytes cannot
+            // vouch for a later inventory of the same bytes.
+            gathered.savedAt[path] = 500
+            try WorkspaceContextFileStore.removeContextItem(at: file, from: folder, libraryRootURL: macs.a)
+            try write("old", to: file, at: 0)
+            var returned = WorkspaceFileLedger.load(in: folder)
+            try returned.noteChanges(in: folder)
+            try returned.save(in: folder)
+            try #require((returned.presentSince[key] ?? 0) > 1000)
+        } else {
+            gathered.sourceAttachments = [path: .init(
+                presentSince: ledger.presentSince[key], arrivedAt: ledger.arrivedAt[key]
+            )]
+        }
         let importing = scenario == "source import" || scenario == "ledger import"
         if importing {
             let other = "Workspaces/Writing/" + devotional + "/" +
@@ -443,6 +459,85 @@ struct WorkspaceFileDeletionSyncTests {
                 #expect(try Data(contentsOf: file) == Data((scenario == "changed" ? "new" : "old").utf8))
             }
         }
+    }
+
+    @Test(arguments: [false, true])
+    @WritingWorkspaceFiles
+    func aMissingSourceAtUnlinkNeedsAConfirmedRoute(_ redirect: Bool) throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let file = folder.appendingPathComponent("context/notes/map.pdf")
+        let notes = file.deletingLastPathComponent()
+        let moved = folder.appendingPathComponent("moved")
+        let empty = folder.appendingPathComponent("empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+        try write("old", to: file, at: 0)
+        let key = "Context/notes/map.pdf"
+        var ledger = WorkspaceFileLedger()
+        try ledger.noteChanges(in: folder)
+        try ledger.save(in: folder)
+        let digest = try LampSyncContentRevision.digest(forFileAt: file)
+        let locks = Mutex(0)
+        try FileLocks.$onAcquisition.withValue({ url in
+            guard url.path == file.path, locks.withLock({ $0 += 1; return $0 }) == 2 else { return }
+            do {
+                try FileManager.default.moveItem(at: notes, to: moved)
+                if redirect { try FileManager.default.createSymbolicLink(at: notes, withDestinationURL: empty) }
+            } catch { Issue.record(error) }
+        }) {
+            do {
+                try WorkspaceContextFileStore.removeDeletedSource(
+                    relativePath: "notes/map.pdf", expecting: digest,
+                    attachment: .init(presentSince: ledger.presentSince[key], arrivedAt: ledger.arrivedAt[key]),
+                    in: folder, libraryRootURL: macs.a
+                )
+                #expect(!redirect)
+            } catch is LampSyncBundlePass.ChangedDuringPass {
+                #expect(redirect)
+            }
+        }
+        #expect(try Data(contentsOf: moved.appendingPathComponent("map.pdf")) == Data("old".utf8))
+        let saved = WorkspaceFileLedger.load(in: folder)
+        #expect(saved.synced?[key] == (redirect ? ledger.synced?[key] : nil))
+    }
+
+    @Test @WritingWorkspaceFiles
+    func aPruningFailureStillSettlesTheUnlinkedSource() throws {
+        struct PruningError: Error {}
+        final class RefusePruning: FileManager {
+            override func removeItem(at url: URL) throws {
+                if url.deletingLastPathComponent().lastPathComponent == ".ContextObjects" { throw PruningError() }
+                try super.removeItem(at: url)
+            }
+        }
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let file = folder.appendingPathComponent("context/map.pdf")
+        try write("old", to: file, at: 0)
+        try WorkspaceContextFileStore.consolidate(in: folder, libraryRootURL: macs.a)
+        let digest = try LampSyncContentRevision.digest(forFileAt: file)
+        let key = "Context/map.pdf"
+        var ledger = WorkspaceFileLedger()
+        try ledger.noteChanges(in: folder)
+        ledger.noteLeaving(key)
+        try ledger.save(in: folder)
+        #expect(throws: PruningError.self) {
+            try WorkspaceContextFileStore.removeDeletedSource(
+                relativePath: "map.pdf", expecting: digest,
+                attachment: .init(presentSince: ledger.presentSince[key], arrivedAt: ledger.arrivedAt[key]),
+                in: folder, libraryRootURL: macs.a, fileManager: RefusePruning()
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        var saved = WorkspaceFileLedger.load(in: folder)
+        #expect(saved.synced?[key] == nil)
+        #expect(saved.acts[key] == nil)
+        let object = macs.a.appendingPathComponent("AgentWorkspaces/.ContextObjects/" + digest)
+        try FileManager.default.linkItem(at: object, to: file)
+        try saved.noteChanges(in: folder)
+        #expect(saved.presentSince[key] != nil)
     }
 
     @Test(arguments: ["directory", "file", "unlink error", "unchanged"])
