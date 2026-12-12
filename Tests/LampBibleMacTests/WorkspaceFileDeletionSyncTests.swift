@@ -207,7 +207,7 @@ struct WorkspaceFileDeletionSyncTests {
         let folder = workspace(macs.b)
         try write("Incoming", to: workspace(macs.a).appendingPathComponent("notes.md"), at: 0)
         _ = try await LampWorkspaceSync.$afterDocumentMerge.withValue({ url in
-            try WorkspaceTextFileStore.writeOpened("Later", to: url, in: folder)
+            try WorkspaceTextFileStore.writeOpened("Later", to: url, in: folder, expecting: .text("Incoming"))
         }) {
             try await macs.sync(from: macs.a, to: macs.b)
         }
@@ -316,7 +316,7 @@ struct WorkspaceFileDeletionSyncTests {
         let watch = LampDocumentPublication.watch(file)
         let later = base.addingTimeInterval(2)
         try await WorkspaceContextFileStore.$beforeContextRemoval.withValue({ url in
-            try WorkspaceTextFileStore.writeOpened("Later", to: url, in: folder)
+            try WorkspaceTextFileStore.writeOpened("Later", to: url, in: folder, expecting: .text("Old"))
             try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: url.path)
         }) {
             try await LampWorkspaceSync.importPortableWorkspaces(from: incoming, into: macs.a, writingFolder: .perFile)

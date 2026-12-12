@@ -335,6 +335,7 @@ final class WorkspaceObservation {
     private var routes: [URL: Data] = [:]
     private var unreadable: [Data: URL] = [:]
     var outstanding: [URL] { publications.outstanding + Array(unreadable.values) }
+    fileprivate(set) var initialized = false
     var review: WritingReviewChanges?
     var report: ((String, String) -> Void)?
 
@@ -373,7 +374,7 @@ final class WorkspaceObservation {
         advance(file.url, text: file.contents, generation: file.generation)
     }
 
-    /// Both save APIs return the locked preimage independently of any
+    /// The conditional save returns the locked preimage independently of any
     /// installation made by the writer. A refusal has just the first part.
     func save(
         _ observed: LampDocumentPublication.Observation, publication: LampDocumentPublication?,
@@ -392,21 +393,37 @@ final class WorkspaceObservation {
         }
     }
 
+    func prepareTrash(_ document: DevotionalWorkspaceEditorDocument, turn: UUID?) -> String? {
+        do {
+            let read = try WorkspaceTextFileStore.observeOpened(at: document.url, in: workspace)
+            accept(document, text: read.text, generation: read.generation, turn: turn)
+            return read.text
+        } catch {
+            failed(document.url, turn: turn)
+            return nil
+        }
+    }
+
     func trashed(
         _ document: DevotionalWorkspaceEditorDocument, publication: LampDocumentPublication, turn: UUID?
     ) async {
-        // Consume the locked preimage and the deletion together. A later
-        // poll starts after Trash, even if another file now has this name.
+        guard let text = publication.before.data.flatMap(WorkspaceTextFileStore.editableText) else {
+            failed(document.url, turn: turn)
+            return
+        }
+        // Exit may already have drained the subscription. The move itself
+        // proves both the last version and the writer's removal.
         var batch: [ReviewWork] = []
-        collect(document, text: nil, generation: publication.generation, turn: turn, into: &batch)
+        if (position(at: document.url)?.generation ?? 0) < publication.generation {
+            collect(document, text: text, generation: publication.before.generation, turn: turn, into: &batch)
+            advance(document.url, text: nil, generation: publication.generation)
+        }
         mark(batch, discarding: [document.url.standardizedFileURL.path])
-        guard let path = document.revisionPath,
-              let text = publication.before.data.flatMap(WorkspaceTextFileStore.editableText),
-              !text.isEmpty else { return }
+        guard let path = document.revisionPath, !text.isEmpty else { return }
         try? await history.record([.init(.init(kind: .userEdit, before: text, after: ""), path: path)]).value
     }
 
-    static func same(_ a: String?, _ b: String?) -> Bool {
+    nonisolated static func same(_ a: String?, _ b: String?) -> Bool {
         switch (a, b) {
         case (nil, nil): return true
         case let (a?, b?): return a.utf8.elementsEqual(b.utf8)
@@ -425,9 +442,20 @@ final class WorkspaceObservation {
     fileprivate func mark(_ batch: [ReviewWork], discarding: Set<String> = []) {
         let paths = discarding.union(batch.map(\.path))
         guard !paths.isEmpty else { return }
-        let declarations = AgentDeclaredWrites.take(paths, in: workspace, decoded: declarationDecoded)
+        let work = Dictionary(grouping: batch, by: \.path)
+        let declarations = AgentDeclaredWrites.take(paths, in: workspace, decoded: declarationDecoded) { path in
+            var observed = Set<String>()
+            for item in work[path] ?? [] {
+                for index in item.external {
+                    if let body = try? item.entries[index].bodies.read().after {
+                        observed.insert(LampSyncContentRevision.digest(for: body))
+                    }
+                }
+            }
+            return observed
+        }
         for item in batch {
-            mark(item.entries, external: item.external, evidence: declarations[item.path] ?? [])
+            mark(item.entries, external: item.external, evidence: declarations[item.path])
         }
     }
 
@@ -547,27 +575,26 @@ final class WorkspaceObservation {
         }
     }
 
-    private func mark(_ entries: [WorkspaceHistoryWriter.Entry], external: [Int], evidence: [String?]) {
+    private func mark(_ entries: [WorkspaceHistoryWriter.Entry], external: [Int], evidence: AgentDeclaredWrites.Evidence?) {
         guard var review, let path = entries.first?.path, !path.contains("/"),
               LampWritingWorkspaceLayout.isDocumentName(path),
               (try? LampWritingWorkspaceLayout.documentPath(writingID: review.writingID, name: path)) != nil
         else { return }
         review.document = path.precomposedStringWithCanonicalMapping
-        var bodies = Set(evidence.compactMap { $0.map { Data($0.utf8) } })
-        let pathOnly = !evidence.isEmpty && bodies.isEmpty
+        var evidence = evidence
         // A matching body wins. A single differing body can describe the
         // assistant's part of a longer edit. Unordered, incompatible reports
         // establish neither a last body nor a turn.
         for index in external {
             let entry = entries[index]
-            guard entry.turn != nil || !evidence.isEmpty,
+            guard entry.turn != nil || evidence != nil,
                   let pair = try? entry.bodies.read(), let final = pair.after else { continue }
             let supplied: Data
-            if bodies.remove(final) != nil || evidence.isEmpty {
+            if evidence == nil || evidence?.takeMatch(final) == true {
                 supplied = final
-            } else if external.count == 1, pathOnly {
+            } else if external.count == 1, evidence?.pathOnly == true {
                 supplied = final
-            } else if external.count == 1, entries.count == 1, bodies.count == 1, let only = bodies.first {
+            } else if external.count == 1, entries.count == 1, let only = evidence?.onlyBody {
                 supplied = only
             } else {
                 continue
@@ -620,6 +647,7 @@ extension WritingWorkspaceDocuments {
             files + read.reopened, in: workspace, holding: all, ignoring: ignoring
         )
         reconcile(listing)
+        observer.initialized = true
         var batch: [WorkspaceObservation.ReviewWork] = []
         defer { observer.mark(batch) }
         for url in read.unreadable { observer.failed(url, turn: initialized ? turn : nil) }
@@ -694,6 +722,10 @@ extension WritingWorkspaceDocuments {
                     pageMayHoldTyping: pageMayHoldTyping(id)
                 ) {
                 case .none:
+                    // Canonical equality authorizes saving. Keep the actual
+                    // spelling for review offsets and the next background hint.
+                    documents[index].persistedText = snapshot.contents
+                    if document.externalText == snapshot.contents { documents[index].externalText = snapshot.contents }
                     documents[index].wasRemovedExternally = false
                     switch WorkspaceConflictSettling.of(
                         text: document.text,

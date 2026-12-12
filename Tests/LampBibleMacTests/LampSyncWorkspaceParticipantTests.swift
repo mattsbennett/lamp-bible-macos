@@ -127,7 +127,7 @@ struct LampSyncWorkspaceParticipantTests {
         let key = WorkspaceFileLedger.documentKey("outline.md")
         let date = try #require(WorkspaceFileLedger.load(in: workspace).synced?[key])
         let outline = workspace.appendingPathComponent("outline.md")
-        try WorkspaceTextFileStore.writeOpened("mine", to: outline, in: workspace)
+        try await WorkspaceTextFileStore.writeOpened("mine", to: outline, in: workspace, expecting: .text("A"))
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 123)], ofItemAtPath: outline.path)
         let staged = staging.appendingPathComponent("Workspaces/Writing/\(folder)/Context/notes.txt")
         try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)

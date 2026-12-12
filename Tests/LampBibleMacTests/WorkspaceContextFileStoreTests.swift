@@ -142,7 +142,7 @@ struct WorkspaceContextFileStoreTests {
         let context = fixture.firstWorkspace.appendingPathComponent("context")
         try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
         let file = context.appendingPathComponent("notes.txt")
-        try WorkspaceTextFileStore.writeOpened("held", to: file, in: fixture.firstWorkspace)
+        try await WorkspaceTextFileStore.writeOpened("held", to: file, in: fixture.firstWorkspace, expecting: .absent)
         try await WorkspaceContextFileStore.consolidate(
             in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot, fileManager: LostLink()
         )

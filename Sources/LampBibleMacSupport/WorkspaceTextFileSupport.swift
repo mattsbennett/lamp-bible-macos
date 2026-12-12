@@ -806,7 +806,7 @@ public enum WorkspaceContextFileStore {
         )
     }
 
-    @TaskLocal static var beforeContextRemoval: (@Sendable (URL) throws -> Void)?
+    @TaskLocal static var beforeContextRemoval: (@WritingWorkspaceFiles @Sendable (URL) throws -> Void)?
 
     @WritingWorkspaceFiles
     static func removeSyncedContextFile(

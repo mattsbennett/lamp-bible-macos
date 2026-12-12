@@ -282,8 +282,9 @@ final class WorkspaceExit {
         departures += 1
         queue.retry()
         func saveCompanions() {
+            let before = documents.all
             documents.saveDirty(save)
-            capture(documents.all, files: files, queue: queue)
+            capture(documents.all, before: before, files: files, queue: queue)
         }
         queue.writes.leave(
             saveReported: {
@@ -316,7 +317,8 @@ final class WorkspaceExit {
     }
 
     private func capture(
-        _ documents: [DevotionalWorkspaceEditorDocument], files: WorkspaceRecoveryFiles,
+        _ documents: [DevotionalWorkspaceEditorDocument], before: [DevotionalWorkspaceEditorDocument],
+        files: WorkspaceRecoveryFiles,
         queue: WorkspaceRecoveryQueue
     ) {
         let writes = queue.writes
@@ -353,8 +355,9 @@ final class WorkspaceExit {
             let baseline = document.wasRemovedExternally ? "" : document.externalText ?? document.persistedText
             // The last save can be the first to notice a replacement or removal.
             // Keep the original separately so either copy can recover it too.
-            if !baseline.utf8.elementsEqual(document.persistedText.utf8) {
-                keep(path: document.relativePath, before: baseline, after: document.persistedText)
+            let original = before.first { $0.id == document.id }?.persistedText ?? document.persistedText
+            if !baseline.utf8.elementsEqual(original.utf8) {
+                keep(path: document.relativePath, before: baseline, after: original)
             }
             keep(path: document.relativePath, before: baseline, after: document.text)
         }

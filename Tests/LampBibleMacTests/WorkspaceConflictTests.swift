@@ -125,12 +125,12 @@ struct WorkspaceConflictAnswerTests {
                 discarded.append(binding.wrappedValue)
                 workspace.acceptExternal(id)
             },
-            keepMine: { id in
+            keepMine: { id, intent in
                 guard let current = workspace.all.first(where: { $0.id == id }) else {
                     Issue.record("The selected document is missing")
-                    return
+                    return nil
                 }
-                _ = workspace.save(current, in: url.deletingLastPathComponent(), closed: false, force: true)
+                return workspace.save(current, in: url.deletingLastPathComponent(), closed: false, intent: intent)
             }
         )
         await page.wait()
@@ -175,7 +175,7 @@ struct WorkspaceConflictAnswerTests {
             afterReadBack: { readBack.resume = $0 },
             refresh: { Issue.record("The conflict already changed") },
             useFile: { _ in Issue.record("Accepted a different file") },
-            keepMine: { _ in Issue.record("Overwrote a different file") }
+            keepMine: { _, _ in Issue.record("Overwrote a different file"); return nil }
         )
         await page.wait()
         // Both the document and the file agree on the new conflict.
@@ -186,5 +186,35 @@ struct WorkspaceConflictAnswerTests {
         page.resume?()
         readBack.resume?()
         #expect(workspace.all == [document])
+    }
+}
+
+extension WorkspaceConflictAnswerTests {
+    @Test func arrivalsDuringRecoveryPrecedeAnAnswerEvenWhenTheFileReturns() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        f.editor.takeFromSurface("Mine", in: "outline.md")
+        try await f.install("B")
+        let look = try f.editor.look(f.read(), in: f.root, turn: f.turn, pageMayHoldTyping: { _ in false })
+        f.editor.set(look.documents)
+        let page = Gate()
+        var refreshed = false
+        f.editor.answerConflict(
+            "outline.md", .useFile, afterPageText: { page.resume = $0 }, afterReadBack: { $0() },
+            refresh: { refreshed = true }, useFile: f.editor.acceptExternal, keepMine: { _, _ in Issue.record("Kept mine"); return nil }
+        )
+        await page.wait()
+        let first = try #require(page.resume)
+        page.resume = nil
+        first()
+        await page.wait()
+        try await f.install("C")
+        try await f.install("B")
+        page.resume?()
+        #expect(refreshed && f.editor.all.first?.hasExternalConflict == true)
+        try f.poll(turn: UUID())
+        let history = try await f.history()
+        #expect(history.filter { $0.kind == .incomingChange }.map(\.afterMarkdown) == ["B", "C", "B"])
+        #expect(!history.contains { $0.kind == .conflictAnswer })
     }
 }

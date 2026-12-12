@@ -278,7 +278,7 @@ public enum LampWorkspaceSync {
         }
     }
 
-    @TaskLocal static var afterDocumentMerge: (@Sendable (URL) throws -> Void)?
+    @TaskLocal static var afterDocumentMerge: (@WritingWorkspaceFiles @Sendable (URL) throws -> Void)?
 
     /// Takes a synced copy of every workspace into the live library.
     ///

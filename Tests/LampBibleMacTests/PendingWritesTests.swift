@@ -550,7 +550,9 @@ struct PendingWritesTests {
         try editor.open(hand, typed: "Hand opened", byHand: true)
         editor.refused.insert(hand)
         let document = try #require(editor.documents.all.first { $0.id == "clean.md" })
-        let failed = editor.documents.save(document, in: editor.workspace, closed: false, restoring: "Older") {
+        let failed = editor.documents.save(
+            document, in: editor.workspace, closed: false, intent: .restore("Older", replacing: document.persistedText)
+        ) {
             _, _, _ in throw CocoaError(.fileWriteNoPermission)
         }
         #expect(failed == nil)
@@ -784,17 +786,23 @@ struct PendingWritesTests {
         defer { editor.remove() }
         let url = try editor.open("outline.md", typed: "Original")
         let document = try #require(editor.documents.all.first)
-        let failed = editor.documents.save(document, in: editor.workspace, closed: false, restoring: "a\0b")
+        let failed = editor.documents.save(
+            document, in: editor.workspace, closed: false, intent: .restore("a\0b", replacing: document.persistedText)
+        )
         #expect(failed == nil)
         #expect(editor.documents.operationError != nil)
         #expect(editor.documents.all == [document])
         #expect(try Data(contentsOf: url) == Data("Original".utf8))
-        let refused = editor.documents.save(document, in: editor.workspace, closed: false, restoring: "Older") {
+        let refused = editor.documents.save(
+            document, in: editor.workspace, closed: false, intent: .restore("Older", replacing: document.persistedText)
+        ) {
             _, _, _ in throw CocoaError(.fileWriteNoPermission)
         }
         #expect(refused == nil)
         #expect(editor.documents.operationError != nil)
-        let retry = editor.documents.save(document, in: editor.workspace, closed: false, restoring: "Older")
+        let retry = editor.documents.save(
+            document, in: editor.workspace, closed: false, intent: .restore("Older", replacing: document.persistedText)
+        )
         #expect(retry?.text == "Older")
         #expect(editor.documents.operationError == nil)
         #expect(try Data(contentsOf: url) == Data("Older".utf8))
@@ -888,12 +896,12 @@ struct PendingWritesTests {
         _ = documents.save(try #require(documents.all.first), in: editor.workspace, closed: false)
         let conflict = try #require(documents.all.first)
         #expect(conflict.hasExternalConflict)
-        #expect(documents.save(conflict, in: editor.workspace, closed: false, force: true) == nil)
+        #expect(documents.save(conflict, in: editor.workspace, closed: false, intent: .keepMine(conflict.externalText)) == nil)
         #expect(documents.operationError?.contains("U+0000") == true)
         #expect(documents.all.first?.hasExternalConflict == true)
         documents.takeFromSurface("Keep me", in: path)
         let fixed = try #require(documents.all.first)
-        #expect(documents.save(fixed, in: editor.workspace, closed: false, force: true) != nil)
+        #expect(documents.save(fixed, in: editor.workspace, closed: false, intent: .keepMine(fixed.externalText)) != nil)
         #expect(documents.operationError == nil)
     }
 
@@ -909,7 +917,7 @@ struct PendingWritesTests {
             _ = documents.save(try #require(documents.all.last), in: editor.workspace, closed: false)
         }
         let conflict = try #require(documents.all.first)
-        #expect(documents.save(conflict, in: editor.workspace, closed: false, force: true) == nil)
+        #expect(documents.save(conflict, in: editor.workspace, closed: false, intent: .keepMine(conflict.externalText)) == nil)
         documents.acceptExternal("two.md")
         #expect(documents.operationError?.contains("U+0000") == true)
         documents.acceptExternal("one.md")
@@ -1199,9 +1207,12 @@ private final class ExitEditor {
             save: { [self] id in
                 guard let document = documents.all.first(where: { $0.id == id }) else { return }
                 let result = documents.save(document, in: workspace, closed: closed.contains(id)) {
-                    text, url, workspace in
-                    if refused.contains(id) { throw CocoaError(.fileWriteNoPermission) }
-                    return try WorkspaceTextFileStore.writeOpened(text, to: url, in: workspace)
+                    request, url, workspace in
+                    if refused.contains(id),
+                       try WorkspaceTextFileStore.observeOpened(at: url, in: workspace).text == document.persistedText {
+                        throw CocoaError(.fileWriteNoPermission)
+                    }
+                    return try request.perform(at: url, in: workspace)
                 }
                 if result != nil { saved.append(id) }
             },

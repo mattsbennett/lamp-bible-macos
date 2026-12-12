@@ -733,7 +733,7 @@ extension DevotionalAgentDraftReconcilerTests {
             f.editor.answerConflict(
                 document.id, .useFile, afterPageText: { $0() }, afterReadBack: { $0() },
                 refresh: { Issue.record("Unexpected refresh"); complete() },
-                useFile: { _ in complete() }, keepMine: { _ in Issue.record("Unexpected answer"); complete() }
+                useFile: { _ in complete() }, keepMine: { _, _ in Issue.record("Unexpected answer"); complete(); return nil }
             )
         default:
             f.editor.exit.leave(
@@ -903,15 +903,14 @@ extension DevotionalAgentDraftReconcilerTests {
             }, afterReadBack: { $0() },
             refresh: { Issue.record("Unexpected refresh"); finished.open() },
             useFile: { id in f.editor.acceptExternal(id); finished.open() },
-            keepMine: { _ in
+            keepMine: { _, intent in
+                defer { finished.open() }
                 if mode == "writeFailure" {
-                    _ = f.editor.save(f.editor.all[0], in: f.root, closed: false, force: true) { _, _, _ in
+                    return f.editor.save(f.editor.all[0], in: f.root, closed: false, intent: intent) { _, _, _ in
                         throw CocoaError(.fileWriteNoPermission)
                     }
-                } else {
-                    _ = f.editor.save(f.editor.all[0], in: f.root, closed: false, force: true)
                 }
-                finished.open()
+                return f.editor.save(f.editor.all[0], in: f.root, closed: false, intent: intent)
             }
         )
         await reached.wait()

@@ -1245,12 +1245,37 @@ public enum LampStableIdentifier {
 /// in the document's history, while a mark on the writer's own sentence
 /// is a claim they have to clear.
 public enum AgentDeclaredWrites {
-    /// Every workspace path the assistant has said it wrote, read from
-    /// the payloads and then taken away, so one write is answered once.
-    ///
-    /// Read whole each time rather than watched: these arrive a handful
-    /// to a turn, and a directory of a few files costs nothing beside
-    /// the poll that asks.
+    /// One distinct body can explain part of an edit. With multiple
+    /// bodies only exact matches matter. Keep at most one full body
+    /// and one digest per observed transition regardless of hook count.
+    public struct Evidence {
+        public private(set) var onlyBody: Data?
+        public private(set) var ambiguous = false
+        public var pathOnly: Bool { onlyBody == nil && !ambiguous }
+        private var candidates: Set<String>?
+        private var matches = Set<String>()
+
+        fileprivate mutating func include(_ body: String, observed: () -> Set<String>) {
+            let data = Data(body.utf8)
+            if !ambiguous {
+                if let onlyBody, onlyBody != data {
+                    ambiguous = true
+                    self.onlyBody = nil
+                } else {
+                    onlyBody = data
+                }
+            }
+            if candidates == nil { candidates = observed() }
+            guard candidates?.isEmpty == false else { return }
+            let digest = LampSyncContentRevision.digest(for: data)
+            if candidates?.remove(digest) != nil { matches.insert(digest) }
+        }
+
+        public mutating func takeMatch(_ data: Data) -> Bool {
+            !matches.isEmpty && matches.remove(LampSyncContentRevision.digest(for: data)) != nil
+        }
+    }
+
     /// What the assistant said it wrote, for the paths asked about.
     ///
     /// Only those are taken away. A declaration for a file this look did
@@ -1264,8 +1289,8 @@ public enum AgentDeclaredWrites {
     /// assistant did and leaves what the writer did alone.
     public static func take(
         _ paths: Set<String>, in workspace: URL, fileManager: FileManager = .default,
-        decoded: () -> Void = {}
-    ) -> [String: [String?]] {
+        decoded: () -> Void = {}, observed: (String) -> Set<String> = { _ in [] }
+    ) -> [String: Evidence] {
         // Asked about nothing — the editor's look asks every 700 ms, and
         // mostly it saw no file change — nothing is read: payloads for
         // files the look never sees stay, and reading them all each time
@@ -1275,12 +1300,12 @@ public enum AgentDeclaredWrites {
         guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else {
             return [:]
         }
-        var written: [String: [String?]] = [:]
+        var written: [String: Evidence] = [:]
         lazy var byRoute = Dictionary(
             paths.map { (LampDocumentPublication.route(URL(fileURLWithPath: $0)), $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        for name in names where !name.hasPrefix(".") {
+        func consume(_ name: String) {
             let url = directory.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url),
                   let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1290,7 +1315,7 @@ public enum AgentDeclaredWrites {
                 // Nothing anyone can use, and keeping it would mean
                 // reading it again on every poll for ever.
                 try? fileManager.removeItem(at: url)
-                continue
+                return
             }
             decoded()
             // Standardised, since a hook reports whatever path its tool
@@ -1300,14 +1325,20 @@ public enum AgentDeclaredWrites {
             // again on every look for ever (`canBeMarked`).
             guard canBeMarked(standard, in: workspace) else {
                 try? fileManager.removeItem(at: url)
-                continue
+                return
             }
             // A random payload filename says nothing about chronology.
             // A missing body is still positive evidence of a write.
             guard let target = paths.contains(standard) ? standard
-                    : byRoute[LampDocumentPublication.route(URL(fileURLWithPath: standard))] else { continue }
-            written[target, default: []].append(input["content"] as? String)
+                    : byRoute[LampDocumentPublication.route(URL(fileURLWithPath: standard))] else { return }
+            if written[target] == nil { written[target] = Evidence() }
+            if let body = input["content"] as? String {
+                written[target]?.include(body) { observed(target) }
+            }
             try? fileManager.removeItem(at: url)
+        }
+        for name in names where !name.hasPrefix(".") {
+            autoreleasepool { consume(name) }
         }
         return written
     }

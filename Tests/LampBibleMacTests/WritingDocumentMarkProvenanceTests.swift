@@ -131,7 +131,7 @@ struct AgentDeclaredWritesTests {
         // Still there for the look that asks about it, with the body
         // the tool reported.
         let taken = AgentDeclaredWrites.take([file.standardizedFileURL.path], in: root)
-        #expect(taken[file.standardizedFileURL.path] == ["What the assistant left."])
+        #expect(taken[file.standardizedFileURL.path]?.onlyBody == Data("What the assistant left.".utf8))
         #expect(AgentDeclaredWrites.take([file.standardizedFileURL.path], in: root).isEmpty)
     }
 
@@ -361,7 +361,7 @@ struct WritingDocumentMarkProvenanceTests {
             #expect(try !f.store.review(writingID: "w", document: name).marks.isEmpty)
         }
         let path = f.file.standardizedFileURL.path
-        #expect(AgentDeclaredWrites.take([path], in: f.root)[path] == ["Later"])
+        #expect(AgentDeclaredWrites.take([path], in: f.root)[path]?.onlyBody == Data("Later".utf8))
     }
 
     @Test func autosaveBeforePollMarksOnlyTheExtensionAndAdvancesTheBaseline() async throws {
@@ -428,5 +428,29 @@ struct WritingDocumentMarkProvenanceTests {
         let other = f.root.appendingPathComponent("other.md").standardizedFileURL.path
         let remaining = AgentDeclaredWrites.take([other, f.file.standardizedFileURL.path], in: f.root)
         #expect(Array(remaining.keys) == [other])
+    }
+}
+
+extension AgentDeclaredWritesTests {
+    @Test func repeatedLargeDeclarationsRetainOnlyRelevantEvidence() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("outline.md").standardizedFileURL.path
+        let long = String(repeating: "paragraph ", count: 16_384)
+        for n in 0..<48 {
+            try leave(["tool_input": ["file_path": path, "content": long + String(n)]], in: root)
+        }
+        let observed = Data((long + "17").utf8)
+        var count = 0
+        let result = AgentDeclaredWrites.take([path], in: root, decoded: { count += 1 }) { _ in
+            [LampSyncContentRevision.digest(for: observed)]
+        }
+        var evidence = try #require(result[path])
+        #expect(count == 48)
+        #expect(evidence.ambiguous && evidence.onlyBody == nil && !evidence.pathOnly)
+        let first = evidence.takeMatch(observed)
+        #expect(first)
+        let second = evidence.takeMatch(observed)
+        #expect(!second)
     }
 }

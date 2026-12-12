@@ -70,13 +70,13 @@ struct WorkspacePollReadTests {
         #expect(read.reopened.map(\.contents) == ["A source."], "an open file the listing reaches is not read twice")
     }
 
-    @Test func aPollReportsTheGenerationOfEachReadAndOnlyConfirmedAbsences() throws {
+    @Test func aPollReportsTheGenerationOfEachReadAndOnlyConfirmedAbsences() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("outline.md")
         let hand = notes(in: root)[0]
-        try WorkspaceTextFileStore.writeOpened("Outline", to: file, in: root)
-        try WorkspaceTextFileStore.writeOpened("Notes", to: hand.url, in: root)
+        try await WorkspaceTextFileStore.writeOpened("Outline", to: file, in: root, expecting: .text("An outline."))
+        try await WorkspaceTextFileStore.writeOpened("Notes", to: hand.url, in: root, expecting: .text("A source."))
         let read = WorkspaceRead.of(root, handOpened: [hand], observing: [file])
         #expect(try read.companions.get().first?.generation == 1)
         #expect(read.reopened.first?.generation == 1)
@@ -371,7 +371,7 @@ extension WorkspacePollReadTests {
         #expect(workspace.all.first?.isHandOpened == true)
     }
 
-    @Test func aNestedFileOpenedByHandFollowsTheDirectoryEntry() throws {
+    @Test func aNestedFileOpenedByHandFollowsTheDirectoryEntry() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
         guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
@@ -379,7 +379,7 @@ extension WorkspacePollReadTests {
         let held = DevotionalWorkspaceEditorDocument(
             url: old.url, relativePath: old.relativePath, text: "typing", persistedText: "A source.", isHandOpened: true
         )
-        try WorkspaceTextFileStore.writeOpened("Revised", to: old.url, in: root)
+        try await WorkspaceTextFileStore.writeOpened("Revised", to: old.url, in: root, expecting: .text("A source."))
         try FileManager.default.moveItem(at: old.url, to: root.appendingPathComponent("sources/Notes.md"))
         let read = WorkspaceRead.of(root, handOpened: [old])
         #expect(read.reopened.first?.generation == 1)
@@ -887,5 +887,52 @@ extension WorkspacePollReadTests {
         let history = try await WorkspaceListing.history(for: "Found.md", in: f.root)
         #expect(history.map(\.afterMarkdown) == ["Changed"])
         _ = try await f.marks()
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func openingANewCompanionAccountsForItsDownloadAndRewrite() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let file = f.root.appendingPathComponent("new.md")
+        _ = try await LampWritingDocumentStore.mergeDownloaded(
+            Data("Phone".utf8), modified: nil, at: file, fileManager: .default
+        )
+        try Data("Agent".utf8).write(to: file)
+        let id = try f.editor.openByHand(file, in: f.root, trashing: [], turn: f.turn, reconcileReviews: { _ in })
+        #expect(id == "new.md")
+        try f.poll(turn: UUID())
+        let history = try await WorkspaceListing.history(for: "new.md", in: f.root)
+        #expect(history.map(\.kind) == [.agentEdit, .incomingChange])
+        #expect(history.map(\.turnID) == [f.turn, nil])
+        #expect(try DevotionalAgentRevisionStore.stateBefore(turn: f.turn, in: f.root)["new.md"] == "Phone")
+        _ = try await f.marks()
+    }
+
+    @Test func removalUnderAnotherSpellingUsesTheManagedURL() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(f.root) else { return }
+        let other = f.root.appendingPathComponent("Outline.md")
+        _ = try await LampWritingDocumentStore.removeDownloaded(at: other, fileManager: .default)
+        #expect(f.editor.watchedURLs == [f.file])
+        let read = WorkspaceRead.of(f.root, handOpened: [], observing: f.editor.watchedURLs)
+        let look = try f.editor.look(read, in: f.root, turn: f.turn, pageMayHoldTyping: { _ in false })
+        #expect(look.documents.first?.wasRemovedExternally == true)
+        #expect(try await f.history().map(\.kind) == [.incomingChange])
+    }
+
+    @Test func readableDocumentErrorsDoNotForceSynchronousPolling() throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        var document = f.editor.all[0]
+        document.errorMessage = "Couldn’t write history"
+        f.editor.set([document])
+        #expect(!WorkspaceHint.mightDiffer(f.read(), from: try baseline(f.editor, in: f.root)))
+        document.unreadable = true
+        document.errorMessage = nil
+        #expect(WorkspaceKnown.of(
+            [document], closed: [], in: f.root, available: true, initialized: true, trashing: false
+        ) == nil)
     }
 }
