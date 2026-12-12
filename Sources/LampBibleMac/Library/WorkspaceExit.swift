@@ -257,13 +257,15 @@ final class WorkspaceExit {
     }
 
     fileprivate final class Recovery {
+        let documentID: String
         let revision: DevotionalAgentRevision
         var conflictFiling: Task<Void, Never>?
         var localURL: URL?
 
         init(_ document: DevotionalWorkspaceEditorDocument) {
+            documentID = document.id
             revision = DevotionalAgentRevision(
-                kind: .userEdit, documentPath: document.id,
+                kind: .userEdit, documentPath: document.relativePath,
                 beforeMarkdown: document.persistedText, afterMarkdown: document.text
             )
         }
@@ -319,7 +321,7 @@ final class WorkspaceExit {
         for document in documents where document.isDirty {
             let recovery: Recovery
             if let existing = recoveries.first(where: {
-                $0.revision.resolvedDocumentPath.utf8.elementsEqual(document.id.utf8)
+                $0.documentID.utf8.elementsEqual(document.id.utf8)
                     && $0.revision.afterMarkdown.utf8.elementsEqual(document.text.utf8)
             }) {
                 recovery = existing
@@ -339,7 +341,7 @@ final class WorkspaceExit {
                     // back a writing that has gone away.
                     guard FileManager.default.fileExists(atPath: files.workspace.path) else { return }
                     _ = try? await DevotionalAgentRevisionHistory.shared.record(
-                        kind: .userEdit, documentPath: document.id,
+                        kind: .userEdit, documentPath: document.relativePath,
                         before: document.persistedText, after: document.text, in: files.workspace
                     )
                 }

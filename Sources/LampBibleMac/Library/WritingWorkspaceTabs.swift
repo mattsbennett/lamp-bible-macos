@@ -168,6 +168,7 @@ struct WorkspaceListing {
     let documents: [Document]
     let files: [(index: Int, snapshot: WorkspaceTextFileSnapshot)]
     let omitted: [Int]
+    private var renames: [(from: String, to: String)] = []
 
     init(
         _ snapshots: [WorkspaceTextFileSnapshot], in workspace: URL, holding open: [Document],
@@ -188,6 +189,7 @@ struct WorkspaceListing {
             let (path, snapshot) = candidate
             if let index = matches[offset] {
                 if next[index].relativePath != path {
+                    renames.append((next[index].relativePath, path))
                     next[index].url = snapshot.url
                     next[index].relativePath = path
                 }
@@ -207,6 +209,54 @@ struct WorkspaceListing {
         documents = next
         files = entries
         omitted = open.indices.filter { !found.contains($0) }
+    }
+
+    /// History files keep the path at the time of the edit. On reopening
+    /// require the same proof as a live rename for every older spelling.
+    static func history(for path: String, in workspace: URL) async throws -> [DevotionalAgentRevision] {
+        let history = DevotionalAgentRevisionHistory.shared
+        guard path != DevotionalAgentRevisionStore.primaryDocumentPath else {
+            return try await history.revisions(in: workspace)
+        }
+        let current = workspace.appendingPathComponent(path, isDirectory: false)
+        return try await history.revisions(in: workspace, documentPath: path) { previous in
+            guard previous.caseInsensitiveCompare(path) == .orderedSame else { return false }
+            let old = workspace.appendingPathComponent(previous, isDirectory: false)
+            return matches([old], to: [current], in: workspace)[0] == 0
+        }
+    }
+
+    /// Reserve the move before the look queues new marks or a save carries
+    /// them. A speculative look that waits for the page makes no change.
+    @MainActor
+    func reconcileReviews(writingID: String, store: LampWritingReviewStore) {
+        for (from, to) in renames {
+            guard LampWritingWorkspaceLayout.isDocumentName(from),
+                  LampWritingWorkspaceLayout.isDocumentName(to) else { continue }
+            let old = from.precomposedStringWithCanonicalMapping
+            let new = to.precomposedStringWithCanonicalMapping
+            let texts = WritingReviewTexts.shared
+            let previous = WritingReviewKey(writingID: writingID, document: old)
+            let current = WritingReviewKey(writingID: writingID, document: new)
+            for text in texts.known(for: previous) { texts.remember(text, for: current) }
+            texts.forget(previous)
+            WritingReviewWork.shared.run {
+                guard let source = try? store.snapshot(writingID: writingID, document: old),
+                      source.modified != nil, source.review.writingID == writingID,
+                      source.review.document == old else { return }
+                _ = try? store.update(writingID: writingID, document: new) { held in
+                    // Usually these names address the same record. Retain
+                    // any changes made since the snapshot under its lock.
+                    if held.document == old {
+                        var moved = held
+                        moved.document = new
+                        return moved
+                    }
+                    // Escaped or hashed names may address separate files.
+                    return held.merged(with: source.review)
+                }
+            }
+        }
     }
 
     /// Candidate index to open index. Exact paths have first claim. A fold

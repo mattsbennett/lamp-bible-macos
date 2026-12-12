@@ -1,4 +1,5 @@
 import Foundation
+import LampCore
 import LampModuleKit
 import LampBibleMacSupport
 import Testing
@@ -307,7 +308,7 @@ extension WorkspacePollReadTests {
         #expect(!WorkspaceHint.mightDiffer(again, from: try baseline(workspace, in: root)))
     }
 
-    @Test func openingEitherSpellingByHandKeepsTheConflictAndThePollReadsOnlyOnce() throws {
+    @Test func openingEitherSpellingByHandKeepsTheConflictAndThePollReadsOnlyOnce() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
         guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
@@ -323,7 +324,21 @@ extension WorkspacePollReadTests {
         let read = WorkspaceRead.of(root, handOpened: [(held.relativePath, old)])
         #expect(read.reopened.isEmpty)
         let chosen = try WorkspaceTextFileStore.openableSnapshot(at: new, in: root)
-        #expect(workspace.open(chosen, in: root, byHand: true) == held.id)
+        let store = LampWritingReviewStore(rootURL: root)
+        let writing = UUID().uuidString
+        let marked = LampWritingReview(writingID: writing, document: held.relativePath)
+            .markingAssistantChange(from: "", to: held.persistedText, at: Date(timeIntervalSince1970: 1_750_000_000))
+        try store.save(marked)
+        let opened = workspace.open(chosen, in: root, byHand: true) {
+            $0.reconcileReviews(writingID: writing, store: store)
+        }
+        #expect(opened == held.id)
+        await WritingReviewWork.shared.drained()
+        let moved = try store.review(writingID: writing, document: "Outline.md")
+        #expect(moved.document == "Outline.md")
+        #expect(!moved.marks.isEmpty && moved.marks == marked.marks)
+        try store.update(writingID: writing, document: "Outline.md") { $0.clearingAll() }
+        #expect(try store.review(writingID: writing, document: "Outline.md").marks.isEmpty)
         #expect(workspace.all.count == 1)
         #expect(workspace.all.first?.relativePath == "Outline.md")
         #expect(workspace.all.first?.externalText == held.externalText)
@@ -435,5 +450,94 @@ extension WorkspacePollReadTests {
         let new = link.appendingPathComponent("Notes.md")
         #expect(WorkspaceListing.matches([old], to: [new], in: root, ignoresCase: { _ in true }).isEmpty)
         #expect(WorkspaceRead.of(root, handOpened: [("linked/notes.md", old)]).reopened.isEmpty)
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func anUnchangedHandOpenedFileCostsOneNamePerPoll() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for index in 0..<1024 {
+            try Data().write(to: root.appendingPathComponent("sources/other-\(index).rst"))
+        }
+        var inspected = 0
+        for _ in 0..<4 {
+            let read = WorkspaceRead.of(root, handOpened: notes(in: root), inspectedName: { _ in inspected += 1 })
+            #expect(read.reopened.map(\.contents) == ["A source."])
+            #expect(!WorkspaceHint.mightDiffer(read, from: try known(in: root)))
+        }
+        #expect(inspected == 4)
+    }
+
+    @Test func reopeningAfterARenameShowsTheHistoryOnBothSides() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
+        let old = root.appendingPathComponent("outline.md")
+        let held = DevotionalWorkspaceEditorDocument(url: old, text: "My edits.", persistedText: "An outline.")
+        let history = DevotionalAgentRevisionHistory.shared
+        try await history.record(
+            kind: .agentEdit, documentPath: held.relativePath, before: "", after: held.persistedText, in: root
+        )
+        try await history.record(
+            kind: .userEdit, documentPath: "sources/outline.md", before: "", after: "Unrelated.", in: root
+        )
+        try FileManager.default.moveItem(at: old, to: root.appendingPathComponent("Outline.md"))
+        let workspace = WritingWorkspaceDocuments()
+        let read = WorkspaceRead.of(root, handOpened: [])
+        let listing = WorkspaceListing(try read.companions.get(), in: root, holding: [held])
+        workspace.set(listing.documents)
+        let renamed = try #require(workspace.all.first)
+        #expect(renamed.id == held.id)
+        let saved = try #require(workspace.save(renamed, in: root, closed: false))
+        let path = try #require(renamed.revisionPath)
+        try await PendingWorkspaceRevision(kind: .userEdit, before: saved.previous ?? "", after: saved.text)
+            .record(for: path, in: root)
+        try await history.compact(in: root)
+        let files = try WorkspaceRead.of(root, handOpened: []).companions.get()
+        let reopened = try #require(WorkspaceListing(files, in: root, holding: []).documents.first)
+        #expect(reopened.id == "Outline.md")
+        let reopenedPath = try #require(reopened.revisionPath)
+        let revisions = try await WorkspaceListing.history(for: reopenedPath, in: root)
+        #expect(revisions.count == 2)
+        #expect(revisions.contains { $0.afterMarkdown == held.persistedText })
+        #expect(revisions.contains { $0.afterMarkdown == held.text && $0.resolvedDocumentPath == reopenedPath })
+    }
+
+    @Test func aTurnThatRenamesAndEditsAHandOpenedFileCannotUndoOnlyTheDraft() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
+        let turn = UUID()
+        let reconciler = DevotionalAgentDraftReconciler(workspace: root, writingID: "writing", applicationSupportURL: nil)
+        _ = try await reconciler.synchronize(writing: "The prose.")
+        try await DevotionalAgentWorkspaceStore.writeDraftContent("Changed", to: root)
+        _ = try await reconciler.reconcile(writing: "The prose.", turnID: turn)
+        let old = root.appendingPathComponent("notes.rst")
+        try write("Before", to: "notes.rst", in: root)
+        let held = DevotionalWorkspaceEditorDocument(
+            url: old, text: "Before", persistedText: "Before", isHandOpened: true
+        )
+        try FileManager.default.moveItem(at: old, to: root.appendingPathComponent("Notes.rst"))
+        try write("After", to: "Notes.rst", in: root)
+        let read = WorkspaceRead.of(root, handOpened: [(held.relativePath, old)])
+        let listing = WorkspaceListing(read.reopened, in: root, holding: [held])
+        let entry = try #require(listing.files.first)
+        let document = listing.documents[entry.index]
+        #expect(document.id == held.id && document.relativePath == "Notes.rst")
+        for revision in PendingWorkspaceRevision.externalRevisions(
+            for: document, after: entry.snapshot.contents, turn: turn
+        ) {
+            try await revision.record(for: document.relativePath, in: root)
+        }
+        let before = try DevotionalAgentRevisionStore.stateBefore(turn: turn, in: root)
+        #expect(before["Notes.rst"] == "Before")
+        let pass = try await reconciler.undo(turns: [turn], writing: "Changed")
+        guard case .refused(let reason) = pass.outcome else {
+            Issue.record("The companion was missed and undo was allowed")
+            return
+        }
+        #expect(reason.contains("Notes.rst"))
+        #expect(try await DevotionalAgentWorkspaceStore.readDraft(from: root) == "Changed")
     }
 }
