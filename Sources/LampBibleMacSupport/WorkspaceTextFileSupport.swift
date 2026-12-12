@@ -771,21 +771,24 @@ public enum WorkspaceContextFileStore {
     /// Even identical bytes can be a new attachment after a local removal.
     @WritingWorkspaceFiles
     public static func removeDeletedSource(
-        relativePath: String, expecting digest: String?,
+        relativePath: String, expecting digest: String?, attachment: LampSyncSourceAttachment?,
         in workspaceURL: URL,
         libraryRootURL: URL,
         fileManager: FileManager = .default
     ) throws {
         let key = WorkspaceFileLedger.contextKey(relativePath)
-        let context = try validatedContextDirectory(
+        guard let context = try? validatedContextDirectory(
             in: workspaceURL, libraryRootURL: libraryRootURL, fileManager: fileManager
-        )
+        ) else { throw LampSyncBundlePass.ChangedDuringPass() }
         let file = context.appendingPathComponent(relativePath)
         try beforeContextRemoval?(file)
         // An unreadable ledger stays untouched. A readable ledger can
         // disprove the gather even when the bytes still match.
         let ledger = WorkspaceFileLedger.loadIfReadable(in: workspaceURL)
         let inventoried = ledger.map { $0.synced?[key] != nil } ?? true
+        let current = ledger.map {
+            LampSyncSourceAttachment(presentSince: $0.presentSince[key], arrivedAt: $0.arrivedAt[key])
+        } ?? attachment
         var removed: String?
         try LampWritingDocumentStore.consolidate(at: file) {
             let live = Result<VerifiedSource?, Error> {
@@ -795,25 +798,32 @@ public enum WorkspaceContextFileStore {
                 return verified
             }
             switch LampWorkspaceSources.sourceRemoval(
-                expected: digest, inventoried: inventoried, live: live.map { $0?.digest }
+                expected: digest, gathered: attachment, current: current,
+                inventoried: inventoried, live: live.map { $0?.digest }
             ) {
             case .absent: return
             case .changed: throw LampSyncBundlePass.ChangedDuringPass()
             case .remove:
                 guard let verified = try live.get() else { throw LampSyncBundlePass.ChangedDuringPass() }
-                try LampWritingDocumentStore.removeDownloaded(at: file, unlinkSource: { bytes in
-                    if verified.read.identityIsTrusted {
-                        do { try unlinkVerifiedFile(verified) }
-                        catch is UnlinkRefusal { throw LampSyncBundlePass.ChangedDuringPass() }
-                    } else {
-                        // Recheck the bytes read for publication on volumes
-                        // where identity cannot establish that they match.
-                        guard verified.isStillInside, LampSyncContentRevision.digest(for: bytes) == verified.digest
-                        else { throw LampSyncBundlePass.ChangedDuringPass() }
-                        try fileManager.removeItem(at: file)
-                    }
-                    removed = verified.digest
-                }, ifDeleted: { _ in true })
+                // A failed lookup or publication read cannot settle the
+                // removal. Preserve an error from the unlink itself.
+                var unlinking = false
+                do {
+                    try LampWritingDocumentStore.removeDownloaded(at: file, unlinkSource: { bytes in
+                        if !verified.read.identityIsTrusted || afterSourceRehash != nil {
+                            guard LampSyncContentRevision.digest(for: bytes) == verified.digest
+                            else { throw UnlinkRefusal() }
+                            try afterSourceRehash?(file)
+                        }
+                        unlinking = true
+                        try unlinkVerifiedFile(verified)
+                        removed = verified.digest
+                    }, ifDeleted: { _ in true })
+                } catch is UnlinkRefusal {
+                    throw LampSyncBundlePass.ChangedDuringPass()
+                } catch where !unlinking {
+                    throw LampSyncBundlePass.ChangedDuringPass()
+                }
             }
         }
         if let removed {
@@ -826,6 +836,7 @@ public enum WorkspaceContextFileStore {
         }
     }
 
+    @TaskLocal static var afterSourceRehash: (@WritingWorkspaceFiles @Sendable (URL) throws -> Void)?
     @TaskLocal static var beforeContextRemoval: (@WritingWorkspaceFiles @Sendable (URL) throws -> Void)?
 
     @WritingWorkspaceFiles

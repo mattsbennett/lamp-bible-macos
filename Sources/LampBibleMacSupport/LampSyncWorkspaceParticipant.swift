@@ -54,9 +54,11 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     /// offloaded, or never fetched here. The offload note goes either way, or
     /// the gather would go on withholding a member that no longer exists.
     @WritingWorkspaceFiles
-    public func removeContextFile(folder: String, relativePath: String, expecting digest: String?) async throws {
+    public func removeContextFile(
+        folder: String, relativePath: String, expecting digest: String?, attachment: LampSyncSourceAttachment?
+    ) async throws {
         try WorkspaceContextFileStore.removeDeletedSource(
-            relativePath: relativePath, expecting: digest,
+            relativePath: relativePath, expecting: digest, attachment: attachment,
             in: documentsRoot.appendingPathComponent(folder, isDirectory: true),
             libraryRootURL: libraryRoot,
             fileManager: fileManager

@@ -325,7 +325,10 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(try Data(contentsOf: file) == Data("Later".utf8))
     }
 
-    @Test(arguments: ["changed", "reattached", "unreadable", "unchanged", "absent"])
+    @Test(arguments: [
+        "changed", "reattached", "unreadable", "unchanged", "absent", "no record",
+        "source import", "ledger import", "failed read", "unsafe context",
+    ])
     @WritingWorkspaceFiles
     func aManifestRemovalChecksAgainOnTheOwner(_ scenario: String) async throws {
         let macs = try Macs(devotional: devotional)
@@ -352,19 +355,41 @@ struct WorkspaceFileDeletionSyncTests {
         let digest = try LampSyncContentRevision.digest(forFileAt: file)
         server.put(Data("old".utf8), at: path)
         let revision = try #require(server.revision(at: path))
-        let manifest = try LampSyncLibraryManifest().removing(path, at: 1000, revision: revision)
+        var manifest = try LampSyncLibraryManifest().removing(path, at: 1000, revision: revision)
+        var gathered = LampSyncBundlePass.Gathered()
+        gathered.local = [.init(path: path, kind: .workspaceFile, url: file, digest: digest)]
+        gathered.extraListing[path] = revision
+        let importing = scenario == "source import" || scenario == "ledger import"
+        if importing {
+            let other = "Workspaces/Writing/" + devotional + "/" +
+                (scenario == "source import" ? "Context/other.pdf" : WorkspaceFileLedger.portableFilename)
+            let body = try scenario == "source import"
+                ? Data("other".utf8) : JSONEncoder().encode(WorkspaceFileLedger().portable)
+            server.put(body, at: other)
+            let tag = try #require(server.revision(at: other))
+            manifest = try manifest.recordingWrite(other, revision: tag, replacing: nil, at: 1000)
+            gathered.extraListing[other] = tag
+            server.onRequest { request in
+                guard request.path == other, request.method == .streamedGet else { return }
+                try await WorkspaceContextFileStore.removeContextItem(at: file, from: folder, libraryRootURL: macs.a)
+                try Data("old".utf8).write(to: file)
+            }
+        } else if scenario == "unsafe context" {
+            let context = file.deletingLastPathComponent()
+            let moved = folder.appendingPathComponent("moved")
+            try FileManager.default.moveItem(at: context, to: moved)
+            try FileManager.default.createSymbolicLink(at: context, withDestinationURL: moved)
+        }
         server.put(try LampSyncSettingsBundle(manifest: manifest).encoded(), at: LampSyncSettingsStore.path)
         var records = LampSyncFileRecords()
-        records.recordInstall(path, in: "server", revision: revision, digest: digest)
-        let before = records
+        if scenario != "no record" {
+            records.recordInstall(path, in: "server", revision: revision, digest: digest)
+        }
+        let before = records.record(path, in: "server")
         let side = LampSyncLibrarySide(
             library: LampLibrary(rootURL: macs.a), workspace: macs.root.appendingPathComponent("scratch"),
             participant: LampSyncWorkspaceParticipant(libraryRoot: macs.a)
         ) { _ in Data() }
-        side.gathered.sourceDigests[path] = digest
-        var gathered = LampSyncBundlePass.Gathered()
-        gathered.local = [.init(path: path, kind: .workspaceFile, url: file, digest: digest)]
-        gathered.extraListing[path] = revision
         let pass = LampSyncBundlePass(store: store, library: side, source: "server", now: { 2000 })
         let outcome = try await WorkspaceContextFileStore.$beforeContextRemoval.withValue({ target in
             switch scenario {
@@ -381,13 +406,18 @@ struct WorkspaceFileDeletionSyncTests {
             default: break
             }
         }) {
-            try await pass.run(gathering: { gathered }, records: &records)
+            try await LampWritingDocumentStore.$readForRemoval.withValue({ url, options in
+                if scenario == "failed read" { throw CocoaError(.fileReadNoPermission) }
+                return try Data(contentsOf: url, options: options)
+            }) {
+                try await pass.run(gathering: { gathered }, records: &records)
+            }
         }
         #expect(outcome.failures.isEmpty)
         #expect(outcome.reaped == [path])
-        if scenario == "unchanged" || scenario == "absent" {
+        if scenario == "unchanged" || scenario == "no record" || scenario == "absent" {
             #expect(WorkspaceFileLedger.load(in: folder).synced?[key] == nil)
-            if scenario == "unchanged" {
+            if scenario != "absent" {
                 #expect(watch.latest?.before.data == Data("old".utf8))
                 #expect(!FileManager.default.fileExists(atPath: objects.appendingPathComponent(digest).path))
             }
@@ -399,12 +429,71 @@ struct WorkspaceFileDeletionSyncTests {
             #expect(outcome.changedDuringPass == [path])
             #expect(watch.latest == nil)
             if scenario == "changed" { #expect(try Data(contentsOf: object) == new) }
-            #expect(records == before)
+            #expect(records.record(path, in: "server") == before)
+            if importing {
+                #expect(outcome.installed.count == 1)
+                let current = WorkspaceFileLedger.load(in: folder)
+                #expect(current.synced?[key] != nil)
+                #expect(current.presentSince[key] != ledger.presentSince[key])
+                #expect(try Data(contentsOf: objects.appendingPathComponent(digest)) == Data("old".utf8))
+            }
             if scenario == "unreadable" {
                 #expect(try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true)
             } else {
                 #expect(try Data(contentsOf: file) == Data((scenario == "changed" ? "new" : "old").utf8))
             }
+        }
+    }
+
+    @Test(arguments: ["directory", "file", "unlink error", "unchanged"])
+    @WritingWorkspaceFiles
+    func aRehashedSourceIsCheckedAgainBeforeUnlink(_ scenario: String) throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.a)
+        let context = folder.appendingPathComponent("context")
+        let file = context.appendingPathComponent("map.pdf")
+        let child = file.appendingPathComponent("inside.txt")
+        try write("old", to: file, at: 0)
+        var ledger = WorkspaceFileLedger()
+        try ledger.noteChanges(in: folder)
+        try ledger.save(in: folder)
+        let key = WorkspaceFileLedger.contextKey("map.pdf")
+        let digest = try LampSyncContentRevision.digest(forFileAt: file)
+        let manager = FileManager.default
+        defer { try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: context.path) }
+        WorkspaceContextFileStore.$afterSourceRehash.withValue({ target in
+            switch scenario {
+            case "directory":
+                try manager.removeItem(at: target)
+                try manager.createDirectory(at: target, withIntermediateDirectories: false)
+                try Data("child".utf8).write(to: child)
+            case "file":
+                try Data("old".utf8).write(to: target, options: .atomic)
+            case "unlink error":
+                try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: context.path)
+            default: break
+            }
+        }) {
+            do {
+                try WorkspaceContextFileStore.removeDeletedSource(
+                    relativePath: "map.pdf", expecting: digest,
+                    attachment: .init(presentSince: ledger.presentSince[key], arrivedAt: ledger.arrivedAt[key]),
+                    in: folder, libraryRootURL: macs.a
+                )
+                #expect(scenario == "unchanged")
+                #expect(!manager.fileExists(atPath: file.path))
+            } catch is LampSyncBundlePass.ChangedDuringPass {
+                #expect(scenario == "directory" || scenario == "file")
+            } catch {
+                #expect(scenario == "unlink error")
+                #expect((error as NSError).domain == NSPOSIXErrorDomain)
+            }
+        }
+        if scenario == "directory" {
+            #expect(try Data(contentsOf: child) == Data("child".utf8))
+        } else if scenario != "unchanged" {
+            #expect(try Data(contentsOf: file) == Data("old".utf8))
         }
     }
 
@@ -2184,7 +2273,7 @@ struct WorkspaceFileDeletionSyncTests {
         )
 
         try await WorkspaceContextFileStore.removeDeletedSource(
-            relativePath: "history.pdf", expecting: nil, in: workspaceURL, libraryRootURL: macs.a
+            relativePath: "history.pdf", expecting: nil, attachment: nil, in: workspaceURL, libraryRootURL: macs.a
         )
 
         #expect(await LampWorkspaceSync.offloadedSourceNames(in: workspaceURL).isEmpty)
@@ -2377,7 +2466,7 @@ struct WorkspaceFileDeletionSyncTests {
 
         await #expect(throws: LampSyncBundlePass.ChangedDuringPass.self) {
             try await WorkspaceContextFileStore.removeDeletedSource(
-                relativePath: "history.pdf", expecting: nil, in: workspace(macs.a), libraryRootURL: macs.a
+                relativePath: "history.pdf", expecting: nil, attachment: nil, in: workspace(macs.a), libraryRootURL: macs.a
             )
         }
 
@@ -2537,7 +2626,7 @@ struct WorkspaceFileDeletionSyncTests {
         let relative = "sources/history.pdf"
 
         try await WorkspaceContextFileStore.removeDeletedSource(
-            relativePath: relative, expecting: nil,
+            relativePath: relative, expecting: nil, attachment: nil,
             in: workspace(macs.b),
             libraryRootURL: macs.b
         )
