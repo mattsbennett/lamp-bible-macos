@@ -830,7 +830,40 @@ extension DevotionalAgentDraftReconcilerTests {
         #expect(after.restore == nil && after.recovery?.afterMarkdown == "c\0d")
     }
 
-    @Test(arguments: ["use", "keep", "remove", "failure", "late", "backup", "staged", "invalid"])
+    @Test func exitDrainsCleanCompanionDownloadsBeforeRelease() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await f.install("B")
+        try await f.install("C")
+        try #require(f.editor.dirty.isEmpty)
+        let writer = f.observer.history
+        let reached = CompanionWriteGate(), release = CompanionWriteGate(), finished = CompanionWriteGate()
+        var released = false
+        writer.beforeWrite = { reached.open(); await release.wait() }
+        defer { writer.beforeWrite = nil }
+        f.editor.exit.leave(
+            queue: WorkspaceRecoveryQueue(writes: LampPendingWrites()) { _ in Issue.record("Unexpected recovery") },
+            documents: f.editor, files: .init(workspace: f.root, writingID: "w", localRoot: nil),
+            save: { _ in Issue.record("A clean companion should not be saved") },
+            saveReported: {}, whenPageTextIsIn: { $0() }, saveProse: {},
+            finished: { released = true; reached.open(); finished.open() }
+        )
+        await reached.wait()
+        #expect(!released)
+        #expect(f.editor.observations === f.observer)
+        do { try await f.install("D") }
+        catch { Issue.record(error) }
+        release.open()
+        await finished.wait()
+        #expect(f.editor.observations == nil)
+        #expect(f.observer.outstanding.isEmpty)
+        let records = try await f.history()
+        #expect(records.map(\.kind) == [.incomingChange, .incomingChange, .incomingChange])
+        #expect(records.map(\.beforeMarkdown) == ["A", "B", "C"])
+        #expect(records.map(\.afterMarkdown) == ["B", "C", "D"])
+    }
+
+    @Test(arguments: ["use", "keep", "remove", "failure", "late", "backup", "staged", "invalid", "writeFailure"])
     func conflictAnswersProtectTheLastTyping(_ mode: String) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
@@ -861,7 +894,7 @@ extension DevotionalAgentDraftReconcilerTests {
             Task { @MainActor in finished.open() }
         }
         f.editor.answerConflict(
-            id, ["keep", "invalid"].contains(mode) ? .keepMine : .useFile, recovery: files,
+            id, ["keep", "invalid", "writeFailure"].contains(mode) ? .keepMine : .useFile, recovery: files,
             afterPageText: { action in
                 reads += 1
                 f.editor.takeFromSurface(page, in: id)
@@ -871,7 +904,13 @@ extension DevotionalAgentDraftReconcilerTests {
             refresh: { Issue.record("Unexpected refresh"); finished.open() },
             useFile: { id in f.editor.acceptExternal(id); finished.open() },
             keepMine: { _ in
-                _ = f.editor.save(f.editor.all[0], in: f.root, closed: false, force: true)
+                if mode == "writeFailure" {
+                    _ = f.editor.save(f.editor.all[0], in: f.root, closed: false, force: true) { _, _, _ in
+                        throw CocoaError(.fileWriteNoPermission)
+                    }
+                } else {
+                    _ = f.editor.save(f.editor.all[0], in: f.root, closed: false, force: true)
+                }
                 finished.open()
             }
         )
@@ -885,12 +924,17 @@ extension DevotionalAgentDraftReconcilerTests {
         release.open()
         await finished.wait()
         await writer.wait()
-        if ["failure", "late", "invalid"].contains(mode) {
+        if ["failure", "late", "invalid", "writeFailure"].contains(mode) {
             #expect(f.editor.all.first?.hasExternalConflict == true)
             #expect(f.editor.all.first?.text == page)
-            if mode != "late" {
-                #expect(f.editor.operationError != nil)
-                #expect(try await f.history().map(\.kind) == [.incomingChange])
+            if mode != "late" { #expect(f.editor.operationError != nil) }
+            let records = try await f.history()
+            if mode == "late" || mode == "writeFailure" {
+                #expect(records.map(\.kind) == [.incomingChange, .recoveredTyping])
+                #expect(records.last?.afterMarkdown == (mode == "late" ? "Late typing" : "B"))
+                #expect(try String(contentsOf: f.file, encoding: .utf8) == "B")
+            } else {
+                #expect(records.map(\.kind) == [.incomingChange])
             }
             return
         }
@@ -901,7 +945,9 @@ extension DevotionalAgentDraftReconcilerTests {
             return
         }
         let records = try await f.history()
-        #expect(records.map(\.kind) == [.incomingChange, .conflictAnswer])
+        let expected: [DevotionalAgentRevisionKind] = mode == "staged"
+            ? [.incomingChange, .conflictAnswer] : [.incomingChange, .recoveredTyping, .conflictAnswer]
+        #expect(records.map(\.kind) == expected)
         #expect(records.last?.turnID == nil)
         #expect(records.last?.beforeMarkdown == (mode == "keep" ? "B" : page))
         #expect(records.last?.afterMarkdown == (mode == "keep" ? page : mode == "remove" ? "" : "B"))

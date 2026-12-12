@@ -339,6 +339,31 @@ struct WritingDocumentMarkProvenanceTests {
         }
     }
 
+    @Test func aLookDecodesEachDeclarationOnceAcrossChangedDocuments() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let names = (0..<12).map { "part-\($0).md" }
+        for name in names {
+            let text = "New text in \(name)"
+            try Data(text.utf8).write(to: f.root.appendingPathComponent(name))
+            try f.declare(text, name: name)
+        }
+        try f.declare("Later")
+        var decoded = 0
+        f.observer.declarationDecoded = { decoded += 1 }
+        try f.poll(turn: nil)
+        #expect(decoded == names.count + 1)
+        try f.poll(turn: nil)
+        #expect(decoded == names.count + 1)
+        await f.observer.history.wait()
+        await WritingReviewWork.shared.drained()
+        for name in names {
+            #expect(try !f.store.review(writingID: "w", document: name).marks.isEmpty)
+        }
+        let path = f.file.standardizedFileURL.path
+        #expect(AgentDeclaredWrites.take([path], in: f.root)[path] == ["Later"])
+    }
+
     @Test func autosaveBeforePollMarksOnlyTheExtensionAndAdvancesTheBaseline() async throws {
         let f = try ObservationFixture("In the beginning.")
         defer { f.remove() }

@@ -273,7 +273,7 @@ final class WorkspaceExit {
 
     func leave(
         queue: WorkspaceRecoveryQueue, documents: WritingWorkspaceDocuments, files: WorkspaceRecoveryFiles,
-        save: @escaping (String) -> Void,
+        turn: UUID? = nil, save: @escaping (String) -> Void,
         saveReported: () -> Void,
         whenPageTextIsIn: (@escaping () -> Void) -> Void,
         saveProse: @escaping () async -> Void,
@@ -303,7 +303,11 @@ final class WorkspaceExit {
                 // Reopening and deletion wait on the editor's hold, even
                 // when nobody is waiting on the quit counter.
                 await self.waitForRecovery()
-                await WorkspaceHistoryWriter.writer(in: files.workspace).wait()
+                let writer = WorkspaceHistoryWriter.writer(in: files.workspace)
+                await writer.wait()
+                while self.departures == 1, documents.observations?.drainForExit(turn: turn) == true {
+                    await writer.wait()
+                }
                 self.departures -= 1
                 if self.departures == 0 { documents.observations = nil }
                 await finished()

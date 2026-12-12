@@ -209,6 +209,8 @@ struct WorkspaceListing {
 
     /// Reserve the move before the look queues new marks or a save carries
     /// them. The rename stands even while the page is being read.
+    /// After a case-only rename, sync may bring back the old review.
+    /// Retiring it remotely could erase newer marks or a rename back.
     @MainActor
     func reconcileReviews(
         writingID: String, store: LampWritingReviewStore, obligations: WritingReviewObligations? = nil

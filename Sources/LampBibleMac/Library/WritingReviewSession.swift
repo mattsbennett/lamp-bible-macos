@@ -41,14 +41,20 @@ final class WritingReviewObligations {
 
     // An edit may still be waiting for the page to acknowledge it when
     // its document is renamed. That restore has no entry in the file yet.
-    private var aliases: [WritingReviewKey: String] = [:]
+    private var awaitingPage: [UUID: WritingReviewKey] = [:]
+
+    func beginRestore(_ id: UUID, for key: WritingReviewKey?) {
+        awaitingPage[id] = key
+    }
+
+    func endRestore(_ id: UUID) {
+        awaitingPage[id] = nil
+    }
 
     func rename(_ old: String, to new: String, writingID: String) {
-        for key in aliases.keys where key.writingID == writingID && aliases[key] == old {
-            aliases[key] = new
+        for (id, key) in awaitingPage where key.writingID == writingID && key.document == old {
+            awaitingPage[id] = WritingReviewKey(writingID: writingID, document: new)
         }
-        aliases[WritingReviewKey(writingID: writingID, document: old)] = new
-        aliases.removeValue(forKey: WritingReviewKey(writingID: writingID, document: new))
         guard var list = owed[writingID], list.contains(where: { $0.document == old }) else { return }
         for index in list.indices where list[index].document == old { list[index].document = new }
         owed[writingID] = list
@@ -247,8 +253,9 @@ final class WritingReviewObligations {
             list[at] = current
         } else {
             var current = owing
-            let key = WritingReviewKey(writingID: writingID, document: owing.document)
-            if let live = aliases[key] { current.document = live }
+            if let key = awaitingPage[owing.id], key.writingID == writingID {
+                current.document = key.document
+            }
             list.append(current)
         }
         owed[writingID] = list

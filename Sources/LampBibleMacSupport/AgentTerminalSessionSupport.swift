@@ -1263,7 +1263,8 @@ public enum AgentDeclaredWrites {
     /// have typed since. Marking up to the declared body says what the
     /// assistant did and leaves what the writer did alone.
     public static func take(
-        _ paths: Set<String>, in workspace: URL, fileManager: FileManager = .default
+        _ paths: Set<String>, in workspace: URL, fileManager: FileManager = .default,
+        decoded: () -> Void = {}
     ) -> [String: [String?]] {
         // Asked about nothing — the editor's look asks every 700 ms, and
         // mostly it saw no file change — nothing is read: payloads for
@@ -1275,6 +1276,10 @@ public enum AgentDeclaredWrites {
             return [:]
         }
         var written: [String: [String?]] = [:]
+        lazy var byRoute = Dictionary(
+            paths.map { (LampDocumentPublication.route(URL(fileURLWithPath: $0)), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         for name in names where !name.hasPrefix(".") {
             let url = directory.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url),
@@ -1287,6 +1292,7 @@ public enum AgentDeclaredWrites {
                 try? fileManager.removeItem(at: url)
                 continue
             }
+            decoded()
             // Standardised, since a hook reports whatever path its tool
             // was given and the editor knows the file by its own.
             let standard = URL(fileURLWithPath: path).standardizedFileURL.path
@@ -1298,10 +1304,8 @@ public enum AgentDeclaredWrites {
             }
             // A random payload filename says nothing about chronology.
             // A missing body is still positive evidence of a write.
-            guard let target = paths.first(where: {
-                $0 == standard || LampDocumentPublication.route(URL(fileURLWithPath: $0))
-                    == LampDocumentPublication.route(URL(fileURLWithPath: standard))
-            }) else { continue }
+            guard let target = paths.contains(standard) ? standard
+                    : byRoute[LampDocumentPublication.route(URL(fileURLWithPath: standard))] else { continue }
             written[target, default: []].append(input["content"] as? String)
             try? fileManager.removeItem(at: url)
         }

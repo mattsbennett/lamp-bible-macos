@@ -65,6 +65,7 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
     private struct Recent { weak var pair: WorkspaceBodies? }
     private var recent: [Recent] = []
     private var watched = Set<Data>()
+    private var finished = false
     private var subscription: LampDocumentPublication.Subscription?
     private let prefix: Data
 
@@ -81,10 +82,9 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         guard change.route.starts(with: prefix) else { return nil }
         // Nested context attachments can be very large. Only a hand-opened
         // one has an editor. At the top level also watch for new companions.
-        let companion = !change.route.dropFirst(prefix.count).contains(UInt8(ascii: "/"))
-            && LampWritingWorkspaceLayout.isDocumentName(change.url.lastPathComponent)
+        let companion = isCompanion(change.url, route: change.route)
         let older: WorkspaceBodies? = lock.withLock {
-            guard companion || watched.contains(change.route) else { return nil }
+            guard !finished, companion || watched.contains(change.route) else { return nil }
             let bodies = WorkspaceBodies(change.before.data, change.installed)
             pending[change.route, default: []].append(Change(
                 id: change.id, url: change.url, generation: change.generation, source: change.source, bodies: bodies
@@ -97,9 +97,16 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         return { try? older.spill() }
     }
 
-    func watch(_ url: URL) {
+    private func isCompanion(_ url: URL, route: Data) -> Bool {
+        !route.dropFirst(prefix.count).contains(UInt8(ascii: "/"))
+            && LampWritingWorkspaceLayout.isDocumentName(url.lastPathComponent)
+    }
+
+    @discardableResult
+    func watch(_ url: URL) -> Data? {
         let route = LampDocumentPublication.route(url)
-        _ = lock.withLock { watched.insert(route) }
+        guard !isCompanion(url, route: route) else { return nil }
+        return lock.withLock { watched.insert(route).inserted ? route : nil }
     }
 
     func stopWatching(_ route: Data) {
@@ -108,6 +115,17 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
             return pending.removeValue(forKey: route)
         }
         withExtendedLifetime(removed) {}
+    }
+
+    // Keep receiving while the writer drains. Close only on an empty
+    // queue, under the delivery lock, so release cannot race a last arrival.
+    func takeForExit() -> [Data: [Change]] {
+        lock.withLock {
+            if pending.isEmpty { finished = true }
+            let batch = pending
+            pending = [:]
+            return batch
+        }
     }
 
     // A file may have both arrived and gone between two listings.
@@ -299,6 +317,10 @@ final class WorkspaceHistoryWriter {
 
 /// Disk evidence belongs to the editor, independent of its tab and page
 /// state. Nil text here means confirmed absence, never an unsuccessful read.
+/// Overlapping editors can each record the same external edit. If a
+/// download follows, the second edit can end history after that download.
+/// Only installations have shared IDs. Matching words across observers
+/// could suppress a later turn's genuine edit under another spelling.
 @MainActor
 final class WorkspaceObservation {
     struct Position {
@@ -375,8 +397,9 @@ final class WorkspaceObservation {
     ) async {
         // Consume the locked preimage and the deletion together. A later
         // poll starts after Trash, even if another file now has this name.
-        accept(document, text: nil, generation: publication.generation, turn: turn)
-        _ = AgentDeclaredWrites.take([document.url.standardizedFileURL.path], in: workspace)
+        var batch: [ReviewWork] = []
+        collect(document, text: nil, generation: publication.generation, turn: turn, into: &batch)
+        mark(batch, discarding: [document.url.standardizedFileURL.path])
         guard let path = document.revisionPath,
               let text = publication.before.data.flatMap(WorkspaceTextFileStore.editableText),
               !text.isEmpty else { return }
@@ -391,10 +414,51 @@ final class WorkspaceObservation {
         }
     }
 
-    /// Build one chain from actual preimages. A locally published change
-    /// already has a writer, but its two ends still delimit external edits.
+    fileprivate struct ReviewWork {
+        let path: String
+        let entries: [WorkspaceHistoryWriter.Entry]
+        let external: [Int]
+    }
+
+    var declarationDecoded: () -> Void = {}
+
+    fileprivate func mark(_ batch: [ReviewWork], discarding: Set<String> = []) {
+        let paths = discarding.union(batch.map(\.path))
+        guard !paths.isEmpty else { return }
+        let declarations = AgentDeclaredWrites.take(paths, in: workspace, decoded: declarationDecoded)
+        for item in batch {
+            mark(item.entries, external: item.external, evidence: declarations[item.path] ?? [])
+        }
+    }
+
     func accept(
         _ document: DevotionalWorkspaceEditorDocument, text: String?, generation: UInt64, turn: UUID?
+    ) {
+        var batch: [ReviewWork] = []
+        collect(document, text: text, generation: generation, turn: turn, into: &batch)
+        mark(batch)
+    }
+
+    // Use the installations themselves. A later disk read could fail or
+    // include a new edit that was never part of this editor's last save.
+    func drainForExit(turn: UUID?) -> Bool {
+        let pending = publications.takeForExit()
+        guard !pending.isEmpty else { return false }
+        var batch: [ReviewWork] = []
+        for (route, changes) in pending {
+            guard let last = changes.last else { continue }
+            let url = last.url
+            guard let path = LampPath.relativePath(of: url, under: workspace)
+                    ?? WorkspaceTextFileStore.relativePath(of: url, in: workspace) else { continue }
+            collect(changes, at: url, route: route, path: path, read: nil, turn: turn, into: &batch)
+        }
+        mark(batch)
+        return true
+    }
+
+    fileprivate func collect(
+        _ document: DevotionalWorkspaceEditorDocument, text: String?, generation: UInt64, turn: UUID?,
+        into batch: inout [ReviewWork]
     ) {
         let url = document.url
         let route = LampDocumentPublication.route(url)
@@ -404,12 +468,25 @@ final class WorkspaceObservation {
         if positions[route] != nil && start.generation == generation && Self.same(start.text, text)
             && unreadable[route] == nil { return }
         let changes = publications.changes(at: url, after: start.generation, through: generation)
-        var previous = start.text
+        collect(
+            changes, at: url, route: route, path: document.revisionPath,
+            read: Position(text: text, generation: generation), turn: turn, into: &batch
+        )
+    }
+
+    /// Build one chain from actual preimages. A locally published change
+    /// already has a writer, but its two ends still delimit external edits.
+    private func collect(
+        _ changes: [WorkspaceDocumentsTakenIn.Change], at url: URL, route: Data, path: String?,
+        read: Position?, turn: UUID?, into batch: inout [ReviewWork]
+    ) {
+        var previous = positions[route]?.text
         var entries: [WorkspaceHistoryWriter.Entry] = []
         var external: [Int] = []
-        let path = document.relativePath
 
         func append(_ kind: DevotionalAgentRevisionKind, to next: String?, event: UUID? = nil) {
+            defer { previous = next }
+            guard let path else { return }
             if kind == .agentEdit, next != nil { external.append(entries.count) }
             let revision = PendingWorkspaceRevision(
                 kind: kind, before: previous ?? "", after: next ?? "",
@@ -419,7 +496,6 @@ final class WorkspaceObservation {
             if entries.count > WorkspaceBodies.residentLimit {
                 try? entries[entries.count - WorkspaceBodies.residentLimit - 1].bodies.spill()
             }
-            previous = next
         }
         func intervening(_ next: String?) {
             if !Self.same(previous, next) { append(.agentEdit, to: next) }
@@ -441,23 +517,25 @@ final class WorkspaceObservation {
                     previous = installed
                 }
             }
-            intervening(text)
+            if let read { intervening(read.text) }
         } catch {
             failed(url, turn: turn)
-            report?(path, error.localizedDescription)
+            report?(path ?? url.lastPathComponent, error.localizedDescription)
             return
         }
 
-        if unreadable.removeValue(forKey: route) != nil {
+        if read != nil, unreadable.removeValue(forKey: route) != nil {
             history.resolved(url, changed: entries.contains { $0.kind == .agentEdit })
         }
-        if !entries.isEmpty, document.supportsRevisionHistory {
-            let standard = url.standardizedFileURL.path
-            let evidence = AgentDeclaredWrites.take([standard], in: workspace)[standard] ?? []
-            mark(entries, external: external, evidence: evidence)
+        if !entries.isEmpty {
             record(entries)
+            batch.append(ReviewWork(path: url.standardizedFileURL.path, entries: entries, external: external))
         }
-        advance(url, text: text, generation: generation)
+        if let read {
+            advance(url, text: read.text, generation: read.generation)
+        } else if let last = changes.last {
+            positions[route] = Position(text: previous, generation: last.generation)
+        }
     }
 
     private func record(_ entries: [WorkspaceHistoryWriter.Entry]) {
@@ -542,18 +620,22 @@ extension WritingWorkspaceDocuments {
             files + read.reopened, in: workspace, holding: all, ignoring: ignoring
         )
         reconcile(listing)
+        var batch: [WorkspaceObservation.ReviewWork] = []
+        defer { observer.mark(batch) }
         for url in read.unreadable { observer.failed(url, turn: initialized ? turn : nil) }
         for (index, file) in listing.files {
             if !initialized {
                 observer.open(file)
             } else {
-                observer.accept(listing.documents[index], text: file.contents, generation: file.generation, turn: turn)
+                observer.collect(
+                    listing.documents[index], text: file.contents, generation: file.generation, turn: turn, into: &batch
+                )
             }
         }
         for index in listing.omitted {
             let document = listing.documents[index]
             guard let read = read.omitted[document.url] else { continue }
-            observer.accept(document, text: read.text, generation: read.generation, turn: turn)
+            observer.collect(document, text: read.text, generation: read.generation, turn: turn, into: &batch)
         }
         if read.omitted.isEmpty { return listing }
         let managed = Set(listing.documents.map { LampDocumentPublication.route($0.url) })
@@ -561,7 +643,7 @@ extension WritingWorkspaceDocuments {
             guard value.text == nil, initialized, !ignoring.contains(url.lastPathComponent),
                   LampWritingWorkspaceLayout.isDocumentName(url.lastPathComponent) else { continue }
             let missing = DevotionalWorkspaceEditorDocument(url: url, text: "", persistedText: "")
-            observer.accept(missing, text: nil, generation: value.generation, turn: turn)
+            observer.collect(missing, text: nil, generation: value.generation, turn: turn, into: &batch)
         }
         return listing
     }

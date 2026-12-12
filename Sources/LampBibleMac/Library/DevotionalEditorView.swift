@@ -3909,11 +3909,13 @@ struct DevotionalEditorView: View, Equatable {
         // is owed for ever.
         var owing = WritingReviewSession.OwedRestore(restore: restore, held: held)
         owing.document = reviewKey?.document
+        WritingReviewObligations.shared.beginRestore(owing.id, for: reviewKey)
         // Counted, so quitting waits for it: this is the half of a restore
         // that is not yet written anywhere.
         LampPendingWrites.shared.begin()
         Task {
             defer {
+                WritingReviewObligations.shared.endRestore(owing.id)
                 LampPendingWrites.shared.end()
                 isRestoring = false
             }
@@ -4274,11 +4276,16 @@ struct DevotionalEditorView: View, Equatable {
         // written anywhere until the answer comes: quitting waits.
         LampPendingWrites.shared.begin()
         let askedIn = reviewKey
+        let request = UUID()
+        WritingReviewObligations.shared.beginRestore(request, for: askedIn)
         tipTapCoordinator.restoreWording(restored, expected: base) { made in
             // Let go only once whatever comes next has taken its own
             // count: at zero, quitting goes, and between the two there
             // would be nothing to wait for.
-            defer { LampPendingWrites.shared.end() }
+            defer {
+                WritingReviewObligations.shared.endRestore(request)
+                LampPendingWrites.shared.end()
+            }
             // Another document opened while the page worked: its text can
             // hold the same words, and the answer written into it would put
             // one file's wording into another.
@@ -4294,7 +4301,7 @@ struct DevotionalEditorView: View, Equatable {
                 // there, filed under that document, and that document's
                 // save settles it as any restore's does, by finding the
                 // restored words in what was saved.
-                var owing = WritingReviewSession.OwedRestore(restore: restore, held: held)
+                var owing = WritingReviewSession.OwedRestore(id: request, restore: restore, held: held)
                 owing.document = askedIn?.document
                 WritingReviewObligations.shared.stillOwed(owing, for: identifier)
                 // Made here, as `keepRestore`'s are, so a newer copy arriving
@@ -5057,10 +5064,6 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
-    private func workspaceRelativePath(of url: URL) -> String? {
-        WorkspaceTextFileStore.relativePath(of: url, in: workspaceURL)
-    }
-
     /// Opens any text file in the workspace, at any depth.
     ///
     /// The tabs list the writing's companions automatically; infrastructure,
@@ -5084,20 +5087,8 @@ struct DevotionalEditorView: View, Equatable {
         prepareObservations()
         for url in panel.urls {
             do {
-                workspace.observations?.publications.watch(url)
-                let snapshot = try WorkspaceTextFileStore.openableSnapshot(
-                    at: url,
-                    in: workspaceURL
-                )
-                guard let path = workspaceRelativePath(of: snapshot.url) else { continue }
-                // On its way to the Trash: typing into it now would go with it.
-                guard !trashing.contains(path) else {
-                    workspaceDocumentError = "\(snapshot.url.lastPathComponent) is being moved to the Trash."
-                    continue
-                }
-                // Every one chosen opens its tab, even if only the last comes forward.
-                if let id = workspace.open(
-                    snapshot, in: workspaceURL, byHand: true, turn: agentChatTurn, reconcileReviews: reconcileReviews
+                if let id = try workspace.openByHand(
+                    url, in: workspaceURL, trashing: trashing, turn: agentChatTurn, reconcileReviews: reconcileReviews
                 ) {
                     closedTabs.remove(id)
                     opened = id
@@ -6001,7 +5992,7 @@ struct DevotionalEditorView: View, Equatable {
         isLeaving = true
         workspace.exit.leave(
             queue: model.writingRecoveries, documents: workspace, files: recoveryFiles,
-            save: { saveWorkspaceDocument($0) },
+            turn: agentChatTurn, save: { saveWorkspaceDocument($0) },
             saveReported: flushPendingSaves,
             whenPageTextIsIn: { afterPageText($0) },
             saveProse: saveArrivedProse,
@@ -7271,6 +7262,26 @@ final class WritingWorkspaceDocuments {
     }
     private var failedOperationDocument: String?
 
+    func openByHand(
+        _ url: URL, in workspace: URL, trashing: Set<String>, turn: UUID?,
+        reconcileReviews: (WorkspaceListing) -> Void
+    ) throws -> String? {
+        let publications = observe(in: workspace).publications
+        let acquired = publications.watch(url)
+        var opened: String?
+        defer {
+            if opened == nil, let acquired { publications.stopWatching(acquired) }
+        }
+        let snapshot = try WorkspaceTextFileStore.openableSnapshot(at: url, in: workspace)
+        guard let path = WorkspaceTextFileStore.relativePath(of: snapshot.url, in: workspace) else { return nil }
+        guard !trashing.contains(path) else {
+            operationError = "\(snapshot.url.lastPathComponent) is being moved to the Trash."
+            return nil
+        }
+        opened = open(snapshot, in: workspace, byHand: true, turn: turn, reconcileReviews: reconcileReviews)
+        return opened
+    }
+
     func open(
         _ snapshot: WorkspaceTextFileSnapshot, in workspace: URL, byHand: Bool, turn: UUID? = nil,
         reconcileReviews: (WorkspaceListing) -> Void
@@ -7341,7 +7352,10 @@ final class WritingWorkspaceDocuments {
                 beforeMarkdown: after, afterMarkdown: before
             ))
             if copy == nil {
-                do { try await history.record([entry]).value }
+                let recovered = WorkspaceHistoryWriter.Entry(
+                    .init(kind: .recoveredTyping, before: after, after: before), path: now.relativePath
+                )
+                do { try await history.record([recovered]).value }
                 catch {
                     self.operationError = "Couldn’t preserve the discarded version. " + error.localizedDescription
                     self.failedOperationDocument = id
@@ -7356,14 +7370,15 @@ final class WritingWorkspaceDocuments {
                 case .useFile: useFile(id)
                 case .keepMine: keepMine(id)
                 }
-                guard let copy, self.all.first(where: { $0.id == id })?.hasExternalConflict != true else { return }
+                guard self.all.first(where: { $0.id == id })?.hasExternalConflict != true else { return }
                 let task = history.record([entry])
                 Task {
                     do {
                         try await task.value
-                        try? FileManager.default.removeItem(at: copy)
+                        if let copy { try? FileManager.default.removeItem(at: copy) }
                     } catch {
-                        self.operationError = "History couldn’t be updated. The discarded version is in Recovery Copies."
+                        let location = copy == nil ? "history as recovered typing" : "Recovery Copies"
+                        self.operationError = "History couldn’t be updated. The discarded version is in \(location)."
                     }
                 }
             }

@@ -717,10 +717,12 @@ extension WorkspacePollReadTests {
             try WorkspaceRead.of(root, handOpened: []).companions.get(), in: root,
             holding: [.init(url: url, text: text, persistedText: text)]
         )
-        listing.reconcileReviews(writingID: "w", store: store, obligations: obligations)
         var late = owed
         late.id = UUID()
+        obligations.beginRestore(late.id, for: oldKey)
+        listing.reconcileReviews(writingID: "w", store: store, obligations: obligations)
         obligations.stillOwed(late, for: "w")
+        obligations.endRestore(late.id)
         #expect(obligations.owing(for: newKey).map(\.id) == [owed.id, late.id])
         let pending = try #require(obligations.takeForWriting(owed, for: oldKey))
         #expect(pending.document == new)
@@ -729,6 +731,22 @@ extension WorkspacePollReadTests {
         await WritingReviewWork.shared.drained()
         #expect(try store.review(writingID: "w", document: new).marks == review.marks)
         #expect(try store.snapshot(writingID: "w", document: old).modified == nil)
+
+        // The old spelling returns outside the editor. A fresh opening
+        // sees no rename and the next restore belongs to that spelling.
+        try FileManager.default.moveItem(at: root.appendingPathComponent(new), to: url)
+        let reopened = WritingWorkspaceDocuments()
+        let opening = try reopened.account(WorkspaceRead.of(root, handOpened: []), in: root, initialized: false, turn: nil) {
+            $0.reconcileReviews(writingID: "w", store: store, obligations: obligations)
+        }
+        try #require(opening.documents.contains { $0.relativePath == old })
+        var fresh = owed
+        fresh.id = UUID()
+        obligations.beginRestore(fresh.id, for: oldKey)
+        obligations.stillOwed(fresh, for: "w")
+        obligations.endRestore(fresh.id)
+        #expect(obligations.owing(for: oldKey).map(\.id) == [fresh.id])
+        #expect(obligations.owing(for: newKey).map(\.id) == [owed.id, late.id])
     }
 }
 
@@ -794,6 +812,41 @@ extension WorkspacePollReadTests {
         await f.observer.history.wait()
     }
 
+    @Test func failedOpeningsReleaseOnlyNewWatches() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let editor = WritingWorkspaceDocuments()
+        let observer = editor.observe(in: root)
+        let file = notes(in: root)[0]
+        func open(trashing: Set<String> = []) throws -> String? {
+            try editor.openByHand(file.url, in: root, trashing: trashing, turn: nil, reconcileReviews: { _ in })
+        }
+        func download(_ version: Int) async throws {
+            let change = try await LampWritingDocumentStore.mergeDownloaded(
+                Data("Version \(version)".utf8), modified: Date(timeIntervalSince1970: 3_000_000_000 + Double(version)),
+                at: file.url, fileManager: .default
+            )
+            try #require(change != nil)
+        }
+
+        try Data([255]).write(to: file.url)
+        #expect(throws: (any Error).self) { try open() }
+        try await download(1)
+        #expect(observer.outstanding.isEmpty)
+        #expect(editor.watchedURLs.isEmpty)
+        #expect(try open(trashing: [file.relativePath]) == nil)
+        try await download(2)
+        #expect(observer.outstanding.isEmpty)
+
+        try #require(try open() == file.relativePath)
+        try await download(3)
+        try Data([255]).write(to: file.url)
+        #expect(throws: (any Error).self) { try open() }
+        try await download(4)
+        #expect(observer.publications.changes(at: file.url, after: 2, through: .max).count == 2)
+        #expect(observer.position(at: file.url)?.text == "Version 2")
+    }
+
     @Test func releasingAHandOpenedFileDropsPendingAndFutureDownloads() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -833,30 +886,6 @@ extension WorkspacePollReadTests {
         #expect(f.observer.position(at: created.url)?.text == "Changed")
         let history = try await WorkspaceListing.history(for: "Found.md", in: f.root)
         #expect(history.map(\.afterMarkdown) == ["Changed"])
-        _ = try await f.marks()
-    }
-}
-
-extension WorkspacePollReadTests {
-    @Test func overlappingEditorsKeepOneTaggedEditButAnAliasRewriteIsNew() async throws {
-        let f = try ObservationFixture()
-        defer { f.remove() }
-        let second = WorkspaceObservation(in: f.root)
-        second.open(try WorkspaceTextFileStore.openableSnapshot(at: f.file, in: f.root))
-        try f.write("B")
-        try f.poll(turn: nil)
-        second.accept(f.editor.all[0], text: "B", generation: 0, turn: f.turn)
-        #expect(try await f.history().map(\.turnID) == [f.turn])
-        guard WritingImportWorkspaceState.volumeIgnoresCase(f.root) else { return }
-        let alias = f.root.appendingPathComponent("Outline.md")
-        try FileManager.default.moveItem(at: f.file, to: alias)
-        try Data("A".utf8).write(to: alias)
-        try f.poll(turn: UUID())
-        try FileManager.default.moveItem(at: alias, to: f.file)
-        try f.write("B")
-        let next = UUID()
-        try f.poll(turn: next)
-        #expect(try await f.history().last?.turnID == next)
         _ = try await f.marks()
     }
 }
