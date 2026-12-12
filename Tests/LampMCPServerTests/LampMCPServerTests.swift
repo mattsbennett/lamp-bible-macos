@@ -247,8 +247,13 @@ struct LampMCPServerTests {
             in: workspace
         )
 
+        try DevotionalAgentRevisionStore.record(
+            kind: .conflictAnswer, before: "unsaved", after: "chosen", in: workspace
+        )
+
         let handler = LampMCPToolHandler(
             library: LampAgentLibrary(libraryRootURL: fixture),
+            applicationSupportURL: nil,
             workspaceURL: workspace
         )
         let response = try await handler.call(name: "writing_changes", arguments: nil)
@@ -268,6 +273,8 @@ struct LampMCPServerTests {
         #expect(text.contains("\"at\" : \"20"))
         let structured = try #require(response.structuredContent)
         let changes = try #require(structured.objectValue?["results"]?.arrayValue)
+        #expect(changes.last?.objectValue?["source"]?.stringValue == "your answer to a conflict")
+        #expect(changes.last?.objectValue?["diff"]?.stringValue?.contains("-unsaved") == true)
         let at = try #require(changes.first?.objectValue?["at"]?.stringValue)
         guard case .time = LampWritingChanges.since(at) else {
             Issue.record("`at` should read back as a time: \(at)")

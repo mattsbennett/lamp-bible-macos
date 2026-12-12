@@ -46,6 +46,16 @@ struct DeckSkillOutsideWorkspaceTests {
         )
         #expect(format.isError != true, "the deck format was refused: \(text(format))")
         #expect(text(format).contains("# Lamp presentation deck format"))
+        let description = try #require(LampMCPToolCatalog.workspaceTools.first { $0.name == "writing_changes" }?.description)
+        for source in [LampWritingChanges.Source.editor, .agent, .restoration, .recoveredTyping] {
+            #expect(text(format).contains(source.rawValue))
+            #expect(description.contains(source.rawValue))
+        }
+
+        for source in [LampWritingChanges.Source.incomingChange, .conflictAnswer] {
+            #expect(!text(format).contains(source.rawValue))
+            #expect(!description.contains(source.rawValue))
+        }
 
         // Only a skill's Markdown is served, so the sample deck is not.
         await #expect(throws: (any Error).self) {

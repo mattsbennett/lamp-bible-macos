@@ -1975,8 +1975,9 @@ deck whose notes are `authored`, edited notes do count as the writer's.
 ## What has changed in the writing
 
 `writing_changes` returns the edits to `draft.md` as unified diffs, newest last,
-each saying when it happened and whether it came from the editor — the writer —
-or from an agent. Use it instead of keeping copies of the draft to compare:
+with the time and source of each change. Sources include `editor`, `agent`,
+`restoration` and `recovered typing`. Recovered typing may be absent from
+the live file. Check the current document before moving a notes anchor.
 
 - `since`: a change `id` from an earlier call, or an ISO 8601 time. Omitted, it
   returns the most recent changes.

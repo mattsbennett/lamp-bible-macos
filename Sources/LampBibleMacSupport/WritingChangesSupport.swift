@@ -13,12 +13,18 @@ public enum LampWritingChanges {
         case editor
         case agent
         case restoration
+        case incomingChange = "from another device"
+        case conflictAnswer = "your answer to a conflict"
+        case recoveredTyping = "recovered typing"
 
         init(_ kind: DevotionalAgentRevisionKind) {
             switch kind {
             case .userEdit: self = .editor
             case .agentEdit: self = .agent
             case .restoration: self = .restoration
+            case .incomingChange: self = .incomingChange
+            case .conflictAnswer: self = .conflictAnswer
+            case .recoveredTyping: self = .recoveredTyping
             }
         }
     }
@@ -75,8 +81,7 @@ public enum LampWritingChanges {
     /// The changes to one document since `since`, oldest first — the order they
     /// happened, which is the order they read in.
     ///
-    /// A revision the store has merged away, or one that ends where it began,
-    /// is not a change anyone made and is not reported.
+    /// The store omits superseded records and typing runs that return to their origin.
     public static func changes(
         in workspace: URL,
         documentPath: String = DevotionalAgentRevisionStore.primaryDocumentPath,
@@ -118,7 +123,7 @@ public enum LampWritingChanges {
                 at: revision.effectiveDate,
                 startedAt: revision.createdAt,
                 source: Source(revision.kind),
-                providerName: revision.providerName,
+                providerName: revision.kind == .agentEdit ? revision.providerName : nil,
                 documentPath: revision.resolvedDocumentPath,
                 diff: diff,
                 addedLines: counted.added,

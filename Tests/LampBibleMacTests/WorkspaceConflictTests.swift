@@ -86,6 +86,12 @@ struct WorkspaceConflictTests {
 
 @MainActor
 struct WorkspaceConflictAnswerTests {
+    @Test func historyNamesTheThreeProtectedChanges() {
+        #expect(DevotionalAgentRevisionHistoryView.revisionKindTitle(.incomingChange) == "From another device")
+        #expect(DevotionalAgentRevisionHistoryView.revisionKindTitle(.conflictAnswer) == "Your answer to a conflict")
+        #expect(DevotionalAgentRevisionHistoryView.revisionKindTitle(.recoveredTyping) == "Recovered typing")
+    }
+
     private final class Gate {
         var resume: (() -> Void)?
     }

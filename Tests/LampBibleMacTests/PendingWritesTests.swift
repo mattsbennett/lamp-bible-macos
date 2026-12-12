@@ -312,7 +312,6 @@ struct PendingWritesTests {
             #expect(held.externalText == "a\0b")
         } else {
             #expect(!held.hasExternalConflict && held.errorMessage != nil)
-            #expect(try editor.history("outline.md").isEmpty)
         }
         #expect(editor.saved.isEmpty)
         if obstacle == "directory" {
@@ -323,8 +322,13 @@ struct PendingWritesTests {
         let entries = await editor.files.copies(for: "outline.md") { Issue.record(Comment(rawValue: $0)) }
         #expect(entries.count == 1)
         let copy = try await #require(entries.first).load()
-        #expect(copy.kind == .userEdit && copy.turnID == nil)
-        #expect(copy.beforeMarkdown == "Original" && copy.afterMarkdown == "My last sentence.")
+        #expect(copy.kind == .recoveredTyping && copy.turnID == nil)
+        #expect(copy.beforeMarkdown == (obstacle == "nul" ? "a\0b" : "Original"))
+        #expect(copy.afterMarkdown == "My last sentence.")
+        let history = try editor.history("outline.md")
+        #expect(history.map(\.id) == [copy.id])
+        #expect(history.first?.kind == .recoveredTyping && history.first?.turnID == nil)
+        #expect(history.first?.beforeMarkdown == copy.beforeMarkdown)
         #expect(editor.issues.isEmpty)
     }
 
@@ -343,7 +347,7 @@ struct PendingWritesTests {
         editor.documents.takeFromSurface("Page", in: path)
         await editor.exit.waitForRecovery()
         #expect(try await editor.copies(path) == ["First"])
-        #expect(try editor.history(path).isEmpty)
+        #expect(try editor.history(path).map(\.afterMarkdown) == ["First"])
         editor.answerPage()
         await settle { editor.savingProse }
         #expect(editor.savingProse)
@@ -354,7 +358,13 @@ struct PendingWritesTests {
         await editor.finish()
         #expect(editor.quiet)
         #expect(try await editor.copies(path).sorted() == ["First", "Last", "Page"])
-        #expect(try editor.history(path).isEmpty)
+        let history = try editor.history(path)
+        let latest = try #require(history.first)
+        try DevotionalAgentRevisionStore.compact(
+            in: editor.workspace, now: latest.createdAt.addingTimeInterval(31 * 86_400)
+        )
+        #expect(try editor.history(path).map(\.afterMarkdown) == ["Last", "Page", "First"])
+        #expect(history.allSatisfy { $0.kind == .recoveredTyping && $0.turnID == nil })
     }
 
     @Test func aConflictStillFilesTheWritersWordsEvenWhenLocalStorageFails() async throws {
@@ -367,21 +377,20 @@ struct PendingWritesTests {
         editor.leave()
         await editor.finish()
         let history = try editor.history(path)
-        #expect(history.count == 1)
+        #expect(history.map(\.kind) == [.recoveredTyping])
         let revision = try #require(history.first)
-        #expect(revision.kind == .userEdit && revision.turnID == nil)
-        #expect(revision.beforeMarkdown == "Original" && revision.afterMarkdown == "My words")
+        #expect(revision.kind == .recoveredTyping && revision.turnID == nil)
+        #expect(revision.beforeMarkdown == "Their words" && revision.afterMarkdown == "My words")
         #expect(editor.queue.textForQuit == "My words")
         #expect(try Data(contentsOf: url) == Data("Their words".utf8))
 
-        // Once the workspace history has compacted the edit away, a local
-        // retry must still work and must not file the conflict again.
+        // A later edit and a local retry leave precisely one recovery in history.
         try DevotionalAgentRevisionStore.record(
             kind: .userEdit, documentPath: path, before: "My words", after: "Original",
             in: editor.workspace, createdAt: revision.effectiveDate.addingTimeInterval(1)
         )
         try DevotionalAgentRevisionStore.compact(in: editor.workspace, now: revision.effectiveDate.addingTimeInterval(2))
-        #expect(try !editor.history(path).contains { $0.afterMarkdown == "My words" })
+        #expect(try editor.history(path).filter { $0.kind == .recoveredTyping }.map(\.id) == [revision.id])
         try FileManager.default.removeItem(at: editor.local)
         var quiet = false
         let immediate = editor.writes.flushAll { quiet = true }
@@ -390,7 +399,7 @@ struct PendingWritesTests {
         #expect(quiet && editor.writes.isQuiet)
         #expect(editor.queue.textForQuit == nil)
         #expect(try await editor.copies(path) == ["My words"])
-        #expect(try !editor.history(path).contains { $0.afterMarkdown == "My words" })
+        #expect(try editor.history(path).filter { $0.kind == .recoveredTyping }.map(\.id) == [revision.id])
     }
 
     @Test(arguments: [false, true])
@@ -491,7 +500,7 @@ struct PendingWritesTests {
             #expect(try editor.history(path).isEmpty)
         }
         #expect(try await editor.copies(hand) == ["Hand opened"])
-        #expect(try editor.history(hand).isEmpty)
+        #expect(try editor.history(hand).map(\.afterMarkdown) == ["Hand opened"])
     }
 
     @Test func anIndependentCopyCanBeReadWithHistoryStillBroken() async throws {
@@ -505,6 +514,7 @@ struct PendingWritesTests {
         await editor.finish()
         #expect(try Data(contentsOf: url) == Data("External".utf8))
         #expect(try await editor.copies(path) == ["Recovered"])
+        #expect(editor.issues.contains { $0.contains("history") })
         #expect(try await editor.copies("notes/e\u{301}.rst").isEmpty)
         let different = WorkspaceRecoveryFiles(workspace: editor.workspace, writingID: "e\u{301}", localRoot: editor.local)
         let other = await different.copies(for: path) { Issue.record(Comment(rawValue: $0)) }
@@ -525,7 +535,7 @@ struct PendingWritesTests {
         try FileManager.default.removeItem(at: editor.local)
         editor.documents.takeFromSurface("Second", in: path)
         await editor.finish()
-        #expect(try editor.history(path).isEmpty)
+        #expect(try editor.history(path).map(\.afterMarkdown) == ["Second", "First"])
         #expect(editor.queue.textForQuit == nil)
         #expect(try await editor.copies(path).sorted() == ["First", "Second"])
     }

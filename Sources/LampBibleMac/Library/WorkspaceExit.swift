@@ -143,14 +143,14 @@ struct WorkspaceRecoveryFiles: Sendable {
     }
 }
 
-/// Keep the words until the independent copy lands. Ordinary history
-/// can compact them away. After the editor closes, retry only the
-/// independent file: the workspace may be gone or belong to a newer edit.
+/// Keep the words until the independent copy lands. After the editor
+/// closes, retry only the independent file. The workspace may be gone
+/// or belong to a newer edit.
 @MainActor
 final class WorkspaceRecoveryQueue {
     let writes: LampPendingWrites
     private let beforeRecording: @MainActor () async -> Void
-    private let report: (String) -> Void
+    fileprivate let report: (String) -> Void
     private let registration = UUID()
     private typealias Item = (files: WorkspaceRecoveryFiles, recovery: WorkspaceExit.Recovery)
     private var pending: [UUID: Item] = [:]
@@ -251,22 +251,24 @@ final class WorkspaceRecoveryQueue {
 @MainActor
 final class WorkspaceExit {
     private var lastWrite: Task<Void, Never>?
+    private var historyFiling: Task<Void, Never>?
 
     func waitForRecovery() async {
         await lastWrite?.value
+        await historyFiling?.value
     }
 
     fileprivate final class Recovery {
         let documentID: String
         let revision: DevotionalAgentRevision
-        var conflictFiling: Task<Void, Never>?
         var localURL: URL?
 
         init(_ document: DevotionalWorkspaceEditorDocument) {
             documentID = document.id
             revision = DevotionalAgentRevision(
-                kind: .userEdit, documentPath: document.relativePath,
-                beforeMarkdown: document.persistedText, afterMarkdown: document.text
+                kind: .recoveredTyping, documentPath: document.relativePath,
+                beforeMarkdown: document.wasRemovedExternally ? "" : document.externalText ?? document.persistedText,
+                afterMarkdown: document.text
             )
         }
     }
@@ -303,9 +305,6 @@ final class WorkspaceExit {
                 // Reopening and deletion wait on the editor's hold, even
                 // when nobody is waiting on the quit counter.
                 await self.waitForRecovery()
-                for recovery in self.recoveries {
-                    await recovery.conflictFiling?.value
-                }
                 await finished()
             }
         )
@@ -319,31 +318,26 @@ final class WorkspaceExit {
         // All managed documents have history, including closed tabs and files
         // opened by hand. Capture by value before starting any recording task.
         for document in documents where document.isDirty {
-            let recovery: Recovery
-            if let existing = recoveries.first(where: {
+            guard !recoveries.contains(where: {
                 $0.documentID.utf8.elementsEqual(document.id.utf8)
                     && $0.revision.afterMarkdown.utf8.elementsEqual(document.text.utf8)
-            }) {
-                recovery = existing
-            } else {
-                recovery = Recovery(document)
-                recoveries.append(recovery)
-            }
+            }) else { continue }
+            let recovery = Recovery(document)
+            recoveries.append(recovery)
 
-            // Preserve the ordinary conflict record, even if a previous pass
-            // already kept these words locally. Never retry it or make the
-            // independent copy wait for history.
-            if document.hasExternalConflict, recovery.conflictFiling == nil {
-                writes.begin()
-                recovery.conflictFiling = Task {
-                    defer { writes.end() }
-                    // History can create its parent directories. Don't bring
-                    // back a writing that has gone away.
-                    guard FileManager.default.fileExists(atPath: files.workspace.path) else { return }
-                    _ = try? await DevotionalAgentRevisionHistory.shared.record(
-                        kind: .userEdit, documentPath: document.relativePath,
-                        before: document.persistedText, after: document.text, in: files.workspace
-                    )
+            // File each snapshot once, in capture order. The independent
+            // copy and its retries never wait on the history folder.
+            let revision = recovery.revision
+            writes.beginLasting()
+            let previous = historyFiling
+            historyFiling = Task {
+                await previous?.value
+                defer { writes.endLasting() }
+                do {
+                    try await WorkspaceRecoveryHistory.record(revision, in: files.workspace)
+                } catch {
+                    queue.report("Couldn’t add recovered typing for \(revision.resolvedDocumentPath) to history. "
+                        + error.localizedDescription + " Check Recovery Copies for your words.")
                 }
             }
         }
@@ -356,6 +350,17 @@ final class WorkspaceExit {
 }
 
 enum WorkspaceRecoveryHistory {
+    @WritingWorkspaceFiles
+    static func record(_ revision: DevotionalAgentRevision, in workspace: URL) throws {
+        // Recording can create parent folders. Never recreate a deleted writing.
+        guard FileManager.default.fileExists(atPath: workspace.path) else { return }
+        try DevotionalAgentRevisionStore.record(
+            kind: revision.kind, documentPath: revision.resolvedDocumentPath,
+            before: revision.beforeMarkdown, after: revision.afterMarkdown,
+            eventID: revision.id, in: workspace
+        )
+    }
+
     @WritingWorkspaceFiles
     static func saveAsNewDocument(
         _ copy: DevotionalAgentRevision, named name: String, in workspace: URL

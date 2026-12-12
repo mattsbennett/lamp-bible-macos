@@ -86,6 +86,25 @@ struct WritingChangesSupportTests {
 
     // MARK: - Reading the history
 
+    @Test func protectedChangesSayWhatHappenedWithoutNamingAnAgent() throws {
+        let directory = try workspace()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        for (kind, before, after) in [(DevotionalAgentRevisionKind.incomingChange, "A", "B"),
+                                      (.conflictAnswer, "M", "B"), (.recoveredTyping, "B", "N")] {
+            try DevotionalAgentRevisionStore.record(
+                kind: kind, before: before, after: after, in: directory, createdAt: date
+            )
+        }
+        let changes = try LampWritingChanges.changes(in: directory)
+        #expect(changes.map { $0.source.rawValue } == [
+            "from another device", "your answer to a conflict", "recovered typing"
+        ])
+        #expect(changes.allSatisfy { $0.providerName == nil })
+        let answer = try #require(changes.first { $0.source == .conflictAnswer })
+        #expect(answer.diff.contains("-M") && answer.diff.contains("+B"))
+    }
+
     @Test func tellsTheWritersEditsFromTheAgents() throws {
         let directory = try workspace()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -245,9 +245,9 @@ public enum LampMCPToolCatalog {
             "writing_changes",
             """
             Read what has changed in this workspace's writing, as unified diffs, \
-            newest last. Each change says when it happened and whether it came \
-            from the editor (the writer) or from an agent. Use this to tell the \
-            writer's edits from your own before moving a slide's notes anchor.
+            newest last. Each change gives its time and source (editor, agent, \
+            restoration, or recovered typing). Recovered typing may be absent \
+            from the live file. Check the current document before moving a slide's notes anchor.
             """,
             properties: [
                 "writing_id": string(

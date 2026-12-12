@@ -557,6 +557,85 @@ struct WorkspaceConversationAndHistorySyncTests {
         #expect(merged.sessionID == nil)
     }
 
+    // The old raw-value decoder rejects an entire file for a new kind.
+    // These are the fields that reader used for the single edits below.
+    private struct LegacyEdit: Decodable {
+        enum Kind: String, Decodable { case agentEdit, userEdit, restoration }
+        let id: UUID
+        let kind: Kind
+        let createdAt: Date
+        let documentPath: String?
+        let beforeMarkdown: String
+        let afterMarkdown: String
+
+        var revision: DevotionalAgentRevision {
+            DevotionalAgentRevision(
+                id: id, createdAt: createdAt, kind: DevotionalAgentRevisionKind(rawValue: kind.rawValue)!,
+                documentPath: documentPath, beforeMarkdown: beforeMarkdown, afterMarkdown: afterMarkdown
+            )
+        }
+    }
+
+    @Test func protectedHistorySurvivesAnOlderCompactorAndWorkspaceSync() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Source")
+        let older = root.appendingPathComponent("Older")
+        let destination = root.appendingPathComponent("Destination")
+        let folder = try workspace(in: source)
+        let event = UUID()
+        try DevotionalAgentRevisionStore.record(
+            kind: .incomingChange, before: "A", after: "B", eventID: event, in: folder, createdAt: base
+        )
+        let name = "\(Int64(base.timeIntervalSince1970 * 1000))-\(event.uuidString).json"
+        let path = ".lamp/revisions/" + name
+        let original = try Data(contentsOf: folder.appendingPathComponent(path))
+
+        func transfer(_ from: URL, to target: URL) async throws {
+            let backup = root.appendingPathComponent(UUID().uuidString)
+            try await LampWorkspaceSync.exportPortableWorkspaces(from: from, to: backup, installID: "mac")
+            try await LampWorkspaceSync.importPortableWorkspaces(from: backup, into: target)
+        }
+        try await transfer(source, to: older)
+        let other = try workspace(in: older)
+        let directory = other.appendingPathComponent(".lamp/revisions")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        for index in 0..<2 {
+            let edit = DevotionalAgentRevision(
+                createdAt: base.addingTimeInterval(Double(index + 1)), kind: .userEdit,
+                beforeMarkdown: "typing \(index)", afterMarkdown: "typing \(index + 1)"
+            )
+            try encoder.encode(edit).write(to: directory.appendingPathComponent(edit.id.uuidString + ".json"))
+        }
+        // As in the old store, compact and retire only the decoded files.
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let readable = try files.compactMap { url -> (URL, DevotionalAgentRevision)? in
+            let bytes = try Data(contentsOf: url)
+            guard let edit = try? decoder.decode(LegacyEdit.self, from: bytes) else { return nil }
+            return (url, edit.revision)
+        }
+        #expect(files.count == 3 && readable.count == 2)
+        let kept = DevotionalAgentRevisionCompactor.compact(readable.map { $0.1 }, now: base.addingTimeInterval(3))
+        #expect(kept.count == 1)
+        for edit in kept {
+            try encoder.encode(edit).write(to: directory.appendingPathComponent(edit.id.uuidString + ".json"))
+        }
+        for (url, edit) in readable where !kept.contains(where: { $0.id == edit.id }) {
+            try FileManager.default.removeItem(at: url)
+        }
+        #expect(try Data(contentsOf: other.appendingPathComponent(path)) == original)
+        try await transfer(older, to: destination)
+        let reloaded = try workspace(in: destination)
+        #expect(try Data(contentsOf: reloaded.appendingPathComponent(path)) == original)
+        let history = try DevotionalAgentRevisionStore.revisions(in: reloaded)
+        #expect(history.first { $0.id == event }?.afterMarkdown == "B")
+        #expect(history.first { $0.kind == .userEdit }?.beforeMarkdown == "typing 0")
+        #expect(history.first { $0.kind == .userEdit }?.afterMarkdown == "typing 2")
+    }
+
     @Test func compactedHistoryStaysCompactedOnBothMacs() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

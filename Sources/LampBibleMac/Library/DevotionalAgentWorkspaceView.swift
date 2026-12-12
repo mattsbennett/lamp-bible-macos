@@ -4163,7 +4163,7 @@ struct DevotionalAgentRevisionHistoryView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(documentTitle) History")
                         .font(.title2.bold())
-                    Text("Saved edits, agent changes, and restores keep both sides of each revision.")
+                    Text("You can restore the writing from before or after each change.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -4179,15 +4179,15 @@ struct DevotionalAgentRevisionHistoryView: View {
                 ContentUnavailableView(
                     "No Revisions Yet",
                     systemImage: "clock.arrow.circlepath",
-                    description: Text("History appears after this Markdown file is saved or changed by an agent.")
+                    description: Text("History appears when Lamp records a change to this document.")
                 )
             } else {
                 List(revisions) { revision in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .firstTextBaseline) {
-                            Label(revisionKindTitle(revision.kind), systemImage: revisionKindImage(revision.kind))
+                            Label(Self.revisionKindTitle(revision.kind), systemImage: revisionKindImage(revision.kind))
                                 .font(.headline)
-                            if let providerName = revision.providerName {
+                            if revision.kind == .agentEdit, let providerName = revision.providerName {
                                 Text(providerName)
                                     .font(.caption)
                                     .padding(.horizontal, 6)
@@ -4230,11 +4230,14 @@ struct DevotionalAgentRevisionHistoryView: View {
         .frame(minWidth: 680, minHeight: 480)
     }
 
-    private func revisionKindTitle(_ kind: DevotionalAgentRevisionKind) -> String {
+    static func revisionKindTitle(_ kind: DevotionalAgentRevisionKind) -> String {
         switch kind {
         case .agentEdit: "Agent change"
         case .userEdit: "Saved edit"
         case .restoration: "Restored revision"
+        case .incomingChange: "From another device"
+        case .conflictAnswer: "Your answer to a conflict"
+        case .recoveredTyping: "Recovered typing"
         }
     }
 
@@ -4243,6 +4246,9 @@ struct DevotionalAgentRevisionHistoryView: View {
         case .agentEdit: "sparkles"
         case .userEdit: "square.and.pencil"
         case .restoration: "clock.arrow.circlepath"
+        case .incomingChange: "arrow.down.circle"
+        case .conflictAnswer: "checkmark.circle"
+        case .recoveredTyping: "keyboard"
         }
     }
 
