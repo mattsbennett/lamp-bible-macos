@@ -1343,9 +1343,12 @@ extension WorkspacePollReadTests {
             try f.write("Edit \(index)")
             try await f.install("Download \(index)")
         }
-        let held = WritingReviewWork.shared.reserve()
+        // An unfilled reservation can expire while history drains. Hold the
+        // review queue until we have counted the pairs the marks still need.
+        let gate = AsyncStream<Void>.makeStream()
+        WritingReviewWork.shared.run { for await _ in gate.stream {} }
         do {
-            defer { held.giveUp() }
+            defer { gate.continuation.finish() }
             try f.poll(turn: f.turn)
             await writer.wait()
             await writer.stagedSpills.wait()
