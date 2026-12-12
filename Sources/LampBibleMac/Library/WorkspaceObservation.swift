@@ -27,10 +27,12 @@ final class WorkspaceBodies: @unchecked Sendable {
     }
 
     func spill() throws {
-        try lock.withLock {
-            guard let pair else { return }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try PropertyListEncoder().encode(pair).write(to: url, options: .withoutOverwriting)
+        // Each pair has a single producer. A concurrent reader can still
+        // use the resident copy while the temporary file is being written.
+        guard let pair = lock.withLock({ pair }) else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try PropertyListEncoder().encode(pair).write(to: url, options: .withoutOverwriting)
+        lock.withLock {
             file = url
             self.pair = nil
         }
@@ -58,10 +60,13 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         let generation: UInt64
         let source: LampDocumentPublication.Source
         let bodies: WorkspaceBodies
+        let duringOpening: Bool
     }
 
     private let lock = NSLock()
     private var pending: [Data: [Change]] = [:]
+    private var opening = true
+
     private struct Recent { weak var pair: WorkspaceBodies? }
     private var recent: [Recent] = []
     private var watched = Set<Data>()
@@ -77,6 +82,10 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         }
     }
 
+    func finishedOpening() {
+        lock.withLock { opening = false }
+    }
+
     private func receive(_ change: LampDocumentPublication) -> (@Sendable () -> Void)? {
         guard change.route.starts(with: prefix) else { return nil }
         // Nested context attachments can be very large. Only a hand-opened
@@ -86,7 +95,8 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
             guard companion || watched.contains(change.route) else { return nil }
             let bodies = WorkspaceBodies(change.before.data, change.installed)
             pending[change.route, default: []].append(Change(
-                id: change.id, url: change.url, generation: change.generation, source: change.source, bodies: bodies
+                id: change.id, url: change.url, generation: change.generation, source: change.source,
+                bodies: bodies, duringOpening: opening
             ))
             recent.append(Recent(pair: bodies))
             return recent.count > WorkspaceBodies.residentLimit ? recent.removeFirst().pair : nil
@@ -191,7 +201,11 @@ final class WorkspaceHistoryWriter {
     let workspace: URL
     private var last: Task<Void, Error>?
     private var sequence = 0
-    private var queued = 0
+    private struct Recent { weak var bodies: WorkspaceBodies? }
+    private var recent: [Recent] = []
+    private let spills = DispatchQueue(label: "Lamp.WorkspaceHistory.spill", qos: .userInitiated)
+    private let slots = DispatchSemaphore(value: WorkspaceBodies.residentLimit / 2)
+    var spill: @Sendable (WorkspaceBodies) -> Void = { try? $0.spill() }
     private var spellings: [String: Set<String>] = [:]
 
     func remember(_ old: String, as new: String) {
@@ -207,6 +221,7 @@ final class WorkspaceHistoryWriter {
     }
 
     private var failures: [UUID: String] = [:]
+    private var retry: [Entry] = []
     private var unreadable: [Obstruction: Set<UUID>] = [:]
     var beforeWrite: (() async throws -> Void)?
     var waiting: (() -> Void)?
@@ -215,6 +230,12 @@ final class WorkspaceHistoryWriter {
 
     func obstruct(_ key: Obstruction, turn: UUID?) {
         if let turn { unreadable[key, default: []].insert(turn) }
+    }
+
+    func missingBaseline(for turn: UUID?) {
+        if let turn {
+            failures[turn] = "The workspace could not be read before this turn began."
+        }
     }
 
     func isObstructed(_ key: Obstruction) -> Bool { unreadable[key] != nil }
@@ -229,10 +250,16 @@ final class WorkspaceHistoryWriter {
     }
 
     func wait() async {
+        retryIfNeeded()
         while let task = last {
             waiting?()
             _ = await task.result
         }
+    }
+
+    // One attempt per idle poll or barrier, even if storage stays unavailable.
+    func retryIfNeeded() {
+        if last == nil, !retry.isEmpty { record([]) }
     }
 
     func refusal(for turns: [UUID]) async -> String? {
@@ -248,7 +275,7 @@ final class WorkspaceHistoryWriter {
 
     @discardableResult
     func reserve(
-        turns: Set<UUID> = [], _ work: @escaping () async throws -> Void
+        entries: [Entry]? = nil, _ work: @escaping () async throws -> Void
     ) -> Task<Void, Error> {
         sequence += 1
         let number = sequence
@@ -261,14 +288,41 @@ final class WorkspaceHistoryWriter {
             }
             do {
                 try await beforeWrite?()
-                try await work()
             } catch {
-                for turn in turns { failures[turn] = error.localizedDescription }
+                if let entries {
+                    retry.append(contentsOf: entries.filter { $0.event != nil })
+                    for turn in entries.compactMap(\.turn) { failures[turn] = error.localizedDescription }
+                }
                 throw error
             }
+            if let entries { try await write(entries) }
+            try await work()
         }
         last = task
         return task
+    }
+
+    // Only publications have stable IDs for an idempotent retry. A failed
+    // arrival holds back later arrivals for the same document.
+    private func write(_ entries: [Entry]) async throws {
+        let pending = retry
+        retry = []
+        var blocked: [String: Error] = [:]
+        var failure: Error?
+        for (index, entry) in (pending + entries).enumerated() {
+            do {
+                if entry.event != nil, let error = blocked[entry.path] { throw error }
+                try await entry.write(in: workspace)
+            } catch {
+                if entry.event != nil {
+                    retry.append(entry)
+                    blocked[entry.path] = error
+                }
+                if let turn = entry.turn { failures[turn] = error.localizedDescription }
+                if index >= pending.count { failure = error }
+            }
+        }
+        if let failure { throw failure }
     }
 
     /// The batch references pairs separately so a backlog of full bodies
@@ -280,12 +334,12 @@ final class WorkspaceHistoryWriter {
         let event: UUID?
         let bodies: WorkspaceBodies
 
-        init(_ revision: PendingWorkspaceRevision, path: String) {
+        init(_ revision: PendingWorkspaceRevision, path: String, spilled: WorkspaceBodies? = nil) {
             self.path = path
             kind = revision.kind
             turn = revision.turnID
             event = revision.eventID
-            bodies = WorkspaceBodies(Data(revision.before.utf8), Data(revision.after.utf8))
+            bodies = spilled ?? WorkspaceBodies(Data(revision.before.utf8), Data(revision.after.utf8))
         }
 
         func write(in workspace: URL) async throws {
@@ -298,26 +352,23 @@ final class WorkspaceHistoryWriter {
         }
     }
 
+    // Count the pairs on their way to disk as well as the recent ones.
+    // The spill queue needs neither the main actor nor the workspace owner.
+    fileprivate func stage(_ entry: Entry) {
+        recent.append(Recent(bodies: entry.bodies))
+        guard recent.count > WorkspaceBodies.residentLimit / 2,
+              let older = recent.removeFirst().bodies else { return }
+        slots.wait()
+        spills.async { [slots, spill] in
+            spill(older)
+            slots.signal()
+        }
+    }
+
     @discardableResult
-    func record(_ entries: [Entry]) -> Task<Void, Error> {
-        queued += entries.count
-        if queued > WorkspaceBodies.residentLimit {
-            for entry in entries { try? entry.bodies.spill() }
-        }
-        let task = reserve(turns: Set(entries.compactMap(\.turn))) { [workspace] in
-            var failure: Error?
-            for entry in entries {
-                do { try await entry.write(in: workspace) }
-                catch { failure = error }
-            }
-            if let failure { throw failure }
-        }
-        let count = entries.count
-        Task {
-            _ = await task.result
-            queued -= count
-        }
-        return task
+    func record(_ entries: [Entry], staged: Bool = false) -> Task<Void, Error> {
+        if !staged { entries.forEach(stage) }
+        return reserve(entries: entries) {}
     }
 }
 
@@ -346,6 +397,7 @@ final class WorkspaceObservation {
     var needsListing: Bool { history.isObstructed(listingKey) }
     var outstanding: [URL] { publications.outstanding + Array(unreadable.values) }
     fileprivate(set) var initialized = false
+    fileprivate var openingFailed = false
     var review: WritingReviewChanges?
     var report: ((String, String) -> Void)?
 
@@ -548,7 +600,9 @@ final class WorkspaceObservation {
         var entries: [WorkspaceHistoryWriter.Entry] = []
         var external: [Int] = []
 
-        func append(_ kind: DevotionalAgentRevisionKind, to next: String?, event: UUID? = nil) {
+        func append(
+            _ kind: DevotionalAgentRevisionKind, to next: String?, event: UUID? = nil, spilled: WorkspaceBodies? = nil
+        ) {
             defer { previous = next }
             guard let path else { return }
             if kind == .agentEdit, next != nil { external.append(entries.count) }
@@ -556,10 +610,9 @@ final class WorkspaceObservation {
                 kind: kind, before: previous ?? "", after: next ?? "",
                 turnID: kind == .agentEdit ? turn : nil, eventID: event
             )
-            entries.append(.init(revision, path: path))
-            if entries.count > WorkspaceBodies.residentLimit {
-                try? entries[entries.count - WorkspaceBodies.residentLimit - 1].bodies.spill()
-            }
+            let entry = WorkspaceHistoryWriter.Entry(revision, path: path, spilled: spilled)
+            if spilled == nil { history.stage(entry) }
+            entries.append(entry)
         }
         func intervening(_ next: String?) {
             if !Self.same(previous, next) { append(.agentEdit, to: next) }
@@ -571,15 +624,23 @@ final class WorkspaceObservation {
                 // A malformed body is not an absent one. Keep the last
                 // readable baseline across a gap in editable versions.
                 let before = pair.before.flatMap(WorkspaceTextFileStore.editableText)
-                // The first preimage at opening predates our evidence.
-                // It starts the chain without inventing an assistant edit.
-                if opening && change.id == changes.first?.id { previous = before }
-                else if pair.before == nil || before != nil { intervening(before) }
+                // A removal can miss both the opening watch list and
+                // directory scan. Its preimage still starts this route.
+                if change.id == changes.first?.id && (opening || (change.duringOpening && positions[route] == nil)) {
+                    previous = before
+                } else if pair.before == nil || before != nil {
+                    intervening(before)
+                }
                 let installed = pair.after.flatMap(WorkspaceTextFileStore.editableText)
                 if pair.after != nil && installed == nil { continue }
                 switch change.source {
                 case .download, .remoteRemoval, .keptCopy, .imported:
-                    append(.incomingChange, to: installed, event: change.id)
+                    // Reuse the producer's spill only when the editor didn't
+                    // strip a signature or skip an unreadable preimage.
+                    let reuse = !change.bodies.isResident
+                        && (pair.before ?? Data()).elementsEqual((previous ?? "").utf8)
+                        && (pair.after ?? Data()).elementsEqual((installed ?? "").utf8)
+                    append(.incomingChange, to: installed, event: change.id, spilled: reuse ? change.bodies : nil)
                 case .creation, .localSave, .localRemoval, .trash:
                     previous = installed
                 }
@@ -599,7 +660,7 @@ final class WorkspaceObservation {
             history.resolved(.document(route), changedFile: changed ? url : nil)
         }
         if !entries.isEmpty {
-            record(entries)
+            record(entries, staged: true)
             batch.append(ReviewWork(path: url.standardizedFileURL.path, entries: entries, external: external))
         }
         if let read {
@@ -609,8 +670,8 @@ final class WorkspaceObservation {
         }
     }
 
-    private func record(_ entries: [WorkspaceHistoryWriter.Entry]) {
-        let task = history.record(entries)
+    private func record(_ entries: [WorkspaceHistoryWriter.Entry], staged: Bool = false) {
+        let task = history.record(entries, staged: staged)
         let path = entries[0].path
         Task { [report] in
             do { try await task.value }
@@ -684,8 +745,19 @@ extension WritingWorkspaceDocuments {
         do { files = try read.companions.get() }
         catch {
             if initialized { observer.history.obstruct(observer.listingKey, turn: turn) }
+            else {
+                observer.openingFailed = true
+                observer.history.missingBaseline(for: turn)
+            }
             throw error
         }
+        // The turn's finishing look may be the first success. It cannot
+        // tell which companions the turn changed before that baseline.
+        if observer.openingFailed {
+            observer.history.missingBaseline(for: turn)
+            observer.openingFailed = false
+        }
+        if !observer.initialized { observer.publications.finishedOpening() }
         let listing = WorkspaceListing(
             files + read.reopened, in: workspace, holding: all, ignoring: ignoring
         )

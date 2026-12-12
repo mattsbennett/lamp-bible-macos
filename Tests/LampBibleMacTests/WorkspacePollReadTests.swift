@@ -2,6 +2,7 @@ import Foundation
 import LampCore
 import LampModuleKit
 import LampBibleMacSupport
+import Synchronization
 import Testing
 @testable import LampBibleMac
 
@@ -976,6 +977,95 @@ extension WorkspacePollReadTests {
         let history = try await WorkspaceListing.history(for: "outline.md", in: root)
         #expect(history.map(\.kind) == [.incomingChange])
         #expect(history.first?.beforeMarkdown == "An outline." && history.first?.afterMarkdown == "")
+    }
+
+    @Test(arguments: [false, true])
+    func aRemovalMissedByTheOpeningReadKeepsItsPreimage(_ exit: Bool) async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("outline.md")
+        let editor = WritingWorkspaceDocuments()
+        let observer = editor.observe(in: root)
+        let watched = editor.watchedURLs
+        _ = try await LampWritingDocumentStore.removeDownloaded(at: file, fileManager: .default)
+        let first = WorkspaceRead.of(root, handOpened: [], observing: watched)
+        try #require(first.omitted.isEmpty)
+        try #require(first.companions.get().isEmpty)
+        _ = try editor.account(first, in: root, initialized: false, turn: nil)
+        let turn = UUID()
+        if exit {
+            #expect(await observer.drainForExit(turn: turn))
+        } else {
+            let next = WorkspaceRead.of(root, handOpened: [], observing: editor.watchedURLs)
+            _ = try editor.account(next, in: root, initialized: true, turn: turn)
+        }
+        let history = try await WorkspaceListing.history(for: "outline.md", in: root)
+        #expect(history.map(\.kind) == [.incomingChange])
+        #expect(history.first?.beforeMarkdown == "An outline." && history.first?.afterMarkdown == "")
+        #expect(try DevotionalAgentRevisionStore.stateBefore(turn: turn, in: root).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func failedIncomingHistoryRetriesWithTheOriginalIDs(_ duringWrite: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await f.install("B")
+        try await f.install("C")
+        let ids = f.observer.publications.changes(at: f.file, after: 0, through: .max).map(\.id)
+        let writer = f.observer.history
+        let away = f.root.appendingPathExtension("away")
+        if !duringWrite { writer.beforeWrite = { throw CocoaError(.fileWriteNoPermission) } }
+        defer { writer.beforeWrite = nil }
+        try f.poll(turn: f.turn)
+        if duringWrite { try FileManager.default.moveItem(at: f.root, to: away) }
+        await writer.wait()
+        if duringWrite { try FileManager.default.moveItem(at: away, to: f.root) }
+        #expect(f.observer.outstanding.isEmpty)
+        #expect(f.observer.position(at: f.file)?.text == "C")
+        #expect(try DevotionalAgentRevisionStore.revisions(in: f.root, documentPath: "outline.md").isEmpty)
+        writer.beforeWrite = nil
+        try f.poll(turn: nil)
+        let history = try await f.history()
+        #expect(history.map(\.id) == ids)
+        #expect(history.map(\.beforeMarkdown) == ["A", "B"])
+        #expect(history.map(\.afterMarkdown) == ["B", "C"])
+        #expect(try await f.history().map(\.id) == ids)
+    }
+
+    @Test(arguments: [false, true])
+    func historySpillsOffTheMainThreadWithinItsBudget(_ oneChain: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writer = f.observer.history
+        let count = WorkspaceBodies.residentLimit * 2
+        let spilled = Mutex(0)
+        let original = writer.spill
+        writer.spill = { pair in
+            #expect(!Thread.isMainThread)
+            original(pair)
+            spilled.withLock { $0 += 1 }
+        }
+        defer { writer.spill = original }
+        for index in 0..<count {
+            if oneChain {
+                try f.write("Edit \(index)")
+                try await f.install("Download \(index)")
+            } else {
+                try write("Edit \(index)", to: "added\(index).md", in: f.root)
+            }
+        }
+        try f.poll(turn: nil)
+        let completed = spilled.withLock { $0 }
+        #expect(completed >= count - WorkspaceBodies.residentLimit)
+        await writer.wait()
+        if oneChain {
+            #expect(try await f.history().count == 2 * count)
+        } else {
+            for index in 0..<count {
+                let history = try await WorkspaceListing.history(for: "added\(index).md", in: f.root)
+                #expect(history.map(\.afterMarkdown) == ["Edit \(index)"])
+            }
+        }
     }
 
     @Test(arguments: ["unchanged", "download", "edit", "save"])

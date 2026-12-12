@@ -578,6 +578,33 @@ extension DevotionalAgentDraftReconcilerTests {
         _ = try await reconciler(f.root).reconcile(writing: "Mine", turnID: f.turn)
     }
 
+    @Test(arguments: [false, true])
+    func undoRefusesATurnWithoutAnOpeningListing(_ failedDuringTurn: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let editor = WritingWorkspaceDocuments()
+        let failure = WorkspaceRead(
+            available: true, companions: .failure(CocoaError(.fileReadUnknown)), reopened: [], omitted: [:], unreadable: []
+        )
+        #expect(throws: CocoaError.self) {
+            try editor.account(failure, in: f.root, initialized: false, turn: nil)
+        }
+        try await changedDraft(f)
+        try f.write("Changed during the turn")
+        if failedDuringTurn {
+            #expect(throws: CocoaError.self) {
+                try editor.account(failure, in: f.root, initialized: false, turn: f.turn)
+            }
+        }
+        let opening = try editor.account(f.read(), in: f.root, initialized: false, turn: failedDuringTurn ? nil : f.turn)
+        editor.set(opening.documents)
+        _ = try editor.account(f.read(), in: f.root, initialized: true, turn: nil)
+        #expect(await f.observer.history.refusal(for: [UUID()]) == nil)
+        let result = try await reconciler(f.root).undo(turns: [f.turn], writing: "The agent's")
+        guard case .refused = result.outcome else { Issue.record("Undo left the companion edit behind"); return }
+        #expect(try await draft(in: f.root) == "The agent's")
+    }
+
     @Test(arguments: ["assistant", "next", "download"])
     func finishingWhileThePageIsHeldThenSavingBeforeItsAnswer(_ mode: String) async throws {
         let f = try ObservationFixture()
@@ -828,6 +855,20 @@ extension DevotionalAgentDraftReconcilerTests {
         let after = DevotionalAgentRevisionHistoryView.versionActions(for: answer, snapshot: .after)
         #expect(before.restore == nil && before.recovery?.afterMarkdown == "a\0b")
         #expect(after.restore == nil && after.recovery?.afterMarkdown == "c\0d")
+    }
+
+    @Test func conflictSnapshotsBeginningWithALiteralSignatureCanBeCopied() throws {
+        let answer = DevotionalAgentRevision(
+            kind: .conflictAnswer, beforeMarkdown: "\u{FEFF}Mine", afterMarkdown: "\u{FEFF}File"
+        )
+        for side in [DevotionalAgentRevisionHistoryView.Snapshot.before, .after] {
+            let actions = DevotionalAgentRevisionHistoryView.versionActions(for: answer, snapshot: side)
+            let copy = try #require(actions.recovery)
+            var issues = [String]()
+            let expected = side == .before ? answer.beforeMarkdown : answer.afterMarkdown
+            WorkspaceRecoverySheet.copyText(copy, issues: &issues) { $0.utf8.elementsEqual(expected.utf8) }
+            #expect(issues.isEmpty)
+        }
     }
 
     @Test func exitDrainsCleanCompanionDownloadsBeforeRelease() async throws {

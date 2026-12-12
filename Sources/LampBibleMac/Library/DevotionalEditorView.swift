@@ -5364,6 +5364,7 @@ struct DevotionalEditorView: View, Equatable {
     /// with (`WorkspaceKnown.of`), the look is made here at once, as before.
     private func pollWorkspace() {
         guard !diskLookWaitsOnPage, !workspacePoll.isReading else { return }
+        self.workspace.observations?.history.retryIfNeeded()
         let workspace = workspaceURL
         guard self.workspace.observations?.needsListing != true, var known = WorkspaceKnown.of(
             workspaceDocuments, closed: closedTabs,

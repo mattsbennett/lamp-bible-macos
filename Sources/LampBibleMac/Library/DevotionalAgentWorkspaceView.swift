@@ -4218,10 +4218,17 @@ struct DevotionalAgentRevisionHistoryView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         let before = Self.versionActions(for: revision, snapshot: .before)
+                        let undo = before.restore.map { markdown in
+                            Button(revision.kind == .restoration ? "Undo Restore" : "Undo This Change") {
+                                restore(markdown)
+                                dismiss()
+                            }
+                        }
                         if let recovery = before.recovery {
                             HStack {
                                 Text("Before this change")
                                 Spacer()
+                                undo
                                 recoveryButtons(for: recovery)
                             }
                             .controlSize(.small)
@@ -4229,12 +4236,7 @@ struct DevotionalAgentRevisionHistoryView: View {
                         HStack {
                             if before.recovery != nil { Text("After this change") }
                             Spacer()
-                            if let markdown = before.restore {
-                                Button(revision.kind == .restoration ? "Undo Restore" : "Undo This Change") {
-                                    restore(markdown)
-                                    dismiss()
-                                }
-                            }
+                            if before.recovery == nil { undo }
                             let actions = Self.versionActions(for: revision)
                             if let recovery = actions.recovery {
                                 recoveryButtons(for: recovery)
@@ -4266,8 +4268,10 @@ struct DevotionalAgentRevisionHistoryView: View {
             WorkspaceRecoverySheet.copyText(recovery, issues: &copyIssues)
         }
         .buttonStyle(.lampSecondary)
-        Button("Save as New Document…") { selectedRecovery = recovery }
-            .buttonStyle(.lampProminent)
+        if recovery.afterMarkdown.unicodeScalars.first != "\u{FEFF}" {
+            Button("Save as New Document…") { selectedRecovery = recovery }
+                .buttonStyle(.lampProminent)
+        }
     }
 
     enum Snapshot { case before, after }
@@ -4275,21 +4279,24 @@ struct DevotionalAgentRevisionHistoryView: View {
     static func versionActions(
         for revision: DevotionalAgentRevision, snapshot: Snapshot = .after
     ) -> (recovery: DevotionalAgentRevision?, restore: String?) {
+        let text = snapshot == .before ? revision.beforeMarkdown : revision.afterMarkdown
+        // A literal leading signature can only be restored to an already
+        // signed file. Offer a copy even when that restore is possible.
+        let hasNull = text.utf8.contains(0)
+        let needsCopy = hasNull || text.unicodeScalars.first == "\u{FEFF}"
         if snapshot == .before {
-            let baseline = revision.beforeMarkdown
-            guard revision.kind == .recoveredTyping || revision.kind == .conflictAnswer, baseline.utf8.contains(0) else { return (nil, baseline) }
+            guard revision.kind == .recoveredTyping || revision.kind == .conflictAnswer, needsCopy else { return (nil, text) }
             // Copy and Save read the after snapshot. Give them the baseline
             // for this export only, leaving both sides of the revision intact.
             let copy = DevotionalAgentRevision(
                 id: revision.id, createdAt: revision.createdAt, kind: revision.kind,
-                documentPath: revision.documentPath, beforeMarkdown: baseline, afterMarkdown: baseline
+                documentPath: revision.documentPath, beforeMarkdown: text, afterMarkdown: text
             )
-            return (copy, nil)
+            return (copy, hasNull ? nil : text)
         }
-        guard revision.kind == .recoveredTyping ||
-                (revision.kind == .conflictAnswer && revision.afterMarkdown.utf8.contains(0))
-        else { return (nil, revision.afterMarkdown) }
-        return (revision, revision.afterMarkdown.utf8.contains(0) ? nil : revision.afterMarkdown)
+        guard revision.kind == .recoveredTyping || (revision.kind == .conflictAnswer && needsCopy)
+        else { return (nil, text) }
+        return (revision, hasNull ? nil : text)
     }
 
     static func revisionKindTitle(_ kind: DevotionalAgentRevisionKind) -> String {
