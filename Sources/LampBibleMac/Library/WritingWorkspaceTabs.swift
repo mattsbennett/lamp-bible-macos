@@ -132,35 +132,6 @@ struct WritingClosedTabs {
     }
 }
 
-/// What a writer's own deletion of a document puts in its history, in order.
-/// The document is saved first, so the file holds the writer's words and
-/// goes as it is.
-///
-/// The writer's, never a turn's, so an undo of the turn running meanwhile is
-/// not refused over it — except what the file had come to hold without the
-/// editor seeing it, which is whoever wrote it, as a save records it.
-enum WorkspaceDocumentDeletion {
-    struct Step: Equatable {
-        let kind: DevotionalAgentRevisionKind
-        let before: String
-        let after: String
-        /// Under the turn running, if there is one: a change the file took
-        /// that the editor never saw.
-        let isTheTurns: Bool
-    }
-
-    static func revisions(persisted: String, onDisk: String) -> [Step] {
-        var steps: [Step] = []
-        if onDisk != persisted {
-            steps.append(Step(kind: .agentEdit, before: persisted, after: onDisk, isTheTurns: true))
-        }
-        if !onDisk.isEmpty {
-            steps.append(Step(kind: .userEdit, before: onDisk, after: "", isTheTurns: false))
-        }
-        return steps
-    }
-}
-
 /// Match an entire listing before deciding which documents appeared or
 /// disappeared. A hand-opened file uses the same rule for a single entry.
 struct WorkspaceListing {

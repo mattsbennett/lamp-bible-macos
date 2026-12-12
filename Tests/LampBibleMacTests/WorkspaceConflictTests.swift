@@ -93,15 +93,22 @@ struct WorkspaceConflictAnswerTests {
     }
 
     private final class Gate {
-        var resume: (() -> Void)?
+        var resume: (() -> Void)? {
+            didSet { waiting?.resume(); waiting = nil }
+        }
+        private var waiting: CheckedContinuation<Void, Never>?
+        func wait() async {
+            if resume == nil { await withCheckedContinuation { waiting = $0 } }
+        }
     }
 
     @Test(arguments: [WorkspaceConflictAnswer.keepMine, .useFile])
-    func bothWaitsPrecedeTheAnswerAndTheLastTypingCounts(_ answer: WorkspaceConflictAnswer) throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
-        defer { try? FileManager.default.removeItem(at: url) }
+    func bothWaitsPrecedeTheAnswerAndTheLastTypingCounts(_ answer: WorkspaceConflictAnswer) async throws {
+        let fixture = try ObservationFixture()
+        defer { fixture.remove() }
+        let url = fixture.file
         try "disk".write(to: url, atomically: true, encoding: .utf8)
-        let workspace = WritingWorkspaceDocuments()
+        let workspace = fixture.editor
         var document = DevotionalWorkspaceEditorDocument(url: url, text: "mine", persistedText: "disk")
         document.externalText = "disk"
         workspace.set([document])
@@ -126,6 +133,7 @@ struct WorkspaceConflictAnswerTests {
                 _ = workspace.save(current, in: url.deletingLastPathComponent(), closed: false, force: true)
             }
         )
+        await page.wait()
         #expect(page.resume != nil)
         #expect(readBack.resume == nil)
         #expect(workspace.all == [document])
@@ -135,7 +143,14 @@ struct WorkspaceConflictAnswerTests {
         #expect(workspace.all.first?.hasExternalConflict == true)
         #expect(try String(contentsOf: url, encoding: .utf8) == "disk")
         binding.wrappedValue = "last typing"
+        let firstRead = try #require(readBack.resume)
+        page.resume = nil
+        readBack.resume = nil
+        firstRead()
+        await page.wait()
+        page.resume?()
         readBack.resume?()
+        await fixture.observer.history.wait()
         let kept = answer == .keepMine ? "last typing" : "disk"
         #expect(try String(contentsOf: url, encoding: .utf8) == kept)
         #expect(workspace.all.first?.text == kept)
@@ -144,10 +159,11 @@ struct WorkspaceConflictAnswerTests {
     }
 
     @Test(arguments: [WorkspaceConflictAnswer.useFile, .keepMine])
-    func aNewConflictWhileWaitingNeedsItsOwnAnswer(_ answer: WorkspaceConflictAnswer) throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let workspace = WritingWorkspaceDocuments()
+    func aNewConflictWhileWaitingNeedsItsOwnAnswer(_ answer: WorkspaceConflictAnswer) async throws {
+        let fixture = try ObservationFixture()
+        defer { fixture.remove() }
+        let url = fixture.file
+        let workspace = fixture.editor
         let page = Gate()
         let readBack = Gate()
         var document = DevotionalWorkspaceEditorDocument(url: url, text: "mine", persistedText: "shown")
@@ -161,6 +177,7 @@ struct WorkspaceConflictAnswerTests {
             useFile: { _ in Issue.record("Accepted a different file") },
             keepMine: { _ in Issue.record("Overwrote a different file") }
         )
+        await page.wait()
         // Both the document and the file agree on the new conflict.
         // Only capturing the original before either wait protects it.
         try "later".write(to: url, atomically: true, encoding: .utf8)

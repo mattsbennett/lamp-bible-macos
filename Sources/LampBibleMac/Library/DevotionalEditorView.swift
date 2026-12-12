@@ -2617,7 +2617,7 @@ struct DevotionalEditorView: View, Equatable {
             workspaceDocumentError = "“\(tabTitle(id))” wasn’t moved to the Trash: it can’t be read as text."
             return
         }
-        let steps = WorkspaceDocumentDeletion.revisions(persisted: document.persistedText, onDisk: onDisk)
+        let observer = workspace.observe(in: workspaceURL)
         let landing = WritingWorkspaceTabs.landing(afterClosing: id, shown: shownTabs)
         let wasClosed = closedTabs.contains(id)
         let turn = agentChatTurn
@@ -2635,7 +2635,10 @@ struct DevotionalEditorView: View, Equatable {
                 LampPendingWrites.shared.end()
             }
             do {
-                try await WorkspaceTextFileStore.moveToTrash(document.url, in: workspace, expecting: onDisk)
+                let publication = try await WorkspaceTextFileStore.moveToTrash(
+                    document.url, in: workspace, expecting: onDisk
+                )
+                await observer.trashed(document, publication: publication, turn: turn)
             } catch {
                 // Back as it was, unless a look has found the file again
                 // meanwhile and listed it afresh.
@@ -2649,28 +2652,15 @@ struct DevotionalEditorView: View, Equatable {
                 workspaceDocumentError = "“\(tabTitle(id))” wasn’t moved to the Trash: \(error.localizedDescription)"
                 return
             }
-            // What an assistant said it wrote here has nothing left to mark.
-            _ = AgentDeclaredWrites.take([document.url.standardizedFileURL.path], in: workspace)
-            guard document.supportsRevisionHistory else { return }
-            // Nowhere left to report a failure: the tab has gone. Losing the
-            // record costs history, not work — the Trash holds the file.
-            try? await recordWorkspaceRevisions(
-                steps.map {
-                    PendingWorkspaceRevision(
-                        kind: $0.kind, before: $0.before, after: $0.after,
-                        turnID: $0.isTheTurns ? turn : nil
-                    )
-                },
-                documentPath: document.relativePath
-            )
         }
     }
 
     private func answerConflict(_ id: String, _ answer: WorkspaceConflictAnswer) {
         // Taking a removal closes the tab, which is a navigation of its own.
         if selectedWorkspaceDocumentID == id { navigationTurn += 1 }
+        prepareObservations()
         workspace.answerConflict(
-            id, answer,
+            id, answer, recovery: recoveryFiles,
             afterPageText: { afterPageText($0) },
             afterReadBack: { onceThePageHasAnswered(id, until: Date().addingTimeInterval(2), $0) },
             active: { !editorIsGone },
@@ -5265,8 +5255,6 @@ struct DevotionalEditorView: View, Equatable {
             return
         }
         if workspaceDocuments[index].wasRemovedExternally {
-            let document = workspaceDocuments[index]
-            preserveDiscardedText(document)
             let landing = WritingWorkspaceTabs.landing(afterClosing: documentID, shown: shownTabs)
             workspace.acceptExternal(documentID)
             closedTabs.remove(documentID)
@@ -5276,15 +5264,7 @@ struct DevotionalEditorView: View, Equatable {
             return
         }
         guard workspaceDocuments[index].externalText != nil else { return }
-        preserveDiscardedText(workspaceDocuments[index])
         workspace.acceptExternal(documentID)
-    }
-
-    private func preserveDiscardedText(_ document: DevotionalWorkspaceEditorDocument) {
-        guard let path = document.revisionPath, document.isDirty else { return }
-        WorkspaceHistoryWriter.writer(in: workspaceURL).record([.init(
-            .init(kind: .userEdit, before: document.persistedText, after: document.text), path: path
-        )])
     }
 
     private func prepareObservations() {
@@ -7297,6 +7277,9 @@ final class WritingWorkspaceDocuments {
     ) -> String? {
         let listing = WorkspaceListing([snapshot], in: workspace, holding: all, byHand: byHand)
         guard let index = listing.files.first?.index else { return nil }
+        // A look may have already observed a rewrite of the new file.
+        // Completion of creation only selects that existing tab.
+        if !byHand, index < all.count { return all[index].id }
         reconcileReviews(listing)
         if index >= all.count {
             observe(in: workspace).open(snapshot)
@@ -7311,39 +7294,85 @@ final class WritingWorkspaceDocuments {
     /// click. A page read can itself be superseded by a pending read-back.
     /// Both must finish before either action takes the writer's current words.
     func answerConflict(
-        _ id: String, _ answer: WorkspaceConflictAnswer,
-        afterPageText: (@escaping () -> Void) -> Void,
+        _ id: String, _ answer: WorkspaceConflictAnswer, recovery: WorkspaceRecoveryFiles? = nil,
+        afterPageText: @escaping (@escaping () -> Void) -> Void,
         afterReadBack: @escaping (@escaping () -> Void) -> Void,
         active: @escaping () -> Bool = { true },
         refresh: @escaping () -> Void,
         useFile: @escaping (String) -> Void,
         keepMine: @escaping (String) -> Void
     ) {
-        guard let shown = all.first(where: { $0.id == id }), shown.hasExternalConflict else { return }
-        let removed = shown.wasRemovedExternally
-        let fileText = shown.externalText
-        func apply() {
-            guard active(), let now = self.all.first(where: { $0.id == id }),
-                  now.hasExternalConflict, now.wasRemovedExternally == removed,
-                  now.externalText == fileText else { return }
-            guard !now.unreadable else { return refresh() }
-            let live = try? String(contentsOf: now.url, encoding: .utf8)
-            guard removed ? live == nil : live == fileText else {
+        guard let observer = observations,
+              let shown = all.first(where: { $0.id == id }), shown.hasExternalConflict else { return }
+        let history = observer.history
+        func current() -> DevotionalWorkspaceEditorDocument? {
+            guard active(), self.observations === observer, let now = self.all.first(where: { $0.id == id }),
+                  now.hasExternalConflict, now.wasRemovedExternally == shown.wasRemovedExternally,
+                  now.relativePath == shown.relativePath,
+                  WorkspaceObservation.same(now.externalText, shown.externalText)
+            else { return nil }
+            guard !now.unreadable,
+                  let live = try? WorkspaceTextFileStore.observeOpened(at: now.url, in: observer.workspace),
+                  WorkspaceObservation.same(live.text, now.externalText) else {
                 refresh()
+                return nil
+            }
+            return now
+        }
+        func readPage(_ action: @escaping () -> Void) {
+            afterPageText { afterReadBack(action) }
+        }
+        func stage(_ now: DevotionalWorkspaceEditorDocument) async {
+            if answer == .keepMine, now.text.utf8.contains(0) {
+                self.operationError = "Remove the null character (U+0000) before saving this file."
+                self.failedOperationDocument = id
                 return
             }
-            switch answer {
-            case .useFile: useFile(now.id)
-            case .keepMine: keepMine(now.id)
+            let file = now.externalText ?? ""
+            let before = answer == .useFile ? now.text : file
+            let after = answer == .useFile ? file : now.text
+            let entry = WorkspaceHistoryWriter.Entry(
+                .init(kind: .conflictAnswer, before: before, after: after), path: now.relativePath
+            )
+            // Keep the discarded side independently until the answer
+            // lands in history. If local storage fails, file it first.
+            let copy = try? await recovery?.store(.init(
+                kind: .recoveredTyping, documentPath: now.relativePath,
+                beforeMarkdown: after, afterMarkdown: before
+            ))
+            if copy == nil {
+                do { try await history.record([entry]).value }
+                catch {
+                    self.operationError = "Couldn’t preserve the discarded version. " + error.localizedDescription
+                    self.failedOperationDocument = id
+                    return
+                }
+            }
+            // Either write can take time. Only the exact version
+            // just preserved may be discarded.
+            readPage {
+                guard let latest = current(), latest.text.utf8.elementsEqual(now.text.utf8) else { return }
+                switch answer {
+                case .useFile: useFile(id)
+                case .keepMine: keepMine(id)
+                }
+                guard let copy, self.all.first(where: { $0.id == id })?.hasExternalConflict != true else { return }
+                let task = history.record([entry])
+                Task {
+                    do {
+                        try await task.value
+                        try? FileManager.default.removeItem(at: copy)
+                    } catch {
+                        self.operationError = "History couldn’t be updated. The discarded version is in Recovery Copies."
+                    }
+                }
             }
         }
-        afterPageText {
-            afterReadBack {
-                guard let history = self.observations?.history else { return apply() }
-                Task {
-                    await history.wait()
-                    apply()
-                }
+        Task {
+            await history.wait()
+            readPage {
+                guard let now = current() else { return }
+                Task { await stage(now) }
             }
         }
     }
@@ -7386,6 +7415,13 @@ final class WritingWorkspaceDocuments {
     /// The same documents, by their bytes, change nothing and draw nothing.
     func set(_ new: [DevotionalWorkspaceEditorDocument]) {
         guard !Self.identical(all, new) else { return }
+        if let observations {
+            for document in all where document.isHandOpened
+                && !LampWritingWorkspaceLayout.isDocumentName(document.relativePath)
+                && !new.contains(where: { $0.id == document.id }) {
+                observations.release(document.url)
+            }
+        }
         hostRevision += 1
         store(new)
     }
@@ -7478,7 +7514,7 @@ final class WritingWorkspaceDocuments {
             let result = try write(submitted, document.url, workspace)
             observations?.save(
                 result.observed, publication: result.publication, document: document,
-                turn: turn, restoring: restoring != nil
+                turn: turn, restoring: restoring != nil, answering: force && document.hasExternalConflict
             )
             if failedOperationDocument == document.id { operationError = nil }
             if closed || restoring != nil {
@@ -8041,7 +8077,9 @@ struct WorkspaceRead: Sendable {
         var reopened: [WorkspaceTextFileSnapshot] = []
         if !known.isEmpty, let snapshots = try? companions.get() {
             let matched = Set(WorkspaceListing.matches(known, to: snapshots.map(\.url), in: workspace).values)
+            lazy var seen = Set((snapshots.map(\.url) + handOpened.map(\.url)).map(LampDocumentPublication.route))
             for (index, url) in known.enumerated() where !matched.contains(index) {
+                guard seen.insert(LampDocumentPublication.route(url)).inserted else { continue }
                 do {
                     let read = try WorkspaceTextFileStore.observeOpened(at: url, in: workspace)
                     if let text = read.text {

@@ -774,3 +774,89 @@ extension WorkspacePollReadTests {
         #expect(history.map(\.turnID) == [turn, nil])
     }
 }
+
+extension WorkspacePollReadTests {
+    @Test func aDownloadAtTheNewSpellingReopensNoAlias() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(f.root) else { return }
+        let new = f.root.appendingPathComponent("Outline.md")
+        try FileManager.default.moveItem(at: f.file, to: new)
+        let change = try await LampWritingDocumentStore.mergeDownloaded(
+            Data("B".utf8), modified: Date(timeIntervalSince1970: 3_000_000_000), at: new, fileManager: .default
+        )
+        try #require(change != nil)
+        let read = WorkspaceRead.of(f.root, handOpened: [], observing: f.editor.watchedURLs)
+        #expect(read.reopened.isEmpty)
+        let look = try f.editor.look(read, in: f.root, turn: f.turn, pageMayHoldTyping: { _ in false })
+        #expect(look.documents.map(\.relativePath) == ["Outline.md"])
+        #expect(look.documents.first?.id == "outline.md")
+        await f.observer.history.wait()
+    }
+
+    @Test func releasingAHandOpenedFileDropsPendingAndFutureDownloads() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let editor = WritingWorkspaceDocuments()
+        let observer = editor.observe(in: root)
+        let url = notes(in: root)[0].url
+        let file = try WorkspaceTextFileStore.openableSnapshot(at: url, in: root)
+        _ = editor.open(file, in: root, byHand: true, reconcileReviews: { _ in })
+        for body in ["B", "C"] {
+            let change = try await LampWritingDocumentStore.mergeDownloaded(
+                Data(body.utf8), modified: Date(timeIntervalSince1970: body == "B" ? 3_000_000_000 : 3_000_000_001),
+                at: url, fileManager: .default
+            )
+            try #require(change != nil)
+            if body == "B" {
+                #expect(observer.outstanding.contains(url))
+                editor.set([])
+            }
+            #expect(observer.outstanding.isEmpty)
+            #expect(observer.position(at: url) == nil)
+            let read = WorkspaceRead.of(root, handOpened: [], observing: editor.watchedURLs)
+            #expect(read.reopened.isEmpty)
+        }
+    }
+
+    @Test func aRecoveryCompletionDoesNotReverseAnObservedRewrite() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let created = try WorkspaceTextFileStore.createMarkdownDocument(
+            named: "Found", in: f.root, initialContents: "Recovered"
+        )
+        try Data("Changed".utf8).write(to: created.url)
+        let listing = try f.editor.account(f.read(), in: f.root, initialized: true, turn: f.turn)
+        f.editor.set(listing.documents)
+        let id = f.editor.open(created, in: f.root, byHand: false, reconcileReviews: { _ in })
+        #expect(id == "Found.md")
+        #expect(f.observer.position(at: created.url)?.text == "Changed")
+        let history = try await WorkspaceListing.history(for: "Found.md", in: f.root)
+        #expect(history.map(\.afterMarkdown) == ["Changed"])
+        _ = try await f.marks()
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func overlappingEditorsKeepOneTaggedEditButAnAliasRewriteIsNew() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let second = WorkspaceObservation(in: f.root)
+        second.open(try WorkspaceTextFileStore.openableSnapshot(at: f.file, in: f.root))
+        try f.write("B")
+        try f.poll(turn: nil)
+        second.accept(f.editor.all[0], text: "B", generation: 0, turn: f.turn)
+        #expect(try await f.history().map(\.turnID) == [f.turn])
+        guard WritingImportWorkspaceState.volumeIgnoresCase(f.root) else { return }
+        let alias = f.root.appendingPathComponent("Outline.md")
+        try FileManager.default.moveItem(at: f.file, to: alias)
+        try Data("A".utf8).write(to: alias)
+        try f.poll(turn: UUID())
+        try FileManager.default.moveItem(at: alias, to: f.file)
+        try f.write("B")
+        let next = UUID()
+        try f.poll(turn: next)
+        #expect(try await f.history().last?.turnID == next)
+        _ = try await f.marks()
+    }
+}

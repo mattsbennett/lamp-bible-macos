@@ -25,9 +25,8 @@ import LampBibleMacSupport
 /// how one window came to record the person's typing in another window as
 /// the agent's work, under whatever turn was running — which an undo of
 /// that turn then took away.
-/// Nothing here touches the main actor: the marks it would have made are
-/// returned as `ReviewChange`s for the caller to make, which is what lets a
-/// pass be one uninterrupted run.
+/// Undo waits for history and the live page before the file pass.
+/// The pass returns its review changes for the caller to apply.
 struct DevotionalAgentDraftReconciler {
     let workspace: URL
     let writingID: String
@@ -454,17 +453,20 @@ struct DevotionalAgentDraftReconciler {
     func undo(
         turns: [UUID],
         writing: String,
-        provider: String? = nil
+        provider: String? = nil,
+        readWriting: (@MainActor () async throws -> String)? = nil
     ) async throws -> Pass<UndoOutcome> {
         guard !turns.isEmpty else { return Pass(outcome: .nothingToPutBack) }
         if let reason = await WorkspaceHistoryWriter.writer(in: workspace).refusal(for: turns) {
             return Pass(outcome: .refused(reason))
         }
+        // A history reservation can outlast a burst of unreported typing.
+        let current = try await readWriting?() ?? writing
         // Anything the agent wrote and the poll has not picked up yet is
         // collected first, so it is in the history as its own change
         // rather than being overwritten by what follows with no record of
         // it having existed.
-        let (writing, adopting) = try adopted(writing, provider: provider)
+        let (writing, adopting) = try adopted(current, provider: provider)
         let before = try DevotionalAgentRevisionStore.stateBefore(turns: turns, in: workspace)
         let primary = DevotionalAgentRevisionStore.primaryDocumentPath
         let others = before.keys.filter { $0 != primary }.sorted()

@@ -3382,12 +3382,12 @@ struct DevotionalAgentWorkspaceView: View {
             do {
                 // Failing, nothing is undone and the editor keeps its text:
                 // the typing it holds is in no file yet.
-                try await takeInPageText(in: workspaceURL)
                 let pass = try await reconciler(for: workspaceURL).undo(
-                    turns: turns,
-                    writing: work.editorText,
-                    provider: activeProvider?.shortName
-                )
+                    turns: turns, writing: work.editorText, provider: activeProvider?.shortName
+                ) {
+                    try await takeInPageText(in: workspaceURL)
+                    return work.editorText
+                }
                 switch pass.outcome {
                 case .refused(let reason):
                     errorMessage = reason
@@ -4277,7 +4277,7 @@ struct DevotionalAgentRevisionHistoryView: View {
     ) -> (recovery: DevotionalAgentRevision?, restore: String?) {
         if snapshot == .before {
             let baseline = revision.beforeMarkdown
-            guard revision.kind == .recoveredTyping, baseline.utf8.contains(0) else { return (nil, baseline) }
+            guard revision.kind == .recoveredTyping || revision.kind == .conflictAnswer, baseline.utf8.contains(0) else { return (nil, baseline) }
             // Copy and Save read the after snapshot. Give them the baseline
             // for this export only, leaving both sides of the revision intact.
             let copy = DevotionalAgentRevision(
@@ -4286,7 +4286,9 @@ struct DevotionalAgentRevisionHistoryView: View {
             )
             return (copy, nil)
         }
-        guard revision.kind == .recoveredTyping else { return (nil, revision.afterMarkdown) }
+        guard revision.kind == .recoveredTyping ||
+                (revision.kind == .conflictAnswer && revision.afterMarkdown.utf8.contains(0))
+        else { return (nil, revision.afterMarkdown) }
         return (revision, revision.afterMarkdown.utf8.contains(0) ? nil : revision.afterMarkdown)
     }
 

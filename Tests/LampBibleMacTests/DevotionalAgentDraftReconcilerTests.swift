@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import LampBibleMacSupport
 import LampCore
 import Testing
@@ -777,5 +778,132 @@ extension DevotionalAgentDraftReconcilerTests {
         release.open()
         #expect(try await f.history().map(\.afterMarkdown) == ["B", "C", "D"])
         _ = try await f.marks()
+    }
+}
+
+extension DevotionalAgentDraftReconcilerTests {
+    @Test func undoReadsTheLiveWritingAfterTheHistoryWait() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await changedDraft(f)
+        let writer = f.observer.history
+        let reached = CompanionWriteGate(), release = CompanionWriteGate()
+        writer.waiting = { reached.open() }
+        defer { writer.waiting = nil }
+        writer.reserve { await release.wait() }
+        var page = "The agent's"
+        let undo = Task {
+            try await reconciler(f.root).undo(turns: [f.turn], writing: page) {
+                let text = page
+                _ = try await reconciler(f.root).synchronize(writing: text)
+                return text
+            }
+        }
+        await reached.wait()
+        page = "Typed during the wait"
+        release.open()
+        #expect(try await undo.value.outcome == .restored("Mine"))
+        #expect(try history(in: f.root).first?.beforeMarkdown == page)
+    }
+
+    @Test func eachTurnThatSawTheUnreadableRouteIsObstructed() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try Data([0]).write(to: f.file)
+        let later = UUID()
+        for turn in [nil, f.turn, later] { try f.poll(turn: turn) }
+        for turn in [f.turn, later] {
+            #expect(await f.observer.history.refusal(for: [turn]) != nil)
+        }
+        try f.write("Changed")
+        try f.poll(turn: nil)
+        for turn in [f.turn, later] {
+            #expect(await f.observer.history.refusal(for: [turn]) != nil)
+        }
+    }
+
+    @Test func conflictSnapshotsWithNullCanBeExported() {
+        let answer = DevotionalAgentRevision(kind: .conflictAnswer, beforeMarkdown: "a\0b", afterMarkdown: "c\0d")
+        let before = DevotionalAgentRevisionHistoryView.versionActions(for: answer, snapshot: .before)
+        let after = DevotionalAgentRevisionHistoryView.versionActions(for: answer, snapshot: .after)
+        #expect(before.restore == nil && before.recovery?.afterMarkdown == "a\0b")
+        #expect(after.restore == nil && after.recovery?.afterMarkdown == "c\0d")
+    }
+
+    @Test(arguments: ["use", "keep", "remove", "failure", "late", "backup", "staged", "invalid"])
+    func conflictAnswersProtectTheLastTyping(_ mode: String) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let id = "outline.md"
+        f.editor.takeFromSurface("Mine", in: id)
+        if mode == "remove" {
+            _ = try await LampWritingDocumentStore.removeDownloaded(at: f.file, fileManager: .default)
+        } else {
+            try await f.install("B")
+        }
+        let look = try f.editor.look(f.read(), in: f.root, turn: f.turn, pageMayHoldTyping: { _ in false })
+        f.editor.set(look.documents)
+        try #require(f.editor.all.first?.hasExternalConflict == true)
+        let writer = f.observer.history
+        await writer.wait()
+        let reached = CompanionWriteGate(), release = CompanionWriteGate(), finished = CompanionWriteGate()
+        writer.waiting = { reached.open() }
+        writer.reserve { await release.wait() }
+        var page = "Mine"
+        var reads = 0
+        let files = WorkspaceRecoveryFiles(
+            workspace: f.root, writingID: "w", localRoot: ["backup", "staged"].contains(mode) ? f.root.appendingPathComponent("copies") : nil
+        )
+        defer { writer.waiting = nil; writer.beforeWrite = nil }
+        withObservationTracking {
+            _ = f.editor.operationError
+        } onChange: {
+            Task { @MainActor in finished.open() }
+        }
+        f.editor.answerConflict(
+            id, ["keep", "invalid"].contains(mode) ? .keepMine : .useFile, recovery: files,
+            afterPageText: { action in
+                reads += 1
+                f.editor.takeFromSurface(page, in: id)
+                action()
+                if reads == 2 { finished.open() }
+            }, afterReadBack: { $0() },
+            refresh: { Issue.record("Unexpected refresh"); finished.open() },
+            useFile: { id in f.editor.acceptExternal(id); finished.open() },
+            keepMine: { _ in
+                _ = f.editor.save(f.editor.all[0], in: f.root, closed: false, force: true)
+                finished.open()
+            }
+        )
+        await reached.wait()
+        #expect(reads == 0)
+        page = mode == "invalid" ? "Late\0typing" : "Late typing"
+        writer.beforeWrite = {
+            if mode == "failure" || mode == "backup" { throw CocoaError(.fileWriteNoPermission) }
+            if mode == "late" { page = "Even later" }
+        }
+        release.open()
+        await finished.wait()
+        await writer.wait()
+        if ["failure", "late", "invalid"].contains(mode) {
+            #expect(f.editor.all.first?.hasExternalConflict == true)
+            #expect(f.editor.all.first?.text == page)
+            if mode != "late" {
+                #expect(f.editor.operationError != nil)
+                #expect(try await f.history().map(\.kind) == [.incomingChange])
+            }
+            return
+        }
+        #expect(f.editor.all.first?.hasExternalConflict != true)
+        if mode == "backup" {
+            let copies = await files.copies(for: id, report: { Issue.record(Comment(rawValue: $0)) })
+            #expect(try await copies.first?.load().afterMarkdown == page)
+            return
+        }
+        let records = try await f.history()
+        #expect(records.map(\.kind) == [.incomingChange, .conflictAnswer])
+        #expect(records.last?.turnID == nil)
+        #expect(records.last?.beforeMarkdown == (mode == "keep" ? "B" : page))
+        #expect(records.last?.afterMarkdown == (mode == "keep" ? page : mode == "remove" ? "" : "B"))
     }
 }

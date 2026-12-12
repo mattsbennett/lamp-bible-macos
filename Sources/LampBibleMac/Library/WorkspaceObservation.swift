@@ -83,9 +83,9 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         // one has an editor. At the top level also watch for new companions.
         let companion = !change.route.dropFirst(prefix.count).contains(UInt8(ascii: "/"))
             && LampWritingWorkspaceLayout.isDocumentName(change.url.lastPathComponent)
-        guard companion || lock.withLock({ watched.contains(change.route) }) else { return nil }
-        let bodies = WorkspaceBodies(change.before.data, change.installed)
         let older: WorkspaceBodies? = lock.withLock {
+            guard companion || watched.contains(change.route) else { return nil }
+            let bodies = WorkspaceBodies(change.before.data, change.installed)
             pending[change.route, default: []].append(Change(
                 id: change.id, url: change.url, generation: change.generation, source: change.source, bodies: bodies
             ))
@@ -100,6 +100,14 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
     func watch(_ url: URL) {
         let route = LampDocumentPublication.route(url)
         _ = lock.withLock { watched.insert(route) }
+    }
+
+    func stopWatching(_ route: Data) {
+        let removed = lock.withLock {
+            watched.remove(route)
+            return pending.removeValue(forKey: route)
+        }
+        withExtendedLifetime(removed) {}
     }
 
     // A file may have both arrived and gone between two listings.
@@ -319,9 +327,16 @@ final class WorkspaceObservation {
     }
 
     func failed(_ url: URL, turn: UUID?) {
-        if unreadable.updateValue(url, forKey: LampDocumentPublication.route(url)) == nil {
-            history.obstruct(url, turn: turn)
-        }
+        unreadable[LampDocumentPublication.route(url)] = url
+        history.obstruct(url, turn: turn)
+    }
+
+    func release(_ url: URL) {
+        let route = routes[url] ?? LampDocumentPublication.route(url)
+        publications.stopWatching(route)
+        positions[route] = nil
+        unreadable[route] = nil
+        routes = routes.filter { $0.value != route }
     }
 
     private func advance(_ url: URL, text: String?, generation: UInt64) {
@@ -340,7 +355,7 @@ final class WorkspaceObservation {
     /// installation made by the writer. A refusal has just the first part.
     func save(
         _ observed: LampDocumentPublication.Observation, publication: LampDocumentPublication?,
-        document: DevotionalWorkspaceEditorDocument, turn: UUID?, restoring: Bool = false
+        document: DevotionalWorkspaceEditorDocument, turn: UUID?, restoring: Bool = false, answering: Bool = false
     ) {
         let before = observed.data.flatMap(WorkspaceTextFileStore.editableText)
         guard observed.data == nil || before != nil else {
@@ -350,12 +365,25 @@ final class WorkspaceObservation {
         accept(document, text: before, generation: observed.generation, turn: turn)
         guard let publication, let text = publication.installed.flatMap(WorkspaceTextFileStore.editableText) else { return }
         advance(document.url, text: text, generation: publication.generation)
-        if let path = document.revisionPath, !Self.same(before, text) {
+        if !answering, let path = document.revisionPath, !Self.same(before, text) {
             record([.init(.init(kind: restoring ? .restoration : .userEdit, before: before ?? "", after: text), path: path)])
         }
     }
 
-    private static func same(_ a: String?, _ b: String?) -> Bool {
+    func trashed(
+        _ document: DevotionalWorkspaceEditorDocument, publication: LampDocumentPublication, turn: UUID?
+    ) async {
+        // Consume the locked preimage and the deletion together. A later
+        // poll starts after Trash, even if another file now has this name.
+        accept(document, text: nil, generation: publication.generation, turn: turn)
+        _ = AgentDeclaredWrites.take([document.url.standardizedFileURL.path], in: workspace)
+        guard let path = document.revisionPath,
+              let text = publication.before.data.flatMap(WorkspaceTextFileStore.editableText),
+              !text.isEmpty else { return }
+        try? await history.record([.init(.init(kind: .userEdit, before: text, after: ""), path: path)]).value
+    }
+
+    static func same(_ a: String?, _ b: String?) -> Bool {
         switch (a, b) {
         case (nil, nil): return true
         case let (a?, b?): return a.utf8.elementsEqual(b.utf8)

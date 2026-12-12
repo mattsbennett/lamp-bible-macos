@@ -3,27 +3,36 @@ import Testing
 @testable import LampBibleMac
 import LampBibleMacSupport
 
-/// How the editor records the removal of one of a writing's documents.
+@MainActor
 struct WorkspaceDocumentTrashTests {
-    /// Saved first, a document's removal is the writer's, under no turn, so
-    /// an undo of a turn running meanwhile finds nothing of the turn's here.
-    @Test func aSavedDocumentRecordsOnlyItsRemovalAsTheWriters() {
-        #expect(WorkspaceDocumentDeletion.revisions(persisted: "Saved.", onDisk: "Saved.") == [
-            .init(kind: .userEdit, before: "Saved.", after: "", isTheTurns: false),
-        ])
-    }
-
-    /// The file moved on unseen under a clean document: that change is
-    /// recorded as a save records it, and the file goes as it is.
-    @Test func aFileThatMovedOnUnseenIsRecordedBeforeItsRemoval() {
-        #expect(WorkspaceDocumentDeletion.revisions(persisted: "Saved.", onDisk: "Rewritten.") == [
-            .init(kind: .agentEdit, before: "Saved.", after: "Rewritten.", isTheTurns: true),
-            .init(kind: .userEdit, before: "Rewritten.", after: "", isTheTurns: false),
-        ])
-    }
-
-    /// An empty file goes with nothing to record of its removal.
-    @Test func anEmptyFileRecordsNoRemoval() {
-        #expect(WorkspaceDocumentDeletion.revisions(persisted: "", onDisk: "").isEmpty)
+    @Test(arguments: ["saved", "external", "download", "empty"])
+    func trashConsumesThePreimageOnlyOnce(_ mode: String) async throws {
+        let f = try ObservationFixture(mode == "empty" ? "" : "A")
+        defer { f.remove() }
+        if mode == "download" { try await f.install("B") }
+        if mode == "external" { try f.write("B") }
+        let document = f.editor.all[0]
+        f.editor.set([])
+        let change = try await WorkspaceTextFileStore.moveToTrash(f.file, in: f.root) {
+            try FileManager.default.removeItem(at: $0)
+        }
+        await f.observer.trashed(document, publication: change, turn: f.turn)
+        #expect(f.observer.outstanding.isEmpty)
+        try f.poll(turn: UUID())
+        let history = try await f.history()
+        switch mode {
+        case "empty":
+            #expect(history.isEmpty)
+        case "saved":
+            #expect(history.map(\.kind) == [.userEdit])
+            #expect(history.last?.beforeMarkdown == "A")
+        default:
+            #expect(history.map(\.kind) == [mode == "download" ? .incomingChange : .agentEdit, .userEdit])
+            #expect(history.first?.beforeMarkdown == "A")
+            #expect(history.first?.turnID == (mode == "download" ? nil : f.turn))
+            #expect(history.last?.beforeMarkdown == "B")
+        }
+        #expect(history.last?.turnID == nil)
+        _ = try await f.marks()
     }
 }
