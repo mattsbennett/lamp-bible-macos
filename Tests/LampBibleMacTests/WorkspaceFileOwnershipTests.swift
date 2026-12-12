@@ -41,6 +41,13 @@ struct WorkspaceFileOwnershipTests {
 
     private static let surfaces: [Surface] = [
         Surface(
+            label: "WorkspaceRecoveryHistory",
+            file: "Sources/LampBibleMac/Library/WorkspaceExit.swift",
+            declaration: "enum WorkspaceRecoveryHistory",
+            publicOnly: false,
+            outsideTheOwner: [:]
+        ),
+        Surface(
             label: "DevotionalAgentWorkspaceStore",
             file: "Sources/LampBibleMac/Library/DevotionalAgentWorkspaceView.swift",
             declaration: "enum DevotionalAgentWorkspaceStore",

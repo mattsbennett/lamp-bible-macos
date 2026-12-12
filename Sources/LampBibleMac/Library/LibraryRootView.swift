@@ -96,6 +96,7 @@ struct LibraryRootView: View {
     /// because they chose "Ask Each Time".
     @State private var externalBibleRequest: ExternalBibleRequest?
     @State private var showingImporter = false
+    @State private var showingRecoveryCopies = false
     @State private var showingStudyDataImporter = false
     @State private var readerTabs = ReaderTabCollection()
     @State private var hasRestoredReaderTabs = false
@@ -338,6 +339,16 @@ struct LibraryRootView: View {
                 .scrollContentBackground(.hidden)
 
                 Button {
+                    showingRecoveryCopies = true
+                } label: {
+                    Label("Recovery Copies…", systemImage: "clock.arrow.circlepath")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal)
+                .help("Recover unsaved text or copies of writings no longer in the library")
+
+                Button {
                     openWindow(id: "add-to-library")
                 } label: {
                     Label("Import or Create…", systemImage: "plus.square.on.square")
@@ -353,6 +364,12 @@ struct LibraryRootView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        .sheet(isPresented: $showingRecoveryCopies) {
+            WorkspaceRecoverySheet(source: .library(
+                root: model.writingRecoveryRoot,
+                existingWritingIDs: model.devotionals.filter(\.isEditable).map(\.id)
+            ), queue: model.writingRecoveries)
+        }
         .focusedValue(\.installModuleAction, { showingImporter = true })
         .focusedValue(\.importStudyDataAction, { showingStudyDataImporter = true })
         // ⌘T opens a tab in the pane being used, which is what it means

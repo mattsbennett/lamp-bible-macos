@@ -509,6 +509,20 @@ final class LibraryModel: ObservableObject {
 
     /// Where the helper's descriptor is published, or nil for none.
     private let agentApplicationSupportURL: URL?
+
+    lazy var writingRecoveries = WorkspaceRecoveryQueue(writes: .shared) { [weak self] message in
+        self?.errorMessage = message
+        NSLog("%@", message)
+    }
+
+    /// Local to this Mac, independent of the writing's workspace and sync.
+    var writingRecoveryRoot: URL? {
+        agentApplicationSupportURL.map {
+            LampAgentDescriptorStore.directoryURL(inApplicationSupport: $0)
+                .appendingPathComponent("Writing Recovery", isDirectory: true)
+        }
+    }
+
     /// The switch as last worked out; nil until it first is.
     private var lastAIFeaturesEnabled: Bool?
     private var aiFeaturesObserver: NSObjectProtocol?

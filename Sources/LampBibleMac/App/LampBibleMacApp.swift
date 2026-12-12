@@ -116,10 +116,42 @@ final class LampAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Answers once. Both the last write landing and the deadline can arrive,
     /// and replying twice is a programming error AppKit complains about.
+    @MainActor
     private func reply(to sender: NSApplication) {
         guard !hasReplied else { return }
         hasReplied = true
+        // The last window may already be closed. Keep the text until the
+        // clipboard accepts it or the writer explicitly gives it up.
+        if let text = libraryModel?.writingRecoveries.textForQuit {
+            Self.offerCopyBeforeQuit(ask: { failed in
+                let alert = NSAlert()
+                alert.messageText = failed
+                    ? "Lamp couldn’t copy your edits to the clipboard."
+                    : "Lamp couldn’t save all recovery copies."
+                alert.informativeText = "Edits held in memory may be lost when Lamp quits. You can copy them and paste them into another app."
+                alert.addButton(withTitle: failed ? "Retry Copy and Quit" : "Copy Text and Quit")
+                alert.addButton(withTitle: "Quit Without Copying")
+                return alert.runModal()
+            }, copy: {
+                NSPasteboard.general.clearContents()
+                return NSPasteboard.general.setString(text, forType: .string)
+            })
+        }
         sender.reply(toApplicationShouldTerminate: true)
+    }
+
+    @MainActor
+    static func offerCopyBeforeQuit(ask: (Bool) -> NSApplication.ModalResponse, copy: () -> Bool) {
+        var failed = false
+        while true {
+            switch ask(failed) {
+            case .alertSecondButtonReturn: return
+            case .alertFirstButtonReturn:
+                if copy() { return }
+                failed = true
+            default: continue
+            }
+        }
     }
 }
 

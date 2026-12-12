@@ -1689,8 +1689,8 @@ enum DevotionalAgentWorkspaceFiles {
 
     /// The writing's other files, beside its draft, as the editor's tabs and
     /// the reading view list them.
-    static func companions(in workspaceURL: URL) throws -> [WorkspaceTextFileSnapshot] {
-        try WorkspaceTextFileStore.snapshots(in: workspaceURL, excludingFilenames: notCompanionFilenames)
+    static func companions(in workspaceURL: URL, excluding creating: Set<String> = []) throws -> [WorkspaceTextFileSnapshot] {
+        try WorkspaceTextFileStore.snapshots(in: workspaceURL, excludingFilenames: notCompanionFilenames.union(creating))
     }
 }
 

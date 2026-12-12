@@ -290,6 +290,179 @@ private struct DevotionalRevisionHistoryRequest: Identifiable {
     let revisions: [DevotionalAgentRevision]
 }
 
+struct WorkspaceRecoverySheet: View {
+    enum Source {
+        case writing(WorkspaceRecoveryFiles, WritingWorkspaceDocuments, (WorkspaceTextFileSnapshot) -> Void)
+        case library(root: URL?, existingWritingIDs: [String])
+    }
+    let source: Source
+    let queue: WorkspaceRecoveryQueue
+
+    private var inLibrary: Bool {
+        if case .library = source { return true }
+        return false
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var copies: [WorkspaceRecoveryFiles.Entry]?
+    @State private var loading = false
+    @State private var issues: [String] = []
+    @State private var selected: DevotionalAgentRevision?
+    @State private var filename = ""
+    @State private var saving = false
+    @State private var saveError: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Recovery Copies").font(.title2.bold())
+                    Text(inLibrary
+                         ? "Edits held in memory and copies of writings no longer in the library."
+                         : "Unsaved edits kept on this Mac for this writing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(.lampProminent)
+            }
+            .padding(16)
+            Divider()
+            if !issues.isEmpty {
+                ScrollView {
+                    Text(issues.joined(separator: "\n")).font(.caption).textSelection(.enabled)
+                }
+                .frame(maxHeight: 72)
+                .padding(.horizontal, 16)
+            }
+            if let copies {
+                if copies.isEmpty {
+                    ContentUnavailableView("No Recovery Copies", systemImage: "clock.arrow.circlepath")
+                } else {
+                    List(copies) { copy in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(copy.resolvedDocumentPath).font(.headline)
+                                Spacer()
+                                Text(copy.effectiveDate.formatted(date: .abbreviated, time: .standard))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if inLibrary {
+                                Text("Writing ID: \(copy.writingID)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if copy.url == nil {
+                                Text("Held in memory. Copy this text before quitting.").font(.caption)
+                            }
+                            Text(copy.preview).font(.callout).lineLimit(3)
+                            HStack {
+                                Spacer()
+                                Button("Copy Text") {
+                                    load(copy) { revision in
+                                        Self.copyText(revision, issues: &issues) { text in
+                                            NSPasteboard.general.clearContents()
+                                            return NSPasteboard.general.setString(text, forType: .string)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.lampSecondary)
+                                if !inLibrary {
+                                    Button("Save as New Document…") {
+                                        load(copy) { revision in
+                                            filename = ""
+                                            saveError = nil
+                                            selected = revision
+                                        }
+                                    }
+                                    .buttonStyle(.lampProminent)
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.vertical, 7)
+                    }
+                    .listStyle(.inset)
+                }
+            } else {
+                ProgressView().frame(maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 680, minHeight: 480)
+        .disabled(loading)
+        .interactiveDismissDisabled(loading)
+        .task {
+            switch source {
+            case .writing(let files, _, _):
+                copies = await queue.copies(for: files) {
+                    await files.copies { issues.append($0) }
+                }
+            case .library(let root, let ids):
+                copies = await queue.copies {
+                    await WorkspaceRecoveryFiles.orphanedCopies(
+                        under: root, existingWritingIDs: ids
+                    ) { issues.append($0) }
+                }
+            }
+        }
+        .sheet(item: $selected) { copy in
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Save as New Document").font(.title2.bold())
+                TextField("Filename", text: $filename, prompt: Text("Recovered.md"))
+                if copy.afterMarkdown.utf8.contains(0) {
+                    Text("The new document will omit null characters (U+0000). The recovery copy will keep them.")
+                }
+                if let saveError { Text(saveError).font(.callout) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { selected = nil }.keyboardShortcut(.cancelAction)
+                    Button("Save") { save(copy) }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.lampProminent)
+                        .disabled(WorkspaceTextFileStore.normalizedMarkdownFilename(filename) == nil)
+                }
+            }
+            .padding(20)
+            .frame(width: 460)
+            .disabled(saving)
+            .interactiveDismissDisabled(saving)
+        }
+    }
+
+    static func copyText(
+        _ revision: DevotionalAgentRevision, issues: inout [String], write: (String) -> Bool
+    ) {
+        let message = "Couldn’t copy \(revision.resolvedDocumentPath) to the clipboard. Your recovery copy is still here. Try Copy Text again."
+        issues.removeAll { $0 == message }
+        if !write(revision.afterMarkdown) { issues.insert(message, at: 0) }
+    }
+
+    private func load(_ entry: WorkspaceRecoveryFiles.Entry, use: @escaping (DevotionalAgentRevision) -> Void) {
+        loading = true
+        Task {
+            defer { loading = false }
+            do { use(try await entry.load()) }
+            catch { issues.append(error.localizedDescription) }
+        }
+    }
+
+    private func save(_ copy: DevotionalAgentRevision) {
+        guard case .writing(let files, let documents, let open) = source else { return }
+        saving = true
+        documents.createFromRecovery(copy, named: filename, in: files.workspace, writes: .shared) { result in
+            saving = false
+            switch result {
+            case .success(let snapshot):
+                selected = nil
+                open(snapshot)
+                dismiss()
+            case .failure(let error):
+                saveError = error.localizedDescription
+            }
+        }
+    }
+}
+
 private struct NewWorkspaceMarkdownDocumentSheet: View {
     let create: (String) -> String?
 
@@ -1071,10 +1244,13 @@ struct DevotionalEditorView: View, Equatable {
     @State private var hoveredTabBarButton: String?
     @State private var workspaceIsAvailable = false
     @State private var workspaceDocumentsInitialized = false
-    /// Why the last attempt to open a workspace file failed. Not a document's
-    /// own error, because the file never became one.
-    @State private var workspaceDocumentError: String?
+    /// A failed workspace operation can leave the active document clean.
+    private var workspaceDocumentError: String? {
+        get { workspace.operationError }
+        nonmutating set { workspace.operationError = newValue }
+    }
     @State private var revisionHistoryRequest: DevotionalRevisionHistoryRequest?
+    @State private var showingRecoveryCopies = false
     @State private var showingNewWorkspaceDocument = false
 
     /// Visual editing is deliberately the approachable default; Markdown is the
@@ -1149,7 +1325,7 @@ struct DevotionalEditorView: View, Equatable {
     @State private var requestedEditorMode: DevotionalEditorMode?
     /// Counts surface requests, so only the latest one's read switches.
     @State private var modeRequest = 0
-    /// Set as the way out begins (`saveReportedOnTheWayOut`): the page's text
+    /// Set as the way out begins: the page's text
     /// is being taken, and nothing after should wait on the page for it again.
     @State private var isLeaving = false
     /// What this editor claims: the writing asked for, once the library has
@@ -1767,13 +1943,7 @@ struct DevotionalEditorView: View, Equatable {
             // Quitting saves what the page has reported at once, then waits
             // on the page's text and saves what that brings, counted from
             // before the read (`LampPendingWrites.leave`).
-            LampPendingWrites.shared.register(pendingWritesID) {
-                LampPendingWrites.shared.leave(
-                    saveReported: saveReportedOnTheWayOut,
-                    whenPageTextIsIn: { afterPageText($0) },
-                    saveWhatArrived: saveWhatArrived
-                )
-            }
+            LampPendingWrites.shared.register(pendingWritesID) { leaveEditor() }
         }
         .onDisappear {
             // The closure holds this view's state, which holds the opener.
@@ -1792,25 +1962,20 @@ struct DevotionalEditorView: View, Equatable {
             // What the page has reported is saved at once, so it never waits
             // on a page that stalls. What the page's last read brings is
             // saved once it is in, and the hold is given up after that save.
-            LampPendingWrites.shared.leave(
-                saveReported: saveReportedOnTheWayOut,
-                whenPageTextIsIn: { afterPageText($0) },
-                saveWhatArrived: {
-                    await saveWhatArrived()
-                    // And after the save queued behind one in flight
-                    // (`flushPendingSaves`), which reads the hold's mark of
-                    // a Delete here as every save does. Given up, the hold
-                    // keeps that mark for any save still to come.
-                    for _ in 0..<1_200
-                    where savesQueuedOnTheWayOut > 0 || revisionRestoresBeingMade > 0 || status.saveState == .saving {
-                        try? await Task.sleep(for: .milliseconds(100))
-                    }
-                    // What it leaves unstored is said to a Share or Export
-                    // waiting on its way out.
-                    let kept = keepingAtLeaving || keepsBegun != keepsAtLeaving
-                    writingHold?.release(leaving: kept ? .newerCopy : leavingVerdict)
+            leaveEditor {
+                // And after the save queued behind one in flight
+                // when leaving, which reads the hold's mark of
+                // a Delete here as every save does. Given up, the hold
+                // keeps that mark for any save still to come.
+                for _ in 0..<1_200
+                where savesQueuedOnTheWayOut > 0 || revisionRestoresBeingMade > 0 || status.saveState == .saving {
+                    try? await Task.sleep(for: .milliseconds(100))
                 }
-            )
+                // What it leaves unstored is said to a Share or Export
+                // waiting on its way out.
+                let kept = keepingAtLeaving || keepsBegun != keepsAtLeaving
+                writingHold?.release(leaving: kept ? .newerCopy : leavingVerdict)
+            }
         }
         #if DEBUG || LAMP_MEASURE
         .onAppear {
@@ -2069,6 +2234,11 @@ struct DevotionalEditorView: View, Equatable {
                 workspaceDocumentError: workspaceDocumentError,
                 isEditingVisually: isEditingVisually,
                 tryAgain: { keepEdits(over: $0) }
+            )
+        }
+        .sheet(isPresented: $showingRecoveryCopies) {
+            WorkspaceRecoverySheet(
+                source: .writing(recoveryFiles, workspace, openCreatedDocument), queue: model.writingRecoveries
             )
         }
     }
@@ -3336,6 +3506,7 @@ struct DevotionalEditorView: View, Equatable {
     private var toolbarActions: WritingEditorToolbarActions {
         WritingEditorToolbarActions(
             showHistory: { showActiveRevisionHistory() },
+            showRecoveryCopies: { showingRecoveryCopies = true },
             selectTab: { selectWorkspaceDocument($0) },
             newFile: { showingNewWorkspaceDocument = true },
             trash: { trashRequest = $0 },
@@ -4789,44 +4960,40 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func saveDirtyWorkspaceDocuments() {
-        let documentIDs = workspaceDocuments
-            .filter { $0.isDirty && !$0.hasExternalConflict }
-            .map(\.id)
-        for documentID in documentIDs {
-            saveWorkspaceDocument(documentID)
-        }
+        workspace.saveDirty { saveWorkspaceDocument($0) }
     }
 
     private func createWorkspaceDocument(named proposedName: String) -> String? {
         do {
-            let needsDevotionalRecord = !model.devotionals.contains { isThisWriting($0) }
-            let snapshot = try WorkspaceTextFileStore.createMarkdownDocument(
-                named: proposedName,
-                in: workspaceURL
-            )
-            if !workspaceDocuments.contains(where: { $0.id == snapshot.id }) {
-                workspaceDocuments.append(DevotionalWorkspaceEditorDocument(
-                    url: snapshot.url,
-                    text: snapshot.contents,
-                    persistedText: snapshot.contents
-                ))
-                workspaceDocuments.sort {
-                    $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
-                }
-            }
-            workspaceIsAvailable = true
-            workspaceDocumentsInitialized = true
-            selectWorkspaceDocument(snapshot.id)
-            if needsDevotionalRecord {
-                // The library requires one authored field for a durable record.
-                // A neutral title keeps an outline-first workspace reachable
-                // without pretending the companion filename is the talk title.
-                if !hasSavableContent { title = "Untitled" }
-                save()
-            }
+            let snapshot = try WorkspaceTextFileStore.createMarkdownDocument(named: proposedName, in: workspaceURL)
+            openCreatedDocument(snapshot)
             return nil
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    private func openCreatedDocument(_ snapshot: WorkspaceTextFileSnapshot) {
+        let needsDevotionalRecord = !model.devotionals.contains { isThisWriting($0) }
+        if !workspaceDocuments.contains(where: { $0.id == snapshot.id }) {
+            workspaceDocuments.append(DevotionalWorkspaceEditorDocument(
+                url: snapshot.url,
+                text: snapshot.contents,
+                persistedText: snapshot.contents
+            ))
+            workspaceDocuments.sort {
+                $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+            }
+        }
+        workspaceIsAvailable = true
+        workspaceDocumentsInitialized = true
+        selectWorkspaceDocument(snapshot.id)
+        if needsDevotionalRecord {
+            // The library requires one authored field for a durable record.
+            // A neutral title keeps an outline-first workspace reachable
+            // without pretending the companion filename is the talk title.
+            if !hasSavableContent { title = "Untitled" }
+            save()
         }
     }
 
@@ -4865,10 +5032,7 @@ struct DevotionalEditorView: View, Equatable {
         if let documentID = request.documentID {
             guard let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }),
                   workspaceDocuments[index].text != markdown else { return }
-            workspaceDocuments[index].text = markdown
-            workspaceDocuments[index].externalText = nil
-            workspaceDocuments[index].wasRemovedExternally = false
-            saveWorkspaceDocument(documentID, force: true, changeKind: .restoration)
+            saveWorkspaceDocument(documentID, restoring: markdown)
             return
         }
 
@@ -5233,92 +5397,48 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func saveWorkspaceDocument(
-        _ documentID: String,
-        force: Bool = false,
-        changeKind: DevotionalAgentRevisionKind = .userEdit
+        _ documentID: String, force: Bool = false, restoring: String? = nil
     ) {
-        guard let index = workspaceDocuments.firstIndex(where: { $0.id == documentID }) else {
-            return
-        }
-        let submittedText = workspaceDocuments[index].text
-        let fileURL = workspaceDocuments[index].url
-        let persistedText = workspaceDocuments[index].persistedText
-
-        do {
-            let fileExists = FileManager.default.fileExists(atPath: fileURL.path)
-            let diskText = fileExists
-                ? try String(contentsOf: fileURL, encoding: .utf8)
-                : nil
-            if !force {
-                guard let diskText else {
-                    workspaceDocuments[index].wasRemovedExternally = true
-                    workspaceDocuments[index].errorMessage = nil
-                    return
-                }
-                if diskText != persistedText, diskText != submittedText {
-                    workspaceDocuments[index].externalText = diskText
-                    workspaceDocuments[index].errorMessage = nil
-                    return
-                }
-            }
-
-            try WorkspaceTextFileStore.writeOpened(
-                submittedText,
-                to: fileURL,
-                in: workspaceURL
+        guard let document = workspaceDocuments.first(where: { $0.id == documentID }) else { return }
+        guard let saved = workspace.save(
+            document, in: workspaceURL, closed: closedTabs.contains(documentID),
+            force: force, restoring: restoring
+        ) else { return }
+        let submittedText = saved.text
+        let persistedText = document.persistedText
+        carryReviewMarks(ofDocument: documentID, to: submittedText, from: persistedText)
+        // An edit of a companion document is an edit of the writing: one
+        // deleted on another device is put back with it, as an edit of
+        // its text would (decision 9), or the next sync would take the
+        // document again with the writing.
+        if isGoneElsewhere { save() }
+        // What this save's own copy of the document is proof of. The
+        // writing's save settles the prose's; nothing settled a
+        // document's, so a restore made in one stayed owed for ever.
+        if let document = workspaceDocuments.first(where: { $0.id == documentID }),
+           let name = reviewDocumentName(of: document) {
+            settleOwedRestores(
+                in: submittedText,
+                for: WritingReviewKey(writingID: identifier, document: name),
+                held: submittedText
             )
-            guard let savedIndex = workspaceDocuments.firstIndex(where: {
-                $0.id == documentID
-            }) else { return }
-            if closedTabs.contains(documentID) {
-                // A closed tab is shown while it has unsaved text, so the
-                // rank changes with this save: the editor draws it.
-                workspaceDocuments[savedIndex].persistedText = submittedText
-                workspaceDocuments[savedIndex].externalText = nil
-                workspaceDocuments[savedIndex].wasRemovedExternally = false
-                workspaceDocuments[savedIndex].errorMessage = nil
-            } else {
-                workspace.takeSaved(submittedText, in: documentID)
-            }
-            carryReviewMarks(ofDocument: documentID, to: submittedText, from: persistedText)
-            // An edit of a companion document is an edit of the writing: one
-            // deleted on another device is put back with it, as an edit of
-            // its text would (decision 9), or the next sync would take the
-            // document again with the writing.
-            if isGoneElsewhere { save() }
-            // What this save's own copy of the document is proof of. The
-            // writing's save settles the prose's; nothing settled a
-            // document's, so a restore made in one stayed owed for ever.
-            if let document = workspaceDocuments.first(where: { $0.id == documentID }),
-               let name = reviewDocumentName(of: document) {
-                settleOwedRestores(
-                    in: submittedText,
-                    for: WritingReviewKey(writingID: identifier, document: name),
-                    held: submittedText
-                )
-            }
-
-            guard supportsRevisionHistory(fileURL) else { return }
-            // The document is saved and the tab already says so. Its history is
-            // written after the fact, off the main actor, because walking the
-            // revision folder is the slowest thing a save does and the writer is
-            // typing the next sentence by now.
-            recordWorkspaceRevisions(
-                savedRevisions(
-                    persisted: persistedText,
-                    onDisk: diskText,
-                    submitted: submittedText,
-                    changeKind: changeKind
-                ),
-                documentPath: documentID,
-                failureNote: "Saved, but revision history could not be updated"
-            )
-        } catch {
-            guard let failedIndex = workspaceDocuments.firstIndex(where: {
-                $0.id == documentID
-            }) else { return }
-            workspaceDocuments[failedIndex].errorMessage = error.localizedDescription
         }
+
+        guard supportsRevisionHistory(document.url) else { return }
+        // The document is saved and the tab already says so. Its history is
+        // written after the fact, off the main actor, because walking the
+        // revision folder is the slowest thing a save does and the writer is
+        // typing the next sentence by now.
+        recordWorkspaceRevisions(
+            savedRevisions(
+                persisted: persistedText,
+                onDisk: saved.previous,
+                submitted: submittedText,
+                changeKind: restoring == nil ? .userEdit : .restoration
+            ),
+            documentPath: documentID,
+            failureNote: "Saved, but revision history could not be updated"
+        )
     }
 
     private func acceptExternalWorkspaceDocument(_ documentID: String) {
@@ -5362,7 +5482,7 @@ struct DevotionalEditorView: View, Equatable {
                 }
             }
             let landing = WritingWorkspaceTabs.landing(afterClosing: documentID, shown: shownTabs)
-            workspaceDocuments.remove(at: index)
+            workspace.acceptExternal(documentID)
             closedTabs.remove(documentID)
             if selectedWorkspaceDocumentID == documentID {
                 navigate(to: landing ?? nil)
@@ -5397,13 +5517,7 @@ struct DevotionalEditorView: View, Equatable {
                 failureNote: "Revision history could not be updated"
             )
         }
-        workspaceDocuments[index].text = externalText
-        workspaceDocuments[index].persistedText = externalText
-        workspaceDocuments[index].externalText = nil
-        workspaceDocuments[index].errorMessage = nil
-        let textLength = (externalText as NSString).length
-        let caret = min(workspaceDocuments[index].selection.location, textLength)
-        workspaceDocuments[index].selection = NSRange(location: caret, length: 0)
+        workspace.acceptExternal(documentID)
     }
 
     @MainActor
@@ -5451,11 +5565,12 @@ struct DevotionalEditorView: View, Equatable {
             refreshWorkspaceDocuments()
             return
         }
+        let creating = self.workspace.creating
         let handOpened = workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) }
         Task {
             await workspacePoll.tick(
                 known: known,
-                readAway: { WorkspaceRead.of(workspace, handOpened: handOpened) },
+                readAway: { WorkspaceRead.of(workspace, handOpened: handOpened, excluding: creating) },
                 mayLook: { !editorIsGone && !diskLookWaitsOnPage && workspace == workspaceURL },
                 readHere: { readWorkspaceHere() },
                 look: { lookAtWorkspace(underTurn: agentChatTurn, pageTextIsIn: false, read: $0) }
@@ -5481,7 +5596,8 @@ struct DevotionalEditorView: View, Equatable {
     private func readWorkspaceHere() -> WorkspaceRead {
         WorkspaceRead.of(
             workspaceURL,
-            handOpened: workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) }
+            handOpened: workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) },
+            excluding: workspace.creating
         )
     }
 
@@ -6299,16 +6415,27 @@ struct DevotionalEditorView: View, Equatable {
         return .written(saved)
     }
 
-    /// Writes what is waiting, on the way out.
-    ///
-    /// Both autosaves wait before writing — 1.5 seconds for the writing, 0.9
-    /// for a workspace document — and both wait inside a `.task`, which is
-    /// cancelled when the view goes away. Closing the window or leaving the
-    /// editor inside that window therefore threw the last edit away, and
-    /// nothing else caught it.
-    ///
-    /// Quitting runs this too (`LampPendingWrites`), and waits for what it
-    /// starts: each write is counted before its task begins.
+    private var recoveryFiles: WorkspaceRecoveryFiles {
+        WorkspaceRecoveryFiles(workspace: workspaceURL, writingID: identifier, localRoot: model.writingRecoveryRoot)
+    }
+
+    private func leaveEditor(finished: @escaping () async -> Void = {}) {
+        isLeaving = true
+        workspace.exit.leave(
+            queue: model.writingRecoveries, documents: workspace, files: recoveryFiles,
+            save: { saveWorkspaceDocument($0) },
+            saveReported: flushPendingSaves,
+            whenPageTextIsIn: { afterPageText($0) },
+            saveProse: saveArrivedProse,
+            finished: {
+                retryOwedRecords()
+                await finished()
+            }
+        )
+    }
+
+    /// Start the writing's own save immediately. A save overtaken by typing
+    /// needs a counted follow-up because no autosave follows the editor out.
     private func flushPendingSaves() {
         if let newer = newerCopy {
             // Their edits are being kept, or could not be: try once more on
@@ -6340,9 +6467,6 @@ struct DevotionalEditorView: View, Equatable {
                 save()
             }
         }
-        if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
-            saveDirtyWorkspaceDocuments()
-        }
         // A restore whose writing is saved and whose record would not go
         // down needs no save of its own, so this is the last chance here
         // to write it — and what is still owed after that is left where
@@ -6351,27 +6475,9 @@ struct DevotionalEditorView: View, Equatable {
         retryOwedRecords()
     }
 
-    /// Writes what the page's last read brought, on the way out, after
-    /// `flushPendingSaves` has already saved what was reported.
-    ///
-    /// The companion files first: their saves are made in the call, and
-    /// nothing they need waits on the writing. Quitting gives up after five
-    /// seconds, and a Main Prose save still running could take that long.
-    ///
-    /// Then a save still running, or a keep of the edits as a copy, is waited
-    /// for, and only then is the writing asked whether it is dirty: when the
-    /// page brought nothing new, that save already wrote it all, and a second
-    /// would make a revision of the same words. `saveAndWait` makes the save
-    /// again if text arriving overtakes it, since no autosave follows on the
-    /// way out. Nothing is saved over a newer stored copy. A keep that failed,
-    /// while the page was read or as it was waited for, is tried once more,
-    /// since this editor holds the only copy of those edits; one still
-    /// running is left to finish. Then the records still owed, as
-    /// `flushPendingSaves` does.
-    private func saveWhatArrived() async {
-        if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
-            saveDirtyWorkspaceDocuments()
-        }
+    /// Wait for Main Prose only after the page's companion edits have been
+    /// saved or reserved for recovery. A keep may itself bring more text.
+    private func saveArrivedProse() async {
         for _ in 0..<1_200 where status.saveState == .saving || isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -6392,48 +6498,6 @@ struct DevotionalEditorView: View, Equatable {
         // the page and may bring text.
         for _ in 0..<1_200 where isKeepingEdits {
             try? await Task.sleep(for: .milliseconds(100))
-        }
-        // And companion text that came in while the writing was saving, and
-        // a conflict that came in meanwhile (history keeps one of a pair).
-        if workspaceDocuments.contains(where: { $0.isDirty && !$0.hasExternalConflict }) {
-            saveDirtyWorkspaceDocuments()
-        }
-        await fileConflictedEditsInHistory()
-        retryOwedRecords()
-    }
-
-    /// The way out's first step: what is reported is saved at once, and a
-    /// conflicted file's unsaved text begins going into its history at once,
-    /// counted so quitting waits on it, rather than after the page's text,
-    /// which a stalled page can hold up past quitting's five seconds.
-    private func saveReportedOnTheWayOut() {
-        isLeaving = true
-        flushPendingSaves()
-        LampPendingWrites.shared.begin()
-        Task {
-            await fileConflictedEditsInHistory()
-            LampPendingWrites.shared.end()
-        }
-    }
-
-    /// The writer's unsaved text in a file changed on disk, filed in that
-    /// file's history as theirs, on the way out. Such a file is not saved over
-    /// the disk's version unasked, and with the editor gone nobody is left to
-    /// choose: without this, words typed just before a conflict came in, such
-    /// as the moment Done was pressed, would be in no file and no history. As
-    /// a file the agent removed files them (`acceptExternalWorkspaceDocument`).
-    private func fileConflictedEditsInHistory() async {
-        let conflicted = workspaceDocuments.filter {
-            $0.hasExternalConflict && $0.text != $0.persistedText && supportsRevisionHistory($0.url)
-        }
-        for document in conflicted {
-            try? await DevotionalAgentRevisionHistory.shared.record(
-                kind: .userEdit,
-                documentPath: document.id,
-                before: document.persistedText,
-                after: document.text,
-                in: workspaceURL
-            )
         }
     }
 
@@ -6959,6 +7023,7 @@ fileprivate struct WritingWorkspaceMenuState: Equatable {
 /// editor holds the toolbar.
 fileprivate struct WritingEditorToolbarActions {
     var showHistory: () -> Void = {}
+    var showRecoveryCopies: () -> Void = {}
     var selectTab: (String?) -> Void = { _ in }
     var newFile: () -> Void = {}
     var trash: (String) -> Void = { _ in }
@@ -7172,6 +7237,9 @@ fileprivate struct WritingWorkspaceFilesMenuItems: View {
             Button("Move “\(trashable.title)” to Trash…", systemImage: "trash") { actions().trash(trashable.id) }
         }
         Divider()
+        Button("Recovery Copies…", systemImage: "clock.arrow.circlepath") {
+            actions().showRecoveryCopies()
+        }
         Button("Open Other File…", systemImage: "folder.badge.plus") {
             actions().openOtherFile()
         }
@@ -7566,6 +7634,80 @@ final class WritingProse {
 /// would otherwise be drawn for each report.
 @MainActor @Observable
 final class WritingWorkspaceDocuments {
+    let exit = WorkspaceExit()
+
+    // A look between publication on the file owner and opening the tab
+    // must not credit the recovered words to an assistant turn.
+    @ObservationIgnored private(set) var creating = Set<String>()
+
+    @discardableResult
+    func createFromRecovery(
+        _ copy: DevotionalAgentRevision, named name: String, in workspace: URL, writes: LampPendingWrites,
+        finish: @escaping (Result<WorkspaceTextFileSnapshot, Error>) -> Void
+    ) -> Task<Void, Never> {
+        guard let filename = WorkspaceTextFileStore.normalizedMarkdownFilename(name) else {
+            finish(.failure(CocoaError(.fileWriteInvalidFileName)))
+            return Task {}
+        }
+        // A missing file can still have a tab holding the writer's words.
+        // Reserve names with the same comparison as the file store.
+        guard !all.contains(where: { $0.id.caseInsensitiveCompare(filename) == .orderedSame }),
+              !creating.contains(where: { $0.caseInsensitiveCompare(filename) == .orderedSame }) else {
+            finish(.failure(CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "A document named \(filename) is already open or being created."
+            ])))
+            return Task {}
+        }
+        creating.insert(filename)
+        writes.begin()
+        return Task {
+            defer {
+                creating.remove(filename)
+                writes.end()
+            }
+            do {
+                let snapshot = try await WorkspaceRecoveryHistory.saveAsNewDocument(
+                    copy, named: filename, in: workspace
+                )
+                finish(.success(snapshot))
+            } catch {
+                finish(.failure(error))
+            }
+        }
+    }
+
+    // A failed restore leaves a clean tab usable. A failed Keep must
+    // speak above the conflict, even after another look at the file.
+    var operationError: String? {
+        didSet { failedOperationDocument = nil }
+    }
+    private var failedOperationDocument: String?
+
+    func acceptExternal(_ id: String) {
+        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+        var next = all
+        if next[index].wasRemovedExternally {
+            next.remove(at: index)
+        } else if let text = next[index].externalText {
+            next[index].text = text
+            next[index].persistedText = text
+            next[index].externalText = nil
+            next[index].errorMessage = nil
+            let caret = min(next[index].selection.location, (text as NSString).length)
+            next[index].selection = NSRange(location: caret, length: 0)
+        } else {
+            return
+        }
+        if failedOperationDocument == id { operationError = nil }
+        set(next)
+    }
+
+    func saveDirty(_ save: (String) -> Void) {
+        for document in all where document.isDirty && !document.hasExternalConflict {
+            save(document.id)
+        }
+    }
+
     /// The documents, watched: for the views that follow their text.
     private(set) var documents: [DevotionalWorkspaceEditorDocument] = []
     /// Raised by every change but the shown surface's typing.
@@ -7616,6 +7758,71 @@ final class WritingWorkspaceDocuments {
         guard settled else { return set(next) }
         guard !Self.identical(all[index], next[index]) else { return }
         store(next, changed: index)
+    }
+
+    struct Save {
+        let text: String
+        let previous: String?
+    }
+
+    /// Keep a proposed history restore separate from typing until the file
+    /// accepts it. Only a completed write can settle the editor's obligations.
+    func save(
+        _ document: DevotionalWorkspaceEditorDocument, in workspace: URL, closed: Bool,
+        force: Bool = false, restoring: String? = nil,
+        write: (String, URL, URL) throws -> Void = WorkspaceTextFileStore.writeOpened
+    ) -> Save? {
+        guard let index = all.firstIndex(where: { $0.id == document.id }) else { return nil }
+        var next = all
+        let submitted = restoring ?? document.text
+        do {
+            let disk = FileManager.default.fileExists(atPath: document.url.path)
+                ? try String(contentsOf: document.url, encoding: .utf8)
+                : nil
+            if !force, restoring == nil {
+                guard let disk else {
+                    next[index].wasRemovedExternally = true
+                    next[index].errorMessage = nil
+                    set(next)
+                    return nil
+                }
+                if disk != document.persistedText, disk != submitted {
+                    next[index].externalText = disk
+                    next[index].errorMessage = nil
+                    set(next)
+                    return nil
+                }
+            }
+            guard !submitted.utf8.contains(0) else {
+                throw CocoaError(.fileWriteInapplicableStringEncoding, userInfo: [
+                    NSLocalizedDescriptionKey: "Remove the null character (U+0000) before saving this file."
+                ])
+            }
+            try write(submitted, document.url, workspace)
+            if failedOperationDocument == document.id { operationError = nil }
+            if closed || restoring != nil {
+                // A closed tab is shown while it has unsaved text, so the
+                // rank changes with this save: the editor draws it.
+                next[index].text = submitted
+                next[index].persistedText = submitted
+                next[index].externalText = nil
+                next[index].wasRemovedExternally = false
+                next[index].errorMessage = nil
+                set(next)
+            } else {
+                takeSaved(submitted, in: document.id)
+            }
+            return Save(text: submitted, previous: disk)
+        } catch {
+            if restoring != nil || force {
+                operationError = error.localizedDescription
+                failedOperationDocument = document.id
+                return nil
+            }
+            next[index].errorMessage = error.localizedDescription
+            set(next)
+            return nil
+        }
     }
 
     /// The caret the Markdown view showing document `id` reported.
@@ -8108,14 +8315,16 @@ struct WorkspaceRead: Sendable {
     /// The hand-opened files not among the companions, read on their own.
     let reopened: [WorkspaceTextFileSnapshot]
 
-    nonisolated static func of(_ workspace: URL, handOpened: [(relativePath: String, url: URL)]) -> WorkspaceRead {
+    nonisolated static func of(
+        _ workspace: URL, handOpened: [(relativePath: String, url: URL)], excluding creating: Set<String> = []
+    ) -> WorkspaceRead {
         let available = FileManager.default.fileExists(atPath: workspace.path)
-        let companions = Result { try DevotionalAgentWorkspaceFiles.companions(in: workspace) }
+        let companions = Result { try DevotionalAgentWorkspaceFiles.companions(in: workspace, excluding: creating) }
         let listed = Set(((try? companions.get()) ?? []).compactMap {
             WorkspaceTextFileStore.relativePath(of: $0.url, in: workspace)
         })
         let reopened = handOpened
-            .filter { !listed.contains($0.relativePath) }
+            .filter { !listed.contains($0.relativePath) && !creating.contains($0.relativePath) }
             .compactMap { try? WorkspaceTextFileStore.openableSnapshot(at: $0.url, in: workspace) }
         return WorkspaceRead(available: available, companions: companions, reopened: reopened)
     }
