@@ -264,6 +264,7 @@ extension WorkspacePollReadTests {
         var known = try #require(WorkspaceKnown.of(
             documents.all, closed: [], in: root, available: true, initialized: true, trashing: false
         ))
+        known.unreadable = documents.observations?.unreadableRoutes ?? []
         known.generations = documents.observations?.generations(for: documents.all) ?? [:]
         return known
     }
@@ -553,6 +554,9 @@ extension WorkspacePollReadTests {
         let held = DevotionalWorkspaceEditorDocument(
             url: old, text: "Before", persistedText: "Before", isHandOpened: true
         )
+        let editor = WritingWorkspaceDocuments()
+        editor.set([held])
+        try editor.turnBoundary(in: root, starting: turn)
         try FileManager.default.moveItem(at: old, to: root.appendingPathComponent("Notes.rst"))
         try write("After", to: "Notes.rst", in: root)
         let read = WorkspaceRead.of(root, handOpened: [(held.relativePath, old)])
@@ -560,10 +564,8 @@ extension WorkspacePollReadTests {
         let entry = try #require(listing.files.first)
         let document = listing.documents[entry.index]
         #expect(document.id == held.id && document.relativePath == "Notes.rst")
-        let observer = WorkspaceObservation(in: root)
-        observer.open(.init(url: old, contents: held.persistedText))
-        observer.accept(document, text: entry.snapshot.contents, generation: entry.snapshot.generation, turn: turn)
-        await observer.history.wait()
+        try editor.turnBoundary(in: root, ending: turn)
+        await editor.observations?.history.wait()
         let before = try DevotionalAgentRevisionStore.stateBefore(turn: turn, in: root)
         #expect(before["Notes.rst"] == "Before")
         let pass = try await reconciler.undo(turns: [turn], writing: "Changed")
@@ -934,7 +936,7 @@ extension WorkspacePollReadTests {
         document.errorMessage = nil
         #expect(WorkspaceKnown.of(
             [document], closed: [], in: f.root, available: true, initialized: true, trashing: false
-        ) == nil)
+        ) != nil)
     }
 }
 
@@ -1029,6 +1031,7 @@ extension WorkspacePollReadTests {
         let f = try ObservationFixture()
         defer { f.remove() }
         let writer = f.observer.history
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         try await f.install("B")
         let event = try #require(f.observer.publications.changes(at: f.file, after: 0, through: .max).first)
         // Refuse just this installation. Other writes to the store can succeed.
@@ -1053,7 +1056,8 @@ extension WorkspacePollReadTests {
         #expect(history.map(\.afterMarkdown) == ["B", "C", "D"])
         #expect(history.map(\.kind) == [.incomingChange, .agentEdit, .conflictAnswer])
         #expect(history.map(\.turnID) == [nil, f.turn, nil])
-        #expect(await writer.refusal(for: [f.turn]) == nil)
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
+        #expect(await writer.refusal(for: [f.turn]) != nil)
         _ = try await f.marks()
     }
 
@@ -1119,7 +1123,7 @@ extension WorkspacePollReadTests {
         let original = writer.spill
         writer.spill = { pair in
             #expect(!Thread.isMainThread)
-            original(pair)
+            try original(pair)
             spilled.withLock { $0 += 1 }
         }
         defer { writer.spill = original }
@@ -1146,9 +1150,10 @@ extension WorkspacePollReadTests {
     }
 
     @Test(arguments: ["unchanged", "download", "edit", "save"])
-    func aFailedListingNeedsACompleteLookBeforeUndo(_ mode: String) async throws {
+    func aLaterLookCannotRepairAFailedListingForUndo(_ mode: String) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         let failure = WorkspaceRead(
             available: true, companions: .failure(CocoaError(.fileReadUnknown)), reopened: [], omitted: [:], unreadable: []
         )
@@ -1165,13 +1170,14 @@ extension WorkspacePollReadTests {
         try FileManager.default.removeItem(at: extra)
         let read = WorkspaceRead.of(f.root, handOpened: [], observing: f.editor.watchedURLs)
         try f.poll(read, turn: nil)
-        let refusal = await f.observer.history.refusal(for: [f.turn])
-        #expect((refusal != nil) == (mode == "edit" || mode == "save"))
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
     }
 
-    @Test func aNewUnreadableFileDisappearingWakesThePollAndUnblocksUndo() async throws {
+    @Test func aNewUnreadableFileDisappearingWakesThePollButCannotVerifyUndo() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         let new = f.root.appendingPathComponent("new.md")
         try Data([0xff]).write(to: new)
         try f.poll(turn: f.turn)
@@ -1182,7 +1188,8 @@ extension WorkspacePollReadTests {
         if WorkspaceHint.mightDiffer(read, from: try baseline(f.editor, in: f.root)) {
             try f.poll(read, turn: nil)
         }
-        #expect(await f.observer.history.refusal(for: [f.turn]) == nil)
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
         #expect(f.observer.outstanding.isEmpty)
     }
 
@@ -1197,5 +1204,206 @@ extension WorkspacePollReadTests {
         #expect(await !f.observer.drainForExit(turn: nil))
         try await f.install("Later")
         #expect(f.observer.outstanding.isEmpty)
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func aSharedPublicationHasOnePreimageAcrossAMalformedGap() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try Data([255]).write(to: f.file)
+        let reopened = WritingWorkspaceDocuments()
+        _ = try reopened.account(f.read(), in: f.root, initialized: false, turn: nil)
+        try await f.install("B")
+        let id = try #require(f.observer.publications.changes(at: f.file, after: 0, through: .max).first?.id)
+        try f.poll(turn: nil)
+        _ = try reopened.account(f.read(), in: f.root, initialized: true, turn: nil)
+        try f.write("C")
+        try f.poll(turn: f.turn)
+        let records = try await f.history()
+        #expect(records.filter { $0.id == id }.map(\.beforeMarkdown) == [""])
+        #expect(records.contains { $0.id != id && $0.beforeMarkdown == "A" && $0.afterMarkdown == "A" })
+        #expect(records.last?.afterMarkdown == "C" && records.last?.turnID == f.turn)
+        _ = try await f.marks()
+    }
+
+    @Test(arguments: [false, true])
+    func aLocalPublicationCannotAcknowledgeAnUnreadableSpill(_ trash: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
+        let document = f.editor.all[0]
+        try f.write("Intervening")
+        try await f.install("B")
+        let pending = f.observer.publications
+        let first = try #require(pending.changes(at: f.file, after: 0, through: .max).first)
+        try first.bodies.spill()
+        let url = try #require(first.bodies.spillURL)
+        let bytes = try Data(contentsOf: url)
+        try Data().write(to: url)
+        if trash {
+            let removal = try await WorkspaceTextFileStore.moveToTrash(f.file, in: f.root, expecting: "B") {
+                try FileManager.default.removeItem(at: $0)
+            }
+            await f.observer.trashed(document, publication: removal, turn: f.turn)
+        } else {
+            let result = try await WorkspaceTextFileStore.writeOpened("Mine", to: f.file, in: f.root, expecting: .text("B"))
+            try #require(result.publication != nil)
+            f.observer.save(result.observed, publication: result.publication, document: document, turn: f.turn)
+        }
+        #expect(pending.changes(at: f.file, after: 0, through: .max).count == 2)
+        #expect(f.observer.position(at: f.file)?.text == "A")
+        try bytes.write(to: url)
+        try f.poll(turn: nil)
+        let records = try await f.history()
+        #expect(records.map(\.afterMarkdown) == ["Intervening", "B", trash ? "" : "Mine"])
+        #expect(records.map(\.turnID) == [f.turn, nil, nil])
+        #expect(records.map(\.kind) == [.agentEdit, .incomingChange, .userEdit])
+        #expect(records.contains { $0.id == first.id })
+        #expect(pending.outstanding.isEmpty)
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
+        _ = try await f.marks()
+    }
+
+    @Test(arguments: [false, true])
+    func aKnownUnreadableRouteSleepsUntilItChanges(_ held: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let url = held ? f.file : f.root.appendingPathComponent("new.md")
+        try Data([255]).write(to: url)
+        func read() -> WorkspaceRead { WorkspaceRead.of(f.root, handOpened: [], observing: f.editor.watchedURLs) }
+        let look = try f.editor.look(read(), in: f.root, turn: nil, pageMayHoldTyping: { _ in false })
+        f.editor.set(look.documents)
+        let known = try baseline(f.editor, in: f.root)
+        let same = read()
+        var foreground = 0
+        let poll = WorkspacePoll()
+        for _ in 0..<3 {
+            await poll.tick(known: known, readAway: { same }, mayLook: { true },
+                            readHere: { foreground += 1; return read() }, look: { _ in })
+        }
+        #expect(foreground == 0)
+        try Data("A".utf8).write(to: url)
+        #expect(WorkspaceHint.mightDiffer(read(), from: known))
+        try FileManager.default.removeItem(at: url)
+        #expect(WorkspaceHint.mightDiffer(read(), from: known))
+    }
+
+    @Test func aStalledReviewRetainsSpilledPairsUntilItsReservationRuns() async throws {
+        final class Reference: @unchecked Sendable {
+            weak var pair: WorkspaceBodies?
+            init(_ pair: WorkspaceBodies) { self.pair = pair }
+        }
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writer = f.observer.history
+        let refs = Mutex<[Reference]>([])
+        let original = writer.spill
+        writer.spill = { pair in
+            try original(pair)
+            refs.withLock { $0.append(Reference(pair)) }
+        }
+        defer { writer.spill = original }
+        let count = WorkspaceBodies.residentLimit * 2
+        for index in 0..<count {
+            try f.write("Edit \(index)")
+            try await f.install("Download \(index)")
+        }
+        let held = WritingReviewWork.shared.reserve()
+        do {
+            defer { held.giveUp() }
+            try f.poll(turn: f.turn)
+            await writer.wait()
+            await writer.stagedSpills.wait()
+            let retained = refs.withLock { $0.compactMap(\.pair).filter { !$0.isResident }.count }
+            #expect(retained >= count - WorkspaceBodies.residentLimit)
+        }
+        #expect(try await !f.marks().isEmpty)
+    }
+
+    @Test func failedHistorySpillsPreventVerificationEvenWhenResidentWritesSucceed() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writer = f.observer.history
+        let original = writer.spill
+        writer.spill = { _ in throw CocoaError(.fileWriteNoPermission) }
+        defer { writer.spill = original }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
+        for index in 0..<WorkspaceBodies.residentLimit { try await f.install("Download \(index)") }
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
+        #expect(await writer.refusal(for: [f.turn]) != nil)
+        #expect(try await f.history().count == WorkspaceBodies.residentLimit)
+        writer.spill = original
+        let clean = UUID()
+        try f.editor.turnBoundary(in: f.root, starting: clean)
+        try f.editor.turnBoundary(in: f.root, ending: clean)
+        #expect(await writer.refusal(for: [clean]) == nil)
+        #expect(await writer.refusal(for: [f.turn, clean]) != nil)
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func restoreRenamesRespectTheBytesOfWritingIDs() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("owed.json")
+        let first = "café", other = "cafe\u{301}"
+        let old = "outline.md", new = "Outline.md"
+        let text = "The red fox."
+        let review = LampWritingReview(writingID: first).markingAssistantChange(from: "The fox.", to: text)
+        let mark = try #require(review.marks.first?.id)
+        guard case .plan(let plan) = review.restoring(marks: [mark], in: text) else {
+            Issue.record("No restore plan"); return
+        }
+        var restore = WritingReviewSession.OwedRestore(
+            restore: .init(base: text, restored: plan.applied(to: text), plan: plan), held: text
+        )
+        restore.document = old
+        try JSONEncoder().encode([first: [restore]]).write(to: file)
+        let obligations = WritingReviewObligations(fileURL: file)
+        let otherKey = WritingReviewKey(writingID: other, document: old)
+        let renamed = WritingReviewKey(writingID: first, document: new)
+        var second = restore
+        second.id = UUID()
+        obligations.owe(second, for: other)
+        var late = restore
+        late.id = UUID()
+        obligations.beginRestore(late.id, for: otherKey)
+        obligations.rename(old, to: new, writingID: first)
+        obligations.stillOwed(late, for: other)
+        var unrelated = restore
+        unrelated.id = UUID()
+        obligations.beginRestore(unrelated.id, for: renamed)
+        obligations.stillOwed(unrelated, for: other)
+        for saved in [obligations, WritingReviewObligations(fileURL: file)] {
+            #expect(saved.owing(for: renamed).map(\.id) == [restore.id])
+            #expect(saved.owing(for: otherKey).map(\.id) == [second.id, late.id, unrelated.id])
+        }
+    }
+
+    @Test func onlyLiveTurnBoundariesCanVerifyAWholeRun() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = NativeAgentChatModel(provider: .claude, workspace: root, mode: .writing)
+        let first = UUID(), second = UUID()
+        var starts: [UUID] = [], ends: [UUID] = []
+        func attach() {
+            model.observeTurn(for: "pane", boundary: { ending, starting in
+                if let ending { ends.append(ending) }
+                if let starting { starts.append(starting) }
+            }) { _ in }
+        }
+        attach()
+        model.setCurrentTurnForTesting(first)
+        #expect(starts == [first])
+        model.stopObservingTurn(for: "pane")
+        attach()
+        model.setCurrentTurnForTesting(nil)
+        #expect(starts == [first] && ends.isEmpty)
+        model.setCurrentTurnForTesting(second)
+        model.setCurrentTurnForTesting(nil)
+        #expect(starts == [first, second] && ends == [second])
+        model.stopObservingTurn(for: "pane")
     }
 }

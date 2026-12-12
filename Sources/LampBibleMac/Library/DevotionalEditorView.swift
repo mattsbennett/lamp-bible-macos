@@ -1262,6 +1262,7 @@ struct DevotionalEditorView: View, Equatable {
     /// pane is closed — a run outlives its pane, and a change nobody was
     /// watching is a change nobody can say the turn made.
     @State private var agentChatTurn: UUID?
+    @State private var reportedChatTurn: UUID?
     /// Done, where the host gives one: the way back from editing.
     @Environment(\.writingEditorDone) private var done
     @Environment(\.writingEditorMinimumWidth) private var minimumWidth
@@ -2242,20 +2243,27 @@ struct DevotionalEditorView: View, Equatable {
             readEditorPage: { await readPage() },
             editorWriting: { content },
             chatTurn: Binding(
-                get: { agentChatTurn },
+                get: { reportedChatTurn },
                 set: { turn in
-                    guard turn != agentChatTurn else { return }
-                    // What the finishing turn wrote to the workspace's other
-                    // documents, collected while it is still the turn in
-                    // hand. These are polled on their own clock, and a run's
-                    // last write lands just before it ends — so the change
-                    // was regularly picked up under no turn at all, and an
-                    // undo then put the draft back and left those files as
-                    // the turn had made them.
-                    refreshWorkspaceDocuments()
-                    agentChatTurn = turn
+                    reportedChatTurn = turn
+                    // Joining or leaving a pane is only an attribution
+                    // change. It cannot start or finish verification.
+                    if turn != agentChatTurn {
+                        workspace.observations?.invalidateTurn()
+                        refreshWorkspaceDocuments()
+                        agentChatTurn = turn
+                    }
                 }
-            )
+            ),
+            observeCompanions: { ending, starting in
+                // SwiftUI can coalesce two changes. Look synchronously
+                // before the provider starts and when the model ends it.
+                let observer = workspace.observe(in: workspaceURL)
+                observer.boundary(ending: ending, starting: starting) {
+                    lookAtWorkspace(underTurn: ending, pageTextIsIn: false, read: readWorkspaceHere())
+                }
+                agentChatTurn = starting
+            }
         )
         // Its chat links to this writing's documents open here, in their tabs
         // (`WritingChatLinksPlan.md`).
@@ -2695,6 +2703,7 @@ struct DevotionalEditorView: View, Equatable {
                 )
                 await observer.trashed(document, publication: publication, turn: turn)
             } catch {
+                observer.invalidateTurn()
                 // Back as it was, unless a look has found the file again
                 // meanwhile and listed it afresh.
                 if !workspaceDocuments.contains(where: { $0.id == id }) {
@@ -5366,7 +5375,7 @@ struct DevotionalEditorView: View, Equatable {
         guard !diskLookWaitsOnPage, !workspacePoll.isReading else { return }
         self.workspace.observations?.history.retryIfNeeded()
         let workspace = workspaceURL
-        guard self.workspace.observations?.needsListing != true, var known = WorkspaceKnown.of(
+        guard var known = WorkspaceKnown.of(
             workspaceDocuments, closed: closedTabs,
             in: workspace, available: workspaceIsAvailable,
             initialized: workspaceDocumentsInitialized, trashing: !trashing.isEmpty
@@ -5374,6 +5383,7 @@ struct DevotionalEditorView: View, Equatable {
             refreshWorkspaceDocuments()
             return
         }
+        known.unreadable = self.workspace.observations?.unreadableRoutes ?? []
         known.generations = self.workspace.observations?.generations(for: workspaceDocuments) ?? [:]
         let watched = self.workspace.watchedURLs
         let handOpened = workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) }
@@ -7345,7 +7355,12 @@ final class WritingWorkspaceDocuments {
         defer {
             if opened == nil, let acquired { publications.stopWatching(acquired) }
         }
-        let snapshot = try WorkspaceTextFileStore.openableSnapshot(at: url, in: workspace)
+        let snapshot: WorkspaceTextFileSnapshot
+        do { snapshot = try WorkspaceTextFileStore.openableSnapshot(at: url, in: workspace) }
+        catch {
+            observations?.invalidateTurn()
+            throw error
+        }
         guard let path = WorkspaceTextFileStore.relativePath(of: snapshot.url, in: workspace) else { return nil }
         guard !trashing.contains(path) else {
             operationError = "\(snapshot.url.lastPathComponent) is being moved to the Trash."
@@ -7399,8 +7414,12 @@ final class WritingWorkspaceDocuments {
                   WorkspaceObservation.same(now.externalText, shown.externalText)
             else { return nil }
             guard !now.unreadable,
-                  let live = try? WorkspaceTextFileStore.observeOpened(at: now.url, in: observer.workspace),
-                  live.generation == observer.position(at: now.url)?.generation,
+                  let live = try? WorkspaceTextFileStore.observeOpened(at: now.url, in: observer.workspace) else {
+                observer.invalidateTurn()
+                refresh()
+                return nil
+            }
+            guard live.generation == observer.position(at: now.url)?.generation,
                   WorkspaceObservation.same(live.text, now.externalText) else {
                 refresh()
                 return nil
@@ -7600,6 +7619,7 @@ final class WritingWorkspaceDocuments {
         do {
             result = try write(request, before.url, workspace)
         } catch {
+            observations?.invalidateTurn()
             let reason = request.text.utf8.contains(0)
                 ? "Remove the null character (U+0000) before saving this file." : error.localizedDescription
             if request.kind != .userEdit {
@@ -7607,7 +7627,7 @@ final class WritingWorkspaceDocuments {
                 failedOperationDocument = before.id
             } else {
                 if (try? WorkspaceTextFileStore.observeOpened(at: before.url, in: workspace)) == nil {
-                    observations?.failed(before.url, turn: turn)
+                    observations?.failed(before.url)
                     next[index].unreadable = true
                 }
                 next[index].errorMessage = reason
@@ -8093,6 +8113,7 @@ struct WorkspaceKnown: Sendable {
     /// the workspace: the text it last knew the file to hold.
     let saved: [String: String]
     var generations: [String: UInt64] = [:]
+    var unreadable: Set<Data> = []
 
     static func of(
         _ documents: [DevotionalWorkspaceEditorDocument], closed: Set<String>,
@@ -8120,7 +8141,8 @@ struct WorkspaceKnown: Sendable {
         guard initialized, !trashing else { return nil }
         var saved: [String: String] = [:]
         for document in documents {
-            if document.inConflict || document.unreadable { return nil }
+            if document.unreadable { continue }
+            if document.inConflict { return nil }
             if document.removed {
                 if document.closed || document.failed { return nil }
                 continue
@@ -8140,7 +8162,8 @@ enum WorkspaceHint {
     /// this says nothing differs, a look would say so too. Anything it
     /// cannot tell, such as a listing that failed, might differ.
     nonisolated static func mightDiffer(_ read: WorkspaceRead, from known: WorkspaceKnown) -> Bool {
-        guard read.unreadable.isEmpty, read.available == known.available, let companions = try? read.companions.get() else {
+        guard Set(read.unreadable.map(LampDocumentPublication.route)) == known.unreadable,
+              read.available == known.available, let companions = try? read.companions.get() else {
             return true
         }
         // The read already reconciled hand-opened routes with this listing.
@@ -8172,13 +8195,15 @@ struct WorkspaceRead: Sendable {
     /// Retain successful observations separately from the editor's listing.
     let omitted: [URL: WorkspaceTextFileStore.Opened]
     let unreadable: Set<URL>
+    var hadReadFailure = false
 
     nonisolated static func of(
         _ workspace: URL, handOpened: [(relativePath: String, url: URL)],
         observing known: [URL] = [],
         inspectedName: (String) -> Void = { _ in }
     ) -> WorkspaceRead {
-        let available = FileManager.default.fileExists(atPath: workspace.path)
+        var directory: ObjCBool = false
+        let available = FileManager.default.fileExists(atPath: workspace.path, isDirectory: &directory) && directory.boolValue
         var unreadable = Set<URL>()
         let companions = Result {
             try WorkspaceTextFileStore.snapshots(
@@ -8186,6 +8211,7 @@ struct WorkspaceRead: Sendable {
                 unreadable: { unreadable.insert($0) }
             )
         }
+        let hadReadFailure = !unreadable.isEmpty
         let listed = WorkspaceListing.matches(
             handOpened.map(\.url), to: ((try? companions.get()) ?? []).map(\.url), in: workspace
         )
@@ -8231,7 +8257,8 @@ struct WorkspaceRead: Sendable {
             }
             reopened.append(snapshot)
         }
-        return WorkspaceRead(available: available, companions: companions, reopened: reopened, omitted: omitted, unreadable: unreadable)
+        return WorkspaceRead(available: available, companions: companions, reopened: reopened, omitted: omitted,
+                             unreadable: unreadable, hadReadFailure: hadReadFailure)
     }
 
     /// The old route can still open after a case change. Ask the kernel

@@ -30,13 +30,21 @@ final class WritingReviewObligations {
     )
 
     private let fileURL: URL
-    private var owed: [String: [WritingReviewSession.OwedRestore]]
+    // Byte keys also survive encoding. JSON object keys decoded as Swift
+    // strings would coalesce two distinct writing folders.
+    private typealias Restores = [WritingReviewSession.OwedRestore]
+    private var owed: [Data: Restores]
 
     init(fileURL: URL) {
         self.fileURL = fileURL
-        owed = (try? JSONDecoder().decode(
-            [String: [WritingReviewSession.OwedRestore]].self, from: Data(contentsOf: fileURL)
-        )) ?? [:]
+        let data = (try? Data(contentsOf: fileURL)) ?? Data()
+        let decoder = JSONDecoder()
+        if let saved = try? decoder.decode([Data: Restores].self, from: data) {
+            owed = saved
+        } else {
+            let legacy = (try? decoder.decode([String: Restores].self, from: data)) ?? [:]
+            owed = Dictionary(uniqueKeysWithValues: legacy.map { (Data($0.key.utf8), $0.value) })
+        }
     }
 
     // An edit may still be waiting for the page to acknowledge it when
@@ -52,17 +60,17 @@ final class WritingReviewObligations {
     }
 
     func rename(_ old: String, to new: String, writingID: String) {
-        for (id, key) in awaitingPage where key.writingID == writingID && key.document == old {
+        for (id, key) in awaitingPage where key.writingID.utf8.elementsEqual(writingID.utf8) && key.document == old {
             awaitingPage[id] = WritingReviewKey(writingID: writingID, document: new)
         }
-        guard var list = owed[writingID], list.contains(where: { $0.document == old }) else { return }
+        guard var list = owed[Data(writingID.utf8)], list.contains(where: { $0.document == old }) else { return }
         for index in list.indices where list[index].document == old { list[index].document = new }
-        owed[writingID] = list
+        owed[Data(writingID.utf8)] = list
         write()
     }
 
     func owe(_ restore: WritingReviewSession.OwedRestore, for writingID: String) {
-        owed[writingID, default: []].append(restore)
+        owed[Data(writingID.utf8), default: []].append(restore)
         write()
     }
 
@@ -71,7 +79,7 @@ final class WritingReviewObligations {
     /// lost it to a crash, a quit, or a failure after the window had
     /// gone — which is the whole case these exist for.
     func owing(for key: WritingReviewKey) -> [WritingReviewSession.OwedRestore] {
-        (owed[key.writingID] ?? []).filter { $0.document == key.document }
+        (owed[Data(key.writingID.utf8)] ?? []).filter { $0.document == key.document }
     }
 
     /// Whether the page for a writing can still redo.
@@ -87,7 +95,7 @@ final class WritingReviewObligations {
     /// `all` for Mark All as Reviewed, which reads every mark there is,
     /// rather than a clear of some passages, which reads only theirs.
     func wasCleared(for key: WritingReviewKey, all: Bool = false) {
-        guard var list = owed[key.writingID], !list.isEmpty else { return }
+        guard var list = owed[Data(key.writingID.utf8)], !list.isEmpty else { return }
         var changed = false
         for index in list.indices where list[index].document == key.document {
             if !list[index].cleared {
@@ -100,7 +108,7 @@ final class WritingReviewObligations {
             }
         }
         guard changed else { return }
-        owed[key.writingID] = list
+        owed[Data(key.writingID.utf8)] = list
         write()
     }
 
@@ -157,7 +165,7 @@ final class WritingReviewObligations {
                 WritingReviewSession.remarksRead(by: range, in: text, of: owed).map { (owed.id, $0) }
             }
         }.value
-        guard !found.isEmpty, var list = owed[key.writingID] else { return }
+        guard !found.isEmpty, var list = owed[Data(key.writingID.utf8)] else { return }
         for (id, reading) in found {
             // Settled or moved since: nothing of it is owed here.
             guard let at = list.firstIndex(where: { $0.id == id }) else { continue }
@@ -166,14 +174,14 @@ final class WritingReviewObligations {
             // in it, from the restore's own marks as they stood.
             list[at].remarkClearances = reading.parts
         }
-        owed[key.writingID] = list
+        owed[Data(key.writingID.utf8)] = list
         write()
     }
 
     /// Said once a Mark All as Reviewed has landed: the restores owed when it
     /// was pressed (`ids`) read every mark they make again.
     func markedAll(for key: WritingReviewKey, among ids: Set<UUID>) {
-        guard var list = owed[key.writingID] else { return }
+        guard var list = owed[Data(key.writingID.utf8)] else { return }
         var changed = false
         for index in list.indices where list[index].document == key.document && ids.contains(list[index].id) {
             if list[index].clearedAll != true {
@@ -182,14 +190,14 @@ final class WritingReviewObligations {
             }
         }
         guard changed else { return }
-        owed[key.writingID] = list
+        owed[Data(key.writingID.utf8)] = list
         write()
     }
 
     /// Said once a record is safely written.
     func settled(_ id: UUID, for writingID: String) {
-        guard owed[writingID]?.contains(where: { $0.id == id }) == true else { return }
-        owed[writingID]?.removeAll { $0.id == id }
+        guard owed[Data(writingID.utf8)]?.contains(where: { $0.id == id }) == true else { return }
+        owed[Data(writingID.utf8)]?.removeAll { $0.id == id }
         write()
     }
 
@@ -213,7 +221,7 @@ final class WritingReviewObligations {
         _ taken: WritingReviewSession.OwedRestore, for key: WritingReviewKey
     ) -> WritingReviewSession.OwedRestore? {
         guard !writing.contains(taken.id),
-              let now = owed[key.writingID]?.first(where: { $0.id == taken.id })
+              let now = owed[Data(key.writingID.utf8)]?.first(where: { $0.id == taken.id })
         else { return nil }
         writing.insert(taken.id)
         return now
@@ -246,19 +254,19 @@ final class WritingReviewObligations {
     /// Said when some of an obligation's passages are written and the
     /// rest are not.
     func stillOwed(_ owing: WritingReviewSession.OwedRestore, for writingID: String) {
-        var list = owed[writingID] ?? []
+        var list = owed[Data(writingID.utf8)] ?? []
         if let at = list.firstIndex(where: { $0.id == owing.id }) {
             var current = owing
             current.document = list[at].document
             list[at] = current
         } else {
             var current = owing
-            if let key = awaitingPage[owing.id], key.writingID == writingID {
+            if let key = awaitingPage[owing.id], key.writingID.utf8.elementsEqual(writingID.utf8) {
                 current.document = key.document
             }
             list.append(current)
         }
-        owed[writingID] = list
+        owed[Data(writingID.utf8)] = list
         write()
     }
 
@@ -278,15 +286,15 @@ final class WritingReviewObligations {
         _ ids: Set<UUID>, of writingID: String, as copyID: String,
         waiting: [WritingReviewSession.OwedRestore]
     ) {
-        guard !ids.isEmpty, let list = owed[writingID] else { return }
+        guard !ids.isEmpty, let list = owed[Data(writingID.utf8)] else { return }
         let leaving = Set(list.filter { ids.contains($0.id) && !$0.bodyCommitted }.map(\.id))
         guard !leaving.isEmpty else { return }
-        owed[writingID] = list.filter { !leaving.contains($0.id) }
-        owed[copyID, default: []].append(contentsOf: waiting.filter { leaving.contains($0.id) })
+        owed[Data(writingID.utf8)] = list.filter { !leaving.contains($0.id) }
+        owed[Data(copyID.utf8), default: []].append(contentsOf: waiting.filter { leaving.contains($0.id) })
         write()
     }
 
-    func isEmpty(for writingID: String) -> Bool { (owed[writingID] ?? []).isEmpty }
+    func isEmpty(for writingID: String) -> Bool { (owed[Data(writingID.utf8)] ?? []).isEmpty }
 
     /// Kept on disk, because the whole point of them is the record that
     /// has not been written yet: quitting took the lot.
@@ -1565,6 +1573,20 @@ struct WritingReviewChanges {
                 WritingReviewTexts.shared.remember(to, for: key)
             case .turnsUndone(let turns, let from, let to):
                 update { $0.undoingTurns(turns, from: from, to: to) }
+            }
+        }
+    }
+
+    // A reservation ahead of us can stall. Keep the same spillable pair
+    // as history until our place in line, even for a long chain of edits.
+    func mark(_ bodies: WorkspaceBodies, turn: UUID?) {
+        guard let store else { return }
+        WritingReviewWork.shared.run { [writingID, document] in
+            guard let pair = try? bodies.read(), let after = pair.after else { return }
+            let from = String(decoding: pair.before ?? Data(), as: UTF8.self)
+            let to = String(decoding: after, as: UTF8.self)
+            _ = try? store.update(writingID: writingID, document: document) {
+                $0.markingAssistantChange(from: from, to: to, turnID: turn)
             }
         }
     }

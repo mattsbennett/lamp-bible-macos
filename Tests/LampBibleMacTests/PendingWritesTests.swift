@@ -477,6 +477,7 @@ struct PendingWritesTests {
         let path = "notes.md"
         let url = try editor.open(path, typed: "Unsaved")
         let turn = UUID()
+        try editor.documents.turnBoundary(in: workspace, starting: turn)
         let reconciler = DevotionalAgentDraftReconciler(workspace: workspace, writingID: "writing", applicationSupportURL: nil)
         try await DevotionalAgentWorkspaceStore.writeDraftContent("Mine", to: workspace)
         _ = try await reconciler.synchronize(writing: "Mine")
@@ -484,13 +485,10 @@ struct PendingWritesTests {
         _ = try await reconciler.reconcile(writing: "Mine", turnID: turn)
         if changedCompanion {
             try Data("Notes".utf8).write(to: url)
-            try await DevotionalAgentRevisionHistory.shared.record(
-                kind: .agentEdit, turnID: turn, documentPath: path,
-                before: "Original", after: "Notes", in: workspace
-            )
         } else {
             editor.refused.insert(path)
         }
+        try editor.documents.turnBoundary(in: workspace, ending: turn)
         editor.leave()
         await editor.finish()
         try await DevotionalAgentRevisionHistory.shared.compact(in: workspace)

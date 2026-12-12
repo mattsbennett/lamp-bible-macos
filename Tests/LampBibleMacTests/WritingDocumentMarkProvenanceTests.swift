@@ -197,6 +197,21 @@ struct AgentDeclaredWritesTests {
     }
 }
 
+extension WritingWorkspaceDocuments {
+    func turnBoundary(
+        in root: URL, ending: UUID? = nil, starting: UUID? = nil, read: WorkspaceRead? = nil
+    ) throws {
+        let observer = observe(in: root)
+        try observer.boundary(ending: ending, starting: starting) {
+            let snapshot = read ?? WorkspaceRead.of(
+                root, handOpened: all.filter(\.isHandOpened).map { ($0.relativePath, $0.url) }, observing: watchedURLs
+            )
+            let listing = try account(snapshot, in: root, initialized: observer.initialized, turn: ending)
+            set(listing.documents)
+        }
+    }
+}
+
 @MainActor
 final class ObservationFixture {
     let root: URL
@@ -339,21 +354,32 @@ struct WritingDocumentMarkProvenanceTests {
         }
     }
 
-    @Test func aLookDecodesEachDeclarationOnceAcrossChangedDocuments() async throws {
+    @Test(arguments: [false, true])
+    func aLookDecodesEachDeclarationOnceAcrossChangedDocuments(_ opening: Bool) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        let editor = opening ? WritingWorkspaceDocuments() : f.editor
+        let observer = editor.observe(in: f.root)
+        observer.review = f.observer.review
         let names = (0..<12).map { "part-\($0).md" }
         for name in names {
+            if opening {
+                _ = try await LampWritingDocumentStore.mergeDownloaded(
+                    Data("First".utf8), modified: Date(timeIntervalSince1970: 3_000_000_000),
+                    at: f.root.appendingPathComponent(name), fileManager: .default
+                )
+            }
             let text = "New text in \(name)"
             try Data(text.utf8).write(to: f.root.appendingPathComponent(name))
             try f.declare(text, name: name)
         }
         try f.declare("Later")
         var decoded = 0
-        f.observer.declarationDecoded = { decoded += 1 }
-        try f.poll(turn: nil)
+        observer.declarationDecoded = { decoded += 1 }
+        let listing = try editor.account(f.read(), in: f.root, initialized: !opening, turn: nil)
+        editor.set(listing.documents)
         #expect(decoded == names.count + 1)
-        try f.poll(turn: nil)
+        _ = try editor.account(f.read(), in: f.root, initialized: true, turn: nil)
         #expect(decoded == names.count + 1)
         await f.observer.history.wait()
         await WritingReviewWork.shared.drained()

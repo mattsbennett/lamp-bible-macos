@@ -21,6 +21,9 @@ final class WorkspaceBodies: @unchecked Sendable {
     private let lock = NSLock()
     private var pair: Pair?
     private var file: URL?
+    #if DEBUG
+    var spillURL: URL? { lock.withLock { file } }
+    #endif
 
     init(_ before: Data?, _ after: Data?) {
         pair = Pair(before: before, after: after)
@@ -51,6 +54,30 @@ final class WorkspaceBodies: @unchecked Sendable {
     }
 }
 
+/// Register a spill before leaving the producer's lock. A turn can finish
+/// while the temporary write is still running, even after a resident read.
+final class WorkspaceSpills: @unchecked Sendable {
+    private let group = DispatchGroup()
+    private let lock = NSLock()
+    private var failures = 0
+    var failureCount: Int { lock.withLock { failures } }
+
+    func reserve(_ work: @escaping @Sendable () throws -> Void) -> @Sendable () -> Void {
+        group.enter()
+        return { [self] in
+            do { try work() }
+            catch { lock.withLock { failures += 1 } }
+            group.leave()
+        }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            group.notify(queue: .global()) { continuation.resume() }
+        }
+    }
+}
+
 /// A subscription begins before the opening read. Each editor retains its
 /// own outstanding changes, even while another editor finishes leaving.
 final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
@@ -72,6 +99,7 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
     private var watched = Set<Data>()
     private var subscription: LampDocumentPublication.Subscription?
     private let prefix: Data
+    let spills = WorkspaceSpills()
 
     init(in workspace: URL) {
         // Derive the directory from a child route so it goes through
@@ -91,7 +119,7 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         // Nested context attachments can be very large. Only a hand-opened
         // one has an editor. At the top level also watch for new companions.
         let companion = isCompanion(change.url, route: change.route)
-        let older: WorkspaceBodies? = lock.withLock {
+        return lock.withLock {
             guard companion || watched.contains(change.route) else { return nil }
             let bodies = WorkspaceBodies(change.before.data, change.installed)
             pending[change.route, default: []].append(Change(
@@ -99,11 +127,10 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
                 bodies: bodies, duringOpening: opening
             ))
             recent.append(Recent(pair: bodies))
-            return recent.count > WorkspaceBodies.residentLimit ? recent.removeFirst().pair : nil
+            guard recent.count > WorkspaceBodies.residentLimit, let older = recent.removeFirst().pair else { return nil }
+            // If temporary storage fails keep the originals for this look.
+            return spills.reserve { try older.spill() }
         }
-        guard let older else { return nil }
-        // If temporary storage fails keep the originals for this look.
-        return { try? older.spill() }
     }
 
     private func isCompanion(_ url: URL, route: Data) -> Bool {
@@ -173,11 +200,12 @@ struct PendingWorkspaceRevision: Sendable {
 
 enum WorkspaceHistoryStore {
     // Local to this workspace, outside the revisions exported by sync.
-    // A new writer has no baseline with which to clear an older writer's evidence.
+    // Only a completed turn earns a record. An interrupted write, an old
+    // workspace or another Mac's synced revisions prove nothing here.
     @WritingWorkspaceFiles
-    static func updateRefusals(in workspace: URL, writer: UUID, turns: Set<UUID>) throws {
+    static func verify(_ turn: UUID, in workspace: URL) throws {
         let files = FileManager.default
-        let directory = workspace.appendingPathComponent(".lamp/unverified-turns")
+        let directory = workspace.appendingPathComponent(".lamp/verified-turns")
         guard files.fileExists(atPath: workspace.path) else { throw CocoaError(.fileNoSuchFile) }
         for folder in [directory.deletingLastPathComponent(), directory] {
             if !files.fileExists(atPath: folder.path) {
@@ -186,27 +214,24 @@ enum WorkspaceHistoryStore {
             guard try files.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType == .typeDirectory
             else { throw CocoaError(.fileWriteNoPermission) }
         }
-        // Reconcile against disk so a partial write can also be retried.
-        let suffix = "." + writer.uuidString
-        let wanted = Set(turns.map { $0.uuidString + suffix })
-        let current = Set(try files.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(suffix) })
-        for name in wanted.subtracting(current) {
-            try Data().write(to: directory.appendingPathComponent(name), options: .atomic)
-        }
-        for name in current.subtracting(wanted) {
-            try files.removeItem(at: directory.appendingPathComponent(name))
-        }
+        try Data(turn.uuidString.utf8).write(to: directory.appendingPathComponent(turn.uuidString), options: .atomic)
     }
 
     @WritingWorkspaceFiles
-    static func hasRefusal(for turns: [UUID], in workspace: URL) throws -> Bool {
-        let directory = workspace.appendingPathComponent(".lamp/unverified-turns")
-        let wanted = Set(turns.map(\.uuidString))
-        do {
-            return try FileManager.default.contentsOfDirectory(atPath: directory.path).contains {
-                wanted.contains(($0 as NSString).deletingPathExtension)
-            }
-        } catch CocoaError.fileReadNoSuchFile { return false }
+    static func verified(_ turns: [UUID], in workspace: URL) -> Bool {
+        let directory = workspace.appendingPathComponent(".lamp/verified-turns")
+        let files = FileManager.default
+        for folder in [directory.deletingLastPathComponent(), directory] {
+            guard (try? files.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType) == .typeDirectory
+            else { return false }
+        }
+        return turns.allSatisfy { turn in
+            let url = directory.appendingPathComponent(turn.uuidString)
+            guard let attributes = try? files.attributesOfItem(atPath: url.path),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  attributes[.size] as? Int == turn.uuidString.utf8.count else { return false }
+            return (try? Data(contentsOf: url)) == Data(turn.uuidString.utf8)
+        }
     }
 
     @WritingWorkspaceFiles
@@ -242,7 +267,8 @@ final class WorkspaceHistoryWriter {
     private var recent: [Recent] = []
     private let spills = DispatchQueue(label: "Lamp.WorkspaceHistory.spill", qos: .userInitiated)
     private let slots = DispatchSemaphore(value: WorkspaceBodies.residentLimit / 2)
-    var spill: @Sendable (WorkspaceBodies) -> Void = { try? $0.spill() }
+    let stagedSpills = WorkspaceSpills()
+    var spill: @Sendable (WorkspaceBodies) throws -> Void = { try $0.spill() }
     private var spellings: [String: Set<String>] = [:]
 
     func remember(_ old: String, as new: String) {
@@ -252,101 +278,31 @@ final class WorkspaceHistoryWriter {
 
     func aliases(of path: String) -> Set<String> { spellings[path] ?? [] }
 
-    enum Obstruction: Hashable {
-        case document(UUID, Data)
-        case listing(UUID)
-    }
-
-    private var failures: [UUID: String] = [:]
     private var retry: [Entry] = []
-    private var unreadable: [Obstruction: Set<UUID>] = [:]
-    private let writerID = UUID()
-    private var marked = Set<UUID>()
-    private var pendingMarkers: Task<Void, Never>?
-    private var retryMarkers = false
+    fileprivate private(set) var failedBatches = 0
     var beforeWrite: (() async throws -> Void)?
     var waiting: (() -> Void)?
 
     private init(_ workspace: URL) { self.workspace = workspace }
 
-    // Keep the markers ordered independently of any stalled revision write.
-    private func updateMarkers() {
-        guard pendingMarkers == nil else { return }
-        pendingMarkers = Task {
-            defer { pendingMarkers = nil }
-            while true {
-                let turns = unreadable.values.reduce(into: Set(failures.keys)) { $0.formUnion($1) }
-                    .union(retry.compactMap(\.turn))
-                guard retryMarkers || turns != marked else { return }
-                do {
-                    try await WorkspaceHistoryStore.updateRefusals(in: workspace, writer: writerID, turns: turns)
-                    marked = turns
-                    retryMarkers = false
-                } catch {
-                    retryMarkers = true
-                    return
-                }
-            }
-        }
-    }
-
-    func obstruct(_ key: Obstruction, turn: UUID?) {
-        if let turn, unreadable[key, default: []].insert(turn).inserted { updateMarkers() }
-    }
-
-    func missingBaseline(for turn: UUID?) {
-        if let turn {
-            failures[turn] = "The workspace could not be read before this turn began."
-            updateMarkers()
-        }
-    }
-
-    func isObstructed(_ key: Obstruction) -> Bool { unreadable[key] != nil }
-
-    func resolved(_ key: Obstruction, changedFile: URL? = nil) {
-        let turns = unreadable.removeValue(forKey: key) ?? []
-        guard !turns.isEmpty else { return }
-        if let changedFile {
-            for turn in turns {
-                failures[turn] = "The file \(changedFile.lastPathComponent) changed while it could not be read."
-            }
-        }
-        updateMarkers()
-    }
-
     func wait() async {
         retryIfNeeded()
-        while last != nil || pendingMarkers != nil {
-            if let task = last {
-                waiting?()
-                _ = await task.result
-            }
-            await pendingMarkers?.value
+        while let task = last {
+            waiting?()
+            _ = await task.result
         }
     }
 
     // One attempt per idle poll or barrier, even if storage stays unavailable.
     func retryIfNeeded() {
-        if retryMarkers { updateMarkers() }
         if last == nil, !retry.isEmpty { record([]) }
     }
 
     func refusal(for turns: [UUID]) async -> String? {
         await wait()
-        for turn in turns {
-            if let error = failures[turn] { return "Couldn’t verify this turn’s history. " + error }
-            if retry.contains(where: { $0.turn == turn }) {
-                return "Couldn’t verify this turn’s history. Nothing was changed."
-            }
-            if unreadable.values.contains(where: { $0.contains(turn) }) {
-                return "A document from this turn could not be read. Nothing was changed."
-            }
+        guard await WorkspaceHistoryStore.verified(turns, in: workspace) else {
+            return "Couldn’t verify this turn’s history. This Mac has no complete record of the other documents it read during the turn. Nothing was changed."
         }
-        do {
-            if try await WorkspaceHistoryStore.hasRefusal(for: turns, in: workspace) {
-                return "Couldn’t verify this turn’s history. Nothing was changed."
-            }
-        } catch { return "Couldn’t verify this turn’s history. " + error.localizedDescription }
         return nil
     }
 
@@ -363,6 +319,8 @@ final class WorkspaceHistoryWriter {
                 waiting?()
                 _ = await preceding.result
             }
+            var completed = false
+            defer { if !completed { failedBatches += 1 } }
             do {
                 try await beforeWrite?()
             } catch {
@@ -371,6 +329,7 @@ final class WorkspaceHistoryWriter {
             }
             if let entries { try await write(entries) }
             try await work()
+            completed = true
         }
         last = task
         return task
@@ -395,15 +354,13 @@ final class WorkspaceHistoryWriter {
                 if entry.event != nil || deferred {
                     remaining.append(entry)
                     blocked[route] = error
-                } else if let turn = entry.turn {
-                    failures[turn] = error.localizedDescription
                 }
                 entry.report?(entry.path, "Revision history could not be updated. " + error.localizedDescription)
                 if !retrying { failure = error }
             }
         }
         retry = remaining
-        if failure != nil || !pending.isEmpty { updateMarkers() }
+        if !remaining.isEmpty && failure == nil { failedBatches += 1 }
         if let failure { throw failure }
     }
 
@@ -437,20 +394,21 @@ final class WorkspaceHistoryWriter {
 
     // Count the pairs on their way to disk as well as the recent ones.
     // The spill queue needs neither the main actor nor the workspace owner.
-    fileprivate func stage(_ entry: Entry) {
-        recent.append(Recent(bodies: entry.bodies))
+    fileprivate func stage(_ bodies: WorkspaceBodies) {
+        recent.append(Recent(bodies: bodies))
         guard recent.count > WorkspaceBodies.residentLimit / 2,
               let older = recent.removeFirst().bodies else { return }
         slots.wait()
-        spills.async { [slots, spill] in
-            spill(older)
+        let write = stagedSpills.reserve { [spill] in try spill(older) }
+        spills.async { [slots] in
+            write()
             slots.signal()
         }
     }
 
     @discardableResult
     func record(_ entries: [Entry], staged: Bool = false) -> Task<Void, Error> {
-        if !staged { entries.forEach(stage) }
+        if !staged { entries.forEach { stage($0.bodies) } }
         return reserve(entries: entries) {}
     }
 }
@@ -475,13 +433,91 @@ final class WorkspaceObservation {
     private var positions: [Data: Position] = [:]
     private var routes: [URL: Data] = [:]
     private var unreadable: [Data: URL] = [:]
-    // Only this editor can compare a fresh listing with its own positions.
-    private let observerID = UUID()
-    fileprivate var listingKey: WorkspaceHistoryWriter.Obstruction { .listing(observerID) }
-    var needsListing: Bool { history.isObstructed(listingKey) }
+    // A failed spill read leaves the subscription intact. Keep just the
+    // attribution and the writer's intent until its publication is replayed.
+    private struct Deferred {
+        let turn: UUID?
+        var writer: DevotionalAgentRevisionKind?
+    }
+    private var deferred: [UUID: Deferred] = [:]
+    var unreadableRoutes: Set<Data> { Set(unreadable.keys) }
     var outstanding: [URL] { publications.outstanding + Array(unreadable.values) }
     fileprivate(set) var initialized = false
-    fileprivate var openingFailed = false
+
+    // The very same subscription must span both authoritative looks.
+    // Dropping the candidate is final, even if a later retry repairs history.
+    private struct Turn {
+        let id: UUID
+        let routes: Set<Data>
+        let batches: Int
+        let producerSpills: Int
+        let historySpills: Int
+    }
+    private var candidate: Turn?
+    private var atBoundary = false
+    private var listed: Set<Data>?
+    private var incomplete = false
+
+    func boundary(ending: UUID?, starting: UUID?, look: () throws -> Void) rethrows {
+        atBoundary = true
+        listed = nil
+        incomplete = false
+        let previous = candidate
+        let batches = history.failedBatches
+        let producerSpills = publications.spills.failureCount
+        let historySpills = history.stagedSpills.failureCount
+        defer {
+            atBoundary = false
+            listed = nil
+        }
+        do { try look() }
+        catch {
+            invalidateTurn()
+            throw error
+        }
+        candidate = nil
+        guard let listed, !incomplete, outstanding.isEmpty else { return }
+        if let previous, previous.id == ending, previous.routes == listed {
+            // Join the same queue as the last look. No proof can get ahead
+            // of its revisions or survive a failed batch followed by a retry.
+            history.reserve { [history, publications, workspace] in
+                await publications.spills.wait()
+                await history.stagedSpills.wait()
+                guard previous.batches == history.failedBatches,
+                      previous.producerSpills == publications.spills.failureCount,
+                      previous.historySpills == history.stagedSpills.failureCount else { return }
+                try await WorkspaceHistoryStore.verify(previous.id, in: workspace)
+            }
+        }
+        if let starting {
+            candidate = Turn(id: starting, routes: listed, batches: batches,
+                             producerSpills: producerSpills, historySpills: historySpills)
+        }
+    }
+
+    fileprivate func checkContinuity(initialized: Bool, turn: UUID?) {
+        if let candidate, !initialized || turn != candidate.id { invalidateTurn() }
+    }
+
+    func invalidateTurn() {
+        candidate = nil
+        incomplete = true
+    }
+
+    fileprivate func finishedListing(_ listing: WorkspaceListing, read: WorkspaceRead, count: Int, ignoring: Set<String>) {
+        guard read.available, ignoring.isEmpty, !read.hadReadFailure, unreadable.isEmpty, read.unreadable.isEmpty,
+              listing.files.count == count,
+              listing.files.count + listing.omitted.count == listing.documents.count,
+              listing.omitted.allSatisfy({ index in
+                  guard let observed = read.omitted[listing.documents[index].url] else { return false }
+                  return observed.text == nil
+              }) else {
+            invalidateTurn()
+            return
+        }
+        if atBoundary { listed = Set(listing.files.map { LampDocumentPublication.route($0.snapshot.url) }) }
+    }
+
     var review: WritingReviewChanges?
     var report: ((String, String?) -> Void)?
 
@@ -495,20 +531,14 @@ final class WorkspaceObservation {
         positions[routes[url] ?? LampDocumentPublication.route(url)]
     }
 
-    func failed(_ url: URL, turn: UUID?) {
+    func failed(_ url: URL) {
         let route = LampDocumentPublication.route(url)
         unreadable[route] = url
-        history.obstruct(.document(observerID, route), turn: turn)
-    }
-
-    fileprivate func finishedListing(_ listing: WorkspaceListing, read: WorkspaceRead) {
-        guard needsListing, read.available, unreadable.isEmpty, read.unreadable.isEmpty,
-              listing.files.count + listing.omitted.count == listing.documents.count,
-              listing.omitted.allSatisfy({ read.omitted[listing.documents[$0].url] != nil }) else { return }
-        history.resolved(listingKey)
+        invalidateTurn()
     }
 
     func release(_ url: URL) {
+        invalidateTurn()
         let route = routes[url] ?? LampDocumentPublication.route(url)
         publications.stopWatching(route)
         positions[route] = nil
@@ -520,21 +550,23 @@ final class WorkspaceObservation {
         let route = LampDocumentPublication.route(url)
         routes[url] = route
         positions[route] = Position(url: url, text: text, generation: generation)
+        unreadable[route] = nil
         publications.accepted(at: url, through: generation)
     }
 
     func open(_ file: WorkspaceTextFileSnapshot) {
-        open(file.url, text: file.contents, generation: file.generation)
+        var batch: [ReviewWork] = []
+        open(file.url, text: file.contents, generation: file.generation, into: &batch)
+        mark(batch)
     }
 
-    fileprivate func open(_ url: URL, text: String?, generation: UInt64) {
+    fileprivate func open(_ url: URL, text: String?, generation: UInt64, into batch: inout [ReviewWork]) {
         publications.watch(url)
         let changes = publications.changes(at: url, after: 0, through: generation)
         guard !changes.isEmpty else {
             advance(url, text: text, generation: generation)
             return
         }
-        var batch: [ReviewWork] = []
         collect(
             changes, at: url, route: LampDocumentPublication.route(url),
             path: LampPath.relativePath(of: url, under: workspace)
@@ -542,7 +574,6 @@ final class WorkspaceObservation {
             read: Position(url: url, text: text, generation: generation),
             turn: nil, opening: true, into: &batch
         )
-        mark(batch)
     }
 
     /// The conditional save returns the locked preimage independently of any
@@ -553,10 +584,15 @@ final class WorkspaceObservation {
     ) {
         let before = observed.data.flatMap(WorkspaceTextFileStore.editableText)
         guard observed.data == nil || before != nil else {
-            failed(document.url, turn: turn)
+            failed(document.url)
             return
         }
-        accept(document, text: before, generation: observed.generation, turn: turn)
+        guard accept(document, text: before, generation: observed.generation, turn: turn) else {
+            if let publication {
+                deferred[publication.id] = Deferred(turn: turn, writer: answering ? nil : restoring ? .restoration : .userEdit)
+            }
+            return
+        }
         guard let publication, let text = publication.installed.flatMap(WorkspaceTextFileStore.editableText) else { return }
         advance(document.url, text: text, generation: publication.generation)
         if !answering, let path = document.revisionPath, !Self.same(before, text) {
@@ -567,10 +603,10 @@ final class WorkspaceObservation {
     func prepareTrash(_ document: DevotionalWorkspaceEditorDocument, turn: UUID?) -> String? {
         do {
             let read = try WorkspaceTextFileStore.observeOpened(at: document.url, in: workspace)
-            accept(document, text: read.text, generation: read.generation, turn: turn)
+            guard accept(document, text: read.text, generation: read.generation, turn: turn) else { return nil }
             return read.text
         } catch {
-            failed(document.url, turn: turn)
+            failed(document.url)
             return nil
         }
     }
@@ -579,14 +615,17 @@ final class WorkspaceObservation {
         _ document: DevotionalWorkspaceEditorDocument, publication: LampDocumentPublication, turn: UUID?
     ) async {
         guard let text = publication.before.data.flatMap(WorkspaceTextFileStore.editableText) else {
-            failed(document.url, turn: turn)
+            failed(document.url)
             return
         }
         // Exit may already have drained the subscription. The move itself
         // proves both the last version and the writer's removal.
         var batch: [ReviewWork] = []
         if (position(at: document.url)?.generation ?? 0) < publication.generation {
-            collect(document, text: text, generation: publication.before.generation, turn: turn, into: &batch)
+            guard collect(document, text: text, generation: publication.before.generation, turn: turn, into: &batch) else {
+                deferred[publication.id] = Deferred(turn: turn, writer: .userEdit)
+                return
+            }
             advance(document.url, text: nil, generation: publication.generation)
         }
         mark(batch, discarding: [document.url.standardizedFileURL.path])
@@ -618,9 +657,11 @@ final class WorkspaceObservation {
             var observed = Set<String>()
             for item in work[path] ?? [] {
                 for index in item.external {
-                    if let body = try? item.entries[index].bodies.read().after {
-                        observed.insert(LampSyncContentRevision.digest(for: body))
+                    guard let body = try? item.entries[index].bodies.read().after else {
+                        invalidateTurn()
+                        continue
                     }
+                    observed.insert(LampSyncContentRevision.digest(for: body))
                 }
             }
             return observed
@@ -630,17 +671,20 @@ final class WorkspaceObservation {
         }
     }
 
+    @discardableResult
     func accept(
         _ document: DevotionalWorkspaceEditorDocument, text: String?, generation: UInt64, turn: UUID?
-    ) {
+    ) -> Bool {
         var batch: [ReviewWork] = []
-        collect(document, text: text, generation: generation, turn: turn, into: &batch)
+        guard collect(document, text: text, generation: generation, turn: turn, into: &batch) else { return false }
         mark(batch)
+        return true
     }
 
     // Use the installations themselves. A later disk read could fail or
     // include a new edit that was never part of this editor's last save.
     func drainForExit(turn: UUID?) async -> Bool {
+        invalidateTurn()
         let pending = await publications.takeForExit()
         guard !pending.isEmpty else { return false }
         var batch: [ReviewWork] = []
@@ -655,20 +699,25 @@ final class WorkspaceObservation {
         return true
     }
 
+    @discardableResult
     fileprivate func collect(
         _ document: DevotionalWorkspaceEditorDocument, text: String?, generation: UInt64, turn: UUID?,
         into batch: inout [ReviewWork]
-    ) {
+    ) -> Bool {
         let url = document.url
         let route = LampDocumentPublication.route(url)
         routes[url] = route
         let start = positions[route] ?? Position(url: url, text: nil, generation: 0)
-        guard generation >= start.generation else { return }
+        guard generation >= start.generation else {
+            invalidateTurn()
+            return false
+        }
         positions[route]?.url = url
         if positions[route] != nil && start.generation == generation && Self.same(start.text, text)
-            && unreadable[route] == nil { return }
+            && unreadable[route] == nil { return true }
         let changes = publications.changes(at: url, after: start.generation, through: generation)
-        collect(
+        if positions[route] != nil && generation - start.generation != UInt64(changes.count) { invalidateTurn() }
+        return collect(
             changes, at: url, route: route, path: document.revisionPath,
             read: Position(url: url, text: text, generation: generation), turn: turn, into: &batch
         )
@@ -676,11 +725,13 @@ final class WorkspaceObservation {
 
     /// Build one chain from actual preimages. A locally published change
     /// already has a writer, but its two ends still delimit external edits.
+    @discardableResult
     private func collect(
         _ changes: [WorkspaceDocumentsTakenIn.Change], at url: URL, route: Data, path: String?,
         read: Position?, turn: UUID?, opening: Bool = false, into batch: inout [ReviewWork]
-    ) {
+    ) -> Bool {
         var previous = positions[route]?.text
+        var attribution = turn
         var entries: [WorkspaceHistoryWriter.Entry] = []
         var external: [Int] = []
 
@@ -688,14 +739,18 @@ final class WorkspaceObservation {
             _ kind: DevotionalAgentRevisionKind, to next: String?, event: UUID? = nil, spilled: WorkspaceBodies? = nil
         ) {
             defer { previous = next }
-            guard let path else { return }
+            guard let path else {
+                invalidateTurn()
+                return
+            }
+            if kind == .agentEdit, let candidate, candidate.id != attribution { invalidateTurn() }
             if kind == .agentEdit, next != nil { external.append(entries.count) }
             let revision = PendingWorkspaceRevision(
                 kind: kind, before: previous ?? "", after: next ?? "",
-                turnID: kind == .agentEdit ? turn : nil, eventID: event
+                turnID: kind == .agentEdit ? attribution : nil, eventID: event
             )
             let entry = WorkspaceHistoryWriter.Entry(revision, path: path, spilled: spilled)
-            if spilled == nil { history.stage(entry) }
+            if spilled == nil { history.stage(entry.bodies) }
             entries.append(entry)
         }
         func intervening(_ next: String?) {
@@ -704,10 +759,12 @@ final class WorkspaceObservation {
 
         do {
             for change in changes {
+                attribution = deferred[change.id].map { $0.turn } ?? turn
                 let pair = try change.bodies.read()
                 // A malformed body is not an absent one. Keep the last
                 // readable baseline across a gap in editable versions.
                 let before = pair.before.flatMap(WorkspaceTextFileStore.editableText)
+                if pair.before != nil && before == nil { invalidateTurn() }
                 // A removal can miss both the opening watch list and
                 // directory scan. Its preimage still starts this route.
                 if change.id == changes.first?.id && (opening || (change.duringOpening && positions[route] == nil)) {
@@ -716,9 +773,19 @@ final class WorkspaceObservation {
                     intervening(before)
                 }
                 let installed = pair.after.flatMap(WorkspaceTextFileStore.editableText)
-                if pair.after != nil && installed == nil { continue }
+                if pair.after != nil && installed == nil {
+                    invalidateTurn()
+                    continue
+                }
                 switch change.source {
                 case .download, .remoteRemoval, .keptCopy, .imported:
+                    // A shared event always starts at its own preimage.
+                    // Save an observer's last readable words separately
+                    // when the bytes replaced could not be decoded.
+                    if pair.before != nil, before == nil, previous != nil {
+                        append(.recoveredTyping, to: previous)
+                        previous = nil
+                    }
                     // Reuse the producer's spill only when the editor didn't
                     // strip a signature or skip an unreadable preimage.
                     let reuse = !change.bodies.isResident
@@ -728,22 +795,25 @@ final class WorkspaceObservation {
                         : change.source == .keptCopy ? .keptCopy : .incomingChange
                     append(kind, to: installed, event: change.id, spilled: reuse ? change.bodies : nil)
                 case .creation, .localSave, .localRemoval, .trash:
+                    if let kind = deferred[change.id]?.writer, !Self.same(before, installed) {
+                        append(kind, to: installed)
+                    }
                     previous = installed
                 }
             }
+            attribution = turn
             if let read { intervening(read.text) }
         } catch {
-            failed(url, turn: turn)
+            for change in changes where deferred[change.id] == nil {
+                deferred[change.id] = Deferred(turn: turn)
+            }
+            failed(url)
             report?(path ?? url.lastPathComponent, error.localizedDescription)
-            return
+            return false
         }
 
-        // A save or partial look can account for the edit before a full
-        // listing succeeds. Its turn during the gap is still uncertain.
-        let changed = entries.contains { $0.kind == .agentEdit }
-        if changed && needsListing { history.resolved(listingKey, changedFile: url) }
-        if read != nil, unreadable.removeValue(forKey: route) != nil {
-            history.resolved(.document(observerID, route), changedFile: changed ? url : nil)
+        if !deferred.isEmpty {
+            for change in changes { deferred[change.id] = nil }
         }
         if !entries.isEmpty {
             record(entries, staged: true)
@@ -754,6 +824,7 @@ final class WorkspaceObservation {
         } else if let last = changes.last {
             positions[route] = Position(url: url, text: previous, generation: last.generation)
         }
+        return true
     }
 
     private func record(_ entries: [WorkspaceHistoryWriter.Entry], staged: Bool = false) {
@@ -774,8 +845,11 @@ final class WorkspaceObservation {
         // establish neither a last body nor a turn.
         for index in external {
             let entry = entries[index]
-            guard entry.turn != nil || evidence != nil,
-                  let pair = try? entry.bodies.read(), let final = pair.after else { continue }
+            guard entry.turn != nil || evidence != nil else { continue }
+            guard let pair = try? entry.bodies.read(), let final = pair.after else {
+                invalidateTurn()
+                continue
+            }
             let supplied: Data
             if evidence == nil || evidence?.takeMatch(final) == true {
                 supplied = final
@@ -786,14 +860,16 @@ final class WorkspaceObservation {
             } else {
                 continue
             }
-            let before = String(decoding: pair.before ?? Data(), as: UTF8.self)
-            let to = String(decoding: supplied, as: UTF8.self)
-            guard !before.utf8.elementsEqual(to.utf8) else { continue }
-            review.make([.assistantWrote(from: before, to: to, turnID: entry.turn)])
+            guard pair.before != supplied else { continue }
+            let key = WritingReviewKey(writingID: review.writingID, document: review.document)
+            var bodies = entry.bodies
             if supplied != final {
-                let key = WritingReviewKey(writingID: review.writingID, document: review.document)
-                WritingReviewTexts.shared.remember(String(decoding: final, as: UTF8.self), for: key)
+                bodies = WorkspaceBodies(pair.before, supplied)
+                history.stage(bodies)
+                WritingReviewTexts.shared.remember(String(decoding: supplied, as: UTF8.self), for: key)
             }
+            review.mark(bodies, turn: entry.turn)
+            WritingReviewTexts.shared.remember(String(decoding: final, as: UTF8.self), for: key)
         }
     }
 }
@@ -828,21 +904,12 @@ extension WritingWorkspaceDocuments {
         turn: UUID?, reconcile: (WorkspaceListing) -> Void = { _ in }
     ) throws -> WorkspaceListing {
         let observer = observe(in: workspace)
+        observer.checkContinuity(initialized: initialized, turn: turn)
         let files: [WorkspaceTextFileSnapshot]
         do { files = try read.companions.get() }
         catch {
-            if initialized { observer.history.obstruct(observer.listingKey, turn: turn) }
-            else {
-                observer.openingFailed = true
-                observer.history.missingBaseline(for: turn)
-            }
+            observer.invalidateTurn()
             throw error
-        }
-        // The turn's finishing look may be the first success. It cannot
-        // tell which companions the turn changed before that baseline.
-        if observer.openingFailed {
-            observer.history.missingBaseline(for: turn)
-            observer.openingFailed = false
         }
         if !observer.initialized { observer.publications.finishedOpening() }
         let listing = WorkspaceListing(
@@ -853,12 +920,12 @@ extension WritingWorkspaceDocuments {
         var batch: [WorkspaceObservation.ReviewWork] = []
         defer {
             observer.mark(batch)
-            if ignoring.isEmpty { observer.finishedListing(listing, read: read) }
+            observer.finishedListing(listing, read: read, count: files.count + read.reopened.count, ignoring: ignoring)
         }
-        for url in read.unreadable { observer.failed(url, turn: initialized ? turn : nil) }
+        for url in read.unreadable { observer.failed(url) }
         for (index, file) in listing.files {
             if !initialized {
-                observer.open(file)
+                observer.open(file.url, text: file.contents, generation: file.generation, into: &batch)
             } else {
                 observer.collect(
                     listing.documents[index], text: file.contents, generation: file.generation, turn: turn, into: &batch
@@ -876,7 +943,7 @@ extension WritingWorkspaceDocuments {
             guard value.text == nil, !ignoring.contains(url.lastPathComponent),
                   LampWritingWorkspaceLayout.isDocumentName(url.lastPathComponent) else { continue }
             if !initialized {
-                observer.open(url, text: nil, generation: value.generation)
+                observer.open(url, text: nil, generation: value.generation, into: &batch)
                 continue
             }
             let missing = DevotionalWorkspaceEditorDocument(url: url, text: "", persistedText: "")

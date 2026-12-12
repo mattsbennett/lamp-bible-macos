@@ -3616,8 +3616,19 @@ final class NativeAgentChatModel: ObservableObject {
     /// Registers a pane's observer and tells it where the conversation
     /// stands, rather than only about the next change. A pane opened during
     /// a run would otherwise believe nothing was running until it ended.
-    func observeTurn(for token: AnyHashable, _ observe: @escaping (UUID?) -> Void) {
-        turnObservers[token] = observe
+    func observeTurn(
+        for token: AnyHashable, boundary: ((UUID?, UUID?) -> Void)? = nil, _ observe: @escaping (UUID?) -> Void
+    ) {
+        // Registration replays the current turn for display. Only live
+        // transitions on one uninterrupted registration bracket a whole run.
+        var began: UUID?
+        turnObservers[token] = { turn in
+            if began != turn {
+                boundary?(began, turn)
+                began = turn
+            }
+            observe(turn)
+        }
         observe(recordingTurn)
     }
 
@@ -5709,6 +5720,7 @@ struct NativeAgentChatView: View {
     /// Told which turn is running, for a pane that marks its own records
     /// with it.
     let onTurnChanged: ((UUID?) -> Void)?
+    let onTurnBoundary: ((UUID?, UUID?) -> Void)?
     /// Where this chat works, which the header names.
     private let workspaceFolder: URL
     /// The name the header gives the workspace, where the host
@@ -5771,6 +5783,7 @@ struct NativeAgentChatView: View {
         forkFromTurn: ((UUID) -> Void)? = nil,
         startWritingFromTurn: ((UUID) -> Void)? = nil,
         revertTurn: (([UUID]) async -> Bool)? = nil,
+        onTurnBoundary: ((UUID?, UUID?) -> Void)? = nil,
         onTurnChanged: ((UUID?) -> Void)? = nil
     ) {
         self.provider = provider
@@ -5782,6 +5795,7 @@ struct NativeAgentChatView: View {
         self.startWritingFromTurn = startWritingFromTurn
         self.revertTurn = revertTurn
         self.onTurnChanged = onTurnChanged
+        self.onTurnBoundary = onTurnBoundary
         self.workspaceFolder = workspace
         // **One model per provider and workspace, for every pane.** A
         // writing pane used to build its own, and the same writing can be
@@ -6251,7 +6265,7 @@ struct NativeAgentChatView: View {
             // when this pane opened — never changes again. Through
             // `@State` and `onChange`, the host is called by the view as
             // it is now.
-            model.observeTurn(for: paneToken) { observedTurn = $0 }
+            model.observeTurn(for: paneToken, boundary: onTurnBoundary) { observedTurn = $0 }
         }
         .onChange(of: observedTurn) { _, turn in
             onTurnChanged?(turn)

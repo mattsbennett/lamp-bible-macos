@@ -154,9 +154,12 @@ struct DevotionalAgentDraftReconcilerTests {
         try await writeDraft("Mine", to: workspace)
         try await reconciler(workspace).synchronize(writing: "Mine")
         let turn = UUID()
+        let editor = WritingWorkspaceDocuments()
+        try editor.turnBoundary(in: workspace, starting: turn)
         try await writeDraft("The agent's", to: workspace)
         _ = try await reconciler(workspace).reconcile(writing: "Mine", turnID: turn).outcome
 
+        try editor.turnBoundary(in: workspace, ending: turn)
         let outcome = try await reconciler(workspace).undo(turns: [turn], writing: "The agent's").outcome
         #expect(outcome == .restored("Mine"))
         #expect(try await draft(in: workspace) == "Mine")
@@ -174,6 +177,8 @@ struct DevotionalAgentDraftReconcilerTests {
         try await writeDraft("Mine", to: workspace)
         try await reconciler(workspace).synchronize(writing: "Mine")
         let first = UUID(), second = UUID()
+        let editor = WritingWorkspaceDocuments()
+        try editor.turnBoundary(in: workspace, starting: first)
         try await writeDraft("The agent's", to: workspace)
         _ = try await reconciler(workspace).reconcile(writing: "Mine", turnID: first).outcome
         _ = try DevotionalAgentRevisionStore.record(
@@ -181,6 +186,8 @@ struct DevotionalAgentDraftReconcilerTests {
             before: "", after: "A note", in: workspace
         )
 
+        try editor.turnBoundary(in: workspace, ending: first, starting: second)
+        try editor.turnBoundary(in: workspace, ending: second)
         let outcome = try await reconciler(workspace).undo(
             turns: [first, second], writing: "The agent's"
         ).outcome
@@ -376,6 +383,8 @@ struct DevotionalAgentDraftReconcilerTests {
         _ = try await marking(workspace).synchronize(writing: "One two three.")
 
         let turn = UUID()
+        let editor = WritingWorkspaceDocuments()
+        try editor.turnBoundary(in: workspace, starting: turn)
         try await writeDraft("One deux three.", to: workspace)
         let taking = try await marking(workspace).reconcile(writing: "One two three.", turnID: turn)
         #expect(taking.outcome == .take("One deux three."))
@@ -384,6 +393,7 @@ struct DevotionalAgentDraftReconcilerTests {
         #expect(try marked(store, in: "One deux three.") == ["deux"])
         #expect(try store.review(writingID: "writing-1").marks.first?.turnID == turn)
 
+        try editor.turnBoundary(in: workspace, ending: turn)
         let undoing = try await marking(workspace).undo(turns: [turn], writing: "One deux three.")
         await make(undoing.reviewChanges, in: store)
         await WritingReviewWork.shared.drained()
@@ -554,10 +564,13 @@ struct DevotionalAgentDraftReconcilerTests {
         try await writeDraft("Mine", to: workspace)
         try await reconciler(workspace).synchronize(writing: "Mine")
         let turn = UUID()
+        let editor = WritingWorkspaceDocuments()
+        try editor.turnBoundary(in: workspace, starting: turn)
         try await writeDraft("The agent's", to: workspace)
         let marker = try await reconciler(workspace).reconcile(writing: "Mine", turnID: turn).markerLeft
 
         _ = try await reconciler(workspace).synchronize(writing: "The agent's, typed", lastKnownMarker: marker)
+        try editor.turnBoundary(in: workspace, ending: turn)
         let outcome = try await reconciler(workspace).undo(turns: [turn], writing: "The agent's, typed").outcome
 
         #expect(outcome == .restored("Mine"))
@@ -587,7 +600,7 @@ extension DevotionalAgentDraftReconcilerTests {
             available: true, companions: .failure(CocoaError(.fileReadUnknown)), reopened: [], omitted: [:], unreadable: []
         )
         #expect(throws: CocoaError.self) {
-            try editor.account(failure, in: f.root, initialized: false, turn: nil)
+            try editor.turnBoundary(in: f.root, starting: f.turn, read: failure)
         }
         try await changedDraft(f)
         try f.write("Changed during the turn")
@@ -599,7 +612,7 @@ extension DevotionalAgentDraftReconcilerTests {
         let opening = try editor.account(f.read(), in: f.root, initialized: false, turn: failedDuringTurn ? nil : f.turn)
         editor.set(opening.documents)
         _ = try editor.account(f.read(), in: f.root, initialized: true, turn: nil)
-        #expect(await f.observer.history.refusal(for: [UUID()]) == nil)
+        try editor.turnBoundary(in: f.root, ending: f.turn)
         let result = try await reconciler(f.root).undo(turns: [f.turn], writing: "The agent's")
         guard case .refused = result.outcome else { Issue.record("Undo left the companion edit behind"); return }
         #expect(try await draft(in: f.root) == "The agent's")
@@ -609,11 +622,16 @@ extension DevotionalAgentDraftReconcilerTests {
     func finishingWhileThePageIsHeldThenSavingBeforeItsAnswer(_ mode: String) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         try await changedDraft(f)
         if mode == "download" { try await f.install("B") }
         else { try f.write("B") }
         var answer: (() -> Void)?
-        let first = try f.editor.look(f.read(), in: f.root, turn: f.turn, pageMayHoldTyping: { _ in true })
+        var finishing: WritingWorkspaceDocuments.Look?
+        try f.observer.boundary(ending: f.turn, starting: nil) {
+            finishing = try f.editor.look(f.read(), in: f.root, turn: f.turn, pageMayHoldTyping: { _ in true })
+        }
+        let first = try #require(finishing)
         f.editor.set(first.documents)
         #expect(first.needsPage && first.adopted.isEmpty)
         #expect(f.editor.all[0].persistedText == "A")
@@ -656,6 +674,7 @@ extension DevotionalAgentDraftReconcilerTests {
     func undoWaitsForAReservedBatchAndRefusesOnFailure(_ fail: Bool) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         try await changedDraft(f)
         let writer = f.observer.history
         let gate = CompanionWriteGate(), reached = CompanionWriteGate()
@@ -667,7 +686,7 @@ extension DevotionalAgentDraftReconcilerTests {
         writer.waiting = { waited = true; reached.open() }
         defer { writer.beforeWrite = nil; writer.waiting = nil }
         try f.write("B")
-        try f.poll(turn: f.turn)
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
         let undo = Task {
             defer { reached.open() }
             return try await reconciler(f.root).undo(turns: [f.turn], writing: "The agent's").outcome
@@ -689,6 +708,7 @@ extension DevotionalAgentDraftReconcilerTests {
     func unreadableCompanionsCannotAuthorizeAPartialUndo(_ mode: String) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         try await changedDraft(f)
         f.editor.takeFromSurface("Unstored", in: "outline.md")
         let url = mode == "new" ? f.root.appendingPathComponent("added.md") : f.file
@@ -702,6 +722,7 @@ extension DevotionalAgentDraftReconcilerTests {
         #expect(!held.wasRemovedExternally && held.unreadable == (mode != "new"))
         #expect(held.text == "Unstored" && held.persistedText == "A")
         #expect(try await f.history().isEmpty)
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
         let outcome = try await reconciler(f.root).undo(turns: [f.turn], writing: "The agent's").outcome
         guard case .refused(let reason) = outcome else {
             Issue.record("Undo ignored an unreadable companion"); return
@@ -812,11 +833,13 @@ extension DevotionalAgentDraftReconcilerTests {
     @Test func undoReadsTheLiveWritingAfterTheHistoryWait() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         try await changedDraft(f)
         let writer = f.observer.history
         let reached = CompanionWriteGate(), release = CompanionWriteGate()
         writer.waiting = { reached.open() }
         defer { writer.waiting = nil }
+        try f.editor.turnBoundary(in: f.root, ending: f.turn)
         writer.reserve { await release.wait() }
         var page = "The agent's"
         let undo = Task {
@@ -833,34 +856,88 @@ extension DevotionalAgentDraftReconcilerTests {
         #expect(try history(in: f.root).first?.beforeMarkdown == page)
     }
 
-    @Test(arguments: ["unreadable", "changed", "verified", "history", "listing", "baseline"])
+    @Test(arguments: [
+        "unreadable", "repaired", "verified", "history", "listing", "baseline", "removed", "observer",
+        "missing", "unfinished", "added", "lostPublication", "spill", "transient", "corrupt",
+        "reset", "untagged", "outstanding", "recordWrite"
+    ])
     func undoAfterRelaunchRequiresACompleteTurn(_ mode: String) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
-        try await changedDraft(f)
         let writer = f.observer.history
+        let editor = WritingWorkspaceDocuments()
+        let failure = WorkspaceRead(
+            available: true, companions: .failure(CocoaError(.fileReadUnknown)), reopened: [], omitted: [:], unreadable: []
+        )
+        if mode == "removed" { try Data([255]).write(to: f.file) }
+        if mode == "baseline" {
+            #expect(throws: CocoaError.self) { try editor.turnBoundary(in: f.root, starting: f.turn, read: failure) }
+        } else if mode != "missing" {
+            try editor.turnBoundary(in: f.root, starting: f.turn)
+        }
+        try await changedDraft(f)
+        let observer = editor.observe(in: f.root)
         switch mode {
         case "history":
             writer.beforeWrite = { throw CocoaError(.fileWriteNoPermission) }
-            try f.write("B")
-            try f.poll(turn: f.turn)
-        case "listing":
-            let failure = WorkspaceRead(
-                available: true, companions: .failure(CocoaError(.fileReadUnknown)), reopened: [], omitted: [:], unreadable: []
-            )
-            #expect(throws: CocoaError.self) { try f.poll(failure, turn: f.turn) }
-        case "baseline":
-            writer.missingBaseline(for: f.turn)
-        default:
-            try Data([255]).write(to: f.file)
-            try f.poll(turn: f.turn)
+            try await f.install("B")
+            _ = try editor.account(f.read(), in: f.root, initialized: true, turn: f.turn)
             await writer.wait()
-            #expect(try await WorkspaceHistoryStore.hasRefusal(for: [f.turn], in: f.root))
-            try f.write(mode == "verified" ? "A" : "B")
-            if mode != "unreadable" { try f.poll(turn: nil) }
+            writer.beforeWrite = nil
+            await writer.wait()
+            #expect(try await f.history().map(\.afterMarkdown) == ["B"])
+        case "listing":
+            #expect(throws: CocoaError.self) {
+                try editor.account(failure, in: f.root, initialized: true, turn: f.turn)
+            }
+        case "unreadable", "repaired":
+            try Data([255]).write(to: f.file)
+            if mode == "repaired" {
+                _ = try editor.account(f.read(), in: f.root, initialized: true, turn: f.turn)
+                try f.write("A")
+            }
+        case "transient":
+            var read = f.read()
+            read.hadReadFailure = true
+            _ = try editor.account(read, in: f.root, initialized: true, turn: f.turn)
+        case "removed":
+            try FileManager.default.removeItem(at: f.file)
+        case "added":
+            try Data("New".utf8).write(to: f.root.appendingPathComponent("new.md"))
+        case "reset", "untagged":
+            try f.write("Changed")
+            _ = try editor.account(f.read(), in: f.root, initialized: mode != "reset", turn: mode == "reset" ? f.turn : nil)
+        case "recordWrite":
+            try Data().write(to: f.root.appendingPathComponent(".lamp/verified-turns"))
+        case "outstanding":
+            let earlier = f.read()
+            try await f.install("B")
+            try editor.turnBoundary(in: f.root, ending: f.turn, read: earlier)
+        case "lostPublication":
+            try await f.install("B")
+            observer.publications.accepted(at: f.file, through: .max)
+        case "spill":
+            try await f.install("B")
+            let pair = try #require(observer.publications.changes(at: f.file, after: 0, through: .max).first?.bodies)
+            try pair.spill()
+            let url = try #require(pair.spillURL)
+            let bytes = try Data(contentsOf: url)
+            try Data().write(to: url)
+            _ = try editor.account(f.read(), in: f.root, initialized: true, turn: f.turn)
+            try bytes.write(to: url)
+        default: break
+        }
+        if !["unfinished", "missing", "outstanding"].contains(mode) {
+            let finishing = mode == "observer" ? WritingWorkspaceDocuments() : editor
+            try finishing.turnBoundary(in: f.root, ending: f.turn)
         }
         await writer.wait()
-        _ = try await f.marks()
+        if mode == "corrupt" {
+            let file = f.root.appendingPathComponent(".lamp/verified-turns/\(f.turn.uuidString)")
+            try Data(UUID().uuidString.utf8).write(to: file)
+        }
+        #expect((await writer.refusal(for: [f.turn]) == nil) == (mode == "verified"))
+        #expect(await writer.refusal(for: [f.turn, UUID()]) != nil)
         // Copy the workspace as it stood on exit to start with a fresh
         // writer and no editor positions or failures in memory.
         let reopened = f.root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
@@ -868,7 +945,7 @@ extension DevotionalAgentDraftReconcilerTests {
         defer { try? FileManager.default.removeItem(at: reopened) }
         let fresh = WorkspaceHistoryWriter.writer(in: reopened)
         #expect(fresh !== writer)
-        #expect(await fresh.refusal(for: [UUID()]) == nil)
+        #expect(await fresh.refusal(for: [UUID()]) != nil)
         let outcome = try await reconciler(reopened).undo(turns: [f.turn], writing: "The agent's").outcome
         if mode == "verified" {
             #expect(outcome == .restored("Mine"))
@@ -881,6 +958,7 @@ extension DevotionalAgentDraftReconcilerTests {
     @Test func aReopenedEditorCannotVerifyTheDepartingEditorsBaseline() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
         try Data([255]).write(to: f.file)
         try f.poll(turn: f.turn)
         try f.write("B")
@@ -889,11 +967,13 @@ extension DevotionalAgentDraftReconcilerTests {
         reopened.set(opening.documents)
         #expect(reopened.all.first?.text == "B")
         let later = UUID()
+        try reopened.turnBoundary(in: f.root, ending: f.turn, starting: later)
         try Data([255]).write(to: f.file)
         _ = try reopened.account(f.read(), in: f.root, initialized: true, turn: later)
         try f.write("B")
         _ = try reopened.account(f.read(), in: f.root, initialized: true, turn: nil)
-        #expect(await f.observer.history.refusal(for: [later]) == nil)
+        try reopened.turnBoundary(in: f.root, ending: later)
+        #expect(await f.observer.history.refusal(for: [later]) != nil)
         #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
     }
 
@@ -902,7 +982,9 @@ extension DevotionalAgentDraftReconcilerTests {
         defer { f.remove() }
         try Data([0]).write(to: f.file)
         let later = UUID()
-        for turn in [nil, f.turn, later] { try f.poll(turn: turn) }
+        try f.editor.turnBoundary(in: f.root, starting: f.turn)
+        try f.editor.turnBoundary(in: f.root, ending: f.turn, starting: later)
+        try f.editor.turnBoundary(in: f.root, ending: later)
         for turn in [f.turn, later] {
             #expect(await f.observer.history.refusal(for: [turn]) != nil)
         }

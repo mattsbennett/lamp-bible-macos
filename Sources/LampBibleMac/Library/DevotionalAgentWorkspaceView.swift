@@ -1847,6 +1847,7 @@ struct DevotionalAgentWorkspaceView: View {
     /// would leave that change unattributed — and undoing the turn would
     /// then put the draft back and quietly leave the rest.
     @Binding var chatTurn: UUID?
+    let observeCompanions: (UUID?, UUID?) -> Void
 
     @AppStorage("devotional.agent.provider") private var providerID = AIProviderCLI.codex.rawValue
     @AppStorage("devotional.agent.sessionMode") private var sessionModeID = AgentSessionDisplayMode.native.rawValue
@@ -2740,6 +2741,7 @@ struct DevotionalAgentWorkspaceView: View {
                     },
                     onRunningChanged: { chatIsReplying = $0 },
                     revertTurn: { await undoTurn($0) },
+                    onTurnBoundary: observeCompanions,
                     onTurnChanged: { turn in
                         // What the finishing turn wrote is collected while
                         // it is still the current one. The poll runs every
