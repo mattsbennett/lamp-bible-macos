@@ -128,9 +128,8 @@ struct WritingImportWorkspaceTests {
         var kept = [UInt8](repeating: 0, count: 8)
         #expect(getxattr(flood.path, "com.example.lamp-test", &kept, kept.count, 0, 0) == 4)
         #expect(Array(kept.prefix(4)) == Array("kept".utf8))
-        // Sync was told of the document's bytes before it landed.
-        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "days-of-noah", name: "outline.md")
-        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("# Outline\n\n1. The ark", at: path))
+        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("# Outline\n\n1. The ark", at: outline))
+        #expect(try WorkspaceTextFileStore.openableSnapshot(at: outline, in: f.workspaceURL).generation == 1)
         // Nothing in the bundle was written.
         #expect(snapshot(f.folder) == before)
 
@@ -172,6 +171,22 @@ struct WritingImportWorkspaceTests {
         #expect(try await any.removeImportedWorkspaceFile(entry) == .removed)
         #expect(try await concrete.removeImportedWorkspaceFile(entry) == .gone)
         #expect(file.name == read.name)
+    }
+
+    @Test func aCollisionAtTheExclusiveRenamePublishesNothing() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let plan = try await plan(f)
+        let result = try await WritingImportWorkspaceFiles.$beforeDocumentPlacement.withValue({ url in
+            try Data("Won the name".utf8).write(to: url, options: .withoutOverwriting)
+        }) {
+            try await importAll(f, plan)
+        }
+        #expect(result.outcomes.last?.workspace?.first?.state == .nameTaken)
+        let url = f.workspaceURL.appendingPathComponent("outline.md")
+        let read = try WorkspaceTextFileStore.openableSnapshot(at: url, in: f.workspaceURL)
+        #expect(read.contents == "Won the name" && read.generation == 0)
+        #expect(WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: url) == nil)
     }
 
     @Test func aDifferentFileOfTheSameNameStaysByteForByteEvenIfMadeAfterThePlan() async throws {
@@ -279,7 +294,10 @@ struct WritingImportWorkspaceTests {
     @Test func undoTrashesAnUnchangedDocumentRemovesAnUnchangedSourceEverywhereAndKeepsTheRest() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
+        let watch = LampDocumentPublication.watch(f.workspaceURL.appendingPathComponent("outline.md"))
         let result = try await importAll(f, try await plan(f))
+        let imported = try #require(watch.latest)
+        #expect(imported.source == .imported && imported.before.data == nil)
         // The flood notes edited since, by writing a new file in its place.
         let flood = f.workspaceURL.appendingPathComponent("context/research/flood.txt")
         try FileManager.default.removeItem(at: flood)
@@ -287,6 +305,9 @@ struct WritingImportWorkspaceTests {
 
         let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
         #expect(Set(undone.removedFiles) == ["outline.md", "research/maps/ararat.pdf"])
+        let removed = try #require(watch.latest)
+        #expect(removed.source == .trash && removed.installed == nil)
+        #expect(removed.before.data == imported.installed && removed.generation == imported.generation + 1)
         #expect(undone.keptFiles == ["research/flood.txt changed since the import, so it was left as it is."])
         // The document went to the Trash, the source is gone and recorded
         // as removed, so sync takes it away everywhere.

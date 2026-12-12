@@ -5262,10 +5262,10 @@ struct DevotionalEditorView: View, Equatable {
         let said = saidBody != nil
         guard showsReviewMarks, said || turn != nil,
               let name = reviewDocumentName(of: document),
-              let path = try? LampWritingWorkspaceLayout.documentPath(
+              (try? LampWritingWorkspaceLayout.documentPath(
                   folder: LampWritingWorkspaceLayout.directoryName(for: identifier), name: name
-              ),
-              said || !WorkspaceDocumentsTakenIn.shared.tookIn(text, at: path)
+              )) != nil,
+              said || !WorkspaceDocumentsTakenIn.shared.tookIn(text, at: document.url)
         else { return }
         let key = WritingReviewKey(writingID: identifier, document: name)
         // From the pass's own body where one landed since this editor
@@ -5553,6 +5553,7 @@ struct DevotionalEditorView: View, Equatable {
         WorkspaceRead.of(
             workspaceURL,
             handOpened: workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) },
+            observing: workspaceDocuments.filter { !$0.isHandOpened }.map(\.url),
             excluding: workspace.creating
         )
     }
@@ -5783,14 +5784,7 @@ struct DevotionalEditorView: View, Equatable {
                 // the assistant writes is then measured from a text
                 // several of the writer's edits ago, marking those as
                 // the assistant's.
-                let sinceSync = WorkspaceDocumentsTakenIn.shared.lastTakenIn(
-                    at: workspaceRelativePath(of: document.url).map {
-                        (try? LampWritingWorkspaceLayout.documentPath(
-                            folder: LampWritingWorkspaceLayout.directoryName(for: identifier),
-                            name: $0
-                        )) ?? $0
-                    } ?? document.relativePath
-                )
+                let sinceSync = WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: document.url)
                 markAssistantChange(
                     inDocument: document, to: text, sinceSync: sinceSync, declared: declared,
                     turn: turn
@@ -7769,7 +7763,7 @@ final class WritingWorkspaceDocuments {
     func save(
         _ document: DevotionalWorkspaceEditorDocument, in workspace: URL, closed: Bool,
         force: Bool = false, restoring: String? = nil,
-        write: (String, URL, URL) throws -> Void = WorkspaceTextFileStore.writeOpened
+        write: (String, URL, URL) throws -> Void = { _ = try WorkspaceTextFileStore.writeOpened($0, to: $1, in: $2) }
     ) -> Save? {
         guard let index = all.firstIndex(where: { $0.id == document.id }) else { return nil }
         var next = all
@@ -8327,9 +8321,13 @@ struct WorkspaceRead: Sendable {
     let companions: Result<[WorkspaceTextFileSnapshot], any Error>
     /// The hand-opened files not among the companions, read on their own.
     let reopened: [WorkspaceTextFileSnapshot]
+    /// A directory omission alone proves neither absence nor a generation.
+    /// Retain successful observations separately from the editor's listing.
+    let omitted: [URL: WorkspaceTextFileStore.Opened]
 
     nonisolated static func of(
-        _ workspace: URL, handOpened: [(relativePath: String, url: URL)], excluding creating: Set<String> = [],
+        _ workspace: URL, handOpened: [(relativePath: String, url: URL)],
+        observing known: [URL] = [], excluding creating: Set<String> = [],
         inspectedName: (String) -> Void = { _ in }
     ) -> WorkspaceRead {
         let available = FileManager.default.fileExists(atPath: workspace.path)
@@ -8338,24 +8336,38 @@ struct WorkspaceRead: Sendable {
             handOpened.map(\.url), to: ((try? companions.get()) ?? []).map(\.url), in: workspace
         )
         let found = Set(listed.values)
+        var omitted: [URL: WorkspaceTextFileStore.Opened] = [:]
+        if !known.isEmpty, let snapshots = try? companions.get() {
+            let paths = Set(snapshots.map { $0.url.standardizedFileURL.path })
+            for url in known where !paths.contains(url.standardizedFileURL.path) {
+                omitted[url] = try? WorkspaceTextFileStore.observeOpened(at: url, in: workspace)
+            }
+        }
         var reopened: [WorkspaceTextFileSnapshot] = []
         for (index, file) in handOpened.enumerated() where !found.contains(index) {
             guard !creating.contains(file.relativePath),
-                  let snapshot = try? WorkspaceTextFileStore.openableSnapshot(at: file.url, in: workspace)
+                  let read = try? WorkspaceTextFileStore.observeOpened(at: file.url, in: workspace)
             else { continue }
+            guard let text = read.text else {
+                omitted[file.url] = read
+                continue
+            }
+            let snapshot = WorkspaceTextFileSnapshot(url: file.url, contents: text, generation: read.generation)
             if let name = actualName(of: file.url, in: workspace) {
                 inspectedName(name)
                 if name != file.url.lastPathComponent {
                     let candidate = file.url.deletingLastPathComponent().appendingPathComponent(name, isDirectory: false)
                     if WorkspaceListing.matches([file.url], to: [candidate], in: workspace)[0] == 0 {
-                        reopened.append(WorkspaceTextFileSnapshot(url: candidate, contents: snapshot.contents))
+                        reopened.append(WorkspaceTextFileSnapshot(
+                            url: candidate, contents: snapshot.contents, generation: snapshot.generation
+                        ))
                         continue
                     }
                 }
             }
             reopened.append(snapshot)
         }
-        return WorkspaceRead(available: available, companions: companions, reopened: reopened)
+        return WorkspaceRead(available: available, companions: companions, reopened: reopened, omitted: omitted)
     }
 
     /// The old route can still open after a case change. Ask the kernel

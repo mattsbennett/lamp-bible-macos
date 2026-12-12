@@ -125,6 +125,29 @@ struct WorkspaceContextFileStoreTests {
         #expect(skipped.sorted() == ["Handouts/linked", "elsewhere.md"])
     }
 
+    private final class LostLink: FileManager, @unchecked Sendable {
+        override func linkItem(at source: URL, to destination: URL) throws {
+            try super.linkItem(at: source, to: destination)
+            if destination.lastPathComponent.hasPrefix(".lamp-context-") {
+                try super.removeItem(at: destination)
+            }
+        }
+    }
+
+    @Test func failedConsolidationKeepsThePublishedFileInPlace() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let context = fixture.firstWorkspace.appendingPathComponent("context")
+        try FileManager.default.createDirectory(at: context, withIntermediateDirectories: true)
+        let file = context.appendingPathComponent("notes.txt")
+        try WorkspaceTextFileStore.writeOpened("held", to: file, in: fixture.firstWorkspace)
+        try await WorkspaceContextFileStore.consolidate(
+            in: fixture.firstWorkspace, libraryRootURL: fixture.libraryRoot, fileManager: LostLink()
+        )
+        let read = try WorkspaceTextFileStore.observeOpened(at: file, in: fixture.firstWorkspace)
+        #expect(read.text == "held" && read.generation == 1)
+    }
+
     @Test func consolidatesStandaloneFilesRestoredBySync() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

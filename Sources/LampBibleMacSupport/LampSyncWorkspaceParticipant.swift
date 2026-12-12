@@ -15,7 +15,7 @@ import LampModuleKit
 ///
 /// Unchecked because of its `FileManager`, which it only asks, as the pass
 /// library it came out of did.
-public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked Sendable {
+public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, LampDocumentPublicationReceiver, @unchecked Sendable {
     private let libraryRoot: URL
     private let fileManager: FileManager
     /// Read once, where the pass starts (`WorkspaceFilesSync`).
@@ -64,19 +64,10 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
         )
     }
 
-    /// The editor's poll sees only that a file changed, and between a write
-    /// and its provenance being recorded it would read a pass's work as the
-    /// assistant's, marking the writer's own words from another device.
-    ///
-    /// Recorded as the editor reads the file, without a byte-order mark, so
-    /// a body that begins with one is still recognised as the pass's; and
-    /// not at all where it is not UTF-8, which the editor does not read, so
-    /// no lossy reading of it becomes the baseline a later review starts from.
-    public func willTakeIn(_ body: Data, at path: String) {
-        let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
-        let text = body.starts(with: mark) ? Data(body.dropFirst(mark.count)) : body
-        guard String(data: text, encoding: .utf8) != nil else { return }
-        WorkspaceDocumentsTakenIn.shared.tookIn(text, at: path)
+    /// The poll still compares decoded bodies. Only completed installations
+    /// enter that cache, including a copy kept during a remote deletion.
+    public func didPublish(_ change: LampDocumentPublication) {
+        WorkspaceDocumentsTakenIn.shared.didPublish(change)
     }
 
     // MARK: - What a pass gathers

@@ -334,6 +334,9 @@ public enum WritingImportWorkspaceFiles {
         }
     }
 
+    @TaskLocal static var beforeDocumentPlacement: (@Sendable (URL) throws -> Void)?
+
+    @WritingWorkspaceFiles
     private static func addDocument(
         _ file: LampWritingImportWorkspaceFile, digest: String, writingID: String, workspace: URL
     ) throws -> LampWritingImportWorkspaceAddition {
@@ -364,15 +367,21 @@ public enum WritingImportWorkspaceFiles {
             unlinkat(folder, draft, 0)
             throw refusal("Lamp couldn\u{2019}t write \(file.name) in this writing.")
         }
-        // Before it lands: an open chat turn's poll that sees it must know
-        // these bytes as taken in, not written by the assistant.
-        if let path = try? LampWritingWorkspaceLayout.documentPath(writingID: writingID, name: file.name) {
-            WorkspaceDocumentsTakenIn.shared.tookIn(data, at: path)
-        }
-        guard renameatx_np(folder, draft, folder, file.name, UInt32(RENAME_EXCL)) == 0 else {
-            let failure = errno
+        let url = workspace.appendingPathComponent(file.name)
+        do {
+            try LampWritingDocumentStore.placeExclusively(
+                data, at: url, source: .imported, notify: WorkspaceDocumentsTakenIn.shared.didPublish
+            ) {
+                try beforeDocumentPlacement?(url)
+                guard renameatx_np(folder, draft, folder, file.name, UInt32(RENAME_EXCL)) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+        } catch {
             unlinkat(folder, draft, 0)
-            guard failure == EEXIST else { throw refusal("Lamp couldn\u{2019}t put \(file.name) in this writing.") }
+            guard (error as? POSIXError)?.code == .EEXIST else {
+                throw refusal("Lamp couldn\u{2019}t put \(file.name) in this writing.")
+            }
             return held(file, digest: digest, in: folder, named: file.name)
         }
         return .added(placedAs: file.name)

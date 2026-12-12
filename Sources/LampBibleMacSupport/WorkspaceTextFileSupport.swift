@@ -793,8 +793,7 @@ public enum WorkspaceContextFileStore {
         let file = contextDirectory.appendingPathComponent(relativePath)
         // A regular file, and only that. A tombstone names one source; if a
         // folder has since been put at that path, removing it would take
-        // everything inside — and `removeSyncedContextFile` removes
-        // recursively. A link is refused for `decisions/0010`'s reason.
+        // everything inside. A link could leave the workspace.
         guard let values = try? file.resourceValues(forKeys: [
             .isRegularFileKey, .isSymbolicLinkKey,
         ]), values.isRegularFile == true, values.isSymbolicLink != true,
@@ -807,13 +806,14 @@ public enum WorkspaceContextFileStore {
         )
     }
 
+    @WritingWorkspaceFiles
     static func removeSyncedContextFile(
         at fileURL: URL,
         libraryRootURL: URL,
         fileManager: FileManager = .default
     ) throws {
         let digests = try regularFileDigests(including: fileURL, fileManager: fileManager)
-        try fileManager.removeItem(at: fileURL)
+        try LampWritingDocumentStore.removeDownloaded(at: fileURL, fileManager: fileManager)
         try pruneObjects(withDigests: digests, libraryRootURL: libraryRootURL, fileManager: fileManager)
     }
 
@@ -850,14 +850,12 @@ public enum WorkspaceContextFileStore {
                let act = acts[path], act != .leaving, !fileManager.isReadableFile(atPath: file.path) {
                 continue
             }
-            let digest = try contentDigest(of: file)
-            try materialize(
-                file,
-                withDigest: digest,
-                at: file,
-                libraryRootURL: libraryRootURL,
-                fileManager: fileManager
-            )
+            try LampWritingDocumentStore.consolidate(at: file) {
+                try materialize(
+                    file, withDigest: contentDigest(of: file), at: file,
+                    libraryRootURL: libraryRootURL, fileManager: fileManager
+                )
+            }
         }
     }
 
@@ -990,6 +988,13 @@ public enum WorkspaceContextFileStore {
             .appendingPathComponent(".lamp-context-\(UUID().uuidString)")
         do {
             try fileManager.linkItem(at: object, to: temporary)
+            if source.standardizedFileURL == destination.standardizedFileURL {
+                // Consolidation never exposes an absent file, even on failure.
+                guard rename(temporary.path, destination.path) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                return
+            }
             if fileManager.fileExists(atPath: destination.path) {
                 try fileManager.removeItem(at: destination)
             }

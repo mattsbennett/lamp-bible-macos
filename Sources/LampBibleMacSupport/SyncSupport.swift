@@ -278,6 +278,8 @@ public enum LampWorkspaceSync {
         }
     }
 
+    @TaskLocal static var afterDocumentMerge: (@Sendable (URL) throws -> Void)?
+
     /// Takes a synced copy of every workspace into the live library.
     ///
     /// On `WritingWorkspaceFiles` because `libraryRoot` here is the library
@@ -333,21 +335,29 @@ public enum LampWorkspaceSync {
                 in: portableWorkspace.appendingPathComponent(WorkspaceFileLedger.portableFilename)
             ))
 
+            // A later editor save must not supply the installation date.
+            var landed: [String: Int64] = [:]
             let documents = portableWorkspace.appendingPathComponent("Documents", isDirectory: true)
             for document in try childFilesIfPresent(of: documents, fileManager: fileManager)
             where isPortableDocument(document) {
                 let key = WorkspaceFileLedger.documentKey(document.lastPathComponent)
                 if fileLedger.isDeleted(key, modified: modificationTime(of: document)) { continue }
-                try mergeFile(
+                if let modified = try mergeDocument(
                     from: document,
                     to: workspace.appendingPathComponent(document.lastPathComponent),
                     fileManager: fileManager
-                )
+                ) {
+                    landed[key] = WorkspaceFileLedger.milliseconds(modified)
+                    try afterDocumentMerge?(workspace.appendingPathComponent(document.lastPathComponent))
+                }
             }
 
             try mergeTree(
                 from: portableWorkspace.appendingPathComponent("Context", isDirectory: true),
                 to: workspace.appendingPathComponent("context", isDirectory: true),
+                contextInstalled: { path, date in
+                    landed[WorkspaceFileLedger.contextKey(path)] = WorkspaceFileLedger.milliseconds(date)
+                },
                 skipping: { path, modified in
                     fileLedger.isDeleted(WorkspaceFileLedger.contextKey(path), modified: modified)
                 },
@@ -371,13 +381,22 @@ public enum LampWorkspaceSync {
                         at: file.url, libraryRootURL: libraryRoot, fileManager: fileManager
                     )
                 } else {
-                    try fileManager.removeItem(at: file.url)
+                    try LampWritingDocumentStore.removeDownloaded(at: file.url, fileManager: fileManager) {
+                        fileLedger.isDeleted(key, modified: $0)
+                    }
                 }
             }
-            fileLedger.recordSynced(
-                try workspaceFiles(in: workspace, fileManager: fileManager).mapValues(\.modified),
-                in: workspace, fileManager: fileManager
-            )
+            var dates = try workspaceFiles(in: workspace, fileManager: fileManager).mapValues(\.modified)
+            for key in dates.keys {
+                if let date = landed[key] {
+                    dates[key] = date
+                } else if writingFolder == .perFile, WorkspaceFileLedger.isDocumentKey(key),
+                          let date = readableLedger?.synced?[key] {
+                    // Per-file document intake already recorded its own baseline.
+                    dates[key] = date
+                }
+            }
+            fileLedger.recordSynced(dates, in: workspace, fileManager: fileManager)
             // A source that has come back is checked against what left.
             fileLedger.checkReturns(inContextOf: workspace, sayChanged: true)
             if readableLedger != nil { try fileLedger.save(in: workspace) }
@@ -650,10 +669,12 @@ public enum LampWorkspaceSync {
         }
     }
 
+    @WritingWorkspaceFiles
     private static func mergeTree(
         from source: URL,
         to destination: URL,
         allowedExtensions: Set<String>? = nil,
+        contextInstalled: ((String, Date) -> Void)? = nil,
         skipping shouldSkip: ((_ relativePath: String, _ modified: Int64) -> Bool)? = nil,
         fileManager: FileManager
     ) throws {
@@ -678,11 +699,14 @@ public enum LampWorkspaceSync {
                 throw LampSyncError.unsafeArchivePath
             }
             if let shouldSkip, shouldSkip(relativePath, modificationTime(of: url)) { continue }
-            try mergeFile(
-                from: url,
-                to: destination.appendingPathComponent(relativePath),
-                fileManager: fileManager
-            )
+            let target = destination.appendingPathComponent(relativePath)
+            if let contextInstalled {
+                if let date = try mergeDocument(from: url, to: target, context: true, fileManager: fileManager) {
+                    contextInstalled(relativePath, date)
+                }
+            } else {
+                try mergeFile(from: url, to: target, fileManager: fileManager)
+            }
         }
     }
 
@@ -852,6 +876,22 @@ public enum LampWorkspaceSync {
         if let modifiedAt {
             try fileManager.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: destination.path)
         }
+    }
+
+    @WritingWorkspaceFiles
+    private static func mergeDocument(
+        from source: URL, to destination: URL, context: Bool = false, fileManager: FileManager
+    ) throws -> Date? {
+        let values = try source.resourceValues(forKeys: [
+            .contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey,
+        ])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+        try ensureSafeDestination(destination, fileManager: fileManager)
+        try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return try LampWritingDocumentStore.mergeDownloaded(
+            Data(contentsOf: source), modified: values.contentModificationDate, at: destination,
+            fileManager: fileManager, notify: context ? nil : WorkspaceDocumentsTakenIn.shared.didPublish
+        )?.modified
     }
 
     private static func mergeFile(
@@ -1337,7 +1377,7 @@ public final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
     public static let shared = WorkspaceDocumentsTakenIn()
 
     private let lock = NSLock()
-    private var digests: [String: [String]] = [:]
+    private var digests: [Data: [String]] = [:]
     /// The last body a pass put at each path, kept whole.
     ///
     /// A digest answers "was this the pass's?", which is not enough: the
@@ -1347,39 +1387,35 @@ public final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
     /// — arrived from another device — are marked as the assistant's,
     /// and a restore would offer to take them out again. The pass's body
     /// is where the assistant's change actually begins.
-    private var bodies: [String: String] = [:]
+    private var bodies: [Data: String] = [:]
     /// Enough to cover a poll that fell behind a pass; small enough that a
     /// workspace of documents costs nothing to remember.
     private static let kept = 8
 
-    /// Said by a pass when it writes a document's body, by the document's
-    /// server path.
-    public func tookIn(_ data: Data, at path: String) {
-        let digest = Self.digest(of: data)
-        let body = String(decoding: data, as: UTF8.self)
+    /// The route includes the library. Retain one body and the same small
+    /// digest window the editor already uses. Decode outside the lock.
+    func didPublish(_ change: LampDocumentPublication) {
+        guard let data = change.installed else { return }
+        let bytes = data.starts(with: [0xef, 0xbb, 0xbf]) ? data.dropFirst(3) : data
+        guard let text = String(validating: bytes, as: UTF8.self) else { return }
+        let digest = Self.digest(of: bytes)
         lock.withLock {
-            var kept = digests[path, default: []].filter { $0 != digest }
+            var kept = digests[change.route, default: []].filter { $0 != digest }
             kept.append(digest)
-            digests[path] = Array(kept.suffix(Self.kept))
-            bodies[path] = body
+            digests[change.route] = Array(kept.suffix(Self.kept))
+            bodies[change.route] = text
         }
     }
 
-    /// The last body a pass put at this path, for a caller working out
-    /// what changed since. Taken away as it is read, so the next change
-    /// is measured from what the editor holds again.
-    public func lastTakenIn(at path: String) -> String? {
-        lock.withLock {
-            defer { bodies[path] = nil }
-            return bodies[path]
-        }
+    public func lastTakenIn(at url: URL) -> String? {
+        let route = LampDocumentPublication.route(url)
+        return lock.withLock { bodies.removeValue(forKey: route) }
     }
 
-    /// Whether this is a body a pass put here, rather than something that
-    /// was written in the workspace.
-    public func tookIn(_ text: String, at path: String) -> Bool {
+    public func tookIn(_ text: String, at url: URL) -> Bool {
+        let route = LampDocumentPublication.route(url)
         let digest = Self.digest(of: Data(text.utf8))
-        return lock.withLock { digests[path, default: []].contains(digest) }
+        return lock.withLock { digests[route, default: []].contains(digest) }
     }
 
     private static func digest(of data: Data) -> String {

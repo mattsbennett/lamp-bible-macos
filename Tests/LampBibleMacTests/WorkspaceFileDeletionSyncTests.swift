@@ -201,12 +201,32 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(!FileManager.default.fileExists(atPath: document.path))
     }
 
+    @Test func aSaveAfterPortableIntakeCannotRedateTheLedger() async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let folder = workspace(macs.b)
+        try write("Incoming", to: workspace(macs.a).appendingPathComponent("notes.md"), at: 0)
+        _ = try await LampWorkspaceSync.$afterDocumentMerge.withValue({ url in
+            try WorkspaceTextFileStore.writeOpened("Later", to: url, in: folder)
+        }) {
+            try await macs.sync(from: macs.a, to: macs.b)
+        }
+        let key = WorkspaceFileLedger.documentKey("notes.md")
+        #expect(WorkspaceFileLedger.load(in: folder).synced?[key] == WorkspaceFileLedger.milliseconds(base))
+        let local = try WorkspaceTextFileStore.openableSnapshot(at: folder.appendingPathComponent("notes.md"), in: folder)
+        #expect(local.contents == "Later" && local.generation == 2)
+    }
+
     @Test func aDocumentDeletedOnOneMacIsRemovedFromTheOther() async throws {
         let macs = try Macs(devotional: devotional)
         defer { macs.remove() }
+        let notes = workspace(macs.b).appendingPathComponent("notes.md")
+        let watch = LampDocumentPublication.watch(notes)
         try write("Outline", to: workspace(macs.a).appendingPathComponent("outline.md"), at: 0)
         try write("Notes", to: workspace(macs.a).appendingPathComponent("notes.md"), at: 0)
         try await macs.sync(from: macs.a, to: macs.b)
+        #expect(watch.latest?.installed == Data("Notes".utf8) && watch.latest?.generation == 1)
+        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("Notes", at: notes))
         try await macs.sync(from: macs.b, to: macs.a)
         #expect(try await documents(macs.b) == ["notes.md", "outline.md"])
 
@@ -217,6 +237,8 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(try await documents(macs.a) == ["outline.md"])
         try await macs.sync(from: macs.a, to: macs.b)
         #expect(try await documents(macs.b) == ["outline.md"])
+        #expect(watch.latest?.source == .remoteRemoval && watch.latest?.generation == 2)
+        #expect(watch.latest?.before.data == Data("Notes".utf8) && watch.latest?.installed == nil)
     }
 
     @Test func aDocumentEditedElsewhereAfterItsDeletionIsKept() async throws {

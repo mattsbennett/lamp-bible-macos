@@ -45,7 +45,7 @@ struct LampSyncWorkspaceParticipantTests {
         let taken = WorkspaceDocumentsTakenIn.shared
 
         _ = try await pass.install(path, from: try documentFile("theirs, first", in: workspace), agreedDigest: nil)
-        #expect(taken.tookIn("theirs, first", at: path))
+        #expect(taken.tookIn("theirs, first", at: outline))
 
         try Data("mine, unsent".utf8).write(to: outline)
         _ = try await pass.install(
@@ -56,28 +56,91 @@ struct LampSyncWorkspaceParticipantTests {
             LampWritingDocumentStore(rootURL: LampWritingWorkspace.root(libraryRootURL: root))
                 .documents(writingID: writingID).first { $0.isKeptCopy }
         )
-        let copyPath = try LampWritingWorkspaceLayout.documentPath(writingID: writingID, name: copy.name)
-        #expect(taken.tookIn("theirs, second", at: path))
+        let copyPath = outline.deletingLastPathComponent().appendingPathComponent(copy.name)
+        #expect(taken.tookIn("theirs, second", at: outline))
         #expect(taken.tookIn("mine, unsent", at: copyPath))
     }
 
-    /// A body beginning with a byte-order mark is known by its text, as the
-    /// editor reads the file, so its poll still takes it for the pass's.
-    @Test func aBodyWithAByteOrderMarkIsKnownByItsText() {
-        let path = "Workspaces/Writing/test-\(UUID().uuidString)/Documents/outline.md"
-        LampSyncWorkspaceParticipant(libraryRoot: FileManager.default.temporaryDirectory)
-            .willTakeIn(Data([0xEF, 0xBB, 0xBF]) + Data("An outline.".utf8), at: path)
-        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("An outline.", at: path))
+    @Test(arguments: [Data([0xef, 0xbb, 0xbf]) + Data("An outline.".utf8), Data([0xff])])
+    func aDownloadIsKnownOnlyByItsDecodedSpelling(bytes: Data) async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "outline.md")
+        let outline = LampWritingWorkspace.url(libraryRootURL: root, writingID: "w").appendingPathComponent("outline.md")
+        let incoming = workspace.appendingPathComponent("incoming")
+        try bytes.write(to: incoming)
+        _ = try await passLibrary(library, workspace: workspace).install(path, from: incoming, agreedDigest: nil)
+        let taken = WorkspaceDocumentsTakenIn.shared
+        #expect(taken.tookIn("An outline.", at: outline) == (bytes.count > 1))
+        #expect(taken.lastTakenIn(at: outline) == (bytes.count > 1 ? "An outline." : nil))
     }
 
-    /// A body that is not UTF-8 is not recorded, since the editor does not
-    /// read it: a lossy reading would be the baseline a later review of the
-    /// file starts from.
-    @Test func aBodyThatIsNotUTF8IsNotRecorded() {
-        let path = "Workspaces/Writing/test-\(UUID().uuidString)/Documents/outline.md"
-        let latin1 = Data("Caf\u{E9}".data(using: .isoLatin1)!)
-        LampSyncWorkspaceParticipant(libraryRoot: FileManager.default.temporaryDirectory).willTakeIn(latin1, at: path)
-        #expect(WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: path) == nil, "no lossy baseline")
+    @Test func unreadableBytesCannotDisplaceTheLastReadableBaseline() async throws {
+        let (library, root, workspace) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "notes.md")
+        let file = LampWritingWorkspace.url(libraryRootURL: root, writingID: "w").appendingPathComponent("notes.md")
+        let pass = passLibrary(library, workspace: workspace)
+        let incoming = try documentFile("First", in: workspace)
+        _ = try await pass.install(path, from: incoming, agreedDigest: nil)
+        try Data([0xff]).write(to: incoming)
+        _ = try await pass.install(path, from: incoming, agreedDigest: LampSyncContentRevision.digest(for: Data("First".utf8)))
+        #expect(WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: file) == "First")
+    }
+
+    @Test func twoLibrariesWithTheSameServerPathHaveIndependentObservations() async throws {
+        let first = try makeLibrary()
+        let second = try makeLibrary()
+        defer {
+            try? FileManager.default.removeItem(at: first.root)
+            try? FileManager.default.removeItem(at: second.root)
+        }
+        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "outline.md")
+        let a = LampWritingWorkspace.url(libraryRootURL: first.root, writingID: "w")
+        let b = LampWritingWorkspace.url(libraryRootURL: second.root, writingID: "w")
+        let one = a.appendingPathComponent("outline.md")
+        let two = b.appendingPathComponent("outline.md")
+        let taken = WorkspaceDocumentsTakenIn.shared
+        for (fixture, body) in [(first, "A"), (second, "B")] {
+            let pass = passLibrary(fixture.library, workspace: fixture.workspace)
+            _ = try await pass.install(path, from: try documentFile(body, in: fixture.workspace), agreedDigest: nil)
+        }
+        #expect(try WorkspaceTextFileStore.openableSnapshot(at: one, in: a).generation == 1)
+        #expect(try WorkspaceTextFileStore.openableSnapshot(at: two, in: b).generation == 1)
+        #expect(!taken.tookIn("A", at: two))
+        #expect(taken.lastTakenIn(at: one) == "A")
+        #expect(taken.lastTakenIn(at: two) == "B")
+    }
+
+    @Test func nestedContextSavesObserveWorkspaceIntakeAndRemoval() async throws {
+        let (library, root, staging) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let participant = LampSyncWorkspaceParticipant(libraryRoot: library.rootURL)
+        let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: "w")
+        let folder = workspace.lastPathComponent
+        let file = workspace.appendingPathComponent("context/notes.txt")
+        let watch = LampDocumentPublication.watch(file)
+        let pass = passLibrary(library, workspace: staging)
+        let document = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "outline.md")
+        _ = try await pass.install(document, from: try documentFile("A", in: staging), agreedDigest: nil)
+        let key = WorkspaceFileLedger.documentKey("outline.md")
+        let date = try #require(WorkspaceFileLedger.load(in: workspace).synced?[key])
+        let outline = workspace.appendingPathComponent("outline.md")
+        try WorkspaceTextFileStore.writeOpened("mine", to: outline, in: workspace)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 123)], ofItemAtPath: outline.path)
+        let staged = staging.appendingPathComponent("Workspaces/Writing/\(folder)/Context/notes.txt")
+        try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("arrived".utf8).write(to: staged)
+        try await participant.takeInWorkspaceFiles(stagedIn: staging)
+        #expect(WorkspaceFileLedger.load(in: workspace).synced?[key] == date)
+        let installed = try #require(watch.latest)
+        #expect(installed.source == .download && installed.installed == Data("arrived".utf8))
+        let changed = try await WorkspaceTextFileStore.writeOpened("mine", to: file, in: workspace, expecting: .absent)
+        #expect(changed.result == .changed("arrived") && changed.observed.generation == installed.generation)
+        try await participant.removeContextFile(folder: folder, relativePath: "notes.txt")
+        let removed = try await WorkspaceTextFileStore.writeOpened("mine", to: file, in: workspace, expecting: .text("arrived"))
+        #expect(removed.result == .removed && removed.observed.generation == installed.generation + 1)
+        #expect(watch.latest?.source == .remoteRemoval && watch.latest?.before.data == installed.installed)
     }
 
     /// A document arrives into the writing's workspace, where the editor's

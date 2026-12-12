@@ -70,6 +70,26 @@ struct WorkspacePollReadTests {
         #expect(read.reopened.map(\.contents) == ["A source."], "an open file the listing reaches is not read twice")
     }
 
+    @Test func aPollReportsTheGenerationOfEachReadAndOnlyConfirmedAbsences() throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("outline.md")
+        let hand = notes(in: root)[0]
+        try WorkspaceTextFileStore.writeOpened("Outline", to: file, in: root)
+        try WorkspaceTextFileStore.writeOpened("Notes", to: hand.url, in: root)
+        let read = WorkspaceRead.of(root, handOpened: [hand], observing: [file])
+        #expect(try read.companions.get().first?.generation == 1)
+        #expect(read.reopened.first?.generation == 1)
+        try Data([0xff]).write(to: file)
+        try FileManager.default.removeItem(at: hand.url)
+        let missed = WorkspaceRead.of(root, handOpened: [hand], observing: [file])
+        #expect(missed.omitted[file] == nil)
+        #expect(missed.omitted[hand.url]?.generation == 1 && missed.omitted[hand.url]?.text == nil)
+        try FileManager.default.removeItem(at: file)
+        let removed = WorkspaceRead.of(root, handOpened: [hand], observing: [file])
+        #expect(removed.omitted[file]?.generation == 1 && removed.omitted[file]?.text == nil)
+    }
+
     @Test func aMissingWorkspaceReadsAsNotThere() {
         let read = WorkspaceRead.of(
             FileManager.default.temporaryDirectory.appendingPathComponent("lamp-poll-none-\(UUID().uuidString)"),
@@ -354,8 +374,10 @@ extension WorkspacePollReadTests {
         let held = DevotionalWorkspaceEditorDocument(
             url: old.url, relativePath: old.relativePath, text: "typing", persistedText: "A source.", isHandOpened: true
         )
+        try WorkspaceTextFileStore.writeOpened("Revised", to: old.url, in: root)
         try FileManager.default.moveItem(at: old.url, to: root.appendingPathComponent("sources/Notes.md"))
         let read = WorkspaceRead.of(root, handOpened: [old])
+        #expect(read.reopened.first?.generation == 1)
         let listing = WorkspaceListing(read.reopened, in: root, holding: [held])
         #expect(listing.omitted.isEmpty)
         #expect(listing.documents.map(\.relativePath) == ["sources/Notes.md"])

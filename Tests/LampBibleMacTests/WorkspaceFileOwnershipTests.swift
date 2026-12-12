@@ -100,7 +100,7 @@ struct WorkspaceFileOwnershipTests {
             declaration: "struct LampSyncWorkspaceParticipant",
             publicOnly: true,
             outsideTheOwner: [
-                "willTakeIn": """
+                "didPublish": """
                     records a body in the editor's memory and touches no file; \
                     core says it under the document store's lock, where it must \
                     not wait on the owner.

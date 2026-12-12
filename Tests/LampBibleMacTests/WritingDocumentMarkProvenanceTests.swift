@@ -17,38 +17,25 @@ import Testing
 /// the assistant wrote a draft from the note and marker it left, which is
 /// proof; this is the best that can be shown about a file in a folder.
 struct WritingDocumentMarkProvenanceTests {
-    /// A pass says which bodies it installed, by content. Content rather
-    /// than a time, because the pass and the poll are not in step: a slow
-    /// pass's write would look like a fast agent's.
-    @Test func apassesOwnBodyIsKnownAsItsOwnHoweverLateItIsLookedFor() {
+    @Test func onlyCompletedBodiesAtThisRouteEnterTheDigestWindow() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LampWritingDocumentStore(rootURL: root)
         let taken = WorkspaceDocumentsTakenIn.shared
-        let path = "Workspaces/Writing/test-\(UUID().uuidString)/Documents/outline.md"
-        let fromThePhone = "An outline the writer typed on their phone."
-
-        #expect(taken.tookIn(fromThePhone, at: path) == false)
-        taken.tookIn(Data(fromThePhone.utf8), at: path)
-        #expect(taken.tookIn(fromThePhone, at: path))
-        // Anything else is not the pass's, however close in time.
-        #expect(taken.tookIn("Something the assistant wrote.", at: path) == false)
-    }
-
-    /// Several of the pass's bodies are remembered, so a poll that fell
-    /// behind two of its writes still knows the older one.
-    @Test func apollThatFellBehindStillKnowsTheEarlierBody() {
-        let taken = WorkspaceDocumentsTakenIn.shared
-        let path = "Workspaces/Writing/test-\(UUID().uuidString)/Documents/outline.md"
-        for n in 1...4 { taken.tookIn(Data("body \(n)".utf8), at: path) }
-        #expect(taken.tookIn("body 1", at: path))
-        #expect(taken.tookIn("body 4", at: path))
-    }
-
-    /// One document's bodies are never another's.
-    @Test func onedocumentsBodiesAreNeverAnothers() {
-        let taken = WorkspaceDocumentsTakenIn.shared
-        let folder = "Workspaces/Writing/test-\(UUID().uuidString)/Documents"
-        taken.tookIn(Data("shared text".utf8), at: "\(folder)/outline.md")
-        #expect(taken.tookIn("shared text", at: "\(folder)/outline.md"))
-        #expect(taken.tookIn("shared text", at: "\(folder)/notes.md") == false)
+        let file = try store.url(writingID: "w", name: "outline.md")
+        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "outline.md")
+        #expect(!taken.tookIn("body 1", at: file))
+        for n in 1...4 {
+            _ = try store.takeInDocument(
+                downloaded: Data("body \(n)".utf8), path: path,
+                agreedDigest: LampSyncContentRevision.digest(for: Data("body \(n - 1)".utf8)),
+                localDevice: "Mac", notify: taken.didPublish
+            )
+        }
+        #expect(taken.tookIn("body 1", at: file))
+        #expect(taken.tookIn("body 4", at: file))
+        #expect(!taken.tookIn("body 4", at: try store.url(writingID: "w", name: "notes.md")))
+        #expect(!taken.tookIn("Something the assistant wrote.", at: file))
     }
 
     /// The rule itself, read from the source: a mark is made only where a
@@ -84,7 +71,7 @@ struct WritingDocumentMarkProvenanceTests {
             """
         )
         #expect(
-            body.contains("said || !WorkspaceDocumentsTakenIn.shared.tookIn(text, at: path)"),
+            body.contains("said || !WorkspaceDocumentsTakenIn.shared.tookIn(text, at: document.url)"),
             """
             A body a sync pass installed is the writer's own edits arriving from \
             another device, and marking it would call their words the assistant's.
