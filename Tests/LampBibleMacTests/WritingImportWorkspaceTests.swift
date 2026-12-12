@@ -105,6 +105,7 @@ struct WritingImportWorkspaceTests {
         let before = snapshot(f.folder)
         let plan = try await plan(f)
         #expect(plan.items.map(\.action) == [.create, .create])
+        let watch = LampDocumentPublication.watch(f.workspaceURL.appendingPathComponent("outline.md"))
         let result = try await importAll(f, plan)
         #expect(result.outcomes.last?.state == .imported)
 
@@ -128,7 +129,7 @@ struct WritingImportWorkspaceTests {
         var kept = [UInt8](repeating: 0, count: 8)
         #expect(getxattr(flood.path, "com.example.lamp-test", &kept, kept.count, 0, 0) == 4)
         #expect(Array(kept.prefix(4)) == Array("kept".utf8))
-        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("# Outline\n\n1. The ark", at: outline))
+        #expect(watch.latest?.source == .imported && watch.latest?.installed == Data("# Outline\n\n1. The ark".utf8))
         #expect(try WorkspaceTextFileStore.openableSnapshot(at: outline, in: f.workspaceURL).generation == 1)
         // Nothing in the bundle was written.
         #expect(snapshot(f.folder) == before)
@@ -177,6 +178,7 @@ struct WritingImportWorkspaceTests {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
         let plan = try await plan(f)
+        let watch = LampDocumentPublication.watch(f.workspaceURL.appendingPathComponent("outline.md"))
         let result = try await WritingImportWorkspaceFiles.$beforeDocumentPlacement.withValue({ url in
             try Data("Won the name".utf8).write(to: url, options: .withoutOverwriting)
         }) {
@@ -186,7 +188,7 @@ struct WritingImportWorkspaceTests {
         let url = f.workspaceURL.appendingPathComponent("outline.md")
         let read = try WorkspaceTextFileStore.openableSnapshot(at: url, in: f.workspaceURL)
         #expect(read.contents == "Won the name" && read.generation == 0)
-        #expect(WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: url) == nil)
+        #expect(watch.latest == nil)
     }
 
     @Test func aDifferentFileOfTheSameNameStaysByteForByteEvenIfMadeAfterThePlan() async throws {

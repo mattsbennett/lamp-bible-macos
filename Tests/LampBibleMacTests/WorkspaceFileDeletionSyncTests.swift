@@ -226,7 +226,7 @@ struct WorkspaceFileDeletionSyncTests {
         try write("Notes", to: workspace(macs.a).appendingPathComponent("notes.md"), at: 0)
         try await macs.sync(from: macs.a, to: macs.b)
         #expect(watch.latest?.installed == Data("Notes".utf8) && watch.latest?.generation == 1)
-        #expect(WorkspaceDocumentsTakenIn.shared.tookIn("Notes", at: notes))
+        #expect(watch.latest?.source == .download)
         try await macs.sync(from: macs.b, to: macs.a)
         #expect(try await documents(macs.b) == ["notes.md", "outline.md"])
 

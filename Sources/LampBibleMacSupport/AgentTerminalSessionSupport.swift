@@ -1264,7 +1264,7 @@ public enum AgentDeclaredWrites {
     /// assistant did and leaves what the writer did alone.
     public static func take(
         _ paths: Set<String>, in workspace: URL, fileManager: FileManager = .default
-    ) -> [String: String?] {
+    ) -> [String: [String?]] {
         // Asked about nothing — the editor's look asks every 700 ms, and
         // mostly it saw no file change — nothing is read: payloads for
         // files the look never sees stay, and reading them all each time
@@ -1274,8 +1274,8 @@ public enum AgentDeclaredWrites {
         guard let names = try? fileManager.contentsOfDirectory(atPath: directory.path) else {
             return [:]
         }
-        var written: [String: String?] = [:]
-        for name in names.sorted() where !name.hasPrefix(".") {
+        var written: [String: [String?]] = [:]
+        for name in names where !name.hasPrefix(".") {
             let url = directory.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url),
                   let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1296,11 +1296,13 @@ public enum AgentDeclaredWrites {
                 try? fileManager.removeItem(at: url)
                 continue
             }
-            guard paths.contains(standard) else { continue }
-            // The last one wins, read in name order, which is the order
-            // they were left: a file written twice in a turn is as the
-            // assistant last left it.
-            written[standard] = input["content"] as? String
+            // A random payload filename says nothing about chronology.
+            // A missing body is still positive evidence of a write.
+            guard let target = paths.first(where: {
+                $0 == standard || LampDocumentPublication.route(URL(fileURLWithPath: $0))
+                    == LampDocumentPublication.route(URL(fileURLWithPath: standard))
+            }) else { continue }
+            written[target, default: []].append(input["content"] as? String)
             try? fileManager.removeItem(at: url)
         }
         return written

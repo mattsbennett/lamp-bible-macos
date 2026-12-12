@@ -96,6 +96,7 @@ private struct WorkspaceEditTrigger: Equatable {
     /// writer's words were held back while it stood, and nothing else about
     /// the document need change when it goes.
     let conflicts: [Bool]
+    let unreadable: [Bool]
 }
 
 struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
@@ -109,6 +110,7 @@ struct DevotionalWorkspaceEditorDocument: Identifiable, Equatable {
     var selection = NSRange(location: 0, length: 0)
     var externalText: String?
     var wasRemovedExternally = false
+    var unreadable = false
     var errorMessage: String?
     /// Whether this file was opened by hand rather than listed automatically.
     /// The listing covers the writing's companions only, so a hand-opened file
@@ -162,8 +164,8 @@ enum WorkspaceDiskChange: Equatable {
     static func of(
         disk: String, persisted: String, text: String, pageMayHoldTyping: Bool
     ) -> WorkspaceDiskChange {
-        if disk == persisted { return .none }
-        if disk == text { return .caughtUp }
+        if disk.utf8.elementsEqual(persisted.utf8) { return .none }
+        if disk.utf8.elementsEqual(text.utf8) { return .caughtUp }
         if text != persisted { return .conflict }
         return pageMayHoldTyping ? .readPageFirst : .adopt
     }
@@ -267,49 +269,6 @@ private struct WorkspaceConflictBar: View {
         .frame(maxWidth: .infinity)
         .background(Color(nsColor: .controlBackgroundColor))
         .accessibilityElement(children: .contain)
-    }
-}
-
-/// What a save writes as a devotional's body.
-/// A transition waiting to be written to a document's revision history.
-///
-/// Recording walks the whole revision folder, so it happens off the main actor
-/// once the file itself is written. The editor hands over what to record rather
-/// than waiting for it.
-struct PendingWorkspaceRevision {
-    let kind: DevotionalAgentRevisionKind
-    let before: String
-    let after: String
-    /// The chat turn that made this change, where the agent made it.
-    ///
-    /// The workspace's other documents are the agent's to write too, and
-    /// an undo of a turn refuses rather than restore half of it — so a
-    /// change left unmarked here does not read as "a change this turn did
-    /// not make". It reads as nothing at all, and the refusal never comes.
-    var turnID: UUID? = nil
-
-    /// The transitions a refresh picked up from disk, for a document whose file
-    /// an agent has rewritten underneath the editor, under the turn the look
-    /// began in.
-    static func externalRevisions(
-        for document: DevotionalWorkspaceEditorDocument,
-        after externalText: String,
-        turn: UUID?
-    ) -> [PendingWorkspaceRevision] {
-        guard document.supportsRevisionHistory else { return [] }
-        return [PendingWorkspaceRevision(
-            kind: .agentEdit,
-            before: document.persistedText,
-            after: externalText,
-            turnID: turn
-        )]
-    }
-
-    func record(for path: String, in workspace: URL) async throws {
-        try await DevotionalAgentRevisionHistory.shared.record(
-            kind: kind, turnID: turnID, documentPath: path,
-            before: before, after: after, in: workspace
-        )
     }
 }
 
@@ -1399,7 +1358,7 @@ struct DevotionalEditorView: View, Equatable {
     /// A look at the workspace is waiting on the page's text before it is
     /// made again (`WorkspaceDiskChange.readPageFirst`). The polls meanwhile
     /// leave it to that look.
-    @State private var diskLookWaitsOnPage = false
+    private var diskLookWaitsOnPage: Bool { workspace.waitingForPage }
     /// The poll's reads of the workspace, made away from the main thread
     /// (`WorkspacePoll`).
     @State private var workspacePoll = WorkspacePoll()
@@ -2714,6 +2673,7 @@ struct DevotionalEditorView: View, Equatable {
             id, answer,
             afterPageText: { afterPageText($0) },
             afterReadBack: { onceThePageHasAnswered(id, until: Date().addingTimeInterval(2), $0) },
+            active: { !editorIsGone },
             refresh: refreshWorkspaceDocuments,
             useFile: acceptExternalWorkspaceDocument,
             keepMine: { saveWorkspaceDocument($0, force: true) }
@@ -4101,6 +4061,7 @@ struct DevotionalEditorView: View, Equatable {
         guard let owing = WritingReviewObligations.shared.takeForWriting(taken, for: key) else {
             return done()
         }
+        let key = WritingReviewKey(writingID: key.writingID, document: owing.document)
         func finish() {
             WritingReviewObligations.shared.wrote(owing.id)
             done()
@@ -4992,7 +4953,9 @@ struct DevotionalEditorView: View, Equatable {
     }
 
     private func reconcileReviews(_ listing: WorkspaceListing) {
-        listing.reconcileReviews(writingID: identifier, store: LampWritingReviewStore(rootURL: model.library.rootURL))
+        listing.reconcileReviews(
+            writingID: identifier, store: LampWritingReviewStore(rootURL: model.library.rootURL), obligations: .shared
+        )
     }
 
     private func openCreatedDocument(_ snapshot: WorkspaceTextFileSnapshot) {
@@ -5128,8 +5091,10 @@ struct DevotionalEditorView: View, Equatable {
 
         var opened: String?
         workspaceDocumentError = nil
+        prepareObservations()
         for url in panel.urls {
             do {
+                workspace.observations?.publications.watch(url)
                 let snapshot = try WorkspaceTextFileStore.openableSnapshot(
                     at: url,
                     in: workspaceURL
@@ -5142,7 +5107,7 @@ struct DevotionalEditorView: View, Equatable {
                 }
                 // Every one chosen opens its tab, even if only the last comes forward.
                 if let id = workspace.open(
-                    snapshot, in: workspaceURL, byHand: true, reconcileReviews: reconcileReviews
+                    snapshot, in: workspaceURL, byHand: true, turn: agentChatTurn, reconcileReviews: reconcileReviews
                 ) {
                     closedTabs.remove(id)
                     opened = id
@@ -5162,37 +5127,11 @@ struct DevotionalEditorView: View, Equatable {
         _ pending: [PendingWorkspaceRevision],
         documentPath: String
     ) async throws {
-        let workspace = workspaceURL
-        for revision in pending {
-            try await revision.record(for: documentPath, in: workspace)
-        }
+        let writer = WorkspaceHistoryWriter.writer(in: workspaceURL)
+        try await writer.record(pending.map { .init($0, path: documentPath) }).value
     }
 
-    /// Records transitions in the background, reporting a failure on the document
-    /// they belong to. The file is already written by the time this runs, so the
-    /// note explains what is missing rather than what failed.
-    private func recordWorkspaceRevisions(
-        _ pending: [PendingWorkspaceRevision],
-        documentPath: String,
-        failureNote: String
-    ) {
-        guard !pending.isEmpty else { return }
-        Task {
-            do {
-                try await recordWorkspaceRevisions(pending, documentPath: documentPath)
-            } catch {
-                guard let index = workspaceDocuments.firstIndex(where: {
-                    $0.relativePath == documentPath
-                }) else { return }
-                workspaceDocuments[index].errorMessage =
-                    "\(failureNote): \(error.localizedDescription)"
-            }
-        }
-    }
-
-    /// What a completed save adds to a document's history: whatever an agent had
-    /// written to the file since the editor last read it, and then the writer's
-    /// own change on top of that.
+    /// Main Prose restores also collect the current draft.
     private func savedRevisions(
         persisted: String,
         onDisk: String?,
@@ -5221,73 +5160,6 @@ struct DevotionalEditorView: View, Equatable {
             ))
         }
         return pending
-    }
-
-    /// Marks what the assistant wrote in a document beside the writing.
-    ///
-    /// The one place in the editor that decides this, and it decides it
-    /// from what can be shown rather than from what is likely:
-    ///
-    /// - A turn must be open. The documents are written by whatever the
-    ///   writer has running in the workspace, and nothing writes them
-    ///   unasked.
-    /// - The body must not be one a sync pass installed. The poll sees
-    ///   only that a file changed, and the writer's own edits arriving
-    ///   from their phone change it exactly as the assistant does. The
-    ///   pass says which bodies are its own
-    ///   (`WorkspaceDocumentsTakenIn`), by their content, so this holds
-    ///   however far behind the poll is.
-    ///
-    /// Where neither can be shown, nothing is marked. An unmarked change
-    /// the assistant made is a miss the writer can see for themselves in
-    /// the document's history; a mark on their own sentence is a lie
-    /// about who wrote it, and they would have to clear it to be rid of
-    /// it. The writing's own prose is not decided here at all — the
-    /// reconciler proves the assistant wrote a draft from the note and
-    /// the marker it left, which is proof rather than circumstance.
-    ///
-    /// `turn` is the one the look began in, which a look waiting on the page
-    /// can outlast.
-    private func markAssistantChange(
-        inDocument document: DevotionalWorkspaceEditorDocument, to text: String,
-        sinceSync: String?, declared: [String: String?], turn: UUID?
-    ) {
-        // Said by the assistant, or shown by the editor. Declared, the
-        // turn need not still be open: an assistant whose last act was
-        // writing this file, and whose turn closed before the next poll,
-        // wrote it just the same — and no rule about what was running
-        // when the poll landed can know that.
-        let standard = document.url.standardizedFileURL.path
-        let saidBody = declared[standard]
-        let said = saidBody != nil
-        guard showsReviewMarks, said || turn != nil,
-              let name = reviewDocumentName(of: document),
-              (try? LampWritingWorkspaceLayout.documentPath(
-                  folder: LampWritingWorkspaceLayout.directoryName(for: identifier), name: name
-              )) != nil,
-              said || !WorkspaceDocumentsTakenIn.shared.tookIn(text, at: document.url)
-        else { return }
-        let key = WritingReviewKey(writingID: identifier, document: name)
-        // From the pass's own body where one landed since this editor
-        // last looked: the writer's changes arrived in it from another
-        // device, and measuring from what the editor held would mark
-        // those as the assistant's too — and a restore would offer to
-        // take the writer's own words back out.
-        let before = sinceSync ?? document.persistedText
-        // Up to what the assistant actually left, where its tool said so
-        // and the file has moved on since: the rest is the writer's,
-        // typed after, and the next save carries these marks onto it.
-        let to = (saidBody ?? nil) ?? text
-        guard before != to else { return }
-        WritingReviewChanges(
-            writingID: identifier, document: name,
-            store: LampWritingReviewStore(rootURL: model.library.rootURL)
-            // The turn if one is open, and none where the assistant said
-            // so after its turn closed: the mark stands either way, and
-            // an undo of that turn has nothing of this file to put back.
-        ).make([.assistantWrote(from: before, to: to, turnID: turn)])
-        WritingReviewTexts.shared.remember(to, for: key)
-        if to != text { WritingReviewTexts.shared.remember(text, for: key) }
     }
 
     /// Carries a document's marks onto the text its save wrote.
@@ -5362,12 +5234,13 @@ struct DevotionalEditorView: View, Equatable {
         _ documentID: String, force: Bool = false, restoring: String? = nil
     ) {
         guard let document = workspaceDocuments.first(where: { $0.id == documentID }) else { return }
+        prepareObservations()
         guard let saved = workspace.save(
             document, in: workspaceURL, closed: closedTabs.contains(documentID),
-            force: force, restoring: restoring
+            force: force, restoring: restoring, turn: agentChatTurn
         ) else { return }
         let submittedText = saved.text
-        let persistedText = document.persistedText
+        let persistedText = saved.previous ?? ""
         carryReviewMarks(ofDocument: documentID, to: submittedText, from: persistedText)
         // An edit of a companion document is an edit of the writing: one
         // deleted on another device is put back with it, as an edit of
@@ -5385,22 +5258,6 @@ struct DevotionalEditorView: View, Equatable {
                 held: submittedText
             )
         }
-
-        guard let path = document.revisionPath else { return }
-        // The document is saved and the tab already says so. Its history is
-        // written after the fact, off the main actor, because walking the
-        // revision folder is the slowest thing a save does and the writer is
-        // typing the next sentence by now.
-        recordWorkspaceRevisions(
-            savedRevisions(
-                persisted: persistedText,
-                onDisk: saved.previous,
-                submitted: submittedText,
-                changeKind: restoring == nil ? .userEdit : .restoration
-            ),
-            documentPath: path,
-            failureNote: "Saved, but revision history could not be updated"
-        )
     }
 
     private func acceptExternalWorkspaceDocument(_ documentID: String) {
@@ -5409,40 +5266,7 @@ struct DevotionalEditorView: View, Equatable {
         }
         if workspaceDocuments[index].wasRemovedExternally {
             let document = workspaceDocuments[index]
-            if document.supportsRevisionHistory {
-                // Nowhere left to report a failure once the tab closes, and the
-                // deletion is the agent's own: losing the record of it costs
-                // history, not work.
-                //
-                // The writer's unsaved text is another matter. The removal
-                // is already in the history by the time this runs — it is
-                // recorded when the absence is first seen — so a record of
-                // going from their buffer to nothing adds nothing the
-                // duplicate rule keeps, and their words would be in no
-                // file and no history. Theirs is filed as theirs, first.
-                Task { [
-                    workspace = workspaceURL, text = document.text,
-                    persisted = document.persistedText, turn = agentChatTurn
-                ] in
-                    if text != persisted {
-                        try? await DevotionalAgentRevisionHistory.shared.record(
-                            kind: .userEdit,
-                            documentPath: document.relativePath,
-                            before: persisted,
-                            after: text,
-                            in: workspace
-                        )
-                    }
-                    try? await DevotionalAgentRevisionHistory.shared.record(
-                        kind: .agentEdit,
-                        turnID: turn,
-                        documentPath: document.relativePath,
-                        before: text,
-                        after: "",
-                        in: workspace
-                    )
-                }
-            }
+            preserveDiscardedText(document)
             let landing = WritingWorkspaceTabs.landing(afterClosing: documentID, shown: shownTabs)
             workspace.acceptExternal(documentID)
             closedTabs.remove(documentID)
@@ -5451,35 +5275,23 @@ struct DevotionalEditorView: View, Equatable {
             }
             return
         }
-        guard let externalText = workspaceDocuments[index].externalText else { return }
-        let localText = workspaceDocuments[index].text
-        if workspaceDocuments[index].supportsRevisionHistory {
-            var pending: [PendingWorkspaceRevision] = []
-            // What the writer had typed and is now giving up. Recorded as
-            // theirs, and first: the agent's arrival is already in the
-            // history by now, so a record of this transition *to* it adds
-            // nothing the duplicate rule will keep — and their words would
-            // be in neither the file nor the history.
-            if localText != workspaceDocuments[index].persistedText {
-                pending.append(PendingWorkspaceRevision(
-                    kind: .userEdit,
-                    before: workspaceDocuments[index].persistedText,
-                    after: localText
-                ))
-            }
-            pending.append(PendingWorkspaceRevision(
-                kind: .agentEdit,
-                before: localText,
-                after: externalText,
-                turnID: agentChatTurn
-            ))
-            recordWorkspaceRevisions(
-                pending,
-                documentPath: workspaceDocuments[index].relativePath,
-                failureNote: "Revision history could not be updated"
-            )
-        }
+        guard workspaceDocuments[index].externalText != nil else { return }
+        preserveDiscardedText(workspaceDocuments[index])
         workspace.acceptExternal(documentID)
+    }
+
+    private func preserveDiscardedText(_ document: DevotionalWorkspaceEditorDocument) {
+        guard let path = document.revisionPath, document.isDirty else { return }
+        WorkspaceHistoryWriter.writer(in: workspaceURL).record([.init(
+            .init(kind: .userEdit, before: document.persistedText, after: document.text), path: path
+        )])
+    }
+
+    private func prepareObservations() {
+        let observer = workspace.observe(in: workspaceURL)
+        observer.review = showsReviewMarks ? WritingReviewChanges(
+            writingID: identifier, store: LampWritingReviewStore(rootURL: model.library.rootURL)
+        ) : nil
     }
 
     @MainActor
@@ -5513,7 +5325,7 @@ struct DevotionalEditorView: View, Equatable {
     private func pollWorkspace() {
         guard !diskLookWaitsOnPage, !workspacePoll.isReading else { return }
         let workspace = workspaceURL
-        guard let known = WorkspaceKnown.of(
+        guard var known = WorkspaceKnown.of(
             workspaceDocuments, closed: closedTabs,
             in: workspace, available: workspaceIsAvailable,
             initialized: workspaceDocumentsInitialized, trashing: !trashing.isEmpty
@@ -5521,12 +5333,13 @@ struct DevotionalEditorView: View, Equatable {
             refreshWorkspaceDocuments()
             return
         }
-        let creating = self.workspace.creating
+        known.generations = self.workspace.observations?.generations(for: workspaceDocuments) ?? [:]
+        let watched = self.workspace.watchedURLs
         let handOpened = workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) }
         Task {
             await workspacePoll.tick(
                 known: known,
-                readAway: { WorkspaceRead.of(workspace, handOpened: handOpened, excluding: creating) },
+                readAway: { WorkspaceRead.of(workspace, handOpened: handOpened, observing: watched) },
                 mayLook: { !editorIsGone && !diskLookWaitsOnPage && workspace == workspaceURL },
                 readHere: { readWorkspaceHere() },
                 look: { lookAtWorkspace(underTurn: agentChatTurn, pageTextIsIn: false, read: $0) }
@@ -5541,20 +5354,17 @@ struct DevotionalEditorView: View, Equatable {
     /// re-sorted on every pass — invalidated this view a few times a second
     /// whether or not an agent had touched anything, and the editor is a large
     /// view to rebuild while someone is typing into it.
-    ///
-    /// Left to the look already waiting on the page's text, if there is one.
     private func refreshWorkspaceDocuments() {
-        guard !diskLookWaitsOnPage else { return }
         lookAtWorkspace(underTurn: agentChatTurn, pageTextIsIn: false, read: readWorkspaceHere())
     }
 
     /// The workspace as it is on disk now, read on the main thread.
     private func readWorkspaceHere() -> WorkspaceRead {
-        WorkspaceRead.of(
+        prepareObservations()
+        return WorkspaceRead.of(
             workspaceURL,
             handOpened: workspaceDocuments.filter(\.isHandOpened).map { ($0.relativePath, $0.url) },
-            observing: workspaceDocuments.filter { !$0.isHandOpened }.map(\.url),
-            excluding: workspace.creating
+            observing: workspace.watchedURLs
         )
     }
 
@@ -5564,15 +5374,11 @@ struct DevotionalEditorView: View, Equatable {
         holdsPage(for: documentID) || PageReleaseReads.shared.isOwed(pageKey(documentID))
     }
 
-    /// Reads the page's text into its documents, then looks at the workspace
-    /// again. Under the turn this look began in: it is often the turn just
-    /// finishing, whose last write the look is there to catch, and which
-    /// has ended by the time the page answers.
-    private func lookAgainAfterPageText(underTurn turn: UUID?) {
-        diskLookWaitsOnPage = true
-        afterPageText {
-            diskLookWaitsOnPage = false
-            lookAtWorkspace(underTurn: turn, pageTextIsIn: true, read: readWorkspaceHere())
+    /// Only the page decision waits. A fresh look uses the turn then open.
+    private func lookAgainAfterPageText() {
+        workspace.waitForPage({ afterPageText($0) }) {
+            guard !editorIsGone else { return }
+            lookAtWorkspace(underTurn: agentChatTurn, pageTextIsIn: true, read: readWorkspaceHere())
         }
     }
 
@@ -5606,140 +5412,13 @@ struct DevotionalEditorView: View, Equatable {
         do {
             let available = read.available
             if workspaceIsAvailable != available { workspaceIsAvailable = available }
-            let snapshots = try read.companions.get()
-            // A hand-opened file is not in the listing, so it brings its own
-            // snapshot (`WorkspaceRead`); without one the loop below would
-            // call it deleted.
-            let listing = WorkspaceListing(
-                snapshots + read.reopened, in: workspaceURL, holding: workspaceDocuments, ignoring: trashing
+            let look = try workspace.look(
+                read, in: workspaceURL, initialized: workspaceDocumentsInitialized,
+                ignoring: trashing, turn: turn, reconcile: reconcileReviews,
+                pageMayHoldTyping: { !pageTextIsIn && pageMayHoldTyping($0) }
             )
-            var documents = listing.documents
-            var pending: [String: [PendingWorkspaceRevision]] = [:]
-            /// The documents an external change reached, with the text that
-            /// reached them: marked below, in the same stretch that applies
-            /// them, for the reason `WritingReviewChanges` gives.
-            var marking: [(document: DevotionalWorkspaceEditorDocument, text: String)] = []
-            /// A file's text taken into the document whose page is in front.
-            var taking: (id: String, text: String)?
-
-
-            for (index, snapshot) in listing.files {
-                let document = documents[index]
-                let id = document.id
-                let path = document.relativePath
-                if index < workspaceDocuments.count {
-                    switch WorkspaceDiskChange.of(
-                        disk: snapshot.contents,
-                        persisted: document.persistedText,
-                        text: document.text,
-                        pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(id)
-                    ) {
-                    case .none:
-                        documents[index].wasRemovedExternally = false
-                        switch WorkspaceConflictSettling.of(
-                            text: document.text,
-                            externalText: document.externalText,
-                            disk: snapshot.contents,
-                            pageMayHoldTyping: !pageTextIsIn && pageMayHoldTyping(id)
-                        ) {
-                        case .keep:
-                            break
-                        case .clear:
-                            documents[index].externalText = nil
-                        case .readPageFirst:
-                            lookAgainAfterPageText(underTurn: turn)
-                            return
-                        }
-                    case .caughtUp:
-                        pending[path] = PendingWorkspaceRevision.externalRevisions(for: document, after: snapshot.contents, turn: turn)
-                        marking.append((document, snapshot.contents))
-                        documents[index].persistedText = snapshot.contents
-                        documents[index].externalText = nil
-                        documents[index].wasRemovedExternally = false
-                        documents[index].errorMessage = nil
-                    case .conflict:
-                        // Not applied — the writer has unsaved work in this
-                        // tab — but still recorded. The record is how an
-                        // undo of the turn knows the turn touched this
-                        // file: without it the undo saw only the draft,
-                        // put that back, and left this change in place
-                        // while taking away the question that made it.
-                        pending[path] = PendingWorkspaceRevision.externalRevisions(for: document, after: snapshot.contents, turn: turn)
-                        marking.append((document, snapshot.contents))
-                        documents[index].persistedText = snapshot.contents
-                        documents[index].externalText = snapshot.contents
-                        documents[index].wasRemovedExternally = false
-                        documents[index].errorMessage = nil
-                    case .adopt:
-                        pending[path] = PendingWorkspaceRevision.externalRevisions(for: document, after: snapshot.contents, turn: turn)
-                        marking.append((document, snapshot.contents))
-                        if closedTabs.contains(id) { changedWhileClosed.insert(id) }
-                        if holdsPage(for: id) { taking = (id, snapshot.contents) }
-                        documents[index].text = snapshot.contents
-                        documents[index].persistedText = snapshot.contents
-                        documents[index].externalText = nil
-                        documents[index].wasRemovedExternally = false
-                        documents[index].errorMessage = nil
-                        let textLength = (snapshot.contents as NSString).length
-                        let caret = min(documents[index].selection.location, textLength)
-                        documents[index].selection = NSRange(location: caret, length: 0)
-                    case .readPageFirst:
-                        // Nothing of this look is kept, so nothing is
-                        // recorded or marked twice: the next look sees the
-                        // disk afresh, with the page's typing in, and finds
-                        // this document clean or in conflict.
-                        lookAgainAfterPageText(underTurn: turn)
-                        return
-                    }
-                } else {
-                    if workspaceDocumentsInitialized, document.supportsRevisionHistory {
-                        pending[path] = [PendingWorkspaceRevision(
-                            kind: .agentEdit,
-                            before: "",
-                            after: snapshot.contents,
-                            turnID: turn
-                        )]
-                    }
-                    // A document the assistant wrote from nothing is all
-                    // of it unread. It arrives already persisted, so no
-                    // later poll ever sees it change: unmarked here, a
-                    // whole file of the assistant's words would be read
-                    // as cleared. `workspaceDocumentsInitialized` for the
-                    // same reason the history uses it — the files found
-                    // when the editor opens are not a turn's work.
-                    if workspaceDocumentsInitialized {
-                        // From nothing, which is what happened. Offering
-                        // the document as it now stands gives the marking
-                        // the same text before and after, and core rightly
-                        // makes no mark of a change that is not one.
-                        var fromNothing = document
-                        fromNothing.persistedText = ""
-                        marking.append((fromNothing, snapshot.contents))
-                    }
-                }
-            }
-
-            for index in listing.omitted {
-                // A file the agent removed is a change that turn made, and
-                // one an undo cannot put back — so it has to be in the
-                // history for the undo to refuse rather than restore the
-                // draft and leave the writing a document short. Recorded
-                // when the absence is first seen, not when the reader
-                // accepts it: until they do, there was no record at all.
-                if !documents[index].wasRemovedExternally,
-                   documents[index].supportsRevisionHistory,
-                   !documents[index].persistedText.isEmpty {
-                    pending[documents[index].relativePath] = [PendingWorkspaceRevision(
-                        kind: .agentEdit,
-                        before: documents[index].persistedText,
-                        after: "",
-                        turnID: turn
-                    )]
-                }
-                documents[index].wasRemovedExternally = true
-                documents[index].externalText = nil
-                documents[index].errorMessage = nil
-            }
+            var documents = look.documents
+            for file in look.adopted where closedTabs.contains(file.id) { changedWhileClosed.insert(file.id) }
             // A closed tab's file gone, with nothing unsaved in it, has no
             // tab to say so and nothing to answer: the removal is recorded
             // above, and the document goes, from the closed set too. Not
@@ -5747,7 +5426,7 @@ struct DevotionalEditorView: View, Equatable {
             // otherwise forget every closed tab when it came back.
             if available {
                 let gone = Set(documents.filter { document in
-                    document.wasRemovedExternally && closedTabs.contains(document.id)
+                    document.wasRemovedExternally && !document.unreadable && closedTabs.contains(document.id)
                         && !document.isDirty && document.id != selectedWorkspaceDocumentID
                         && !pageMayHoldTyping(document.id)
                 }.map(\.id))
@@ -5760,43 +5439,12 @@ struct DevotionalEditorView: View, Equatable {
             documents.sort {
                 $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
             }
-            if documents != workspaceDocuments {
-                reconcileReviews(listing)
-                workspaceDocuments = documents
+            workspace.set(documents)
+            for file in look.adopted where holdsPage(for: file.id) {
+                giveTakenTextToThePage(file.text, inDocument: file.id)
             }
-            if let taking { giveTakenTextToThePage(taking.text, inDocument: taking.id) }
             if !workspaceDocumentsInitialized { workspaceDocumentsInitialized = true }
-            // In the same stretch that applied them, with no await
-            // between: a save reserved before these marks saved the text
-            // before them and runs first, and one reserved after saved the
-            // text with them. See `WritingReviewChanges`.
-            // Asked for only the files this look saw change, so a
-            // declaration for one it did not see waits for the look
-            // that does rather than being thrown away.
-            let declared = AgentDeclaredWrites.take(
-                Set(marking.map(\.document.url.standardizedFileURL.path)), in: workspaceURL
-            )
-            for (document, text) in marking {
-                // The body a pass left, taken as this look sees the
-                // file and taken whether or not a mark follows. Left
-                // until a mark is made, it stays as the baseline
-                // through the writer's own saves — and the next thing
-                // the assistant writes is then measured from a text
-                // several of the writer's edits ago, marking those as
-                // the assistant's.
-                let sinceSync = WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: document.url)
-                markAssistantChange(
-                    inDocument: document, to: text, sinceSync: sinceSync, declared: declared,
-                    turn: turn
-                )
-            }
-            for (path, revisions) in pending {
-                recordWorkspaceRevisions(
-                    revisions,
-                    documentPath: path,
-                    failureNote: "Revision history could not be updated"
-                )
-            }
+            if look.needsPage { lookAgainAfterPageText() }
         } catch {
             guard let selectedWorkspaceDocumentID,
                   let index = workspaceDocuments.firstIndex(where: {
@@ -6688,14 +6336,16 @@ struct DevotionalEditorView: View, Equatable {
         guard before != after else { return }
         let workspace = workspaceURL
         do {
-            try await DevotionalAgentRevisionHistory.shared.record(
-                kind: .userEdit,
-                documentPath: DevotionalAgentRevisionStore.primaryDocumentPath,
-                before: before,
-                after: after,
-                continuingLatest: true,
-                in: workspace
-            )
+            try await WorkspaceHistoryWriter.writer(in: workspace).reserve {
+                try await DevotionalAgentRevisionHistory.shared.record(
+                    kind: .userEdit,
+                    documentPath: DevotionalAgentRevisionStore.primaryDocumentPath,
+                    before: before,
+                    after: after,
+                    continuingLatest: true,
+                    in: workspace
+                )
+            }.value
         } catch {
             // The devotional itself is already durable at this point. A later
             // save can resume history without misreporting the successful save.
@@ -7585,9 +7235,17 @@ final class WritingProse {
 @MainActor @Observable
 final class WritingWorkspaceDocuments {
     let exit = WorkspaceExit()
+    @ObservationIgnored var observations: WorkspaceObservation?
+    @ObservationIgnored var waitingForPage = false
 
-    // A look between publication on the file owner and opening the tab
-    // must not credit the recovered words to an assistant turn.
+    var watchedURLs: [URL] {
+        let hand = Set(all.filter(\.isHandOpened).map(\.url))
+        let additional = (observations?.outstanding ?? []).filter { !hand.contains($0) }
+        return Array(Set(all.filter { !$0.isHandOpened }.map(\.url) + additional))
+    }
+
+    // Reserve a name against a second creation only. A finishing look
+    // must still see a file that beat this request to the name.
     @ObservationIgnored private(set) var creating = Set<String>()
 
     @discardableResult
@@ -7634,12 +7292,17 @@ final class WritingWorkspaceDocuments {
     private var failedOperationDocument: String?
 
     func open(
-        _ snapshot: WorkspaceTextFileSnapshot, in workspace: URL, byHand: Bool,
+        _ snapshot: WorkspaceTextFileSnapshot, in workspace: URL, byHand: Bool, turn: UUID? = nil,
         reconcileReviews: (WorkspaceListing) -> Void
     ) -> String? {
         let listing = WorkspaceListing([snapshot], in: workspace, holding: all, byHand: byHand)
         guard let index = listing.files.first?.index else { return nil }
         reconcileReviews(listing)
+        if index >= all.count {
+            observe(in: workspace).open(snapshot)
+        } else if let observations, observations.position(at: snapshot.url) != nil {
+            observations.accept(listing.documents[index], text: snapshot.contents, generation: snapshot.generation, turn: turn)
+        }
         set(listing.documents)
         return all[index].id
     }
@@ -7651,6 +7314,7 @@ final class WritingWorkspaceDocuments {
         _ id: String, _ answer: WorkspaceConflictAnswer,
         afterPageText: (@escaping () -> Void) -> Void,
         afterReadBack: @escaping (@escaping () -> Void) -> Void,
+        active: @escaping () -> Bool = { true },
         refresh: @escaping () -> Void,
         useFile: @escaping (String) -> Void,
         keepMine: @escaping (String) -> Void
@@ -7658,19 +7322,27 @@ final class WritingWorkspaceDocuments {
         guard let shown = all.first(where: { $0.id == id }), shown.hasExternalConflict else { return }
         let removed = shown.wasRemovedExternally
         let fileText = shown.externalText
+        func apply() {
+            guard active(), let now = self.all.first(where: { $0.id == id }),
+                  now.hasExternalConflict, now.wasRemovedExternally == removed,
+                  now.externalText == fileText else { return }
+            guard !now.unreadable else { return refresh() }
+            let live = try? String(contentsOf: now.url, encoding: .utf8)
+            guard removed ? live == nil : live == fileText else {
+                refresh()
+                return
+            }
+            switch answer {
+            case .useFile: useFile(now.id)
+            case .keepMine: keepMine(now.id)
+            }
+        }
         afterPageText {
             afterReadBack {
-                guard let now = self.all.first(where: { $0.id == id }),
-                      now.hasExternalConflict, now.wasRemovedExternally == removed,
-                      now.externalText == fileText else { return }
-                let live = try? String(contentsOf: now.url, encoding: .utf8)
-                guard removed ? live == nil : live == fileText else {
-                    refresh()
-                    return
-                }
-                switch answer {
-                case .useFile: useFile(now.id)
-                case .keepMine: keepMine(now.id)
+                guard let history = self.observations?.history else { return apply() }
+                Task {
+                    await history.wait()
+                    apply()
                 }
             }
         }
@@ -7745,6 +7417,7 @@ final class WritingWorkspaceDocuments {
         let settled = next[index].externalText == nil && !next[index].wasRemovedExternally
             && next[index].errorMessage == nil
         next[index].persistedText = text
+        next[index].unreadable = false
         next[index].externalText = nil
         next[index].wasRemovedExternally = false
         next[index].errorMessage = nil
@@ -7762,16 +7435,27 @@ final class WritingWorkspaceDocuments {
     /// accepts it. Only a completed write can settle the editor's obligations.
     func save(
         _ document: DevotionalWorkspaceEditorDocument, in workspace: URL, closed: Bool,
-        force: Bool = false, restoring: String? = nil,
-        write: (String, URL, URL) throws -> Void = { _ = try WorkspaceTextFileStore.writeOpened($0, to: $1, in: $2) }
+        force: Bool = false, restoring: String? = nil, turn: UUID? = nil,
+        write: (String, URL, URL) throws -> WorkspaceTextFileStore.Write = {
+            try WorkspaceTextFileStore.writeOpened($0, to: $1, in: $2)
+        }
     ) -> Save? {
         guard let index = all.firstIndex(where: { $0.id == document.id }) else { return nil }
         var next = all
         let submitted = restoring ?? document.text
         do {
-            let disk = FileManager.default.fileExists(atPath: document.url.path)
-                ? try String(contentsOf: document.url, encoding: .utf8)
-                : nil
+            let read: WorkspaceTextFileStore.Opened
+            do {
+                read = try WorkspaceTextFileStore.observeOpened(at: document.url, in: workspace)
+            } catch {
+                observations?.failed(document.url, turn: turn)
+                next[index].unreadable = true
+                set(next)
+                throw error
+            }
+            let disk = read.text
+            observations?.accept(document, text: disk, generation: read.generation, turn: turn)
+            next[index].unreadable = false
             if !force, restoring == nil {
                 guard let disk else {
                     next[index].wasRemovedExternally = true
@@ -7791,7 +7475,11 @@ final class WritingWorkspaceDocuments {
                     NSLocalizedDescriptionKey: "Remove the null character (U+0000) before saving this file."
                 ])
             }
-            try write(submitted, document.url, workspace)
+            let result = try write(submitted, document.url, workspace)
+            observations?.save(
+                result.observed, publication: result.publication, document: document,
+                turn: turn, restoring: restoring != nil
+            )
             if failedOperationDocument == document.id { operationError = nil }
             if closed || restoring != nil {
                 // A closed tab is shown while it has unsaved text, so the
@@ -7805,7 +7493,7 @@ final class WritingWorkspaceDocuments {
             } else {
                 takeSaved(submitted, in: document.id)
             }
-            return Save(text: submitted, previous: disk)
+            return Save(text: submitted, previous: result.observed.data.flatMap(WorkspaceTextFileStore.editableText))
         } catch {
             if restoring != nil || force {
                 operationError = error.localizedDescription
@@ -7977,7 +7665,7 @@ private struct WorkspaceSaveFollower: View {
             .task(id: WorkspaceEditTrigger(
                 ids: documents.map(\.id),
                 texts: documents.map(\.text),
-                conflicts: documents.map(\.hasExternalConflict)
+                conflicts: documents.map(\.hasExternalConflict), unreadable: documents.map(\.unreadable)
             )) {
                 guard workspace.all.contains(where: { $0.isDirty && !$0.hasExternalConflict }) else { return }
                 try? await Task.sleep(for: .milliseconds(900))
@@ -8252,6 +7940,7 @@ struct WorkspaceKnown: Sendable {
     /// Each document whose file the editor holds as there, by its path in
     /// the workspace: the text it last knew the file to hold.
     let saved: [String: String]
+    var generations: [String: UInt64] = [:]
 
     static func of(
         _ documents: [DevotionalWorkspaceEditorDocument], closed: Set<String>,
@@ -8278,9 +7967,9 @@ struct WorkspaceKnown: Sendable {
         guard initialized, !trashing else { return nil }
         var saved: [String: String] = [:]
         for document in documents {
-            if document.inConflict { return nil }
+            if document.inConflict || document.failed { return nil }
             if document.removed {
-                if document.closed || document.failed { return nil }
+                if document.closed { return nil }
                 continue
             }
             saved[document.id] = document.persistedText
@@ -8298,16 +7987,21 @@ enum WorkspaceHint {
     /// this says nothing differs, a look would say so too. Anything it
     /// cannot tell, such as a listing that failed, might differ.
     nonisolated static func mightDiffer(_ read: WorkspaceRead, from known: WorkspaceKnown) -> Bool {
-        guard read.available == known.available, let companions = try? read.companions.get() else {
+        guard read.unreadable.isEmpty, read.available == known.available, let companions = try? read.companions.get() else {
             return true
         }
         // The read already reconciled hand-opened routes with this listing.
         // A new spelling needs one look even when the words are unchanged.
         let files = companions + read.reopened
         guard files.count == known.saved.count else { return true }
+        for (file, value) in read.omitted {
+            guard value.text == nil, let path = LampPath.relativePath(of: file, under: known.workspace),
+                  value.generation == known.generations[path, default: 0] else { return true }
+        }
         for file in files {
             guard let path = LampPath.relativePath(of: file.url, under: known.workspace),
-                  let saved = known.saved[path], saved == file.contents
+                  let saved = known.saved[path], saved.utf8.elementsEqual(file.contents.utf8),
+                  file.generation == known.generations[path, default: 0]
             else { return true }
         }
         return false
@@ -8319,35 +8013,50 @@ enum WorkspaceHint {
 struct WorkspaceRead: Sendable {
     let available: Bool
     let companions: Result<[WorkspaceTextFileSnapshot], any Error>
-    /// The hand-opened files not among the companions, read on their own.
+    /// Files recovered by individual reads outside the listing.
     let reopened: [WorkspaceTextFileSnapshot]
     /// A directory omission alone proves neither absence nor a generation.
     /// Retain successful observations separately from the editor's listing.
     let omitted: [URL: WorkspaceTextFileStore.Opened]
+    let unreadable: Set<URL>
 
     nonisolated static func of(
         _ workspace: URL, handOpened: [(relativePath: String, url: URL)],
-        observing known: [URL] = [], excluding creating: Set<String> = [],
+        observing known: [URL] = [],
         inspectedName: (String) -> Void = { _ in }
     ) -> WorkspaceRead {
         let available = FileManager.default.fileExists(atPath: workspace.path)
-        let companions = Result { try DevotionalAgentWorkspaceFiles.companions(in: workspace, excluding: creating) }
+        var unreadable = Set<URL>()
+        let companions = Result {
+            try WorkspaceTextFileStore.snapshots(
+                in: workspace, excludingFilenames: DevotionalAgentWorkspaceFiles.notCompanionFilenames,
+                unreadable: { unreadable.insert($0) }
+            )
+        }
         let listed = WorkspaceListing.matches(
             handOpened.map(\.url), to: ((try? companions.get()) ?? []).map(\.url), in: workspace
         )
         let found = Set(listed.values)
         var omitted: [URL: WorkspaceTextFileStore.Opened] = [:]
+        var reopened: [WorkspaceTextFileSnapshot] = []
         if !known.isEmpty, let snapshots = try? companions.get() {
-            let paths = Set(snapshots.map { $0.url.standardizedFileURL.path })
-            for url in known where !paths.contains(url.standardizedFileURL.path) {
-                omitted[url] = try? WorkspaceTextFileStore.observeOpened(at: url, in: workspace)
+            let matched = Set(WorkspaceListing.matches(known, to: snapshots.map(\.url), in: workspace).values)
+            for (index, url) in known.enumerated() where !matched.contains(index) {
+                do {
+                    let read = try WorkspaceTextFileStore.observeOpened(at: url, in: workspace)
+                    if let text = read.text {
+                        reopened.append(.init(url: url, contents: text, generation: read.generation))
+                    } else {
+                        omitted[url] = read
+                    }
+                    unreadable.remove(url)
+                } catch { unreadable.insert(url) }
             }
         }
-        var reopened: [WorkspaceTextFileSnapshot] = []
         for (index, file) in handOpened.enumerated() where !found.contains(index) {
-            guard !creating.contains(file.relativePath),
-                  let read = try? WorkspaceTextFileStore.observeOpened(at: file.url, in: workspace)
-            else { continue }
+            let read: WorkspaceTextFileStore.Opened
+            do { read = try WorkspaceTextFileStore.observeOpened(at: file.url, in: workspace) }
+            catch { unreadable.insert(file.url); continue }
             guard let text = read.text else {
                 omitted[file.url] = read
                 continue
@@ -8367,7 +8076,7 @@ struct WorkspaceRead: Sendable {
             }
             reopened.append(snapshot)
         }
-        return WorkspaceRead(available: available, companions: companions, reopened: reopened, omitted: omitted)
+        return WorkspaceRead(available: available, companions: companions, reopened: reopened, omitted: omitted, unreadable: unreadable)
     }
 
     /// The old route can still open after a case change. Ask the kernel

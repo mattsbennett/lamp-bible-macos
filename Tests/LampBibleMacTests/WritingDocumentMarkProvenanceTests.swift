@@ -5,113 +5,6 @@ import Testing
 @testable import LampBibleMac
 @testable import LampBibleMacSupport
 
-/// What may be marked as the assistant's in a document beside a writing.
-///
-/// The editor's poll sees only that a document changed under it. The
-/// assistant writing one and the writer's own edits arriving from their
-/// phone look exactly alike there, and a mark is a claim about who wrote
-/// the words: marking a sentence the writer wrote on the train is a lie
-/// they then have to clear.
-///
-/// The writing's own prose is not decided this way. The reconciler proves
-/// the assistant wrote a draft from the note and marker it left, which is
-/// proof; this is the best that can be shown about a file in a folder.
-struct WritingDocumentMarkProvenanceTests {
-    @Test func onlyCompletedBodiesAtThisRouteEnterTheDigestWindow() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingDocumentStore(rootURL: root)
-        let taken = WorkspaceDocumentsTakenIn.shared
-        let file = try store.url(writingID: "w", name: "outline.md")
-        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "outline.md")
-        #expect(!taken.tookIn("body 1", at: file))
-        for n in 1...4 {
-            _ = try store.takeInDocument(
-                downloaded: Data("body \(n)".utf8), path: path,
-                agreedDigest: LampSyncContentRevision.digest(for: Data("body \(n - 1)".utf8)),
-                localDevice: "Mac", notify: taken.didPublish
-            )
-        }
-        #expect(taken.tookIn("body 1", at: file))
-        #expect(taken.tookIn("body 4", at: file))
-        #expect(!taken.tookIn("body 4", at: try store.url(writingID: "w", name: "notes.md")))
-        #expect(!taken.tookIn("Something the assistant wrote.", at: file))
-    }
-
-    /// The rule itself, read from the source: a mark is made only where a
-    /// turn is open and the body is not one a pass installed.
-    ///
-    /// Read rather than driven because the decision is inside a SwiftUI
-    /// view, which no test can reach. Taking either condition out would
-    /// otherwise leave a green build and mark the writer's own words.
-    @Test func themarkingRequiresATurnAndAbodyNoPassInstalled() throws {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/LampBibleMac/Library/DevotionalEditorView.swift")
-        let source = try String(contentsOf: url, encoding: .utf8)
-        let start = try #require(source.range(of: "private func markAssistantChange("))
-        let end = try #require(source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex))
-        let body = source[start.upperBound..<end.lowerBound]
-
-        #expect(
-            body.contains("said || turn != nil"),
-            """
-            A mark on a document needs the assistant's own word for it, or a \
-            turn open: nothing else writes these files unasked.
-            """
-        )
-        #expect(
-            body.contains("let saidBody = declared[standard]"),
-            """
-            The assistant says what it wrote through its own tool hook. Without \
-            that, a write whose turn closed before the next poll is never marked, \
-            and no rule about what was running can know it happened.
-            """
-        )
-        #expect(
-            body.contains("said || !WorkspaceDocumentsTakenIn.shared.tookIn(text, at: document.url)"),
-            """
-            A body a sync pass installed is the writer's own edits arriving from \
-            another device, and marking it would call their words the assistant's.
-            """
-        )
-        #expect(
-            body.contains("reviewDocumentName(of: document)"),
-            "Only the writing's own documents are marked, by the name they sync under."
-        )
-    }
-
-    /// Every branch of the poll that takes an external change into a
-    /// document also offers it for marking. One that did not would leave
-    /// the assistant's writing unmarked in that case alone, which is the
-    /// kind of gap a green build says nothing about.
-    @Test func everyExternalChangeThePollTakesInIsOfferedForMarking() throws {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/LampBibleMac/Library/DevotionalEditorView.swift")
-        let source = try String(contentsOf: url, encoding: .utf8)
-        let start = try #require(source.range(of: "private func lookAtWorkspace("))
-        let end = try #require(source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex))
-        let body = String(source[start.upperBound..<end.lowerBound])
-
-        let recorded = body.components(separatedBy: "externalRevisions(for: document, after:").count - 1
-        let marked = body.components(separatedBy: "marking.append((document,").count - 1
-        #expect(recorded > 0)
-        #expect(
-            marked == recorded,
-            """
-            \(recorded) branches record an external change to a document and \
-            \(marked) offer it for marking. A change worth a revision is a change \
-            the assistant may have made.
-            """
-        )
-    }
-}
-
 /// What the agent is told of the marks in the documents beside a writing.
 ///
 /// Told of the prose's alone, an agent reads the rest as cleared and
@@ -238,7 +131,7 @@ struct AgentDeclaredWritesTests {
         // Still there for the look that asks about it, with the body
         // the tool reported.
         let taken = AgentDeclaredWrites.take([file.standardizedFileURL.path], in: root)
-        #expect(taken[file.standardizedFileURL.path] == "What the assistant left.")
+        #expect(taken[file.standardizedFileURL.path] == ["What the assistant left."])
         #expect(AgentDeclaredWrites.take([file.standardizedFileURL.path], in: root).isEmpty)
     }
 
@@ -301,5 +194,214 @@ struct AgentDeclaredWritesTests {
         )
         #expect(command.hasSuffix("exit 0"), "A hook that fails must not be what stops a turn")
         #expect(command.contains("LAMP_CAPTURE_DIR"))
+    }
+}
+
+@MainActor
+final class ObservationFixture {
+    let root: URL
+    let file: URL
+    let editor = WritingWorkspaceDocuments()
+    let observer: WorkspaceObservation
+    let store: LampWritingReviewStore
+    let turn = UUID()
+    private var date = Date(timeIntervalSince1970: 3_000_000_000)
+
+    init(_ initial: String = "A", workspace: URL? = nil) throws {
+        root = workspace ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        file = root.appendingPathComponent("outline.md")
+        store = LampWritingReviewStore(rootURL: root)
+        try Data(initial.utf8).write(to: file)
+        observer = editor.observe(in: root)
+        observer.review = .init(writingID: "w", store: store)
+        let listing = try editor.account(read(), in: root, initialized: false, turn: turn)
+        editor.set(listing.documents)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+
+    func install(_ text: String) async throws {
+        date.addTimeInterval(1)
+        let publication = try await LampWritingDocumentStore.mergeDownloaded(
+            Data(text.utf8), modified: date, at: file, fileManager: .default
+        )
+        try #require(publication != nil)
+    }
+
+    func write(_ text: String) throws { try Data(text.utf8).write(to: file, options: .atomic) }
+
+    func read() -> WorkspaceRead { WorkspaceRead.of(root, handOpened: [], observing: [file]) }
+
+    func poll(_ read: WorkspaceRead? = nil, turn: UUID?) throws {
+        _ = try editor.account(read ?? self.read(), in: root, initialized: true, turn: turn)
+    }
+
+    func conditional(turn: UUID?, afterRead: () async throws -> Void = {}) async throws {
+        let result = try await WorkspaceTextFileStore.writeOpened("M", to: file, in: root, expecting: .text("different"))
+        try await afterRead()
+        observer.save(result.observed, publication: result.publication, document: editor.all[0], turn: turn)
+    }
+
+    func history() async throws -> [DevotionalAgentRevision] {
+        try await WorkspaceListing.history(for: "outline.md", in: root).reversed()
+    }
+
+    func marks() async throws -> [LampWritingReview.Mark] {
+        await WritingReviewWork.shared.drained()
+        return try store.review(writingID: "w", document: "outline.md").marks
+    }
+
+    func declare(_ body: String?, name: String = "outline.md") throws {
+        let folder = AgentTerminalLaunchPlanner.wroteDirectory(in: root)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var input = ["file_path": root.appendingPathComponent(name).path]
+        input["content"] = body
+        try JSONSerialization.data(withJSONObject: ["tool_input": input])
+            .write(to: folder.appendingPathComponent(UUID().uuidString))
+    }
+}
+
+@MainActor
+struct WritingDocumentMarkProvenanceTests {
+    enum Row: CaseIterable {
+        case installed, extended, overtaken, twice, returnedWords, remoteRemoval, removed, returned, preimage
+    }
+
+    @Test(arguments: Row.allCases, [false, true])
+    func pollAndConditionalSaveObserveTheSameChain(_ row: Row, save: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        func look() async throws {
+            if save { try await f.conditional(turn: f.turn) }
+            else { try f.poll(turn: f.turn) }
+        }
+        let incoming = DevotionalAgentRevisionKind.incomingChange
+        let agent = DevotionalAgentRevisionKind.agentEdit
+        let expected: [(String, String, DevotionalAgentRevisionKind)]
+        switch row {
+        case .installed:
+            try await f.install("B")
+            expected = [("A", "B", incoming)]
+        case .extended:
+            try await f.install("B")
+            try f.write("C")
+            expected = [("A", "B", incoming), ("B", "C", agent)]
+        case .overtaken:
+            try f.write("C")
+            if save {
+                try await f.conditional(turn: f.turn) { try await f.install("D") }
+            } else {
+                let earlier = f.read()
+                try await f.install("D")
+                try f.poll(earlier, turn: f.turn)
+            }
+            #expect(f.observer.position(at: f.file)?.generation == 0)
+            #expect(try await f.history().map(\.afterMarkdown) == ["C"])
+            expected = [("A", "C", agent), ("C", "D", incoming)]
+        case .twice:
+            try await f.install("B")
+            try await f.install("D")
+            expected = [("A", "B", incoming), ("B", "D", incoming)]
+        case .returnedWords:
+            try await f.install("B")
+            try await f.install("D")
+            try f.write("B")
+            expected = [("A", "B", incoming), ("B", "D", incoming), ("D", "B", agent)]
+        case .remoteRemoval:
+            _ = try await LampWritingDocumentStore.removeDownloaded(at: f.file, fileManager: .default)
+            expected = [("A", "", incoming)]
+        case .removed:
+            try FileManager.default.removeItem(at: f.file)
+            expected = [("A", "", agent)]
+        case .returned:
+            _ = try await LampWritingDocumentStore.removeDownloaded(at: f.file, fileManager: .default)
+            try await look()
+            try f.write("A")
+            expected = [("A", "", incoming), ("", "A", agent)]
+        case .preimage:
+            try f.write("C")
+            try await f.install("B")
+            expected = [("A", "C", agent), ("C", "B", incoming)]
+        }
+        try await look()
+        try await look()
+        let records = try await f.history()
+        #expect(records.map(\.beforeMarkdown) == expected.map { $0.0 })
+        #expect(records.map(\.afterMarkdown) == expected.map { $0.1 })
+        #expect(records.map(\.kind) == expected.map { $0.2 })
+        #expect(records.map(\.turnID) == expected.map { $0.2 == agent ? f.turn : nil })
+        let marks = try await f.marks()
+        #expect(marks.allSatisfy { $0.turnID == f.turn })
+        if row == .removed || !expected.contains(where: { $0.2 == agent }) { #expect(marks.isEmpty) }
+        if row == .extended || row == .overtaken || row == .preimage {
+            #expect(marks.flatMap(\.pieces).map(\.text) == ["C"])
+        }
+    }
+
+    @Test func autosaveBeforePollMarksOnlyTheExtensionAndAdvancesTheBaseline() async throws {
+        let f = try ObservationFixture("In the beginning.")
+        defer { f.remove() }
+        let phone = "In the beginning the earth was still."
+        let agent = "In the beginning the earth was very still."
+        try await f.install(phone)
+        try f.write(agent)
+        f.editor.takeFromSurface("My typing", in: "outline.md")
+        let saved = f.editor.save(f.editor.all[0], in: f.root, closed: false, turn: f.turn)
+        #expect(saved == nil && f.editor.all[0].text == "My typing")
+        let first = try await f.history()
+        #expect(first.map(\.kind) == [.incomingChange, .agentEdit])
+        #expect(first.map(\.beforeMarkdown) == ["In the beginning.", phone])
+        #expect(first.map(\.afterMarkdown) == [phone, agent])
+        let marked = try await f.marks().flatMap(\.pieces).map(\.text).joined()
+        #expect(marked.contains("very") && !marked.contains("earth"))
+        try f.write(agent + " More.")
+        try f.poll(turn: UUID())
+        #expect(try await f.history().last?.beforeMarkdown == agent)
+        _ = try await f.marks()
+    }
+
+    @Test(arguments: [false, true])
+    func aLaterAssistantCanRestoreTheDownloadedWords(declared: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await f.install("B")
+        try f.poll(turn: f.turn)
+        f.editor.takeSaved("B", in: "outline.md")
+        f.editor.takeFromSurface("Mine", in: "outline.md")
+        _ = try #require(f.editor.save(f.editor.all[0], in: f.root, closed: false, turn: f.turn))
+        if declared { try f.declare("B") }
+        try f.write("B")
+        try f.poll(turn: f.turn)
+        let records = try await f.history()
+        #expect(records.map(\.kind) == [.incomingChange, .userEdit, .agentEdit])
+        #expect(records.last?.beforeMarkdown == "Mine" && records.last?.turnID == f.turn)
+        #expect(try await f.marks().flatMap(\.pieces).map(\.text) == ["B"])
+    }
+
+    @Test(arguments: ["body", "path", "two", "incoming", "ambiguous"])
+    func declarationsAreEvidenceOnceWithoutMakingUpOrderOrTurns(_ mode: String) async throws {
+        let f = try ObservationFixture("A sentence.")
+        defer { f.remove() }
+        try f.declare("Pending", name: "other.md")
+        if mode == "two" || mode == "ambiguous" { try f.declare("An unrelated version.") }
+        try f.declare(mode == "body" || mode == "ambiguous" ? "A short sentence." :
+            mode == "two" ? "A short sentence. Added later." : nil)
+        if mode == "incoming" { try await f.install("A short sentence. Added later.") }
+        else { try f.write("A short sentence. Added later.") }
+        try f.poll(turn: nil)
+        let marks = try await f.marks()
+        let words = marks.flatMap(\.pieces).map(\.text).joined()
+        #expect(marks.allSatisfy { $0.turnID == nil })
+        if mode == "incoming" || mode == "ambiguous" { #expect(marks.isEmpty) }
+        else {
+            #expect(words.contains("short"))
+            #expect(words.contains("later") == (mode != "body"))
+        }
+        let history = try await f.history()
+        #expect(history.count == 1 && history.first?.turnID == nil)
+        let other = f.root.appendingPathComponent("other.md").standardizedFileURL.path
+        let remaining = AgentDeclaredWrites.take([other, f.file.standardizedFileURL.path], in: f.root)
+        #expect(Array(remaining.keys) == [other])
     }
 }

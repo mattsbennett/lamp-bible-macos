@@ -55,3 +55,18 @@ struct WorkspaceDiskChangeTests {
         }
     }
 }
+
+extension WorkspaceDiskChangeTests {
+    @MainActor
+    @Test func canonicalEquivalenceDoesNotHideAChangeOfReviewBaseline() async throws {
+        let f = try ObservationFixture("é")
+        defer { f.remove() }
+        try f.write("e\u{301}")
+        let look = try f.editor.look(f.read(), in: f.root, turn: f.turn, pageMayHoldTyping: { _ in false })
+        #expect(look.adopted.first?.text.utf8.elementsEqual("e\u{301}".utf8) == true)
+        let revision = try #require(try await f.history().first)
+        #expect(revision.beforeMarkdown.utf8.elementsEqual("é".utf8))
+        #expect(revision.afterMarkdown.utf8.elementsEqual("e\u{301}".utf8))
+        _ = try await f.marks()
+    }
+}

@@ -260,12 +260,14 @@ struct WorkspacePollReadTests {
 
 extension WorkspacePollReadTests {
     private func baseline(_ documents: WritingWorkspaceDocuments, in root: URL) throws -> WorkspaceKnown {
-        try #require(WorkspaceKnown.of(
+        var known = try #require(WorkspaceKnown.of(
             documents.all, closed: [], in: root, available: true, initialized: true, trashing: false
         ))
+        known.generations = documents.observations?.generations(for: documents.all) ?? [:]
+        return known
     }
 
-    @Test func aSelectedPageKeepsItsTypingAcrossARenameAndItsClosedTabFollows() throws {
+    @Test func aSelectedPageKeepsItsTypingAcrossARenameAndItsClosedTabFollows() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }
         guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
@@ -305,7 +307,10 @@ extension WorkspacePollReadTests {
         page.wrappedValue = "further typing"
         #expect(workspace.all[0].text == "further typing")
         #expect(!WorkspaceHint.mightDiffer(read, from: try baseline(workspace, in: root)))
+        let observer = workspace.observe(in: root)
+        observer.open(try #require(listing.files.first?.snapshot))
         _ = try #require(workspace.save(workspace.all[0], in: root, closed: false))
+        await observer.history.wait()
         #expect(try String(contentsOf: new, encoding: .utf8) == "further typing")
 
         let closed: Set<String> = [selected]
@@ -554,11 +559,10 @@ extension WorkspacePollReadTests {
         let entry = try #require(listing.files.first)
         let document = listing.documents[entry.index]
         #expect(document.id == held.id && document.relativePath == "Notes.rst")
-        for revision in PendingWorkspaceRevision.externalRevisions(
-            for: document, after: entry.snapshot.contents, turn: turn
-        ) {
-            try await revision.record(for: document.relativePath, in: root)
-        }
+        let observer = WorkspaceObservation(in: root)
+        observer.open(.init(url: old, contents: held.persistedText))
+        observer.accept(document, text: entry.snapshot.contents, generation: entry.snapshot.generation, turn: turn)
+        await observer.history.wait()
         let before = try DevotionalAgentRevisionStore.stateBefore(turn: turn, in: root)
         #expect(before["Notes.rst"] == "Before")
         let pass = try await reconciler.undo(turns: [turn], writing: "Changed")
@@ -568,5 +572,205 @@ extension WorkspacePollReadTests {
         }
         #expect(reason.contains("Notes.rst"))
         #expect(try await DevotionalAgentWorkspaceStore.readDraft(from: root) == "Changed")
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func unchangedFinalTextStillWakesTheHintAndTwoObserversAdvanceIndependently() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let other = WorkspaceObservation(in: f.root)
+        other.open(try WorkspaceTextFileStore.openableSnapshot(at: f.file, in: f.root))
+        try await f.install("B")
+        let held = f.read()
+        try await f.install("A")
+        let final = f.read()
+        #expect(WorkspaceHint.mightDiffer(final, from: try baseline(f.editor, in: f.root)))
+        try f.poll(final, turn: f.turn)
+        #expect(!WorkspaceHint.mightDiffer(final, from: try baseline(f.editor, in: f.root)))
+        #expect(other.position(at: f.file)?.generation == 0)
+        let b = try #require(try held.companions.get().first)
+        other.accept(f.editor.all[0], text: b.contents, generation: b.generation, turn: nil)
+        #expect(other.position(at: f.file)?.generation == 1)
+        #expect(f.observer.position(at: f.file)?.generation == 2)
+        other.accept(f.editor.all[0], text: "A", generation: 2, turn: nil)
+        #expect(try await f.history().map(\.afterMarkdown) == ["B", "A"])
+    }
+
+    @Test func aPublicationRunLongerThanMemoryIsRetainedThroughAnUnreadableLook() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        for n in 1...19 { try await f.install("v\(n)") }
+        let outstanding = f.observer.publications.changes(at: f.file, after: 0, through: .max)
+        #expect(outstanding.count == 19)
+        #expect(outstanding.filter { $0.bodies.isResident }.count <= WorkspaceBodies.residentLimit)
+        try Data([255]).write(to: f.file)
+        try f.poll(turn: nil)
+        #expect(f.observer.position(at: f.file)?.generation == 0)
+        #expect(try await f.history().isEmpty)
+        try f.write("v19")
+        try f.poll(turn: f.turn)
+        let records = try await f.history()
+        #expect(records.map(\.afterMarkdown) == (1...19).map { "v\($0)" })
+        #expect(records.allSatisfy { $0.kind == .incomingChange && $0.turnID == nil })
+        #expect(f.observer.publications.changes(at: f.file, after: 0, through: .max).isEmpty)
+    }
+
+    @Test func aReopenedEditorStartsAtTheRestoreAndSeesTheDepartingSaveAsLocal() async throws {
+        let writing = UUID().uuidString, old = UUID(), new = UUID()
+        try #require(OpenWritingEditors.claim(PaneVisibility(), writingID: writing, token: old))
+        defer {
+            OpenWritingEditors.unregister(writingID: writing, token: old)
+            OpenWritingEditors.unregister(writingID: writing, token: new)
+        }
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writes = LampPendingWrites()
+        let queue = WorkspaceRecoveryQueue(writes: writes) { _ in Issue.record("Failed recovery") }
+        var page: (() -> Void)?
+        let done = AsyncStream<Void>.makeStream()
+        f.editor.exit.leave(
+            queue: queue, documents: f.editor,
+            files: WorkspaceRecoveryFiles(workspace: f.root, writingID: writing, localRoot: f.root),
+            save: { _ in
+                _ = f.editor.save(f.editor.all[0], in: f.root, closed: false, turn: f.turn)
+            },
+            saveReported: {}, whenPageTextIsIn: { page = $0 }, saveProse: {},
+            finished: { done.continuation.finish() }
+        )
+        OpenWritingEditors.unregister(writingID: writing, token: old)
+        try await f.install("B")
+        try await f.install("A")
+        try #require(OpenWritingEditors.claim(PaneVisibility(), writingID: writing, token: new))
+        let next = WritingWorkspaceDocuments()
+        let observer = next.observe(in: f.root)
+        let opened = try next.account(f.read(), in: f.root, initialized: false, turn: f.turn)
+        next.set(opened.documents)
+        #expect(observer.position(at: f.file)?.generation == 2)
+        #expect(try await f.history().isEmpty)
+        f.editor.takeFromSurface("Leaving", in: "outline.md")
+        let resume = try #require(page)
+        resume()
+        for await _ in done.stream {}
+        #expect(f.editor.observations == nil)
+        #expect(try await f.history().map(\.kind) == [.incomingChange, .incomingChange, .userEdit])
+        try f.write("Assistant")
+        _ = try next.account(f.read(), in: f.root, initialized: true, turn: f.turn)
+        let records = try await f.history()
+        #expect(records.map(\.beforeMarkdown) == ["A", "B", "A", "Leaving"])
+        #expect(records.map(\.turnID) == [nil, nil, nil, f.turn])
+    }
+
+    @Test func aProvenCaseAliasSurvivesRemovalAndARewriteBackToEarlierWords() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(f.root) else { return }
+        let upper = f.root.appendingPathComponent("Outline.md")
+        func update(_ turn: UUID) throws {
+            let listing = try f.editor.account(f.read(), in: f.root, initialized: true, turn: turn) {
+                $0.reconcileReviews(writingID: "w", store: f.store)
+            }
+            f.editor.set(listing.documents)
+        }
+        try f.write("B")
+        try update(UUID())
+        try FileManager.default.moveItem(at: f.file, to: upper)
+        try Data("C".utf8).write(to: upper)
+        try update(UUID())
+        try FileManager.default.removeItem(at: upper)
+        let missing = try await WorkspaceListing.history(for: "Outline.md", in: f.root)
+        #expect(missing.map(\.afterMarkdown) == ["C", "B"])
+        try Data("B".utf8).write(to: f.file)
+        try update(f.turn)
+        let records = try await f.history()
+        #expect(records.map(\.afterMarkdown) == ["B", "C", "B"])
+        #expect(try DevotionalAgentRevisionStore.stateBefore(turn: f.turn, in: f.root)["outline.md"] == "C")
+        _ = try await f.marks()
+    }
+
+    @Test func renamedEscapedReviewRetiresItsOldFileAndKeepsTheOwedRestore() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(root) else { return }
+        let old = "ébauche.md", new = "Ébauche.md"
+        let url = root.appendingPathComponent(old)
+        let text = "The red fox."
+        try Data(text.utf8).write(to: url)
+        let store = LampWritingReviewStore(rootURL: root)
+        let review = LampWritingReview(writingID: "w", document: old).markingAssistantChange(from: "The fox.", to: text)
+        try store.save(review)
+        let mark = try #require(review.marks.first?.id)
+        guard case .plan(let plan) = review.restoring(marks: [mark], in: text) else {
+            Issue.record("No restore plan"); return
+        }
+        let file = root.appendingPathComponent("owed.json")
+        let obligations = WritingReviewObligations(fileURL: file)
+        var owed = WritingReviewSession.OwedRestore(
+            restore: .init(base: text, restored: plan.applied(to: text), plan: plan), held: text
+        )
+        owed.document = old
+        obligations.owe(owed, for: "w")
+        let oldKey = WritingReviewKey(writingID: "w", document: old)
+        let newKey = WritingReviewKey(writingID: "w", document: new)
+        try FileManager.default.moveItem(at: url, to: root.appendingPathComponent(new))
+        let listing = WorkspaceListing(
+            try WorkspaceRead.of(root, handOpened: []).companions.get(), in: root,
+            holding: [.init(url: url, text: text, persistedText: text)]
+        )
+        listing.reconcileReviews(writingID: "w", store: store, obligations: obligations)
+        var late = owed
+        late.id = UUID()
+        obligations.stillOwed(late, for: "w")
+        #expect(obligations.owing(for: newKey).map(\.id) == [owed.id, late.id])
+        let pending = try #require(obligations.takeForWriting(owed, for: oldKey))
+        #expect(pending.document == new)
+        obligations.stillOwed(owed, for: "w")
+        #expect(WritingReviewObligations(fileURL: file).owing(for: newKey).first?.id == owed.id)
+        await WritingReviewWork.shared.drained()
+        #expect(try store.review(writingID: "w", document: new).marks == review.marks)
+        #expect(try store.snapshot(writingID: "w", document: old).modified == nil)
+    }
+}
+
+extension WorkspacePollReadTests {
+    @Test func anArrivalAndRemovalBetweenListingsRetainBothVersions() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let new = f.root.appendingPathComponent("new.md")
+        _ = try await LampWritingDocumentStore.mergeDownloaded(
+            Data("Short lived".utf8), modified: nil, at: new, fileManager: .default
+        )
+        _ = try await LampWritingDocumentStore.removeDownloaded(at: new, fileManager: .default)
+        let read = WorkspaceRead.of(f.root, handOpened: [], observing: f.editor.watchedURLs)
+        #expect(WorkspaceHint.mightDiffer(read, from: try baseline(f.editor, in: f.root)))
+        try f.poll(read, turn: f.turn)
+        let history = try await WorkspaceListing.history(for: "new.md", in: f.root)
+        #expect(history.map(\.afterMarkdown) == ["", "Short lived"])
+        #expect(history.allSatisfy { $0.kind == .incomingChange && $0.turnID == nil })
+        #expect(!f.editor.watchedURLs.contains(new))
+    }
+
+    @Test func openingAfterARestoreAcknowledgesTheInstalledGeneration() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("outline.md")
+        _ = try await LampWritingDocumentStore.mergeDownloaded(
+            Data("Restore".utf8), modified: Date(timeIntervalSince1970: 3_000_000_000), at: file, fileManager: .default
+        )
+        try write("After restore", to: "outline.md", in: root)
+        let editor = WritingWorkspaceDocuments(), turn = UUID()
+        let observer = editor.observe(in: root)
+        let read = WorkspaceRead.of(root, handOpened: [])
+        let opening = try editor.account(read, in: root, initialized: false, turn: turn)
+        editor.set(opening.documents)
+        #expect(observer.position(at: file)?.generation == 1)
+        #expect(try await WorkspaceListing.history(for: "outline.md", in: root).isEmpty)
+        editor.takeFromSurface("Saved", in: "outline.md")
+        _ = try #require(editor.save(editor.all[0], in: root, closed: false))
+        try write("Assistant", to: "outline.md", in: root)
+        _ = try editor.account(WorkspaceRead.of(root, handOpened: []), in: root, initialized: true, turn: turn)
+        let history = try await WorkspaceListing.history(for: "outline.md", in: root)
+        #expect(history.map(\.beforeMarkdown) == ["Saved", "After restore"])
+        #expect(history.map(\.turnID) == [turn, nil])
     }
 }

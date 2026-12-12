@@ -370,7 +370,7 @@ public enum WritingImportWorkspaceFiles {
         let url = workspace.appendingPathComponent(file.name)
         do {
             try LampWritingDocumentStore.placeExclusively(
-                data, at: url, source: .imported, notify: WorkspaceDocumentsTakenIn.shared.didPublish
+                data, at: url, source: .imported
             ) {
                 try beforeDocumentPlacement?(url)
                 guard renameatx_np(folder, draft, folder, file.name, UInt32(RENAME_EXCL)) == 0 else {

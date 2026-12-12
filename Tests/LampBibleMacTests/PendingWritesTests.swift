@@ -307,12 +307,8 @@ struct PendingWritesTests {
         await editor.finish()
         let held = try #require(editor.documents.all.first)
         #expect(held.isDirty)
-        if obstacle == "nul" {
-            // The shipped UTF-8 comparison sees this as another version.
-            #expect(held.externalText == "a\0b")
-        } else {
-            #expect(!held.hasExternalConflict && held.errorMessage != nil)
-        }
+        #expect(!held.hasExternalConflict && held.errorMessage != nil)
+        #expect(held.unreadable == (obstacle != "refused"))
         #expect(editor.saved.isEmpty)
         if obstacle == "directory" {
             #expect(try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
@@ -320,10 +316,10 @@ struct PendingWritesTests {
             #expect(try Data(contentsOf: url) == bytes)
         }
         let entries = await editor.files.copies(for: "outline.md") { Issue.record(Comment(rawValue: $0)) }
-        #expect(entries.count == (obstacle == "nul" ? 2 : 1))
+        #expect(entries.count == 1)
         let copy = try await #require(entries.first { $0.preview == "My last sentence." }).load()
         #expect(copy.kind == .recoveredTyping && copy.turnID == nil)
-        #expect(copy.beforeMarkdown == (obstacle == "nul" ? "a\0b" : "Original"))
+        #expect(copy.beforeMarkdown == "Original")
         #expect(copy.afterMarkdown == "My last sentence.")
         let history = try editor.history("outline.md")
         #expect(Set(history.map(\.id)) == Set(entries.map(\.id)))
@@ -739,9 +735,10 @@ struct PendingWritesTests {
         defer { editor.remove() }
         let path = "outline.md"
         let url = try editor.open(path, typed: "My last sentence.")
-        try Data("a\0b".utf8).write(to: url)
-        editor.leave()
-        await editor.finish()
+        // An older editor could save a NUL-bearing conflict baseline.
+        try await WorkspaceRecoveryHistory.record(.init(
+            kind: .recoveredTyping, documentPath: path, beforeMarkdown: "a\0b", afterMarkdown: "My last sentence."
+        ), in: editor.workspace)
         try Data("Replaced again".utf8).write(to: url)
 
         let revision = try #require(try editor.history(path).first)
@@ -939,11 +936,12 @@ struct PendingWritesTests {
         #expect(editor.documents.all.first?.text == "Unsaved")
     }
 
-    @Test func aRecoveredFileIsExcludedUntilTheEditorOpensIt() async throws {
+    @Test func aRecoveredFileCanBeObservedBeforeItsTabOpens() async throws {
         let editor = try ExitEditor()
         defer { editor.remove() }
         let documents = editor.documents
         let copy = DevotionalAgentRevision(kind: .userEdit, beforeMarkdown: "", afterMarkdown: "My words")
+        let observer = documents.observe(in: editor.workspace)
         let creation = documents.createFromRecovery(
             copy, named: "  Found  ", in: editor.workspace, writes: editor.writes
         ) { result in
@@ -952,15 +950,38 @@ struct PendingWritesTests {
                 let published = try WorkspaceRead.of(editor.workspace, handOpened: []).companions.get()
                 #expect(published.map(\.id) == [file.id])
                 #expect(published.map(\.contents) == [file.contents])
-                let read = WorkspaceRead.of(editor.workspace, handOpened: [], excluding: documents.creating)
-                #expect(try read.companions.get().isEmpty)
-                documents.set([.init(url: file.url, text: file.contents, persistedText: file.contents)])
+                let read = WorkspaceRead.of(editor.workspace, handOpened: [])
+                let listing = try documents.account(read, in: editor.workspace, initialized: true, turn: UUID())
+                documents.set(listing.documents)
             } catch { Issue.record(error) }
         }
         #expect(documents.creating == ["Found.md"])
         await creation.value
         #expect(documents.creating.isEmpty)
         #expect(documents.all.first?.text == "My words")
+        await observer.history.wait()
+        #expect(try editor.history("Found.md").isEmpty)
+    }
+
+    @Test func aFailedRecoveryCreationCannotHideTheFinishingTurnsNewFile() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        let documents = editor.documents, turn = UUID()
+        let observer = documents.observe(in: editor.workspace)
+        let url = editor.workspace.appendingPathComponent("Found.md")
+        try Data("The assistant".utf8).write(to: url)
+        let copy = DevotionalAgentRevision(kind: .userEdit, beforeMarkdown: "", afterMarkdown: "My words")
+        let creation = documents.createFromRecovery(
+            copy, named: "Found", in: editor.workspace, writes: editor.writes
+        ) { result in
+            if case .success = result { Issue.record("Creation overwrote the file") }
+        }
+        #expect(documents.creating.contains("Found.md"))
+        let read = WorkspaceRead.of(editor.workspace, handOpened: [])
+        _ = try documents.account(read, in: editor.workspace, initialized: true, turn: turn)
+        await creation.value
+        await observer.history.wait()
+        #expect(try editor.history("Found.md").first?.turnID == turn)
     }
 
     @Test(arguments: [false, true])
@@ -1180,7 +1201,7 @@ private final class ExitEditor {
                 let result = documents.save(document, in: workspace, closed: closed.contains(id)) {
                     text, url, workspace in
                     if refused.contains(id) { throw CocoaError(.fileWriteNoPermission) }
-                    try WorkspaceTextFileStore.writeOpened(text, to: url, in: workspace)
+                    return try WorkspaceTextFileStore.writeOpened(text, to: url, in: workspace)
                 }
                 if result != nil { saved.append(id) }
             },

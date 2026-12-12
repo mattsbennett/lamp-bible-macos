@@ -703,7 +703,7 @@ public enum LampWorkspaceSync {
             if let shouldSkip, shouldSkip(relativePath, modificationTime(of: url)) { continue }
             let target = destination.appendingPathComponent(relativePath)
             if let contextInstalled {
-                if let date = try mergeDocument(from: url, to: target, context: true, fileManager: fileManager) {
+                if let date = try mergeDocument(from: url, to: target, fileManager: fileManager) {
                     contextInstalled(relativePath, date)
                 }
             } else {
@@ -882,7 +882,7 @@ public enum LampWorkspaceSync {
 
     @WritingWorkspaceFiles
     private static func mergeDocument(
-        from source: URL, to destination: URL, context: Bool = false, fileManager: FileManager
+        from source: URL, to destination: URL, fileManager: FileManager
     ) throws -> Date? {
         let values = try source.resourceValues(forKeys: [
             .contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey,
@@ -892,7 +892,7 @@ public enum LampWorkspaceSync {
         try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         return try LampWritingDocumentStore.mergeDownloaded(
             Data(contentsOf: source), modified: values.contentModificationDate, at: destination,
-            fileManager: fileManager, notify: context ? nil : WorkspaceDocumentsTakenIn.shared.didPublish
+            fileManager: fileManager
         )?.modified
     }
 
@@ -1363,68 +1363,6 @@ public enum SyncConflictSummary {
 
 /// The document bodies a sync pass has installed in a workspace, by digest.
 ///
-/// The editor's poll sees any change to a document on disk, and cannot tell
-/// the assistant writing one from a pass taking the phone's copy in: both
-/// are a file that changed under it. Marking what the pass wrote would mark
-/// the writer's own edits, made on their phone, as the assistant's.
-///
-/// A time would not settle it — the pass and the poll are not in step, and
-/// a slow pass's write looks like a fast agent's. The pass knows the bytes
-/// it writes, so it says so here, and the poll compares what it found with
-/// them. Content is exact; it holds however late the poll is.
-///
-/// A few are kept for each document rather than one, so a poll that was
-/// behind two of the pass's writes still recognises the older of them.
-public final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
-    public static let shared = WorkspaceDocumentsTakenIn()
-
-    private let lock = NSLock()
-    private var digests: [Data: [String]] = [:]
-    /// The last body a pass put at each path, kept whole.
-    ///
-    /// A digest answers "was this the pass's?", which is not enough: the
-    /// editor can poll after a pass installed one body and the assistant
-    /// then wrote over it, and the change it sees is the two together.
-    /// Marked from the text the editor last held, the writer's own words
-    /// — arrived from another device — are marked as the assistant's,
-    /// and a restore would offer to take them out again. The pass's body
-    /// is where the assistant's change actually begins.
-    private var bodies: [Data: String] = [:]
-    /// Enough to cover a poll that fell behind a pass; small enough that a
-    /// workspace of documents costs nothing to remember.
-    private static let kept = 8
-
-    /// The route includes the library. Retain one body and the same small
-    /// digest window the editor already uses. Decode outside the lock.
-    func didPublish(_ change: LampDocumentPublication) {
-        guard let data = change.installed else { return }
-        let bytes = data.starts(with: [0xef, 0xbb, 0xbf]) ? data.dropFirst(3) : data
-        guard let text = String(validating: bytes, as: UTF8.self) else { return }
-        let digest = Self.digest(of: bytes)
-        lock.withLock {
-            var kept = digests[change.route, default: []].filter { $0 != digest }
-            kept.append(digest)
-            digests[change.route] = Array(kept.suffix(Self.kept))
-            bodies[change.route] = text
-        }
-    }
-
-    public func lastTakenIn(at url: URL) -> String? {
-        let route = LampDocumentPublication.route(url)
-        return lock.withLock { bodies.removeValue(forKey: route) }
-    }
-
-    public func tookIn(_ text: String, at url: URL) -> Bool {
-        let route = LampDocumentPublication.route(url)
-        let digest = Self.digest(of: Data(text.utf8))
-        return lock.withLock { digests[route, default: []].contains(digest) }
-    }
-
-    private static func digest(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-}
-
     /// A pass this Mac has been asked for that its own work would not start.
     ///
     /// The automatic pass runs when something a pass *carries* has changed —

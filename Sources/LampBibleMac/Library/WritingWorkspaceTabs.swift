@@ -168,12 +168,14 @@ struct WorkspaceListing {
     let documents: [Document]
     let files: [(index: Int, snapshot: WorkspaceTextFileSnapshot)]
     let omitted: [Int]
+    private let workspace: URL
     private var renames: [(from: String, to: String)] = []
 
     init(
         _ snapshots: [WorkspaceTextFileSnapshot], in workspace: URL, holding open: [Document],
         byHand: Bool = false, ignoring: Set<String> = []
     ) {
+        self.workspace = workspace
         var seen = Set<String>()
         let candidates = snapshots.compactMap { snapshot -> (path: String, file: WorkspaceTextFileSnapshot)? in
             guard let path = LampPath.relativePath(of: snapshot.url, under: workspace),
@@ -214,27 +216,39 @@ struct WorkspaceListing {
     /// History files keep the path at the time of the edit. On reopening
     /// require the same proof as a live rename for every older spelling.
     static func history(for path: String, in workspace: URL) async throws -> [DevotionalAgentRevision] {
+        let writer = await WorkspaceHistoryWriter.writer(in: workspace)
+        await writer.wait()
+        let aliases = await writer.aliases(of: path)
         let history = DevotionalAgentRevisionHistory.shared
         guard path != DevotionalAgentRevisionStore.primaryDocumentPath else {
             return try await history.revisions(in: workspace)
         }
         let current = workspace.appendingPathComponent(path, isDirectory: false)
-        return try await history.revisions(in: workspace, documentPath: path) { previous in
+        let revisions = try await history.revisions(in: workspace, documentPath: path) { previous in
+            if aliases.contains(previous) { return true }
             guard previous.caseInsensitiveCompare(path) == .orderedSame else { return false }
             let old = workspace.appendingPathComponent(previous, isDirectory: false)
             return matches([old], to: [current], in: workspace)[0] == 0
         }
+        for name in Set(revisions.map(\.resolvedDocumentPath)) where name != path {
+            await writer.remember(name, as: path)
+        }
+        return revisions
     }
 
     /// Reserve the move before the look queues new marks or a save carries
-    /// them. A speculative look that waits for the page makes no change.
+    /// them. The rename stands even while the page is being read.
     @MainActor
-    func reconcileReviews(writingID: String, store: LampWritingReviewStore) {
+    func reconcileReviews(
+        writingID: String, store: LampWritingReviewStore, obligations: WritingReviewObligations? = nil
+    ) {
         for (from, to) in renames {
+            WorkspaceHistoryWriter.writer(in: workspace).remember(from, as: to)
             guard LampWritingWorkspaceLayout.isDocumentName(from),
                   LampWritingWorkspaceLayout.isDocumentName(to) else { continue }
             let old = from.precomposedStringWithCanonicalMapping
             let new = to.precomposedStringWithCanonicalMapping
+            obligations?.rename(old, to: new, writingID: writingID)
             let texts = WritingReviewTexts.shared
             let previous = WritingReviewKey(writingID: writingID, document: old)
             let current = WritingReviewKey(writingID: writingID, document: new)
@@ -244,7 +258,7 @@ struct WorkspaceListing {
                 guard let source = try? store.snapshot(writingID: writingID, document: old),
                       source.modified != nil, source.review.writingID == writingID,
                       source.review.document == old else { return }
-                _ = try? store.update(writingID: writingID, document: new) { held in
+                let moved = try? store.update(writingID: writingID, document: new) { held in
                     // Usually these names address the same record. Retain
                     // any changes made since the snapshot under its lock.
                     if held.document == old {
@@ -255,6 +269,7 @@ struct WorkspaceListing {
                     // Escaped or hashed names may address separate files.
                     return held.merged(with: source.review)
                 }
+                if moved != nil { try? store.removeIfUnchanged(source.review) }
             }
         }
     }

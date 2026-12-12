@@ -41,6 +41,13 @@ struct WorkspaceFileOwnershipTests {
 
     private static let surfaces: [Surface] = [
         Surface(
+            label: "WorkspaceHistoryStore",
+            file: "Sources/LampBibleMac/Library/WorkspaceObservation.swift",
+            declaration: "enum WorkspaceHistoryStore",
+            publicOnly: false,
+            outsideTheOwner: [:]
+        ),
+        Surface(
             label: "WorkspaceRecoveryHistory",
             file: "Sources/LampBibleMac/Library/WorkspaceExit.swift",
             declaration: "enum WorkspaceRecoveryHistory",
@@ -99,13 +106,7 @@ struct WorkspaceFileOwnershipTests {
             file: "Sources/LampBibleMacSupport/LampSyncWorkspaceParticipant.swift",
             declaration: "struct LampSyncWorkspaceParticipant",
             publicOnly: true,
-            outsideTheOwner: [
-                "didPublish": """
-                    records a body in the editor's memory and touches no file; \
-                    core says it under the document store's lock, where it must \
-                    not wait on the owner.
-                    """,
-            ],
+            outsideTheOwner: [:],
             prefixes: ["public func "]
         ),
         Surface(

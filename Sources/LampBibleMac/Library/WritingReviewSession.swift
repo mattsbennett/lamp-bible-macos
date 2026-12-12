@@ -39,6 +39,22 @@ final class WritingReviewObligations {
         )) ?? [:]
     }
 
+    // An edit may still be waiting for the page to acknowledge it when
+    // its document is renamed. That restore has no entry in the file yet.
+    private var aliases: [WritingReviewKey: String] = [:]
+
+    func rename(_ old: String, to new: String, writingID: String) {
+        for key in aliases.keys where key.writingID == writingID && aliases[key] == old {
+            aliases[key] = new
+        }
+        aliases[WritingReviewKey(writingID: writingID, document: old)] = new
+        aliases.removeValue(forKey: WritingReviewKey(writingID: writingID, document: new))
+        guard var list = owed[writingID], list.contains(where: { $0.document == old }) else { return }
+        for index in list.indices where list[index].document == old { list[index].document = new }
+        owed[writingID] = list
+        write()
+    }
+
     func owe(_ restore: WritingReviewSession.OwedRestore, for writingID: String) {
         owed[writingID, default: []].append(restore)
         write()
@@ -191,7 +207,7 @@ final class WritingReviewObligations {
         _ taken: WritingReviewSession.OwedRestore, for key: WritingReviewKey
     ) -> WritingReviewSession.OwedRestore? {
         guard !writing.contains(taken.id),
-              let now = owing(for: key).first(where: { $0.id == taken.id })
+              let now = owed[key.writingID]?.first(where: { $0.id == taken.id })
         else { return nil }
         writing.insert(taken.id)
         return now
@@ -226,9 +242,14 @@ final class WritingReviewObligations {
     func stillOwed(_ owing: WritingReviewSession.OwedRestore, for writingID: String) {
         var list = owed[writingID] ?? []
         if let at = list.firstIndex(where: { $0.id == owing.id }) {
-            list[at] = owing
+            var current = owing
+            current.document = list[at].document
+            list[at] = current
         } else {
-            list.append(owing)
+            var current = owing
+            let key = WritingReviewKey(writingID: writingID, document: owing.document)
+            if let live = aliases[key] { current.document = live }
+            list.append(current)
         }
         owed[writingID] = list
         write()
@@ -310,6 +331,21 @@ extension LampWritingReviewTexts {
 final class WritingReviewWork {
     static let shared = WritingReviewWork()
     private var last: Task<Void, Never>?
+
+    /// Reserve a document write before a case rename can move its record.
+    /// Prose has its own save reservations and may itself be filling one.
+    func writing<Value: Sendable>(
+        document: String?, _ work: @escaping @Sendable () -> Value
+    ) -> Task<Value, Never> {
+        guard document != nil else { return Task.detached(priority: .userInitiated, operation: work) }
+        let previous = last
+        let write = Task.detached(priority: .userInitiated) {
+            await previous?.value
+            return work()
+        }
+        last = Task.detached { _ = await write.value }
+        return write
+    }
 
     func run(_ work: @escaping @Sendable () async -> Void) {
         let previous = last
@@ -950,15 +986,16 @@ final class WritingReviewSession {
             WritingReviewTexts.shared.remember(restore.base, for: key)
             WritingReviewTexts.shared.remember(held, for: key)
             LampPendingWrites.shared.begin()
+            let write = WritingReviewWork.shared.writing(document: key.document) {
+                try? store.update(writingID: key.writingID, document: key.document) {
+                    $0.restoringWording(
+                        restore.plan, from: restore.base, to: held, only: marks,
+                        remarkingUnread: remarkingUnread, carryingFrom: known
+                    )
+                }
+            }
             Task {
-                let written = await Task.detached(priority: .userInitiated) {
-                    try? store.update(writingID: key.writingID, document: key.document) {
-                        $0.restoringWording(
-                            restore.plan, from: restore.base, to: held, only: marks,
-                            remarkingUnread: remarkingUnread, carryingFrom: known
-                        )
-                    }
-                }.value
+                let written = await write.value
                 LampPendingWrites.shared.end()
                 then(written != nil)
             }
@@ -1301,10 +1338,11 @@ final class WritingReviewSession {
         writesBegun += 1
         drawGeneration += 1
         drawWaiting = true
+        let write = WritingReviewWork.shared.writing(document: document) {
+            try? store.updating(writingID: writingID, document: document, edit)
+        }
         return Task { [weak self] in
-            let written = await Task.detached(priority: .userInitiated) {
-                try? store.updating(writingID: writingID, document: document, edit)
-            }.value
+            let written = await write.value
             LampPendingWrites.shared.end()
             // Said either way, and said here: the caller may be waiting to
             // tell the writer that the writing took their restore and the

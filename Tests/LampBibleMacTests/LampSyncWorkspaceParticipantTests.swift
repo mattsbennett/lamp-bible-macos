@@ -3,6 +3,7 @@ import LampBibleMacSupport
 import LampCore
 import LampModuleKit
 import Testing
+@testable import LampBibleMac
 
 /// A writing's documents through core's `LampSyncLibrarySide` and the Mac's
 /// workspaces (`LampSyncWorkspaceParticipant`): where a document lands, the
@@ -42,10 +43,10 @@ struct LampSyncWorkspaceParticipantTests {
         let path = try LampWritingWorkspaceLayout.documentPath(writingID: writingID, name: "outline.md")
         let outline = LampWritingWorkspace.url(libraryRootURL: root, writingID: writingID)
             .appendingPathComponent("outline.md")
-        let taken = WorkspaceDocumentsTakenIn.shared
+        let taken = WorkspaceDocumentsTakenIn(in: outline.deletingLastPathComponent())
 
         _ = try await pass.install(path, from: try documentFile("theirs, first", in: workspace), agreedDigest: nil)
-        #expect(taken.tookIn("theirs, first", at: outline))
+        #expect(try taken.latest(at: outline) == "theirs, first")
 
         try Data("mine, unsent".utf8).write(to: outline)
         _ = try await pass.install(
@@ -57,8 +58,8 @@ struct LampSyncWorkspaceParticipantTests {
                 .documents(writingID: writingID).first { $0.isKeptCopy }
         )
         let copyPath = outline.deletingLastPathComponent().appendingPathComponent(copy.name)
-        #expect(taken.tookIn("theirs, second", at: outline))
-        #expect(taken.tookIn("mine, unsent", at: copyPath))
+        #expect(try taken.latest(at: outline) == "theirs, second")
+        #expect(try taken.latest(at: copyPath) == "mine, unsent")
     }
 
     @Test(arguments: [Data([0xef, 0xbb, 0xbf]) + Data("An outline.".utf8), Data([0xff])])
@@ -67,12 +68,11 @@ struct LampSyncWorkspaceParticipantTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "outline.md")
         let outline = LampWritingWorkspace.url(libraryRootURL: root, writingID: "w").appendingPathComponent("outline.md")
+        let taken = WorkspaceDocumentsTakenIn(in: outline.deletingLastPathComponent())
         let incoming = workspace.appendingPathComponent("incoming")
         try bytes.write(to: incoming)
         _ = try await passLibrary(library, workspace: workspace).install(path, from: incoming, agreedDigest: nil)
-        let taken = WorkspaceDocumentsTakenIn.shared
-        #expect(taken.tookIn("An outline.", at: outline) == (bytes.count > 1))
-        #expect(taken.lastTakenIn(at: outline) == (bytes.count > 1 ? "An outline." : nil))
+        #expect(try taken.latest(at: outline) == (bytes.count > 1 ? "An outline." : nil))
     }
 
     @Test func unreadableBytesCannotDisplaceTheLastReadableBaseline() async throws {
@@ -81,11 +81,12 @@ struct LampSyncWorkspaceParticipantTests {
         let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "notes.md")
         let file = LampWritingWorkspace.url(libraryRootURL: root, writingID: "w").appendingPathComponent("notes.md")
         let pass = passLibrary(library, workspace: workspace)
+        let taken = WorkspaceDocumentsTakenIn(in: file.deletingLastPathComponent())
         let incoming = try documentFile("First", in: workspace)
         _ = try await pass.install(path, from: incoming, agreedDigest: nil)
         try Data([0xff]).write(to: incoming)
         _ = try await pass.install(path, from: incoming, agreedDigest: LampSyncContentRevision.digest(for: Data("First".utf8)))
-        #expect(WorkspaceDocumentsTakenIn.shared.lastTakenIn(at: file) == "First")
+        #expect(try taken.changes(at: file, after: 0, through: 1).first?.bodies.read().after == Data("First".utf8))
     }
 
     @Test func twoLibrariesWithTheSameServerPathHaveIndependentObservations() async throws {
@@ -100,16 +101,16 @@ struct LampSyncWorkspaceParticipantTests {
         let b = LampWritingWorkspace.url(libraryRootURL: second.root, writingID: "w")
         let one = a.appendingPathComponent("outline.md")
         let two = b.appendingPathComponent("outline.md")
-        let taken = WorkspaceDocumentsTakenIn.shared
+        let taken = WorkspaceDocumentsTakenIn(in: a), other = WorkspaceDocumentsTakenIn(in: b)
         for (fixture, body) in [(first, "A"), (second, "B")] {
             let pass = passLibrary(fixture.library, workspace: fixture.workspace)
             _ = try await pass.install(path, from: try documentFile(body, in: fixture.workspace), agreedDigest: nil)
         }
         #expect(try WorkspaceTextFileStore.openableSnapshot(at: one, in: a).generation == 1)
         #expect(try WorkspaceTextFileStore.openableSnapshot(at: two, in: b).generation == 1)
-        #expect(!taken.tookIn("A", at: two))
-        #expect(taken.lastTakenIn(at: one) == "A")
-        #expect(taken.lastTakenIn(at: two) == "B")
+        #expect(try taken.latest(at: two) == nil)
+        #expect(try taken.latest(at: one) == "A")
+        #expect(try other.latest(at: two) == "B")
     }
 
     @Test func nestedContextSavesObserveWorkspaceIntakeAndRemoval() async throws {
@@ -214,5 +215,12 @@ struct LampSyncWorkspaceParticipantTests {
         let exports = workspace.appendingPathComponent("exports-\(UUID().uuidString)", isDirectory: true)
         try await LampWorkspaceSync.exportPortableWorkspaces(from: root, to: exports, writingFolder: .perFile)
         #expect(LampSyncRemovedModules.load(fromLibraryAt: root).removedAt.keys.contains(path))
+    }
+}
+
+private extension WorkspaceDocumentsTakenIn {
+    func latest(at url: URL) throws -> String? {
+        let pair = try changes(at: url, after: 0, through: .max).last?.bodies.read()
+        return pair?.after.flatMap(WorkspaceTextFileStore.editableText)
     }
 }

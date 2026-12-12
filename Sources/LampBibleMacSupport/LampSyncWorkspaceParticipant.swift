@@ -9,13 +9,12 @@ import LampModuleKit
 /// Core does what is the same for every client: where a file goes, which
 /// body a document keeps (`LampWritingDocumentStore`), and when a document
 /// deleted here during a pass stays deleted. This is what only the Mac has:
-/// the importer that reads a workspace as a tree, the workspace file ledger
-/// that says what the last sync held, and the editor's record of what a
-/// pass wrote (`WorkspaceDocumentsTakenIn`).
+/// the importer that reads a workspace as a tree and the file ledger
+/// that says what the last sync held.
 ///
 /// Unchecked because of its `FileManager`, which it only asks, as the pass
 /// library it came out of did.
-public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, LampDocumentPublicationReceiver, @unchecked Sendable {
+public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked Sendable {
     private let libraryRoot: URL
     private let fileManager: FileManager
     /// Read once, where the pass starts (`WorkspaceFilesSync`).
@@ -62,12 +61,6 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, LampDocumen
             libraryRootURL: libraryRoot,
             fileManager: fileManager
         )
-    }
-
-    /// The poll still compares decoded bodies. Only completed installations
-    /// enter that cache, including a copy kept during a remote deletion.
-    public func didPublish(_ change: LampDocumentPublication) {
-        WorkspaceDocumentsTakenIn.shared.didPublish(change)
     }
 
     // MARK: - What a pass gathers

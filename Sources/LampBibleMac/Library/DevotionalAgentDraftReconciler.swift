@@ -455,8 +455,11 @@ struct DevotionalAgentDraftReconciler {
         turns: [UUID],
         writing: String,
         provider: String? = nil
-    ) throws -> Pass<UndoOutcome> {
+    ) async throws -> Pass<UndoOutcome> {
         guard !turns.isEmpty else { return Pass(outcome: .nothingToPutBack) }
+        if let reason = await WorkspaceHistoryWriter.writer(in: workspace).refusal(for: turns) {
+            return Pass(outcome: .refused(reason))
+        }
         // Anything the agent wrote and the poll has not picked up yet is
         // collected first, so it is in the history as its own change
         // rather than being overwritten by what follows with no record of

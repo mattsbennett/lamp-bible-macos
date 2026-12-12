@@ -568,3 +568,214 @@ struct DevotionalAgentDraftReconcilerTests {
         )
     }
 }
+
+extension DevotionalAgentDraftReconcilerTests {
+    private func changedDraft(_ f: ObservationFixture) async throws {
+        try await writeDraft("Mine", to: f.root)
+        try await reconciler(f.root).synchronize(writing: "Mine")
+        try await writeDraft("The agent's", to: f.root)
+        _ = try await reconciler(f.root).reconcile(writing: "Mine", turnID: f.turn)
+    }
+
+    @Test(arguments: ["assistant", "next", "download"])
+    func finishingWhileThePageIsHeldThenSavingBeforeItsAnswer(_ mode: String) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await changedDraft(f)
+        if mode == "download" { try await f.install("B") }
+        else { try f.write("B") }
+        var answer: (() -> Void)?
+        let first = try f.editor.look(f.read(), in: f.root, turn: f.turn, pageMayHoldTyping: { _ in true })
+        f.editor.set(first.documents)
+        #expect(first.needsPage && first.adopted.isEmpty)
+        #expect(f.editor.all[0].persistedText == "A")
+        let next = UUID()
+        if first.needsPage {
+            f.editor.waitForPage({ answer = $0 }) {
+                do { try f.poll(turn: nil) } catch { Issue.record(error) }
+            }
+        }
+        if mode == "next" {
+            try f.write("C")
+            let later = try f.editor.look(f.read(), in: f.root, turn: next, pageMayHoldTyping: { _ in true })
+            f.editor.set(later.documents)
+            #expect(later.needsPage && f.editor.waitingForPage)
+        }
+        f.editor.takeFromSurface("My late typing", in: "outline.md")
+        #expect(f.editor.save(f.editor.all[0], in: f.root, closed: false, turn: nil) == nil)
+        #expect(f.editor.all[0].externalText == (mode == "next" ? "C" : "B"))
+        let history = try await f.history()
+        #expect(history.map(\.turnID) == (mode == "next" ? [f.turn, next] : [mode == "download" ? nil : f.turn]))
+        let outcome = try await reconciler(f.root).undo(turns: [f.turn], writing: "The agent's").outcome
+        if mode == "download" {
+            #expect(outcome == .restored("Mine"))
+        } else {
+            guard case .refused(let reason) = outcome else {
+                Issue.record("Undo missed the finishing companion"); return
+            }
+            #expect(reason.contains("outline.md"))
+            #expect(try await draft(in: f.root) == "The agent's")
+        }
+        try f.write("Even later")
+        let resume = try #require(answer)
+        resume()
+        let last = try await f.history().last
+        #expect(last?.turnID == nil && last?.afterMarkdown == "Even later")
+        _ = try await f.marks()
+    }
+
+    @Test(arguments: [false, true])
+    func undoWaitsForAReservedBatchAndRefusesOnFailure(_ fail: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await changedDraft(f)
+        let writer = f.observer.history
+        let gate = CompanionWriteGate(), reached = CompanionWriteGate()
+        var waited = false
+        writer.beforeWrite = {
+            await gate.wait()
+            if fail { throw CocoaError(.fileWriteNoPermission) }
+        }
+        writer.waiting = { waited = true; reached.open() }
+        defer { writer.beforeWrite = nil; writer.waiting = nil }
+        try f.write("B")
+        try f.poll(turn: f.turn)
+        let undo = Task {
+            defer { reached.open() }
+            return try await reconciler(f.root).undo(turns: [f.turn], writing: "The agent's").outcome
+        }
+        await reached.wait()
+        #expect(waited)
+        #expect(try await draft(in: f.root) == "The agent's")
+        gate.open()
+        guard case .refused(let reason) = try await undo.value else {
+            Issue.record("Undo acted on an incomplete companion history"); return
+        }
+        #expect(reason.contains(fail ? "history" : "outline.md"))
+        #expect(try await draft(in: f.root) == "The agent's")
+        await writer.wait()
+        _ = try await f.marks()
+    }
+
+    @Test(arguments: ["invalid", "nul", "directory", "new"])
+    func unreadableCompanionsCannotAuthorizeAPartialUndo(_ mode: String) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await changedDraft(f)
+        f.editor.takeFromSurface("Unstored", in: "outline.md")
+        let url = mode == "new" ? f.root.appendingPathComponent("added.md") : f.file
+        if mode == "directory" {
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        } else { try Data(mode == "nul" ? [0] : [255]).write(to: url) }
+        let look = try f.editor.look(f.read(), in: f.root, turn: f.turn, pageMayHoldTyping: { _ in false })
+        #expect(look.documents.count == 1)
+        let held = try #require(look.documents.first)
+        #expect(!held.wasRemovedExternally && held.unreadable == (mode != "new"))
+        #expect(held.text == "Unstored" && held.persistedText == "A")
+        #expect(try await f.history().isEmpty)
+        let outcome = try await reconciler(f.root).undo(turns: [f.turn], writing: "The agent's").outcome
+        guard case .refused(let reason) = outcome else {
+            Issue.record("Undo ignored an unreadable companion"); return
+        }
+        #expect(reason.contains("read"))
+        #expect(try await draft(in: f.root) == "The agent's")
+    }
+}
+
+@MainActor
+private final class CompanionWriteGate {
+    private var released = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if !released { await withCheckedContinuation { waiting.append($0) } }
+    }
+    func open() {
+        released = true
+        let held = waiting
+        waiting.removeAll()
+        for continuation in held { continuation.resume() }
+    }
+}
+
+extension DevotionalAgentDraftReconcilerTests {
+    @Test(arguments: ["display", "answer", "exit"])
+    func aPendingBatchPrecedesEveryHistoryConsumer(_ consumer: String) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writer = f.observer.history
+        let gate = CompanionWriteGate(), reached = CompanionWriteGate(), finished = CompanionWriteGate()
+        var waited = false, done = false
+        writer.waiting = { waited = true; reached.open() }
+        writer.beforeWrite = { await gate.wait() }
+        defer { writer.beforeWrite = nil; writer.waiting = nil }
+        try f.write("Outside")
+        try f.poll(turn: f.turn)
+        func complete() {
+            done = true
+            reached.open()
+            finished.open()
+        }
+        switch consumer {
+        case "display":
+            Task {
+                do {
+                    let revisions = try await f.history()
+                    #expect(revisions.map(\.afterMarkdown) == ["Outside"])
+                } catch { Issue.record(error) }
+                complete()
+            }
+        case "answer":
+            var document = f.editor.all[0]
+            document.externalText = "Outside"
+            f.editor.set([document])
+            f.editor.answerConflict(
+                document.id, .useFile, afterPageText: { $0() }, afterReadBack: { $0() },
+                refresh: { Issue.record("Unexpected refresh"); complete() },
+                useFile: { _ in complete() }, keepMine: { _ in Issue.record("Unexpected answer"); complete() }
+            )
+        default:
+            f.editor.exit.leave(
+                queue: WorkspaceRecoveryQueue(writes: LampPendingWrites()) { _ in Issue.record("Failed recovery") },
+                documents: f.editor, files: .init(workspace: f.root, writingID: "w", localRoot: f.root),
+                save: { _ in }, saveReported: {}, whenPageTextIsIn: { $0() }, saveProse: {}, finished: { complete() }
+            )
+        }
+        await reached.wait()
+        #expect(waited && !done)
+        gate.open()
+        await finished.wait()
+        await writer.wait()
+        _ = try await f.marks()
+    }
+}
+
+extension DevotionalAgentDraftReconcilerTests {
+    @Test func theNextObservationWaitsForTheWholeReservedChain() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writer = f.observer.history
+        let started = CompanionWriteGate(), second = CompanionWriteGate(), release = CompanionWriteGate()
+        var calls = 0
+        writer.beforeWrite = {
+            calls += 1
+            if calls == 1 {
+                started.open()
+                await release.wait()
+            } else { second.open() }
+        }
+        defer { writer.beforeWrite = nil; writer.waiting = nil }
+        try await f.install("B")
+        try f.write("C")
+        try f.poll(turn: f.turn)
+        await started.wait()
+        writer.waiting = { second.open() }
+        try f.write("D")
+        try f.poll(turn: UUID())
+        await second.wait()
+        #expect(calls == 1)
+        release.open()
+        #expect(try await f.history().map(\.afterMarkdown) == ["B", "C", "D"])
+        _ = try await f.marks()
+    }
+}

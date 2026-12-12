@@ -3534,6 +3534,7 @@ struct DevotionalAgentWorkspaceView: View {
         guard poll.history.wantsRead(before) else { return }
         poll.history.beginRead()
         Task {
+            await WorkspaceHistoryWriter.writer(in: workspace).wait()
             let loaded = try? await DevotionalAgentRevisionHistory.shared.revisions(in: workspace)
             let after = DevotionalAgentRevisionStore.historyFolderIdentity(in: workspace)
             guard poll.history.endRead(from: before, to: after, read: loaded != nil),

@@ -1,0 +1,642 @@
+import Foundation
+import LampCore
+import LampModuleKit
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
+
+/// A slow reader can fall arbitrarily many installations behind. Keep a
+/// small window in memory and spill older pairs to private temporary files.
+/// Only the producer spills, after unlocking. No consumer waits on the
+/// document lock while reading the pair.
+final class WorkspaceBodies: @unchecked Sendable {
+    static let residentLimit = 8
+    var isResident: Bool { lock.withLock { pair != nil } }
+
+    struct Pair: Codable {
+        let before: Data?
+        let after: Data?
+    }
+
+    private let lock = NSLock()
+    private var pair: Pair?
+    private var file: URL?
+
+    init(_ before: Data?, _ after: Data?) {
+        pair = Pair(before: before, after: after)
+    }
+
+    func spill() throws {
+        try lock.withLock {
+            guard let pair else { return }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try PropertyListEncoder().encode(pair).write(to: url, options: .withoutOverwriting)
+            file = url
+            self.pair = nil
+        }
+    }
+
+    func read() throws -> Pair {
+        try lock.withLock {
+            if let pair { return pair }
+            guard let file else { throw CocoaError(.fileReadUnknown) }
+            return try PropertyListDecoder().decode(Pair.self, from: Data(contentsOf: file))
+        }
+    }
+
+    deinit {
+        if let file { try? FileManager.default.removeItem(at: file) }
+    }
+}
+
+/// A subscription begins before the opening read. Each editor retains its
+/// own outstanding changes, even while another editor finishes leaving.
+final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
+    struct Change {
+        let id: UUID
+        let url: URL
+        let generation: UInt64
+        let source: LampDocumentPublication.Source
+        let bodies: WorkspaceBodies
+    }
+
+    private let lock = NSLock()
+    private var pending: [Data: [Change]] = [:]
+    private struct Recent { weak var pair: WorkspaceBodies? }
+    private var recent: [Recent] = []
+    private var watched = Set<Data>()
+    private var subscription: LampDocumentPublication.Subscription?
+    private let prefix: Data
+
+    init(in workspace: URL) {
+        // Derive the directory from a child route so it goes through
+        // the same parent resolution as every publication.
+        prefix = LampDocumentPublication.route(workspace.appendingPathComponent("x")).dropLast()
+        subscription = LampDocumentPublication.Subscription { [weak self] change in
+            self?.receive(change)
+        }
+    }
+
+    private func receive(_ change: LampDocumentPublication) -> (@Sendable () -> Void)? {
+        guard change.route.starts(with: prefix) else { return nil }
+        // Nested context attachments can be very large. Only a hand-opened
+        // one has an editor. At the top level also watch for new companions.
+        let companion = !change.route.dropFirst(prefix.count).contains(UInt8(ascii: "/"))
+            && LampWritingWorkspaceLayout.isDocumentName(change.url.lastPathComponent)
+        guard companion || lock.withLock({ watched.contains(change.route) }) else { return nil }
+        let bodies = WorkspaceBodies(change.before.data, change.installed)
+        let older: WorkspaceBodies? = lock.withLock {
+            pending[change.route, default: []].append(Change(
+                id: change.id, url: change.url, generation: change.generation, source: change.source, bodies: bodies
+            ))
+            recent.append(Recent(pair: bodies))
+            return recent.count > WorkspaceBodies.residentLimit ? recent.removeFirst().pair : nil
+        }
+        guard let older else { return nil }
+        // If temporary storage fails keep the originals for this look.
+        return { try? older.spill() }
+    }
+
+    func watch(_ url: URL) {
+        let route = LampDocumentPublication.route(url)
+        _ = lock.withLock { watched.insert(route) }
+    }
+
+    // A file may have both arrived and gone between two listings.
+    var outstanding: [URL] { lock.withLock { pending.values.compactMap { $0.last?.url } } }
+
+    func changes(at url: URL, after position: UInt64, through generation: UInt64) -> [Change] {
+        let route = LampDocumentPublication.route(url)
+        let entries = lock.withLock { pending[route] ?? [] }
+        return entries.filter { $0.generation > position && $0.generation <= generation }
+    }
+
+    func accepted(at url: URL, through generation: UInt64) {
+        let route = LampDocumentPublication.route(url)
+        // Release temporary files outside the subscription lock.
+        let removed = lock.withLock { () -> [Change]? in
+            guard let entries = pending[route], let first = entries.first, first.generation <= generation,
+                  let last = entries.last else { return nil }
+            pending[route] = last.generation <= generation ? nil : entries.filter { $0.generation > generation }
+            return entries
+        }
+        withExtendedLifetime(removed) {}
+    }
+}
+
+struct PendingWorkspaceRevision: Sendable {
+    let kind: DevotionalAgentRevisionKind
+    let before: String
+    let after: String
+    var turnID: UUID?
+    var eventID: UUID?
+
+    func record(for path: String, in workspace: URL) async throws {
+        try await WorkspaceHistoryStore.record(self, path: path, in: workspace)
+    }
+}
+
+enum WorkspaceHistoryStore {
+    @WritingWorkspaceFiles
+    static func record(_ revision: PendingWorkspaceRevision, path: String, in workspace: URL) throws {
+        guard FileManager.default.fileExists(atPath: workspace.path) else { throw CocoaError(.fileNoSuchFile) }
+        try DevotionalAgentRevisionStore.record(
+            kind: revision.kind, turnID: revision.turnID, documentPath: path,
+            before: revision.before, after: revision.after, observedCompanion: true,
+            eventID: revision.eventID, in: workspace
+        )
+    }
+}
+
+/// Reserve synchronously. A barrier follows all reservations, including
+/// those added while it was waiting. Failure belongs to the affected turn,
+/// even after the editor that observed it has closed.
+@MainActor
+final class WorkspaceHistoryWriter {
+    private static var writers: [Data: WorkspaceHistoryWriter] = [:]
+
+    static func writer(in workspace: URL) -> WorkspaceHistoryWriter {
+        let route = LampDocumentPublication.route(workspace)
+        if let existing = writers[route] { return existing }
+        let writer = WorkspaceHistoryWriter(workspace)
+        writers[route] = writer
+        return writer
+    }
+
+    let workspace: URL
+    private var last: Task<Void, Error>?
+    private var sequence = 0
+    private var queued = 0
+    private var spellings: [String: Set<String>] = [:]
+
+    func remember(_ old: String, as new: String) {
+        let family = (spellings[old] ?? [old]).union(spellings[new] ?? [new])
+        for path in family { spellings[path] = family }
+    }
+
+    func aliases(of path: String) -> Set<String> { spellings[path] ?? [] }
+
+    private var failures: [UUID: String] = [:]
+    private var unreadable: [Data: Set<UUID>] = [:]
+    var beforeWrite: (() async throws -> Void)?
+    var waiting: (() -> Void)?
+
+    private init(_ workspace: URL) { self.workspace = workspace }
+
+    func obstruct(_ url: URL, turn: UUID?) {
+        if let turn { unreadable[LampDocumentPublication.route(url), default: []].insert(turn) }
+    }
+
+    func resolved(_ url: URL, changed: Bool) {
+        let turns = unreadable.removeValue(forKey: LampDocumentPublication.route(url)) ?? []
+        if changed {
+            for turn in turns {
+                failures[turn] = "The file \(url.lastPathComponent) changed while it could not be read."
+            }
+        }
+    }
+
+    func wait() async {
+        while let task = last {
+            waiting?()
+            _ = await task.result
+        }
+    }
+
+    func refusal(for turns: [UUID]) async -> String? {
+        await wait()
+        for turn in turns {
+            if let error = failures[turn] { return "Couldn’t verify this turn’s history. " + error }
+            if unreadable.values.contains(where: { $0.contains(turn) }) {
+                return "A document from this turn could not be read. Nothing was changed."
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func reserve(
+        turns: Set<UUID> = [], _ work: @escaping () async throws -> Void
+    ) -> Task<Void, Error> {
+        sequence += 1
+        let number = sequence
+        let preceding = last
+        let task = Task {
+            defer { if sequence == number { last = nil } }
+            if let preceding {
+                waiting?()
+                _ = await preceding.result
+            }
+            do {
+                try await beforeWrite?()
+                try await work()
+            } catch {
+                for turn in turns { failures[turn] = error.localizedDescription }
+                throw error
+            }
+        }
+        last = task
+        return task
+    }
+
+    /// The batch references pairs separately so a backlog of full bodies
+    /// need never be decoded together, even on a single long look.
+    struct Entry {
+        let path: String
+        let kind: DevotionalAgentRevisionKind
+        let turn: UUID?
+        let event: UUID?
+        let bodies: WorkspaceBodies
+
+        init(_ revision: PendingWorkspaceRevision, path: String) {
+            self.path = path
+            kind = revision.kind
+            turn = revision.turnID
+            event = revision.eventID
+            bodies = WorkspaceBodies(Data(revision.before.utf8), Data(revision.after.utf8))
+        }
+
+        func write(in workspace: URL) async throws {
+            let pair = try bodies.read()
+            let revision = PendingWorkspaceRevision(
+                kind: kind, before: String(decoding: pair.before ?? Data(), as: UTF8.self),
+                after: String(decoding: pair.after ?? Data(), as: UTF8.self), turnID: turn, eventID: event
+            )
+            try await revision.record(for: path, in: workspace)
+        }
+    }
+
+    @discardableResult
+    func record(_ entries: [Entry]) -> Task<Void, Error> {
+        queued += entries.count
+        if queued > WorkspaceBodies.residentLimit {
+            for entry in entries { try? entry.bodies.spill() }
+        }
+        let task = reserve(turns: Set(entries.compactMap(\.turn))) { [workspace] in
+            var failure: Error?
+            for entry in entries {
+                do { try await entry.write(in: workspace) }
+                catch { failure = error }
+            }
+            if let failure { throw failure }
+        }
+        let count = entries.count
+        Task {
+            _ = await task.result
+            queued -= count
+        }
+        return task
+    }
+}
+
+/// Disk evidence belongs to the editor, independent of its tab and page
+/// state. Nil text here means confirmed absence, never an unsuccessful read.
+@MainActor
+final class WorkspaceObservation {
+    struct Position {
+        let text: String?
+        let generation: UInt64
+    }
+
+    let workspace: URL
+    let history: WorkspaceHistoryWriter
+    let publications: WorkspaceDocumentsTakenIn
+    private var positions: [Data: Position] = [:]
+    private var routes: [URL: Data] = [:]
+    private var unreadable: [Data: URL] = [:]
+    var outstanding: [URL] { publications.outstanding + Array(unreadable.values) }
+    var review: WritingReviewChanges?
+    var report: ((String, String) -> Void)?
+
+    init(in workspace: URL) {
+        self.workspace = workspace
+        history = WorkspaceHistoryWriter.writer(in: workspace)
+        publications = WorkspaceDocumentsTakenIn(in: workspace)
+    }
+
+    func position(at url: URL) -> Position? {
+        positions[routes[url] ?? LampDocumentPublication.route(url)]
+    }
+
+    func failed(_ url: URL, turn: UUID?) {
+        if unreadable.updateValue(url, forKey: LampDocumentPublication.route(url)) == nil {
+            history.obstruct(url, turn: turn)
+        }
+    }
+
+    private func advance(_ url: URL, text: String?, generation: UInt64) {
+        let route = LampDocumentPublication.route(url)
+        routes[url] = route
+        positions[route] = Position(text: text, generation: generation)
+        publications.accepted(at: url, through: generation)
+    }
+
+    func open(_ file: WorkspaceTextFileSnapshot) {
+        publications.watch(file.url)
+        advance(file.url, text: file.contents, generation: file.generation)
+    }
+
+    /// Both save APIs return the locked preimage independently of any
+    /// installation made by the writer. A refusal has just the first part.
+    func save(
+        _ observed: LampDocumentPublication.Observation, publication: LampDocumentPublication?,
+        document: DevotionalWorkspaceEditorDocument, turn: UUID?, restoring: Bool = false
+    ) {
+        let before = observed.data.flatMap(WorkspaceTextFileStore.editableText)
+        guard observed.data == nil || before != nil else {
+            failed(document.url, turn: turn)
+            return
+        }
+        accept(document, text: before, generation: observed.generation, turn: turn)
+        guard let publication, let text = publication.installed.flatMap(WorkspaceTextFileStore.editableText) else { return }
+        advance(document.url, text: text, generation: publication.generation)
+        if let path = document.revisionPath, !Self.same(before, text) {
+            record([.init(.init(kind: restoring ? .restoration : .userEdit, before: before ?? "", after: text), path: path)])
+        }
+    }
+
+    private static func same(_ a: String?, _ b: String?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (a?, b?): return a.utf8.elementsEqual(b.utf8)
+        default: return false
+        }
+    }
+
+    /// Build one chain from actual preimages. A locally published change
+    /// already has a writer, but its two ends still delimit external edits.
+    func accept(
+        _ document: DevotionalWorkspaceEditorDocument, text: String?, generation: UInt64, turn: UUID?
+    ) {
+        let url = document.url
+        let route = LampDocumentPublication.route(url)
+        routes[url] = route
+        let start = positions[route] ?? Position(text: nil, generation: 0)
+        guard generation >= start.generation else { return }
+        if positions[route] != nil && start.generation == generation && Self.same(start.text, text)
+            && unreadable[route] == nil { return }
+        let changes = publications.changes(at: url, after: start.generation, through: generation)
+        var previous = start.text
+        var entries: [WorkspaceHistoryWriter.Entry] = []
+        var external: [Int] = []
+        let path = document.relativePath
+
+        func append(_ kind: DevotionalAgentRevisionKind, to next: String?, event: UUID? = nil) {
+            if kind == .agentEdit, next != nil { external.append(entries.count) }
+            let revision = PendingWorkspaceRevision(
+                kind: kind, before: previous ?? "", after: next ?? "",
+                turnID: kind == .agentEdit ? turn : nil, eventID: event
+            )
+            entries.append(.init(revision, path: path))
+            if entries.count > WorkspaceBodies.residentLimit {
+                try? entries[entries.count - WorkspaceBodies.residentLimit - 1].bodies.spill()
+            }
+            previous = next
+        }
+        func intervening(_ next: String?) {
+            if !Self.same(previous, next) { append(.agentEdit, to: next) }
+        }
+
+        do {
+            for change in changes {
+                let pair = try change.bodies.read()
+                // A malformed body is not an absent one. Keep the last
+                // readable baseline across a gap in editable versions.
+                let before = pair.before.flatMap(WorkspaceTextFileStore.editableText)
+                if pair.before == nil || before != nil { intervening(before) }
+                let installed = pair.after.flatMap(WorkspaceTextFileStore.editableText)
+                if pair.after != nil && installed == nil { continue }
+                switch change.source {
+                case .download, .remoteRemoval, .keptCopy, .imported:
+                    append(.incomingChange, to: installed, event: change.id)
+                case .creation, .localSave, .localRemoval, .trash:
+                    previous = installed
+                }
+            }
+            intervening(text)
+        } catch {
+            failed(url, turn: turn)
+            report?(path, error.localizedDescription)
+            return
+        }
+
+        if unreadable.removeValue(forKey: route) != nil {
+            history.resolved(url, changed: entries.contains { $0.kind == .agentEdit })
+        }
+        if !entries.isEmpty, document.supportsRevisionHistory {
+            let standard = url.standardizedFileURL.path
+            let evidence = AgentDeclaredWrites.take([standard], in: workspace)[standard] ?? []
+            mark(entries, external: external, evidence: evidence)
+            record(entries)
+        }
+        advance(url, text: text, generation: generation)
+    }
+
+    private func record(_ entries: [WorkspaceHistoryWriter.Entry]) {
+        let task = history.record(entries)
+        let path = entries[0].path
+        Task { [report] in
+            do { try await task.value }
+            catch { report?(path, "Revision history could not be updated. " + error.localizedDescription) }
+        }
+    }
+
+    private func mark(_ entries: [WorkspaceHistoryWriter.Entry], external: [Int], evidence: [String?]) {
+        guard var review, let path = entries.first?.path, !path.contains("/"),
+              LampWritingWorkspaceLayout.isDocumentName(path),
+              (try? LampWritingWorkspaceLayout.documentPath(writingID: review.writingID, name: path)) != nil
+        else { return }
+        review.document = path.precomposedStringWithCanonicalMapping
+        var bodies = Set(evidence.compactMap { $0.map { Data($0.utf8) } })
+        let pathOnly = !evidence.isEmpty && bodies.isEmpty
+        // A matching body wins. A single differing body can describe the
+        // assistant's part of a longer edit. Unordered, incompatible reports
+        // establish neither a last body nor a turn.
+        for index in external {
+            let entry = entries[index]
+            guard entry.turn != nil || !evidence.isEmpty,
+                  let pair = try? entry.bodies.read(), let final = pair.after else { continue }
+            let supplied: Data
+            if bodies.remove(final) != nil || evidence.isEmpty {
+                supplied = final
+            } else if external.count == 1, pathOnly {
+                supplied = final
+            } else if external.count == 1, entries.count == 1, bodies.count == 1, let only = bodies.first {
+                supplied = only
+            } else {
+                continue
+            }
+            let before = String(decoding: pair.before ?? Data(), as: UTF8.self)
+            let to = String(decoding: supplied, as: UTF8.self)
+            guard !before.utf8.elementsEqual(to.utf8) else { continue }
+            review.make([.assistantWrote(from: before, to: to, turnID: entry.turn)])
+            if supplied != final {
+                let key = WritingReviewKey(writingID: review.writingID, document: review.document)
+                WritingReviewTexts.shared.remember(String(decoding: final, as: UTF8.self), for: key)
+            }
+        }
+    }
+}
+
+extension WorkspaceObservation {
+    func generations(for documents: [DevotionalWorkspaceEditorDocument]) -> [String: UInt64] {
+        Dictionary(uniqueKeysWithValues: documents.map { ($0.relativePath, position(at: $0.url)?.generation ?? 0) })
+    }
+}
+
+extension WritingWorkspaceDocuments {
+    @discardableResult
+    func observe(in workspace: URL) -> WorkspaceObservation {
+        if let observations, observations.workspace == workspace { return observations }
+        let observer = WorkspaceObservation(in: workspace)
+        observer.report = { [weak self] path, reason in
+            guard let self, let index = all.firstIndex(where: { $0.relativePath == path }) else { return }
+            var copy = all
+            copy[index].errorMessage = reason
+            set(copy)
+        }
+        observations = observer
+        return observer
+    }
+
+    func account(
+        _ read: WorkspaceRead, in workspace: URL, initialized: Bool, ignoring: Set<String> = [],
+        turn: UUID?, reconcile: (WorkspaceListing) -> Void = { _ in }
+    ) throws -> WorkspaceListing {
+        let observer = observe(in: workspace)
+        let files: [WorkspaceTextFileSnapshot]
+        do { files = try read.companions.get() }
+        catch {
+            if initialized { observer.history.obstruct(workspace, turn: turn) }
+            throw error
+        }
+        let listing = WorkspaceListing(
+            files + read.reopened, in: workspace, holding: all, ignoring: ignoring
+        )
+        reconcile(listing)
+        for url in read.unreadable { observer.failed(url, turn: initialized ? turn : nil) }
+        for (index, file) in listing.files {
+            if !initialized {
+                observer.open(file)
+            } else {
+                observer.accept(listing.documents[index], text: file.contents, generation: file.generation, turn: turn)
+            }
+        }
+        for index in listing.omitted {
+            let document = listing.documents[index]
+            guard let read = read.omitted[document.url] else { continue }
+            observer.accept(document, text: read.text, generation: read.generation, turn: turn)
+        }
+        if read.omitted.isEmpty { return listing }
+        let managed = Set(listing.documents.map { LampDocumentPublication.route($0.url) })
+        for (url, value) in read.omitted where !managed.contains(LampDocumentPublication.route(url)) {
+            guard value.text == nil, initialized, !ignoring.contains(url.lastPathComponent),
+                  LampWritingWorkspaceLayout.isDocumentName(url.lastPathComponent) else { continue }
+            let missing = DevotionalWorkspaceEditorDocument(url: url, text: "", persistedText: "")
+            observer.accept(missing, text: nil, generation: value.generation, turn: turn)
+        }
+        return listing
+    }
+
+    func waitForPage(_ request: (@escaping () -> Void) -> Void, then look: @escaping () -> Void) {
+        guard !waitingForPage else { return }
+        waitingForPage = true
+        request {
+            self.waitingForPage = false
+            look()
+        }
+    }
+}
+
+extension WritingWorkspaceDocuments {
+    struct Look {
+        var documents: [DevotionalWorkspaceEditorDocument]
+        let adopted: [(id: String, text: String)]
+        let needsPage: Bool
+    }
+
+    /// Account for the whole read before asking whether any page must
+    /// answer. A deferred tab retains its existing save entitlement.
+    func look(
+        _ read: WorkspaceRead, in workspace: URL, initialized: Bool = true, ignoring: Set<String> = [],
+        turn: UUID?, reconcile: (WorkspaceListing) -> Void = { _ in },
+        pageMayHoldTyping: (String) -> Bool
+    ) throws -> Look {
+        let listing = try account(
+            read, in: workspace, initialized: initialized,
+            ignoring: ignoring, turn: turn, reconcile: reconcile
+        )
+        var documents = listing.documents
+        var needsPage = false
+        var adopted: [(id: String, text: String)] = []
+        for (index, snapshot) in listing.files {
+            let document = documents[index]
+            let id = document.id
+            if document.unreadable {
+                documents[index].unreadable = false
+                documents[index].errorMessage = nil
+            }
+            if index < all.count {
+                switch WorkspaceDiskChange.of(
+                    disk: snapshot.contents,
+                    persisted: document.persistedText,
+                    text: document.text,
+                    pageMayHoldTyping: pageMayHoldTyping(id)
+                ) {
+                case .none:
+                    documents[index].wasRemovedExternally = false
+                    switch WorkspaceConflictSettling.of(
+                        text: document.text,
+                        externalText: document.externalText,
+                        disk: snapshot.contents,
+                        pageMayHoldTyping: pageMayHoldTyping(id)
+                    ) {
+                    case .keep:
+                        break
+                    case .clear:
+                        documents[index].externalText = nil
+                    case .readPageFirst:
+                        needsPage = true
+                    }
+                case .caughtUp:
+                    documents[index].persistedText = snapshot.contents
+                    documents[index].externalText = nil
+                    documents[index].wasRemovedExternally = false
+                    documents[index].errorMessage = nil
+                case .conflict:
+                    documents[index].persistedText = snapshot.contents
+                    documents[index].externalText = snapshot.contents
+                    documents[index].wasRemovedExternally = false
+                    documents[index].errorMessage = nil
+                case .adopt:
+                    adopted.append((id, snapshot.contents))
+                    documents[index].text = snapshot.contents
+                    documents[index].persistedText = snapshot.contents
+                    documents[index].externalText = nil
+                    documents[index].wasRemovedExternally = false
+                    documents[index].errorMessage = nil
+                    let textLength = (snapshot.contents as NSString).length
+                    let caret = min(documents[index].selection.location, textLength)
+                    documents[index].selection = NSRange(location: caret, length: 0)
+                case .readPageFirst:
+                    needsPage = true
+                }
+            }
+        }
+        for index in listing.omitted {
+            let file = documents[index].url
+            guard let observation = read.omitted[file], observation.text == nil else {
+                if read.unreadable.contains(file) {
+                    documents[index].unreadable = true
+                    documents[index].errorMessage = "This document could not be read."
+                }
+                continue
+            }
+            documents[index].unreadable = false
+            documents[index].wasRemovedExternally = true
+            documents[index].externalText = nil
+            documents[index].errorMessage = nil
+        }
+        return Look(documents: documents, adopted: adopted, needsPage: needsPage)
+    }
+}

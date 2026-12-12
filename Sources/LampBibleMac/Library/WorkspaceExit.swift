@@ -252,6 +252,7 @@ final class WorkspaceRecoveryQueue {
 final class WorkspaceExit {
     private var lastWrite: Task<Void, Never>?
     private var historyFiling: Task<Void, Never>?
+    private var departures = 0
 
     func waitForRecovery() async {
         await lastWrite?.value
@@ -278,6 +279,7 @@ final class WorkspaceExit {
         saveProse: @escaping () async -> Void,
         finished: @escaping () async -> Void = {}
     ) {
+        departures += 1
         queue.retry()
         func saveCompanions() {
             documents.saveDirty(save)
@@ -301,6 +303,9 @@ final class WorkspaceExit {
                 // Reopening and deletion wait on the editor's hold, even
                 // when nobody is waiting on the quit counter.
                 await self.waitForRecovery()
+                await WorkspaceHistoryWriter.writer(in: files.workspace).wait()
+                self.departures -= 1
+                if self.departures == 0 { documents.observations = nil }
                 await finished()
             }
         )
@@ -324,12 +329,15 @@ final class WorkspaceExit {
             // copy and its retries never wait on the history folder.
             let revision = recovery.revision
             writes.beginLasting()
+            let record = WorkspaceHistoryWriter.writer(in: files.workspace).reserve {
+                try await WorkspaceRecoveryHistory.record(revision, in: files.workspace)
+            }
             let previous = historyFiling
             historyFiling = Task {
                 await previous?.value
                 defer { writes.endLasting() }
                 do {
-                    try await WorkspaceRecoveryHistory.record(revision, in: files.workspace)
+                    try await record.value
                 } catch {
                     queue.report("Couldn’t add recovered typing for \(revision.resolvedDocumentPath) to history. "
                         + error.localizedDescription + " Check Recovery Copies for your words.")
