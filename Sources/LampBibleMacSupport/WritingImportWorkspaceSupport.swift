@@ -239,11 +239,10 @@ public enum WritingImportWorkspaceFiles {
     private static func recordRemoval(
         of name: String, in workspace: URL, ledger: inout WorkspaceFileLedger, libraryRootURL: URL
     ) throws {
+        let deletion = ledger.recordDeletion(of: WorkspaceFileLedger.contextKey(name))
         if let member = try? LampWritingWorkspaceLayout.contextPath(folder: workspace.lastPathComponent, relativePath: name) {
-            let now = WorkspaceFileLedger.milliseconds(Date())
-            try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL) { $0.record(member, at: now) }
+            try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL) { $0.record(member, at: deletion) }
         }
-        ledger.recordDeletion(of: WorkspaceFileLedger.contextKey(name))
         try ledger.save(in: workspace)
     }
 

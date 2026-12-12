@@ -138,7 +138,9 @@ struct LampSyncWorkspaceParticipantTests {
         #expect(installed.source == .download && installed.installed == Data("arrived".utf8))
         let changed = try await WorkspaceTextFileStore.writeOpened("mine", to: file, in: workspace, expecting: .absent)
         #expect(changed.result == .changed("arrived") && changed.observed.generation == installed.generation)
-        try await participant.removeContextFile(folder: folder, relativePath: "notes.txt")
+        try await participant.removeContextFile(
+            folder: folder, relativePath: "notes.txt", expecting: LampSyncContentRevision.digest(for: Data("arrived".utf8))
+        )
         let removed = try await WorkspaceTextFileStore.writeOpened("mine", to: file, in: workspace, expecting: .text("arrived"))
         #expect(removed.result == .removed && removed.observed.generation == installed.generation + 1)
         #expect(watch.latest?.source == .remoteRemoval && watch.latest?.before.data == installed.installed)

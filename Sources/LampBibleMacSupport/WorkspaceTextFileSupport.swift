@@ -212,12 +212,12 @@ public enum WorkspaceContextFileStore {
         // the acts are cleared below: the other way round, a crash between the
         // two would leave an offloaded child gone from the list with nothing
         // telling the server, and the lock on where sync points free to lift.
-        let now = WorkspaceFileLedger.milliseconds(Date())
+        let now = Date()
         try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL, fileManager: fileManager) { removed in
-            for (_, member) in members { removed.record(member, at: now) }
+            for (key, member) in members {
+                removed.record(member, at: ledger.recordDeletion(of: key, now: now))
+            }
         }
-
-        for (key, _) in members { ledger.recordDeletion(of: key) }
         try ledger.save(in: workspaceURL)
     }
 
@@ -711,6 +711,15 @@ public enum WorkspaceContextFileStore {
         libraryRootURL: URL,
         fileManager: FileManager = .default
     ) throws {
+        try unlinkVerifiedFile(verified)
+        try pruneObjects(
+            withDigests: [verified.digest], libraryRootURL: libraryRootURL,
+            fileManager: fileManager
+        )
+    }
+
+    @WritingWorkspaceFiles
+    private static func unlinkVerifiedFile(_ verified: VerifiedSource) throws {
         guard verified.isStillInside,
               let now = try? LampFileIdentity(regularFileAt: verified.file),
               now == verified.read.identity
@@ -721,10 +730,6 @@ public enum WorkspaceContextFileStore {
         guard result == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        try pruneObjects(
-            withDigests: [verified.digest], libraryRootURL: libraryRootURL,
-            fileManager: fileManager
-        )
     }
 
     public enum OffloadError: LocalizedError, Equatable {
@@ -762,48 +767,63 @@ public enum WorkspaceContextFileStore {
         }
     }
 
-    /// Carries out a source deletion another device made: removes the file,
-    /// prunes its shared object, and clears any note that this Mac had
-    /// offloaded it.
-    ///
-    /// Tolerant of the file being absent. This Mac may have offloaded the
-    /// source, or never fetched it — there is then nothing to remove, and
-    /// the only thing that matters is that the offload note goes, or the
-    /// gather would withhold a member that no longer exists.
+    /// A source may change while the engine waits for the workspace owner.
+    /// Even identical bytes can be a new attachment after a local removal.
     @WritingWorkspaceFiles
     public static func removeDeletedSource(
-        relativePath: String,
+        relativePath: String, expecting digest: String?,
         in workspaceURL: URL,
         libraryRootURL: URL,
         fileManager: FileManager = .default
     ) throws {
         let key = WorkspaceFileLedger.contextKey(relativePath)
-        // Forgotten, not asked for. Another device deleting a source is not
-        // this reader wanting it back, and an ask would leave the pane
-        // showing "Coming back" for something that is never coming. A ledger
-        // that will not read is left alone, and the file still goes.
-        if var ledger = WorkspaceFileLedger.loadIfReadable(in: workspaceURL) {
-            ledger.forgetAct(key)
-            try ledger.save(in: workspaceURL)
-        }
-
-        let contextDirectory = try validatedContextDirectory(
+        let context = try validatedContextDirectory(
             in: workspaceURL, libraryRootURL: libraryRootURL, fileManager: fileManager
         )
-        let file = contextDirectory.appendingPathComponent(relativePath)
-        // A regular file, and only that. A tombstone names one source; if a
-        // folder has since been put at that path, removing it would take
-        // everything inside. A link could leave the workspace.
-        guard let values = try? file.resourceValues(forKeys: [
-            .isRegularFileKey, .isSymbolicLinkKey,
-        ]), values.isRegularFile == true, values.isSymbolicLink != true,
-              LampPath.relativePath(
-                of: file.resolvingSymlinksInPath(), under: contextDirectory.resolvingSymlinksInPath()
-              ) != nil
-        else { return }
-        try removeSyncedContextFile(
-            at: file, libraryRootURL: libraryRootURL, fileManager: fileManager
-        )
+        let file = context.appendingPathComponent(relativePath)
+        try beforeContextRemoval?(file)
+        // An unreadable ledger stays untouched. A readable ledger can
+        // disprove the gather even when the bytes still match.
+        let ledger = WorkspaceFileLedger.loadIfReadable(in: workspaceURL)
+        let inventoried = ledger.map { $0.synced?[key] != nil } ?? true
+        var removed: String?
+        try LampWritingDocumentStore.consolidate(at: file) {
+            let live = Result<VerifiedSource?, Error> {
+                guard try LampWritingDocumentStore.openedFileIsPresent(at: file, in: workspaceURL) else { return nil }
+                guard let verified = VerifiedSource.verify(relativePath: relativePath, inContext: context)
+                else { throw LampSyncBundlePass.ChangedDuringPass() }
+                return verified
+            }
+            switch LampWorkspaceSources.sourceRemoval(
+                expected: digest, inventoried: inventoried, live: live.map { $0?.digest }
+            ) {
+            case .absent: return
+            case .changed: throw LampSyncBundlePass.ChangedDuringPass()
+            case .remove:
+                guard let verified = try live.get() else { throw LampSyncBundlePass.ChangedDuringPass() }
+                try LampWritingDocumentStore.removeDownloaded(at: file, unlinkSource: { bytes in
+                    if verified.read.identityIsTrusted {
+                        do { try unlinkVerifiedFile(verified) }
+                        catch is UnlinkRefusal { throw LampSyncBundlePass.ChangedDuringPass() }
+                    } else {
+                        // Recheck the bytes read for publication on volumes
+                        // where identity cannot establish that they match.
+                        guard verified.isStillInside, LampSyncContentRevision.digest(for: bytes) == verified.digest
+                        else { throw LampSyncBundlePass.ChangedDuringPass() }
+                        try fileManager.removeItem(at: file)
+                    }
+                    removed = verified.digest
+                }, ifDeleted: { _ in true })
+            }
+        }
+        if let removed {
+            try pruneObjects(withDigests: [removed], libraryRootURL: libraryRootURL, fileManager: fileManager)
+        }
+        if var ledger {
+            ledger.forgetAct(key)
+            ledger.noteSynced(key, modified: nil)
+            try ledger.save(in: workspaceURL)
+        }
     }
 
     @TaskLocal static var beforeContextRemoval: (@WritingWorkspaceFiles @Sendable (URL) throws -> Void)?
