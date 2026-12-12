@@ -245,7 +245,7 @@ struct LibrarySyncControllerPassTests {
 
     /// With workspace sync off, a pass publishes a writing's documents and
     /// nothing else of its workspace (`decisions/0024`): the setting reaches
-    /// core's pass through the participant.
+    /// core's pass when the controller starts it.
     @Test func withWorkspaceSyncOffAPassSendsTheDocumentsAlone() async throws {
         let harness = try SyncHarness(workspaceSync: false)
         defer { harness.tearDown() }

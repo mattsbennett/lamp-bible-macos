@@ -102,21 +102,6 @@ struct WorkspaceFileOwnershipTests {
             ]
         ),
         Surface(
-            label: "LampSyncWorkspaceParticipant",
-            file: "Sources/LampBibleMacSupport/LampSyncWorkspaceParticipant.swift",
-            declaration: "struct LampSyncWorkspaceParticipant",
-            publicOnly: true,
-            outsideTheOwner: [:],
-            prefixes: ["public func "]
-        ),
-        Surface(
-            label: "LampWorkspaceSync",
-            file: "Sources/LampBibleMacSupport/SyncSupport.swift",
-            declaration: "enum LampWorkspaceSync",
-            publicOnly: true,
-            outsideTheOwner: [:]
-        ),
-        Surface(
             label: "LampWorkspaceSync extension",
             file: "Sources/LampBibleMacSupport/SyncSupport.swift",
             declaration: "extension LampWorkspaceSync",
@@ -199,24 +184,6 @@ struct WorkspaceFileOwnershipTests {
                 "Exempted on \(surface.label) but no longer there: \(missing.joined(separator: ", "))"
             )
         }
-    }
-
-    /// The export a sync pass gathers reads the live library, so it is on the
-    /// owner too — it is reached through a type declared elsewhere, so it is
-    /// named rather than swept up with a surface.
-    @Test func theSyncPassGathersOnTheOwner() throws {
-        let source = try Self.source("Sources/LampBibleMacSupport/LampSyncLocalFiles.swift")
-        let declaration = try #require(
-            source.range(of: "public static func workspaceFiles(\n        inLibraryAt")
-        )
-        #expect(
-            source[..<declaration.lowerBound].hasSuffix("@WritingWorkspaceFiles\n    "),
-            """
-            `workspaceFiles(inLibraryAt:stagingIn:)` exports the live library into \
-            the pass's scratch directory, so it reads workspaces a pane may be \
-            part-way through writing.
-            """
-        )
     }
 
     /// Every pass the pane asks for must be awaited.

@@ -1807,9 +1807,7 @@ extension LibrarySyncController {
             // The app's own: its settings are kept in its bundle's domain.
             defaultsDomain: Bundle.main.bundleIdentifier,
             readingState: readingState, fileManager: fileManager,
-            participant: LampSyncWorkspaceParticipant(
-                libraryRoot: root, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass, fileManager: fileManager
-            ),
+            deviceName: Host.current().localizedName ?? "Mac", syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
             digests: digestCache(forLibraryAt: root),
             seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
             log: Self.coreLog,
