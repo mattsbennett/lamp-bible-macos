@@ -339,9 +339,6 @@ struct WorkspaceRecoverySheet: View {
     @State private var loading = false
     @State private var issues: [String] = []
     @State private var selected: DevotionalAgentRevision?
-    @State private var filename = ""
-    @State private var saving = false
-    @State private var saveError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -391,20 +388,13 @@ struct WorkspaceRecoverySheet: View {
                                 Spacer()
                                 Button("Copy Text") {
                                     load(copy) { revision in
-                                        Self.copyText(revision, issues: &issues) { text in
-                                            NSPasteboard.general.clearContents()
-                                            return NSPasteboard.general.setString(text, forType: .string)
-                                        }
+                                        Self.copyText(revision, issues: &issues)
                                     }
                                 }
                                 .buttonStyle(.lampSecondary)
                                 if !inLibrary {
                                     Button("Save as New Document…") {
-                                        load(copy) { revision in
-                                            filename = ""
-                                            saveError = nil
-                                            selected = revision
-                                        }
+                                        load(copy) { selected = $0 }
                                     }
                                     .buttonStyle(.lampProminent)
                                 }
@@ -437,26 +427,14 @@ struct WorkspaceRecoverySheet: View {
             }
         }
         .sheet(item: $selected) { copy in
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Save as New Document").font(.title2.bold())
-                TextField("Filename", text: $filename, prompt: Text("Recovered.md"))
-                if copy.afterMarkdown.utf8.contains(0) {
-                    Text("The new document will omit null characters (U+0000). The recovery copy will keep them.")
-                }
-                if let saveError { Text(saveError).font(.callout) }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { selected = nil }.keyboardShortcut(.cancelAction)
-                    Button("Save") { save(copy) }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.lampProminent)
-                        .disabled(WorkspaceTextFileStore.normalizedMarkdownFilename(filename) == nil)
-                }
-            }
-            .padding(20)
-            .frame(width: 460)
-            .disabled(saving)
-            .interactiveDismissDisabled(saving)
+            WorkspaceRecoverySaveSheet(copy: copy, source: source) { dismiss() }
+        }
+    }
+
+    static func copyText(_ revision: DevotionalAgentRevision, issues: inout [String]) {
+        copyText(revision, issues: &issues) { text in
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
         }
     }
 
@@ -476,17 +454,51 @@ struct WorkspaceRecoverySheet: View {
             catch { issues.append(error.localizedDescription) }
         }
     }
+}
 
-    private func save(_ copy: DevotionalAgentRevision) {
+struct WorkspaceRecoverySaveSheet: View {
+    let copy: DevotionalAgentRevision
+    let source: WorkspaceRecoverySheet.Source
+    let done: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var filename = ""
+    @State private var saving = false
+    @State private var saveError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Save as New Document").font(.title2.bold())
+            TextField("Filename", text: $filename, prompt: Text("Recovered.md"))
+            if copy.afterMarkdown.utf8.contains(0) {
+                Text("The new document will omit null characters (U+0000). The recovery copy will keep them.")
+            }
+            if let saveError { Text(saveError).font(.callout) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.lampProminent)
+                    .disabled(WorkspaceTextFileStore.normalizedMarkdownFilename(filename) == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .disabled(saving)
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func save() {
         guard case .writing(let files, let documents, let open) = source else { return }
         saving = true
         documents.createFromRecovery(copy, named: filename, in: files.workspace, writes: .shared) { result in
             saving = false
             switch result {
             case .success(let snapshot):
-                selected = nil
-                open(snapshot)
                 dismiss()
+                open(snapshot)
+                done()
             case .failure(let error):
                 saveError = error.localizedDescription
             }
@@ -2119,7 +2131,7 @@ struct DevotionalEditorView: View, Equatable {
         .sheet(item: $revisionHistoryRequest) { request in
             DevotionalAgentRevisionHistoryView(
                 documentTitle: request.documentTitle,
-                revisions: request.revisions
+                revisions: request.revisions, recoverySource: recoverySource
             ) { markdown in
                 restoreRevision(markdown, request: request)
             }
@@ -2184,6 +2196,7 @@ struct DevotionalEditorView: View, Equatable {
             devotionalID: identifier,
             devotionalTitle: title,
             draft: prose,
+            recoverySource: recoverySource,
             contextDocument: agentContextDocument,
             editorFocus: focusFeed.focus,
             currentFocus: { editorFocus },
@@ -2269,7 +2282,7 @@ struct DevotionalEditorView: View, Equatable {
         }
         .sheet(isPresented: $showingRecoveryCopies) {
             WorkspaceRecoverySheet(
-                source: .writing(recoveryFiles, workspace, openCreatedDocument), queue: model.writingRecoveries
+                source: recoverySource, queue: model.writingRecoveries
             )
         }
     }
@@ -6352,6 +6365,10 @@ struct DevotionalEditorView: View, Equatable {
         guard case .saved(let saved) = try await model.savePersonalDevotional(copy, overCopySavedAt: revision)
         else { return .editedElsewhere }
         return .written(saved)
+    }
+
+    private var recoverySource: WorkspaceRecoverySheet.Source {
+        .writing(recoveryFiles, workspace, openCreatedDocument)
     }
 
     private var recoveryFiles: WorkspaceRecoveryFiles {

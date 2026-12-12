@@ -259,16 +259,12 @@ final class WorkspaceExit {
     }
 
     fileprivate final class Recovery {
-        let documentID: String
         let revision: DevotionalAgentRevision
         var localURL: URL?
 
-        init(_ document: DevotionalWorkspaceEditorDocument) {
-            documentID = document.id
+        init(path: String, before: String, after: String) {
             revision = DevotionalAgentRevision(
-                kind: .recoveredTyping, documentPath: document.relativePath,
-                beforeMarkdown: document.wasRemovedExternally ? "" : document.externalText ?? document.persistedText,
-                afterMarkdown: document.text
+                kind: .recoveredTyping, documentPath: path, beforeMarkdown: before, afterMarkdown: after
             )
         }
     }
@@ -315,14 +311,13 @@ final class WorkspaceExit {
         queue: WorkspaceRecoveryQueue
     ) {
         let writes = queue.writes
-        // All managed documents have history, including closed tabs and files
-        // opened by hand. Capture by value before starting any recording task.
-        for document in documents where document.isDirty {
+        func keep(path: String, before: String, after: String) {
             guard !recoveries.contains(where: {
-                $0.documentID.utf8.elementsEqual(document.id.utf8)
-                    && $0.revision.afterMarkdown.utf8.elementsEqual(document.text.utf8)
-            }) else { continue }
-            let recovery = Recovery(document)
+                $0.revision.resolvedDocumentPath.utf8.elementsEqual(path.utf8)
+                    && $0.revision.beforeMarkdown.utf8.elementsEqual(before.utf8)
+                    && $0.revision.afterMarkdown.utf8.elementsEqual(after.utf8)
+            }) else { return }
+            let recovery = Recovery(path: path, before: before, after: after)
             recoveries.append(recovery)
 
             // File each snapshot once, in capture order. The independent
@@ -342,6 +337,16 @@ final class WorkspaceExit {
             }
         }
 
+        for document in documents where document.isDirty {
+            let baseline = document.wasRemovedExternally ? "" : document.externalText ?? document.persistedText
+            // The last save can be the first to notice a replacement or removal.
+            // Keep the original separately so either copy can recover it too.
+            if !baseline.utf8.elementsEqual(document.persistedText.utf8) {
+                keep(path: document.relativePath, before: baseline, after: document.persistedText)
+            }
+            keep(path: document.relativePath, before: baseline, after: document.text)
+        }
+
         let outstanding = recoveries.filter { $0.localURL == nil }
         if !outstanding.isEmpty {
             lastWrite = queue.store(outstanding, files: files)
@@ -357,7 +362,7 @@ enum WorkspaceRecoveryHistory {
         try DevotionalAgentRevisionStore.record(
             kind: revision.kind, documentPath: revision.resolvedDocumentPath,
             before: revision.beforeMarkdown, after: revision.afterMarkdown,
-            eventID: revision.id, in: workspace
+            eventID: revision.id, in: workspace, createdAt: revision.createdAt
         )
     }
 

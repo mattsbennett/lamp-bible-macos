@@ -320,16 +320,85 @@ struct PendingWritesTests {
             #expect(try Data(contentsOf: url) == bytes)
         }
         let entries = await editor.files.copies(for: "outline.md") { Issue.record(Comment(rawValue: $0)) }
-        #expect(entries.count == 1)
-        let copy = try await #require(entries.first).load()
+        #expect(entries.count == (obstacle == "nul" ? 2 : 1))
+        let copy = try await #require(entries.first { $0.preview == "My last sentence." }).load()
         #expect(copy.kind == .recoveredTyping && copy.turnID == nil)
         #expect(copy.beforeMarkdown == (obstacle == "nul" ? "a\0b" : "Original"))
         #expect(copy.afterMarkdown == "My last sentence.")
         let history = try editor.history("outline.md")
-        #expect(history.map(\.id) == [copy.id])
+        #expect(Set(history.map(\.id)) == Set(entries.map(\.id)))
+        #expect(history.first?.id == copy.id)
         #expect(history.first?.kind == .recoveredTyping && history.first?.turnID == nil)
         #expect(history.first?.beforeMarkdown == copy.beforeMarkdown)
         #expect(editor.issues.isEmpty)
+    }
+
+    @Test func deletingAFileAsTheWriterClearsItKeepsTheOriginal() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        let path = "outline.md"
+        let url = try editor.open(path, typed: "")
+        try FileManager.default.removeItem(at: url)
+        editor.leave()
+        await editor.finish()
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        let history = try editor.history(path)
+        #expect(history.map(\.beforeMarkdown) == ["", ""])
+        #expect(history.map(\.afterMarkdown) == ["", "Original"])
+        #expect(try await editor.copies(path).sorted() == ["", "Original"])
+    }
+
+    @Test func aNewConflictDuringExitKeepsBothBaselinesForTheSameTyping() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        let path = "outline.md"
+        let url = try editor.open(path, typed: "Mine")
+        editor.refused.insert(path)
+        editor.leave()
+        try Data("Replacement".utf8).write(to: url)
+        await editor.finish()
+        let typing = try editor.history(path).filter { $0.afterMarkdown == "Mine" }
+        #expect(typing.map(\.beforeMarkdown) == ["Replacement", "Original"])
+        let copies = await editor.files.copies(for: path) { Issue.record(Comment(rawValue: $0)) }
+        #expect(Set(copies.filter { $0.preview == "Mine" }.map(\.id)) == Set(typing.map(\.id)))
+    }
+
+    @Test(arguments: ["path", "before", "after"])
+    func exitComparesTheCurrentPathAndBothSnapshotsByBytes(_ changed: String) async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        let path = "é.md"
+        try editor.open(path, typed: "é")
+        var document = try #require(editor.documents.all.first)
+        document.externalText = "à"
+        editor.documents.set([document])
+        editor.leave()
+        switch changed {
+        case "path": document.relativePath = "e\u{301}.md"
+        case "before": document.externalText = "a\u{300}"
+        default: document.text = "e\u{301}"
+        }
+        document.errorMessage = "Still unsaved"
+        editor.documents.set([document])
+        await editor.finish()
+        let typing = try editor.history(path).filter { $0.afterMarkdown == "é" }
+        #expect(typing.count == 2)
+        let latest = try #require(typing.first)
+        #expect(latest.resolvedDocumentPath.utf8.elementsEqual(document.relativePath.utf8))
+        #expect(latest.beforeMarkdown.utf8.elementsEqual(try #require(document.externalText).utf8))
+        #expect(latest.afterMarkdown.utf8.elementsEqual(document.text.utf8))
+    }
+
+    @Test func historyUsesTheTimeCapturedForTheIndependentCopy() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        let copy = DevotionalAgentRevision(createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                                           kind: .recoveredTyping, documentPath: "outline.md",
+                                           beforeMarkdown: "Original", afterMarkdown: "Mine")
+        _ = try await editor.files.store(copy)
+        try await WorkspaceRecoveryHistory.record(copy, in: editor.workspace)
+        let entry = try #require(try editor.history("outline.md").first)
+        #expect(entry.id == copy.id && entry.createdAt == copy.createdAt)
     }
 
     @Test func recoveryPrecedesThePageAndProseAndKeepsLateTyping() async throws {
@@ -377,20 +446,22 @@ struct PendingWritesTests {
         editor.leave()
         await editor.finish()
         let history = try editor.history(path)
-        #expect(history.map(\.kind) == [.recoveredTyping])
+        #expect(history.map(\.kind) == [.recoveredTyping, .recoveredTyping])
+        #expect(history.last?.afterMarkdown == "Original")
         let revision = try #require(history.first)
         #expect(revision.kind == .recoveredTyping && revision.turnID == nil)
         #expect(revision.beforeMarkdown == "Their words" && revision.afterMarkdown == "My words")
-        #expect(editor.queue.textForQuit == "My words")
+        #expect(editor.queue.textForQuit?.contains("My words") == true)
+        #expect(editor.queue.textForQuit?.contains("Original") == true)
         #expect(try Data(contentsOf: url) == Data("Their words".utf8))
 
-        // A later edit and a local retry leave precisely one recovery in history.
+        // A later edit and a local retry leave both recoveries unchanged.
         try DevotionalAgentRevisionStore.record(
             kind: .userEdit, documentPath: path, before: "My words", after: "Original",
             in: editor.workspace, createdAt: revision.effectiveDate.addingTimeInterval(1)
         )
         try DevotionalAgentRevisionStore.compact(in: editor.workspace, now: revision.effectiveDate.addingTimeInterval(2))
-        #expect(try editor.history(path).filter { $0.kind == .recoveredTyping }.map(\.id) == [revision.id])
+        #expect(try editor.history(path).filter { $0.kind == .recoveredTyping } == history)
         try FileManager.default.removeItem(at: editor.local)
         var quiet = false
         let immediate = editor.writes.flushAll { quiet = true }
@@ -398,8 +469,8 @@ struct PendingWritesTests {
         await editor.queue.retrying?.value
         #expect(quiet && editor.writes.isQuiet)
         #expect(editor.queue.textForQuit == nil)
-        #expect(try await editor.copies(path) == ["My words"])
-        #expect(try editor.history(path).filter { $0.kind == .recoveredTyping }.map(\.id) == [revision.id])
+        #expect(try await editor.copies(path).sorted() == ["My words", "Original"])
+        #expect(try editor.history(path).filter { $0.kind == .recoveredTyping } == history)
     }
 
     @Test(arguments: [false, true])
@@ -439,7 +510,7 @@ struct PendingWritesTests {
             #expect(pass.outcome == .restored("Mine"))
             #expect(try await DevotionalAgentWorkspaceStore.readDraft(from: workspace) == "Mine")
         }
-        #expect(try await editor.copies(path) == ["Unsaved"])
+        #expect(try await editor.copies(path).sorted() == (changedCompanion ? ["Original", "Unsaved"] : ["Unsaved"]))
     }
 
     @Test func quittingWaitsForRecoveryButCanAbandonThePage() async throws {
@@ -467,11 +538,11 @@ struct PendingWritesTests {
         await editor.exit.waitForRecovery()
         #expect(released == 1)
         #expect(!editor.writes.isQuiet, "the page hasn't answered")
-        #expect(try await editor.copies("outline.md") == ["Keep me"])
+        #expect(try await editor.copies("outline.md").sorted() == ["Keep me", "Original"])
         #expect(try Data(contentsOf: url) == Data("Someone else".utf8))
         await editor.finish()
         #expect(!editor.quiet && released == 1)
-        #expect(try await editor.copies("outline.md") == ["Keep me"])
+        #expect(try await editor.copies("outline.md").sorted() == ["Keep me", "Original"])
     }
 
     @Test func onlyUnsavedWordsAreRecoveredIncludingAHandOpenedFile() async throws {
@@ -513,7 +584,7 @@ struct PendingWritesTests {
         editor.leave()
         await editor.finish()
         #expect(try Data(contentsOf: url) == Data("External".utf8))
-        #expect(try await editor.copies(path) == ["Recovered"])
+        #expect(try await editor.copies(path).sorted() == ["Original", "Recovered"])
         #expect(editor.issues.contains { $0.contains("history") })
         #expect(try await editor.copies("notes/e\u{301}.rst").isEmpty)
         let different = WorkspaceRecoveryFiles(workspace: editor.workspace, writingID: "e\u{301}", localRoot: editor.local)
@@ -663,6 +734,26 @@ struct PendingWritesTests {
         #expect(try Data(contentsOf: url) == Data("Corrected".utf8))
     }
 
+    @Test func historyOffersCopyAndSaveForTypingWithNullCharacters() async throws {
+        let editor = try ExitEditor()
+        defer { editor.remove() }
+        let path = "outline.md"
+        try editor.open(path, typed: "One\0Two")
+        editor.leave()
+        await editor.finish()
+        let revision = try #require(try editor.history(path).first)
+        let actions = DevotionalAgentRevisionHistoryView.versionActions(for: revision)
+        #expect(actions.restore == nil)
+        let recovery = try #require(actions.recovery)
+        #expect(recovery.id == revision.id)
+        var issues: [String] = []
+        WorkspaceRecoverySheet.copyText(recovery, issues: &issues) { $0 == "One\0Two" }
+        #expect(issues.isEmpty)
+        let new = try await WorkspaceRecoveryHistory.saveAsNewDocument(recovery, named: "New", in: editor.workspace)
+        #expect(try Data(contentsOf: new.url) == Data("OneTwo".utf8))
+        #expect(try editor.history(path).first?.afterMarkdown == "One\0Two")
+    }
+
     @Test func aRejectedRestoreLeavesACleanTabAndRetryClearsItsIssue() throws {
         let editor = try ExitEditor()
         defer { editor.remove() }
@@ -702,8 +793,10 @@ struct PendingWritesTests {
         let other = WorkspaceRecoveryFiles(workspace: editor.workspace, writingID: "e\u{301}", localRoot: editor.local)
         _ = try await other.store(.init(kind: .userEdit, documentPath: "invalid.md", beforeMarkdown: "", afterMarkdown: "Other"))
         let copies = await files.copies { Issue.record(Comment(rawValue: $0)) }
-        #expect(copies.map(\.resolvedDocumentPath) == ["directory.md", "invalid.md", "invalid.md", "notes/gone.rst"])
-        #expect(try await bodies(copies).sorted() == ["Four", "One", "Three", "Two"])
+        #expect(copies.map(\.resolvedDocumentPath) == [
+            "directory.md", "invalid.md", "invalid.md", "notes/gone.rst", "notes/gone.rst"
+        ])
+        #expect(try await bodies(copies).sorted() == ["Four", "One", "Original", "Three", "Two"])
         let copy = try await #require(copies.first { $0.preview == "One" }).load()
         for name in ["invalid.md", "directory.md"] {
             await #expect(throws: CocoaError.self) {
@@ -729,8 +822,8 @@ struct PendingWritesTests {
         let orphans = await WorkspaceRecoveryFiles.orphanedCopies(
             under: editor.local, existingWritingIDs: [other.writingID]
         ) { Issue.record(Comment(rawValue: $0)) }
-        #expect(orphans.count == 1)
-        let entry = try #require(orphans.first)
+        #expect(try await bodies(orphans).sorted() == ["My last words", "Original"])
+        let entry = try #require(orphans.first { $0.preview == "My last words" })
         #expect(entry.writingID.utf8.elementsEqual(editor.files.writingID.utf8))
         #expect(entry.resolvedDocumentPath == "outline.md")
         #expect(try await entry.load().afterMarkdown == "My last words")

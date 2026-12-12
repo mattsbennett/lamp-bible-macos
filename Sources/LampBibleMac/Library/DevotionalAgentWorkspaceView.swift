@@ -1796,6 +1796,7 @@ struct DevotionalAgentWorkspaceView: View {
     /// that follow it (`WritingDraftFollower`, `DraftSyncState`): read in
     /// this pane's `body`, every report of the typing drew the whole pane.
     let draft: WritingProse
+    let recoverySource: WorkspaceRecoverySheet.Source
     let contextDocument: String
     /// What the editor beside this has open and selected, which each message
     /// is sent with, less a selection the writer dismissed (`sentFocus`).
@@ -2259,7 +2260,7 @@ struct DevotionalAgentWorkspaceView: View {
             OwnObservationScope {
                 DevotionalAgentRevisionHistoryView(
                     documentTitle: "Main Prose",
-                    revisions: revisions
+                    revisions: revisions, recoverySource: recoverySource
                 ) { markdown in
                     Task { await restoreRevision(markdown) }
                 }
@@ -4153,7 +4154,11 @@ struct DevotionalAgentWorkspaceView: View {
 struct DevotionalAgentRevisionHistoryView: View {
     let documentTitle: String
     let revisions: [DevotionalAgentRevision]
+    let recoverySource: WorkspaceRecoverySheet.Source
     let restore: (String) -> Void
+
+    @State private var selectedRecovery: DevotionalAgentRevision?
+    @State private var copyIssues: [String] = []
 
     @Environment(\.dismiss) private var dismiss
 
@@ -4175,6 +4180,9 @@ struct DevotionalAgentRevisionHistoryView: View {
             .padding(16)
             Divider()
 
+            if let issue = copyIssues.first {
+                Text(issue).font(.caption).padding(.horizontal, 16)
+            }
             if revisions.isEmpty {
                 ContentUnavailableView(
                     "No Revisions Yet",
@@ -4214,11 +4222,22 @@ struct DevotionalAgentRevisionHistoryView: View {
                                 restore(revision.beforeMarkdown)
                                 dismiss()
                             }
-                            Button("Restore This Version") {
-                                restore(revision.afterMarkdown)
-                                dismiss()
+                            let actions = Self.versionActions(for: revision)
+                            if let recovery = actions.recovery {
+                                Button("Copy Text") {
+                                    WorkspaceRecoverySheet.copyText(recovery, issues: &copyIssues)
+                                }
+                                .buttonStyle(.lampSecondary)
+                                Button("Save as New Document…") { selectedRecovery = recovery }
+                                    .buttonStyle(.lampProminent)
                             }
-                            .buttonStyle(.lampProminent)
+                            if let markdown = actions.restore {
+                                Button("Restore This Version") {
+                                    restore(markdown)
+                                    dismiss()
+                                }
+                                .buttonStyle(.lampProminent)
+                            }
                         }
                         .controlSize(.small)
                     }
@@ -4228,6 +4247,16 @@ struct DevotionalAgentRevisionHistoryView: View {
             }
         }
         .frame(minWidth: 680, minHeight: 480)
+        .sheet(item: $selectedRecovery) { copy in
+            WorkspaceRecoverySaveSheet(copy: copy, source: recoverySource) { dismiss() }
+        }
+    }
+
+    static func versionActions(
+        for revision: DevotionalAgentRevision
+    ) -> (recovery: DevotionalAgentRevision?, restore: String?) {
+        guard revision.kind == .recoveredTyping else { return (nil, revision.afterMarkdown) }
+        return (revision, revision.afterMarkdown.utf8.contains(0) ? nil : revision.afterMarkdown)
     }
 
     static func revisionKindTitle(_ kind: DevotionalAgentRevisionKind) -> String {

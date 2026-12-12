@@ -96,9 +96,13 @@ struct WritingChangesSupportTests {
                 kind: kind, before: before, after: after, in: directory, createdAt: date
             )
         }
+        try DevotionalAgentRevisionStore.record(
+            kind: .restoration, providerName: "Codex", before: "B", after: "A", in: directory, createdAt: date
+        )
+        #expect(try DevotionalAgentRevisionStore.revisions(in: directory).first?.providerName == "Codex")
         let changes = try LampWritingChanges.changes(in: directory)
         #expect(changes.map { $0.source.rawValue } == [
-            "from another device", "your answer to a conflict", "recovered typing"
+            "from another device", "your answer to a conflict", "recovered typing", "restoration"
         ])
         #expect(changes.allSatisfy { $0.providerName == nil })
         let answer = try #require(changes.first { $0.source == .conflictAnswer })
