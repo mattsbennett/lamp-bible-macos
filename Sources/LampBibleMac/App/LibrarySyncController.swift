@@ -1784,6 +1784,13 @@ extension LibrarySyncController {
         throw LibrarySyncError.notMovedYet
     }
 
+    /// Looking up the host can block for seconds when the network is down.
+    static func deviceNameForPass(
+        lookup: @escaping @Sendable () -> String? = { Host.current().localizedName }
+    ) async -> String {
+        await Task.detached { lookup() ?? "Mac" }.value
+    }
+
     /// One pass over a library that has moved to the per-file layout.
     func runBundlePass(
         library: LampLibrary,
@@ -1801,13 +1808,14 @@ extension LibrarySyncController {
         let account = accountOfThisPass
         let root = library.rootURL
         let fileManager = self.fileManager
+        let deviceName = await Self.deviceNameForPass()
         let result = try await LampSyncLibraryPass(
             library: library, store: store, source: source, preferenceSource: preferenceSource,
             workspace: workspace, defaults: defaults,
             // The app's own: its settings are kept in its bundle's domain.
             defaultsDomain: Bundle.main.bundleIdentifier,
             readingState: readingState, fileManager: fileManager,
-            deviceName: Host.current().localizedName ?? "Mac", syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
+            deviceName: deviceName, syncsWorkspaceFiles: syncsWorkspaceFilesThisPass,
             digests: digestCache(forLibraryAt: root),
             seedHighlightModuleIDs: defaults.dictionary(forKey: Self.iOSHighlightModuleIDsBySetKey) as? [String: String] ?? [:],
             log: Self.coreLog,

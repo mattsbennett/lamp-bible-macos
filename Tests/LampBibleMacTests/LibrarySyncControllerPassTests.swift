@@ -170,6 +170,15 @@ final class Counter: @unchecked Sendable {
 @Suite(.serialized)
 @MainActor
 struct LibrarySyncControllerPassTests {
+    @Test func deviceNameLookupRunsOffTheMainThread() async {
+        let name = await LibrarySyncController.deviceNameForPass {
+            Thread.isMainThread ? "main thread" : "Studio"
+        }
+        #expect(name == "Studio")
+        let fallback = await LibrarySyncController.deviceNameForPass { nil }
+        #expect(fallback == "Mac")
+    }
+
     // MARK: The harness itself
 
     /// A whole pass runs against the fake, and the next finds nothing to
