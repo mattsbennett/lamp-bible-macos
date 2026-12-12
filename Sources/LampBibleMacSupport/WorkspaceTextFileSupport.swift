@@ -199,8 +199,11 @@ public enum WorkspaceContextFileStore {
         // each source against its own key, so a folder's key alone would
         // leave every file inside it on the other Mac. Every one of them was
         // here — a folder holding anything that was not is refused above.
-        let allKeys = Set(keys)
-        guard !allKeys.isEmpty else { return }
+        let folder = workspaceURL.lastPathComponent
+        let members = Set(keys).compactMap { key in
+            contextMember(forKey: key, folder: folder).map { (key, $0) }
+        }
+        guard !members.isEmpty else { return }
 
         // Queued for the *server* first: until a source became a deletable
         // kind its removal travelled only inside the workspace tree, so every
@@ -209,16 +212,12 @@ public enum WorkspaceContextFileStore {
         // the acts are cleared below: the other way round, a crash between the
         // two would leave an offloaded child gone from the list with nothing
         // telling the server, and the lock on where sync points free to lift.
-        let folder = workspaceURL.lastPathComponent
-        let members = allKeys.compactMap { contextMember(forKey: $0, folder: folder) }
-        if !members.isEmpty {
-            let now = WorkspaceFileLedger.milliseconds(Date())
-            try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL, fileManager: fileManager) { removed in
-                for member in members { removed.record(member, at: now) }
-            }
+        let now = WorkspaceFileLedger.milliseconds(Date())
+        try LampSyncRemovedModules.update(inLibraryAt: libraryRootURL, fileManager: fileManager) { removed in
+            for (_, member) in members { removed.record(member, at: now) }
         }
 
-        for key in allKeys { ledger.recordDeletion(of: key) }
+        for (key, _) in members { ledger.recordDeletion(of: key) }
         try ledger.save(in: workspaceURL)
     }
 
@@ -838,6 +837,7 @@ public enum WorkspaceContextFileStore {
                 options: []
               ) else { return }
 
+        let acts = WorkspaceFileLedger.load(in: workspaceURL).contextActs()
         for case let file as URL in enumerator {
             let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             if values.isSymbolicLink == true {
@@ -845,6 +845,11 @@ public enum WorkspaceContextFileStore {
                 continue
             }
             guard values.isRegularFile == true else { continue }
+            // Leave a blocked copy for the writer to recover in Context.
+            if !acts.isEmpty, let path = LampPath.relativePath(of: file, under: contextDirectory),
+               let act = acts[path], act != .leaving, !fileManager.isReadableFile(atPath: file.path) {
+                continue
+            }
             let digest = try contentDigest(of: file)
             try materialize(
                 file,

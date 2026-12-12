@@ -1178,6 +1178,21 @@ struct WorkspaceFileDeletionSyncTests {
             == [try LampWritingWorkspaceLayout.contextPath(folder: folder, relativePath: "deck-build/build.js")])
     }
 
+    @Test func removingAMarkedFolderSkipsHiddenChildren() async throws {
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let workspace = workspace(macs.a)
+        let maps = workspace.appendingPathComponent("context/\u{301}maps", isDirectory: true)
+        for name in ["book.pdf", ".DS_Store", ".\u{301}hidden/index"] {
+            try write(name, to: maps.appendingPathComponent(name), at: 0)
+        }
+        try await WorkspaceContextFileStore.removeContextItem(at: maps, from: workspace, libraryRootURL: macs.a)
+        let key = "Context/\u{301}maps/book.pdf"
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.keys.sorted()
+            == ["Workspaces/Writing/\(workspace.lastPathComponent)/" + key])
+        #expect(WorkspaceFileLedger.load(in: workspace).deletedAt.keys.sorted() == [key])
+    }
+
     /// A read the server refuses costs nothing from the run's allowance, so
     /// one that fails every time cannot hold back the sources behind it.
     @Test func afailedReadCostsNothingFromTheAllowance() async throws {
@@ -1972,6 +1987,13 @@ struct WorkspaceFileDeletionSyncTests {
         await #expect(throws: WorkspaceContextFileStore.OffloadError.destinationObstructed("history.pdf")) {
             try await WorkspaceContextFileStore.fetchSource(relativePath: "history.pdf", in: workspaceURL)
         }
+
+        let incoming = macs.root.appendingPathComponent("incoming")
+        try write("other", to: incoming.appendingPathComponent("Workspaces/Writing/\(devotional)/Context/other.pdf"), at: 0)
+        try await LampWorkspaceSync.importPortableWorkspaces(from: incoming, into: macs.a, writingFolder: .perFile)
+        #expect(try Data(contentsOf: workspaceURL.appendingPathComponent("context/other.pdf")) == Data("other".utf8))
+        #expect(!FileManager.default.isReadableFile(atPath: file.path))
+        #expect(WorkspaceFileLedger.load(in: workspaceURL).acts["Context/history.pdf"] == act)
     }
 
     /// A request to offload is made about a file that is here, or not made.

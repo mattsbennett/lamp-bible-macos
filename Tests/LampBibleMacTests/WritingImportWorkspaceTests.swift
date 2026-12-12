@@ -304,6 +304,33 @@ struct WritingImportWorkspaceTests {
         #expect(try await f.library.importableWritings().map(\.id) == ["days-of-noah"])
     }
 
+    @Test func undoVerifiesALocalSourceWithABackslashUnlessAnActProtectsIt() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let name = "research/a\\b.pdf"
+        try write("local", to: "talks/noah/" + name, in: f.folder)
+        let result = try await importAll(f, try await plan(f))
+        let source = f.workspaceURL.appendingPathComponent("context/" + name)
+        try #require(try Data(contentsOf: source) == Data("local".utf8))
+
+        var ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
+        let key = WorkspaceFileLedger.contextKey(name)
+        ledger.noteWanted(key)
+        try await ledger.save(in: f.workspaceURL)
+        let protected = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(protected.kept == ["The Days of Noah"])
+        #expect(try Data(contentsOf: source) == Data("local".utf8))
+        ledger = WorkspaceFileLedger.load(in: f.workspaceURL)
+        #expect(ledger.acts[key] == .wanted)
+
+        ledger.forgetAct(key)
+        try await ledger.save(in: f.workspaceURL)
+        let undone = try await LampWritingImport.undo(result.undo, in: f.store, workspace: f.workspace)
+        #expect(undone.removedFiles == [name])
+        #expect(!FileManager.default.fileExists(atPath: source.path))
+        #expect(undone.undone == ["The Days of Noah"])
+    }
+
     @Test func undoKeepsASourceLetGoToTheServerAndTakesTheWritingOnceNothingIsLeft() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }

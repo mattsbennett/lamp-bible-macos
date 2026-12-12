@@ -202,7 +202,7 @@ struct WritingChatTurnsTests {
         #expect(with.contains("`build-lamp-deck`"))
         #expect(!without.contains("build-lamp-deck"))
         #expect(!without.contains("presentation.lampdeck"))
-        #expect(without.contains("Keep the final devotional body in `draft.md`.\n- Inspect"))
+        #expect(without.contains("Keep the final text in `draft.md`.\n- Inspect"))
     }
 
     /// The agent is told the writer sees tab names and no line numbers, and

@@ -202,16 +202,16 @@ public enum WritingImportWorkspaceFiles {
             let name = file.name
             let path = context.appendingPathComponent(name).path
             var probe = stat()
-            guard LampWorkspaceSources.isReadableSource(name, in: workspace) else {
-                // A source not here is never recorded as deleted: what is on
-                // the server stays, and comes back if it was published.
-                if let act, act != .leaving { return .notHere }
-                if lstat(path, &probe) == 0 { return .changed }
+            // A local import can have a name that cannot answer an offload.
+            if let act, act != .leaving, !LampWorkspaceSources.isReadableSource(name, in: workspace) {
+                return .notHere
+            }
+            guard lstat(path, &probe) == 0 else {
                 if errno == ENOENT { return .gone }
                 throw failed(errno)
             }
             // Read only a file of the size added: anything else has changed.
-            guard lstat(path, &probe) == 0, Int64(probe.st_size) == file.bytes,
+            guard probe.st_mode & S_IFMT == S_IFREG, Int64(probe.st_size) == file.bytes,
                   let verified = VerifiedSource.verify(relativePath: name, inContext: context),
                   verified.digest == file.digest
             else { return .changed }

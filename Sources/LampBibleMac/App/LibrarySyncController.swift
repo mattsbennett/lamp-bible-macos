@@ -241,14 +241,14 @@ final class LibrarySyncController: ObservableObject {
         }
         serverSourceInventory = inventory
         let removalsQueued = LampSyncRemovedModules.load(fromLibraryAt: root, fileManager: fileManager)
-            .removedAt.keys.contains(where: LampWorkspaceSync.namesAsource)
+            .removedAt.keys.contains { LampWorkspaceSync.namesAsource($0) && LampSyncFolderLayout.kind(of: $0) != nil }
         if inventory.isConfirmedEmpty, !removalsQueued, !isOffloading {
             if offloadLock != nil { offloadLock = nil }
-        } else if offloadLock == nil, inventory.hasOutstandingActs, let current = currentSource {
-            // Held but never written down — from a build before this. The
-            // server sync talks to now is the one they can only have gone to;
-            // the account is filled in by the next pass there.
-            offloadLock = OffloadLock(source: current, account: nil)
+        } else if offloadLock == nil, inventory.hasOutstandingActs,
+                  let destination = currentSource ?? (endpoint.isEmpty ? nil : source(for: .webDAV)) {
+            // Off keeps the WebDAV address. Use it only to recover a missing
+            // lock. The next pass there fills in the account.
+            offloadLock = OffloadLock(source: destination, account: nil)
         }
     }
 

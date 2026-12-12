@@ -5,6 +5,63 @@ import LampModuleKit
 import Testing
 @testable import LampBibleMac
 
+@MainActor
+struct LibrarySyncControllerLockTests {
+    private final class Settings: UserDefaults {
+        private var values: [String: Any] = [
+            WorkspaceFilesSync.key: true, "sync.webdav.endpoint": SyncHarness.endpoint,
+        ]
+        override func object(forKey key: String) -> Any? { values[key] }
+        override func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
+        override func string(forKey key: String) -> String? { values[key] as? String }
+        override func data(forKey key: String) -> Data? { values[key] as? Data }
+        override func set(_ value: Any?, forKey key: String) { values[key] = value }
+        override func removeObject(forKey key: String) { values[key] = nil }
+    }
+
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let settings = Settings()
+
+    @Test func aMarkedOffloadLocksTheRememberedServerWhileSyncIsOff() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root)
+        let controller = LibrarySyncController(defaults: settings, passwords: FakeSyncPasswords().seam)
+        let workspace = LampWritingWorkspace.url(libraryRootURL: root, writingID: "w")
+        var ledger = LampWorkspaceFileLedger()
+        ledger.noteOffloaded("Context/\u{301}maps/book.pdf")
+        try await ledger.save(in: workspace)
+        try #require(controller.provider == .off && !controller.destinationIsLocked)
+
+        await controller.refreshSourcesOnlyOnTheServer(library: library)
+        #expect(controller.destinationIsLocked)
+        controller.forgetSyncDetails()
+        #expect(controller.endpoint == SyncHarness.endpoint)
+        controller.endpoint = "https://lamp.invalid/elsewhere/"
+        #expect(controller.endpoint == SyncHarness.endpoint)
+        #expect(controller.provider == .off)
+        controller.provider = .webDAV
+        #expect(controller.provider == .webDAV)
+    }
+
+    @Test func onlyPlannableSourceRemovalsHoldTheLock() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LampLibrary(rootURL: root)
+        settings.set(SyncHarness.source, forKey: "sync.offloadsHeldBy")
+        let controller = LibrarySyncController(defaults: settings, passwords: FakeSyncPasswords().seam)
+        let folder = "Workspaces/Writing/w/Context/\u{301}maps/"
+        let book = folder + "book.pdf"
+        try LampSyncRemovedModules.update(inLibraryAt: root) {
+            $0.record(folder + ".DS_Store", at: 1)
+            $0.record(book, at: 1)
+        }
+        await controller.refreshSourcesOnlyOnTheServer(library: library)
+        #expect(controller.destinationIsLocked)
+        try LampSyncRemovedModules.update(inLibraryAt: root) { $0.forget([book]) }
+        await controller.refreshSourcesOnlyOnTheServer(library: library)
+        #expect(!controller.destinationIsLocked)
+    }
+}
+
 /// The offloads after a pass, driven through the controller: the read-back
 /// that proves each one, and what stops a run part way (`decisions/0022`,
 /// `0024`).
