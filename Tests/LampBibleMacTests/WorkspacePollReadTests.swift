@@ -936,3 +936,57 @@ extension WorkspacePollReadTests {
         ) == nil)
     }
 }
+
+extension WorkspacePollReadTests {
+    @Test func openingKeepsOnlyPublicationsSinceSubscriptionThroughTheRead() async throws {
+        let f = try ObservationFixture("Earlier")
+        defer { f.remove() }
+        try await f.install("A")
+        let editor = WritingWorkspaceDocuments()
+        let observer = editor.observe(in: f.root)
+        try await f.install("B")
+        try await f.install("C")
+        let read = f.read()
+        try await f.install("D")
+        let listing = try editor.account(read, in: f.root, initialized: false, turn: f.turn)
+        editor.set(listing.documents)
+        #expect(editor.all.first?.text == "C")
+        let history = try await f.history()
+        #expect(history.map(\.beforeMarkdown) == ["A", "B"])
+        #expect(history.map(\.afterMarkdown) == ["B", "C"])
+        #expect(history.allSatisfy { $0.kind == .incomingChange && $0.turnID == nil })
+        #expect(observer.outstanding == [f.file])
+        _ = try editor.account(f.read(), in: f.root, initialized: true, turn: f.turn)
+        #expect(try await f.history().map(\.afterMarkdown) == ["B", "C", "D"])
+    }
+
+    @Test func aNewUnreadableFileDisappearingWakesThePollAndUnblocksUndo() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let new = f.root.appendingPathComponent("new.md")
+        try Data([0xff]).write(to: new)
+        try f.poll(turn: f.turn)
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
+        try FileManager.default.removeItem(at: new)
+        let read = WorkspaceRead.of(f.root, handOpened: [], observing: f.editor.watchedURLs)
+        #expect(read.omitted[new]?.generation == 0)
+        if WorkspaceHint.mightDiffer(read, from: try baseline(f.editor, in: f.root)) {
+            try f.poll(read, turn: nil)
+        }
+        #expect(await f.observer.history.refusal(for: [f.turn]) == nil)
+        #expect(f.observer.outstanding.isEmpty)
+    }
+
+    @Test func exitFilesARemovalUnderTheManagedSpelling() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        guard WritingImportWorkspaceState.volumeIgnoresCase(f.root) else { return }
+        let other = f.root.appendingPathComponent("Outline.md")
+        _ = try await LampWritingDocumentStore.removeDownloaded(at: other, fileManager: .default)
+        #expect(await f.observer.drainForExit(turn: nil))
+        #expect(try await f.history().map(\.resolvedDocumentPath) == ["outline.md"])
+        #expect(await !f.observer.drainForExit(turn: nil))
+        try await f.install("Later")
+        #expect(f.observer.outstanding.isEmpty)
+    }
+}

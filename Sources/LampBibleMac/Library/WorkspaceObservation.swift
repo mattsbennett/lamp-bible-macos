@@ -52,11 +52,16 @@ final class WorkspaceBodies: @unchecked Sendable {
 /// A subscription begins before the opening read. Each editor retains its
 /// own outstanding changes, even while another editor finishes leaving.
 final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
+    // Reservation runs in the publishing task. If a poll beats the save
+    // reply, only the submitting editor files the edit in that chain.
+    @TaskLocal static var editing: WorkspaceDocumentsTakenIn?
+
     struct Change {
         let id: UUID
         let url: URL
         let generation: UInt64
         let source: LampDocumentPublication.Source
+        let ownEdit: Bool
         let bodies: WorkspaceBodies
     }
 
@@ -65,7 +70,6 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
     private struct Recent { weak var pair: WorkspaceBodies? }
     private var recent: [Recent] = []
     private var watched = Set<Data>()
-    private var finished = false
     private var subscription: LampDocumentPublication.Subscription?
     private let prefix: Data
 
@@ -84,10 +88,11 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         // one has an editor. At the top level also watch for new companions.
         let companion = isCompanion(change.url, route: change.route)
         let older: WorkspaceBodies? = lock.withLock {
-            guard !finished, companion || watched.contains(change.route) else { return nil }
+            guard companion || watched.contains(change.route) else { return nil }
             let bodies = WorkspaceBodies(change.before.data, change.installed)
             pending[change.route, default: []].append(Change(
-                id: change.id, url: change.url, generation: change.generation, source: change.source, bodies: bodies
+                id: change.id, url: change.url, generation: change.generation, source: change.source,
+                ownEdit: Self.editing === self, bodies: bodies
             ))
             recent.append(Recent(pair: bodies))
             return recent.count > WorkspaceBodies.residentLimit ? recent.removeFirst().pair : nil
@@ -117,11 +122,11 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
         withExtendedLifetime(removed) {}
     }
 
-    // Keep receiving while the writer drains. Close only on an empty
-    // queue, under the delivery lock, so release cannot race a last arrival.
-    func takeForExit() -> [Data: [Change]] {
-        lock.withLock {
-            if pending.isEmpty { finished = true }
+    // Keep receiving while history drains. Once the queue looks empty,
+    // detach and let every committed reservation reach it before the last take.
+    func takeForExit() async -> [Data: [Change]] {
+        if lock.withLock({ pending.isEmpty }) { await subscription?.finish() }
+        return lock.withLock {
             let batch = pending
             pending = [:]
             return batch
@@ -324,6 +329,7 @@ final class WorkspaceHistoryWriter {
 @MainActor
 final class WorkspaceObservation {
     struct Position {
+        var url: URL
         let text: String?
         let generation: UInt64
     }
@@ -365,13 +371,27 @@ final class WorkspaceObservation {
     private func advance(_ url: URL, text: String?, generation: UInt64) {
         let route = LampDocumentPublication.route(url)
         routes[url] = route
-        positions[route] = Position(text: text, generation: generation)
+        positions[route] = Position(url: url, text: text, generation: generation)
         publications.accepted(at: url, through: generation)
     }
 
     func open(_ file: WorkspaceTextFileSnapshot) {
         publications.watch(file.url)
-        advance(file.url, text: file.contents, generation: file.generation)
+        let url = file.url
+        let changes = publications.changes(at: url, after: 0, through: file.generation)
+        guard !changes.isEmpty else {
+            advance(url, text: file.contents, generation: file.generation)
+            return
+        }
+        var batch: [ReviewWork] = []
+        collect(
+            changes, at: url, route: LampDocumentPublication.route(url),
+            path: LampPath.relativePath(of: url, under: workspace)
+                ?? WorkspaceTextFileStore.relativePath(of: url, in: workspace),
+            read: Position(url: url, text: file.contents, generation: file.generation),
+            turn: nil, opening: true, into: &batch
+        )
+        mark(batch)
     }
 
     /// The conditional save returns the locked preimage independently of any
@@ -387,6 +407,7 @@ final class WorkspaceObservation {
         }
         accept(document, text: before, generation: observed.generation, turn: turn)
         guard let publication, let text = publication.installed.flatMap(WorkspaceTextFileStore.editableText) else { return }
+        guard (position(at: document.url)?.generation ?? 0) < publication.generation else { return }
         advance(document.url, text: text, generation: publication.generation)
         if !answering, let path = document.revisionPath, !Self.same(before, text) {
             record([.init(.init(kind: restoring ? .restoration : .userEdit, before: before ?? "", after: text), path: path)])
@@ -469,13 +490,13 @@ final class WorkspaceObservation {
 
     // Use the installations themselves. A later disk read could fail or
     // include a new edit that was never part of this editor's last save.
-    func drainForExit(turn: UUID?) -> Bool {
-        let pending = publications.takeForExit()
+    func drainForExit(turn: UUID?) async -> Bool {
+        let pending = await publications.takeForExit()
         guard !pending.isEmpty else { return false }
         var batch: [ReviewWork] = []
         for (route, changes) in pending {
             guard let last = changes.last else { continue }
-            let url = last.url
+            let url = positions[route]?.url ?? last.url
             guard let path = LampPath.relativePath(of: url, under: workspace)
                     ?? WorkspaceTextFileStore.relativePath(of: url, in: workspace) else { continue }
             collect(changes, at: url, route: route, path: path, read: nil, turn: turn, into: &batch)
@@ -491,14 +512,15 @@ final class WorkspaceObservation {
         let url = document.url
         let route = LampDocumentPublication.route(url)
         routes[url] = route
-        let start = positions[route] ?? Position(text: nil, generation: 0)
+        let start = positions[route] ?? Position(url: url, text: nil, generation: 0)
         guard generation >= start.generation else { return }
+        positions[route]?.url = url
         if positions[route] != nil && start.generation == generation && Self.same(start.text, text)
             && unreadable[route] == nil { return }
         let changes = publications.changes(at: url, after: start.generation, through: generation)
         collect(
             changes, at: url, route: route, path: document.revisionPath,
-            read: Position(text: text, generation: generation), turn: turn, into: &batch
+            read: Position(url: url, text: text, generation: generation), turn: turn, into: &batch
         )
     }
 
@@ -506,7 +528,7 @@ final class WorkspaceObservation {
     /// already has a writer, but its two ends still delimit external edits.
     private func collect(
         _ changes: [WorkspaceDocumentsTakenIn.Change], at url: URL, route: Data, path: String?,
-        read: Position?, turn: UUID?, into batch: inout [ReviewWork]
+        read: Position?, turn: UUID?, opening: Bool = false, into batch: inout [ReviewWork]
     ) {
         var previous = positions[route]?.text
         var entries: [WorkspaceHistoryWriter.Entry] = []
@@ -535,12 +557,17 @@ final class WorkspaceObservation {
                 // A malformed body is not an absent one. Keep the last
                 // readable baseline across a gap in editable versions.
                 let before = pair.before.flatMap(WorkspaceTextFileStore.editableText)
-                if pair.before == nil || before != nil { intervening(before) }
+                // The first preimage at opening predates our evidence.
+                // It starts the chain without inventing an assistant edit.
+                if opening && change.id == changes.first?.id { previous = before }
+                else if pair.before == nil || before != nil { intervening(before) }
                 let installed = pair.after.flatMap(WorkspaceTextFileStore.editableText)
                 if pair.after != nil && installed == nil { continue }
                 switch change.source {
                 case .download, .remoteRemoval, .keptCopy, .imported:
                     append(.incomingChange, to: installed, event: change.id)
+                case .localSave where change.ownEdit:
+                    append(.userEdit, to: installed)
                 case .creation, .localSave, .localRemoval, .trash:
                     previous = installed
                 }
@@ -562,7 +589,7 @@ final class WorkspaceObservation {
         if let read {
             advance(url, text: read.text, generation: read.generation)
         } else if let last = changes.last {
-            positions[route] = Position(text: previous, generation: last.generation)
+            positions[route] = Position(url: url, text: previous, generation: last.generation)
         }
     }
 
@@ -746,7 +773,6 @@ extension WritingWorkspaceDocuments {
                     documents[index].wasRemovedExternally = false
                     documents[index].errorMessage = nil
                 case .conflict:
-                    documents[index].persistedText = snapshot.contents
                     documents[index].externalText = snapshot.contents
                     documents[index].wasRemovedExternally = false
                     documents[index].errorMessage = nil

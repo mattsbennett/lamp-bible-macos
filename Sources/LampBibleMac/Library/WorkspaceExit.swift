@@ -283,7 +283,7 @@ final class WorkspaceExit {
         queue.retry()
         func saveCompanions() {
             let before = documents.all
-            documents.saveDirty(save)
+            documents.saveDirtyForExit(save)
             capture(documents.all, before: before, files: files, queue: queue)
         }
         queue.writes.leave(
@@ -306,7 +306,7 @@ final class WorkspaceExit {
                 await self.waitForRecovery()
                 let writer = WorkspaceHistoryWriter.writer(in: files.workspace)
                 await writer.wait()
-                while self.departures == 1, documents.observations?.drainForExit(turn: turn) == true {
+                while self.departures == 1, await documents.observations?.drainForExit(turn: turn) == true {
                     await writer.wait()
                 }
                 self.departures -= 1
