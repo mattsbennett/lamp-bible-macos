@@ -6,8 +6,7 @@ import Testing
 @testable import LampBibleMacSupport
 
 /// The sweep that puts an idle writing's sources back on the server, after
-/// a pass (`decisions/0020`, `0021`): the policy is tested in
-/// `WorkspaceSourceOffloadTests`; this is the controller carrying it out.
+/// a pass. Core tests the policy. This suite exercises the Mac controller.
 extension LibrarySyncControllerPassTests {
     /// Sources on the server for an old writing, attached long ago, with the
     /// sweep turned on only now, so the setup's passes did not sweep.

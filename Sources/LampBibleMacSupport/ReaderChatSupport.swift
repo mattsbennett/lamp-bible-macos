@@ -418,23 +418,13 @@ public enum ReaderChatWorkspaceStore {
     static func spoken(
         in workspace: URL
     ) -> (lastSpoken: Date?, opening: String?, holdsTranscript: Bool) {
-        let folder = AgentChatTranscriptStore.directory(in: workspace)
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        let files = names.filter(AgentChatTranscriptStore.isTranscriptFilename)
-        let transcripts = files
-            .compactMap { name -> AgentChatTranscript? in
-                guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
-                      let transcript = try? AgentChatTranscriptStore.decode(data),
-                      !(transcript.messages.isEmpty && transcript.startedAt == nil)
-                else { return nil }
-                return transcript
-            }
+        let (transcripts, holdsTranscript) = AgentChatTranscriptStore.activity(in: workspace)
         let opening = transcripts
             .flatMap(\.messages)
             .filter { $0.role == .user && !label($0.text).isEmpty }
             .min { $0.date < $1.date }
             .map { label($0.text) }
-        return (transcripts.map(\.lastActivity).max(), opening, !files.isEmpty)
+        return (transcripts.map(\.lastActivity).max(), opening, holdsTranscript)
     }
 
     /// A chat holding something that was said, with the line it was said in.

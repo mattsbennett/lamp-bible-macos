@@ -80,13 +80,6 @@ struct WorkspaceFileOwnershipTests {
             ]
         ),
         Surface(
-            label: "WorkspaceContextFileStore",
-            file: "Sources/LampBibleMacSupport/WorkspaceTextFileSupport.swift",
-            declaration: "enum WorkspaceContextFileStore",
-            publicOnly: true,
-            outsideTheOwner: [:]
-        ),
-        Surface(
             label: "WritingImportWorkspaceFiles",
             file: "Sources/LampBibleMacSupport/WritingImportWorkspaceSupport.swift",
             declaration: "enum WritingImportWorkspaceFiles",

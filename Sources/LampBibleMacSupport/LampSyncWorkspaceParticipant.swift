@@ -2,15 +2,8 @@ import Foundation
 import LampCore
 import LampModuleKit
 
-/// The Mac's writing workspaces, as core's `LampSyncLibrarySide` takes them
-/// in: workspace files, a writing's documents and its sources, by the
-/// Mac's importer and ledgers.
-///
-/// Core does what is the same for every client: where a file goes, which
-/// body a document keeps (`LampWritingDocumentStore`), and when a document
-/// deleted here during a pass stays deleted. This is what only the Mac has:
-/// the importer that reads a workspace as a tree and the file ledger
-/// that says what the last sync held.
+/// Supplies the Mac's workspace exporter and importer to a library pass.
+/// Core owns the stores, including the ledger and source removals.
 ///
 /// Unchecked because of its `FileManager`, which it only asks, as the pass
 /// library it came out of did.
@@ -42,26 +35,6 @@ public struct LampSyncWorkspaceParticipant: LampSyncPassParticipant, @unchecked 
     public func takeInWorkspaceFiles(stagedIn folder: URL) async throws {
         try LampWorkspaceSync.importPortableWorkspaces(
             from: folder, into: libraryRoot, writingFolder: .perFile, fileManager: fileManager
-        )
-    }
-
-    /// Through the store, so the shared object goes when nothing links to it
-    /// any more: a source removed without pruning leaves its bytes in the
-    /// content-addressed store for ever, which is most of what this deletion
-    /// exists to reclaim.
-    ///
-    /// A source this Mac does not have is nothing to do: it may have been
-    /// offloaded, or never fetched here. The offload note goes either way, or
-    /// the gather would go on withholding a member that no longer exists.
-    @WritingWorkspaceFiles
-    public func removeContextFile(
-        folder: String, relativePath: String, expecting digest: String?, attachment: LampSyncSourceAttachment?
-    ) async throws {
-        try WorkspaceContextFileStore.removeDeletedSource(
-            relativePath: relativePath, expecting: digest, attachment: attachment,
-            in: documentsRoot.appendingPathComponent(folder, isDirectory: true),
-            libraryRootURL: libraryRoot,
-            fileManager: fileManager
         )
     }
 

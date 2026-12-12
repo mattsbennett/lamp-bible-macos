@@ -140,9 +140,10 @@ struct LampSyncWorkspaceParticipantTests {
         #expect(changed.result == .changed("arrived") && changed.observed.generation == installed.generation)
         let ledger = WorkspaceFileLedger.load(in: workspace)
         let source = WorkspaceFileLedger.contextKey("notes.txt")
-        try await participant.removeContextFile(
-            folder: folder, relativePath: "notes.txt", expecting: LampSyncContentRevision.digest(for: Data("arrived".utf8)),
-            attachment: .init(presentSince: ledger.presentSince[source], arrivedAt: ledger.arrivedAt[source])
+        try await WorkspaceContextFileStore.removeDeletedSource(
+            relativePath: "notes.txt", expecting: LampSyncContentRevision.digest(for: Data("arrived".utf8)),
+            attachment: .init(presentSince: ledger.presentSince[source], arrivedAt: ledger.arrivedAt[source]),
+            in: workspace, libraryRootURL: library.rootURL
         )
         let removed = try await WorkspaceTextFileStore.writeOpened("mine", to: file, in: workspace, expecting: .text("arrived"))
         #expect(removed.result == .removed && removed.observed.generation == installed.generation + 1)
