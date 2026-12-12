@@ -30,7 +30,8 @@ struct WorkspaceFileDeletionSyncTests {
 
         func remove() { try? FileManager.default.removeItem(at: root) }
 
-        func sync(from source: URL, to destination: URL) async throws {
+        @discardableResult
+        func sync(from source: URL, to destination: URL) async throws -> URL {
             let outgoing = root.appendingPathComponent("outgoing-\(UUID().uuidString)", isDirectory: true)
             try await LampWorkspaceSync.exportPortableWorkspaces(from: source, to: outgoing, installID: "mac")
             let archive = try LampSyncArchive.decode(
@@ -39,6 +40,7 @@ struct WorkspaceFileDeletionSyncTests {
             let incoming = root.appendingPathComponent("incoming-\(UUID().uuidString)", isDirectory: true)
             try archive.extract(to: incoming)
             try await LampWorkspaceSync.importPortableWorkspaces(from: incoming, into: destination)
+            return incoming
         }
     }
 
@@ -88,7 +90,7 @@ struct WorkspaceFileDeletionSyncTests {
         try await LampWorkspaceSync.exportPortableWorkspaces(from: macs.a, to: outgoing, installID: "mac")
         #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.isEmpty)
         let baseline = try #require(WorkspaceFileLedger.load(in: workspace(macs.a)).synced)
-        #expect(baseline[WorkspaceFileLedger.documentKey(leadingMark)] == nil)
+        #expect(baseline[WorkspaceFileLedger.documentKey(leadingMark)] != nil)
 
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent("outline.md"))
         try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent(leadingMark))
@@ -105,8 +107,98 @@ struct WorkspaceFileDeletionSyncTests {
         let recorded = Set(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.keys)
         #expect(recorded == [
             try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: "outline.md"),
+            try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: leadingMark),
             try LampWritingWorkspaceLayout.documentPath(folder: devotional, name: "R\u{F6}mer.md"),
         ])
+    }
+
+    @Test func aMarkedDocumentIsDeletedOnlyAfterConfirmedAbsence() async throws {
+        struct Portable: Decodable { let deletedAt: [String: Int64] }
+        let macs = try Macs(devotional: devotional)
+        defer { macs.remove() }
+        let name = "\u{301}outline.md"
+        let key = "Documents/" + name
+        let skipped = "\u{903}notes.md"
+        let skippedKey = "Documents/" + skipped
+        let stamp = Int64(base.timeIntervalSince1970 * 1_000)
+        let sentinel = ["Context/old.pdf": Int64(1)]
+        func deletions(in archive: URL) throws -> [String: Int64] {
+            let file = archive.appendingPathComponent("Workspaces/Devotionals/\(devotional)/DeletedFiles.json")
+            let bytes = try Data(contentsOf: file)
+            let portable = try JSONDecoder().decode(Portable.self, from: bytes)
+            return portable.deletedAt
+        }
+        for library in [macs.a, macs.b] {
+            let folder = workspace(library)
+            try write("live", to: folder.appendingPathComponent(name), at: 0)
+            // A directory at a known document's name is skipped by the file inventory.
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent(skipped), withIntermediateDirectories: false)
+            var ledger = WorkspaceFileLedger()
+            ledger.synced = [key: stamp, skippedKey: stamp]
+            ledger.deletedAt = sentinel  // Force a portable ledger even before any document goes.
+            try await ledger.save(in: folder)
+        }
+
+        let first = try await macs.sync(from: macs.a, to: macs.b)
+        #expect(try deletions(in: first) == sentinel)
+        #expect(try Data(contentsOf: first.appendingPathComponent(
+            "Workspaces/Devotionals/\(devotional)/Documents/" + name
+        )) == Data("live".utf8))
+        for library in [macs.a, macs.b] {
+            let ledger = try #require(WorkspaceFileLedger.loadIfReadable(in: workspace(library)))
+            #expect(ledger.deletedAt == sentinel)
+            #expect(ledger.synced?[key] == stamp)
+            #expect(ledger.synced?[skippedKey] == stamp)
+            #expect(LampSyncRemovedModules.load(fromLibraryAt: library).removedAt.isEmpty)
+            #expect(try Data(contentsOf: workspace(library).appendingPathComponent(name)) == Data("live".utf8))
+        }
+
+        try FileManager.default.removeItem(at: workspace(macs.a).appendingPathComponent(name))
+        let second = try await macs.sync(from: macs.a, to: macs.b)
+        var expected = sentinel
+        expected[key] = stamp
+        #expect(try deletions(in: second) == expected)
+        for library in [macs.a, macs.b] {
+            #expect(WorkspaceFileLedger.load(in: workspace(library)).deletedAt == expected)
+            #expect(!FileManager.default.fileExists(atPath: workspace(library).appendingPathComponent(name).path))
+        }
+        let queued = LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt
+        #expect(Array(queued.keys) == ["Workspaces/Writing/\(devotional)/" + key])
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.b).removedAt.isEmpty)
+
+        // Import kept the unresolved baseline, so a later real absence is still noticed.
+        try FileManager.default.removeItem(at: workspace(macs.b).appendingPathComponent(skipped))
+        let third = try await macs.sync(from: macs.b, to: macs.a)
+        #expect(try deletions(in: third)[skippedKey] == stamp)
+    }
+
+    @Test(arguments: ["\u{301}talk", "\u{102B}talk"])
+    func aMarkedWritingPublishesItsFilesAndSweepsItsDocument(_ id: String) async throws {
+        let folder = LampWritingWorkspaceLayout.directoryName(for: id)
+        try #require(folder.unicodeScalars.first == id.unicodeScalars.first)
+        let macs = try Macs(devotional: folder)
+        defer { macs.remove() }
+        let store = LampWritingDocumentStore(rootURL: LampWritingWorkspace.root(libraryRootURL: macs.a))
+        let directory = store.folderURL(writingID: id)
+        let document = directory.appendingPathComponent("outline.md")
+        try write("outline", to: document, at: 0)
+        try write("source", to: directory.appendingPathComponent("context/book.pdf"), at: 0)
+        try write("{}", to: directory.appendingPathComponent(".lamp/revisions/1-A.json"), at: 0)
+
+        let prefix = "Workspaces/Writing/\(folder)/"
+        let path = prefix + "Documents/outline.md"
+        let candidates = try await LampSyncLocalFiles.workspaceFiles(
+            inLibraryAt: macs.a, stagingIn: macs.root.appendingPathComponent("staging")
+        )
+        let paths = Set(candidates.map(\.path))
+        #expect(paths.contains(path))
+        #expect(paths.contains(prefix + "Context/book.pdf"))
+        #expect(paths.contains(prefix + "Revisions/1-A.json"))
+        let marks = LampSyncLocalWork.workspaceMarks(inLibraryAt: macs.a, includingWorkspaceFiles: true)
+        #expect(marks["Workspaces/\(folder)/Documents/outline.md"] != nil)
+        let tombstones = try store.deletions(deleted: [id], held: [], members: [path: 10], now: 9)
+        #expect(tombstones == [path: 11])
+        #expect(!FileManager.default.fileExists(atPath: document.path))
     }
 
     @Test func aDocumentDeletedOnOneMacIsRemovedFromTheOther() async throws {
@@ -706,7 +798,7 @@ struct WorkspaceFileDeletionSyncTests {
     /// The disk shows the path free. Given it, the new file would have been
     /// published over the server's copy on the next pass — the reader's
     /// offloaded source overwritten by something else, unasked.
-    @Test(arguments: ["inside.pdf", "\u{FF9E}inside.pdf"])
+    @Test(arguments: ["inside.pdf", "\u{FF9E}inside.pdf", "\u{301}inside.pdf"])
     func anAttachmentDoesNotTakeAnOffloadedSourcesName(_ child: String) async throws {
         let macs = try Macs(devotional: devotional)
         defer { macs.remove() }
@@ -1629,7 +1721,7 @@ struct WorkspaceFileDeletionSyncTests {
 
     /// A folder holding a source that is only on the server is not removed:
     /// that would delete the only copy. Download it first (`decisions/0022`).
-    @Test(arguments: ["offloaded.pdf", "\u{FF9E}offloaded.pdf"])
+    @Test(arguments: ["offloaded.pdf", "\u{FF9E}offloaded.pdf", "\u{301}offloaded.pdf"])
     func afolderHoldingAnOffloadedSourceWaitsForItsDownload(_ child: String) async throws {
         let relative = "notes/" + child
         let macs = try Macs(devotional: devotional)
@@ -2169,24 +2261,45 @@ struct WorkspaceFileDeletionSyncTests {
         #expect(times[path] != nil, "the plan can tell a replacement from the deleted copy")
     }
 
-    @Test(arguments: ["\u{FF9E}", "\u{1F3FB}"])
+    @Test(arguments: ["\u{FF9E}", "\u{1F3FB}", "\u{301}", "\u{102B}"])
+    @WritingWorkspaceFiles
     func aSourceKeepsItsExactPathThroughGatherAndMerge(_ first: String) async throws {
         let macs = try Macs(devotional: devotional)
         defer { macs.remove() }
         let folder = workspace(macs.a)
         let context = folder.appendingPathComponent("context", isDirectory: true)
-        let paths = [first + "history.pdf", first + "maps/" + first + "book.pdf"]
-        for path in paths { try write(path, to: context.appendingPathComponent(path), at: 0) }
-
-        let candidates = try await LampSyncLocalFiles.workspaceFiles(
+        let original = macs.root.appendingPathComponent("original")
+        let file = first + "history.pdf"
+        let maps = first + "maps"
+        let paths = [file, maps + "/" + first + "book.pdf"]
+        for path in paths { try write(path, to: original.appendingPathComponent(path), at: 0) }
+        try FileManager.default.createSymbolicLink(
+            at: original.appendingPathComponent(maps + "/link"), withDestinationURL: original
+        )
+        var skipped: [String] = []
+        for name in [file, maps] {
+            let added = try WorkspaceContextFileStore.addContextItem(
+                from: original.appendingPathComponent(name), to: folder, libraryRootURL: macs.a,
+                reportingSkipped: { skipped.append($0) }
+            )
+            #expect(added?.lastPathComponent == name)
+        }
+        #expect(skipped == ["link"])
+        let marks = LampSyncLocalWork.workspaceMarks(inLibraryAt: macs.a, includingWorkspaceFiles: true)
+        let candidates = try LampSyncLocalFiles.workspaceFiles(
             inLibraryAt: macs.a, stagingIn: macs.root.appendingPathComponent("staging")
         )
-        let swept = await WorkspaceSourceOffload.contextRelativePaths(in: folder)
+        let swept = WorkspaceSourceOffload.contextRelativePaths(in: folder)
+        let baseline = try #require(WorkspaceFileLedger.load(in: folder).synced)
         for path in paths {
-            let member = "Workspaces/Writing/\(devotional)/Context/" + path
+            let key = "Context/" + path
+            let member = "Workspaces/Writing/\(devotional)/" + key
+            #expect(WorkspaceContextFileStore.contextMember(forKey: key, folder: devotional) == member)
+            #expect(marks["Workspaces/\(devotional)/" + key] != nil)
+            #expect(baseline[key] != nil)
             #expect(candidates.contains { $0.path.utf8.elementsEqual(member.utf8) })
             #expect(swept.contains { $0.utf8.elementsEqual(path.utf8) })
-            let verified = try #require(await VerifiedSource.verify(relativePath: path, inContext: context))
+            let verified = try #require(VerifiedSource.verify(relativePath: path, inContext: context))
             #expect(verified.isStillInside)
         }
 
@@ -2194,66 +2307,40 @@ struct WorkspaceFileDeletionSyncTests {
         let received = await contextFiles(macs.b)
         for path in paths {
             #expect(received.contains { $0.utf8.elementsEqual(path.utf8) })
-            let file = workspace(macs.b).appendingPathComponent("context/" + path)
-            #expect(try Data(contentsOf: file) == Data(path.utf8))
+            let copy = workspace(macs.b).appendingPathComponent("context/" + path)
+            #expect(try Data(contentsOf: copy) == Data(path.utf8))
         }
-        for name in [paths[0], first + "maps"] {
-            try await WorkspaceContextFileStore.removeContextItem(
+        for library in [macs.a, macs.b] {
+            let rows = WorkspaceSourceOffload.rows(inWorkspaceAt: workspace(library))
+            #expect(rows.first { $0.relativePath == file }?.state == .here)
+            #expect(rows.first { $0.relativePath == maps }?.state == .folder(holdsSourcesNotHere: false))
+        }
+        for name in [file, maps] {
+            try WorkspaceContextFileStore.removeContextItem(
                 at: context.appendingPathComponent(name), from: folder, libraryRootURL: macs.a
             )
         }
+        #expect(WorkspaceSourceOffload.rows(inWorkspaceAt: folder).isEmpty)
         let deleted = WorkspaceFileLedger.load(in: folder).deletedAt
+        let queued = LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt
+        #expect(Set(queued.keys) == Set(paths.map { "Workspaces/Writing/\(devotional)/Context/" + $0 }))
+        let plan = LampSyncFilePlan.plan(manifest: .init(), local: [], deletedLocally: queued, listing: [:])
+        #expect(plan.tombstone == queued)
+        #expect(deleted.count == paths.count)
         for path in paths {
             #expect(deleted.keys.contains { $0.utf8.elementsEqual(("Context/" + path).utf8) })
         }
     }
 
-    @Test func aLeadingMarkIsSkippedDuringGatherAndRemoval() async throws {
-        let macs = try Macs(devotional: devotional)
-        defer { macs.remove() }
-        let folder = workspace(macs.a)
-        let context = folder.appendingPathComponent("context", isDirectory: true)
-        let name = "\u{301}history.pdf"
-        let file = context.appendingPathComponent(name)
-        let key = WorkspaceFileLedger.contextKey(name)
-        #expect(WorkspaceContextFileStore.contextMember(forKey: key, folder: devotional) == nil)
-        try write("kept", to: context.appendingPathComponent("kept.pdf"), at: 0)
-        let before = LampSyncLocalWork.workspaceMarks(inLibraryAt: macs.a, includingWorkspaceFiles: true)
-        try write("ignored", to: file, at: 0)
-        try write("ignored", to: context.appendingPathComponent("notes/" + name), at: 0)
-        let skill = WorkspaceSkillStore.catalogDirectory(in: macs.a).appendingPathComponent("series-planner")
-        try write("ignored", to: skill.appendingPathComponent("\u{301}outline.md"), at: 0)
-        #expect(LampSyncLocalWork.workspaceMarks(inLibraryAt: macs.a, includingWorkspaceFiles: true) == before)
-        #expect(await WorkspaceSourceOffload.contextRelativePaths(in: folder) == ["kept.pdf"])
-
-        let candidates = try await LampSyncLocalFiles.workspaceFiles(
-            inLibraryAt: macs.a, stagingIn: macs.root.appendingPathComponent("staging")
-        )
-        let paths = candidates.map(\.path)
-        #expect(paths.contains("Workspaces/Writing/\(devotional)/Context/kept.pdf"))
-        #expect(!paths.contains { $0.unicodeScalars.contains("\u{301}") })
-        let baseline = try #require(WorkspaceFileLedger.load(in: folder).synced)
-        #expect(Array(baseline.keys) == ["Context/kept.pdf"])
-
-        try await WorkspaceContextFileStore.removeContextItem(at: file, from: folder, libraryRootURL: macs.a)
-        #expect(FileManager.default.fileExists(atPath: file.path))
-        try await WorkspaceContextFileStore.removeContextItem(
-            at: context.appendingPathComponent("notes", isDirectory: true), from: folder, libraryRootURL: macs.a
-        )
-        #expect(WorkspaceFileLedger.load(in: folder).deletedAt.isEmpty)
-        #expect(LampSyncRemovedModules.load(fromLibraryAt: macs.a).removedAt.isEmpty)
-    }
-
-    @Test func aLeadingMarkInAnIncomingTreeIsSkipped() async throws {
+    @Test func aLeadingMarkInAnIncomingTreeSurvivesPerFileImport() async throws {
         let macs = try Macs(devotional: devotional)
         defer { macs.remove() }
         let incoming = macs.root.appendingPathComponent("incoming", isDirectory: true)
         let context = incoming.appendingPathComponent("Workspaces/Writing/\(devotional)/Context")
-        try write("ignored", to: context.appendingPathComponent("\u{301}history.pdf"), at: 0)
-        try write("ignored", to: context.appendingPathComponent("\u{301}notes/other.pdf"), at: 0)
-        try write("kept", to: context.appendingPathComponent("kept.pdf"), at: 0)
+        let paths = ["\u{301}history.pdf", "\u{301}notes/other.pdf", "kept.pdf"]
+        for path in paths { try write(path, to: context.appendingPathComponent(path), at: 0) }
         try await LampWorkspaceSync.importPortableWorkspaces(from: incoming, into: macs.a, writingFolder: .perFile)
-        #expect(await contextFiles(macs.a) == ["kept.pdf"])
+        #expect(await contextFiles(macs.a) == paths.sorted())
     }
 
     /// Removing a source queues it for the **server**, so the store stops

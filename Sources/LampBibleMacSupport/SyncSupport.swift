@@ -591,7 +591,6 @@ public enum LampWorkspaceSync {
                 return false
             }
             return values.isDirectory == true && values.isSymbolicLink != true
-                && !LampWritingWorkspaceLayout.startsWithMark(url.lastPathComponent)
         }
     }
 
@@ -623,7 +622,7 @@ public enum LampWorkspaceSync {
               ) else { return }
         for case let url as URL in enumerator {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey])
-            if values.isSymbolicLink == true || LampWritingWorkspaceLayout.startsWithMark(url.lastPathComponent) {
+            if values.isSymbolicLink == true {
                 enumerator.skipDescendants()
                 continue
             }
@@ -668,7 +667,7 @@ public enum LampWorkspaceSync {
               ) else { return }
         for case let url as URL in enumerator {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            if values.isSymbolicLink == true || LampWritingWorkspaceLayout.startsWithMark(url.lastPathComponent) {
+            if values.isSymbolicLink == true {
                 enumerator.skipDescendants()
                 continue
             }

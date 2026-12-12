@@ -376,7 +376,45 @@ extension LibrarySyncControllerPassTests {
 
     // MARK: The lock
 
-    @Test(arguments: ["history.pdf", "Context/a\\b.pdf", "Context/\u{301}history.pdf"])
+    @Test(arguments: ["\u{301}history.pdf", "notes/\u{301}maps/book.pdf", "\u{102B}history.pdf"])
+    func downloadRecoversAMarkedLegacySource(_ path: String) async throws {
+        let sender = try SyncHarness()
+        defer { sender.tearDown() }
+        let receiver = try SyncHarness(server: sender.server)
+        defer { receiver.tearDown() }
+        let file = sender.contextFile(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let bytes = Data("Only copy".utf8)
+        try bytes.write(to: file)
+        try #require(await sender.controller.sync(library: sender.library))
+        let member = "Workspaces/Writing/\(sender.workspace.lastPathComponent)/Context/" + path
+        #expect(sender.server.data(at: member) == bytes)
+
+        let workspace = receiver.workspace
+        let ledger = workspace.appendingPathComponent(".lamp/sync-files.json")
+        try FileManager.default.createDirectory(at: ledger.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let legacy = #"{"formatVersion":1,"acts":{"Context/\#(path)":"offloaded"}}"#
+        try Data(legacy.utf8).write(to: ledger)
+        let controller = try #require(receiver.controller)
+        await controller.refreshSourcesOnlyOnTheServer(library: receiver.library)
+        #expect(controller.sourcesOnlyOnTheServer == [member])
+        #expect(controller.destinationIsLocked)
+        #expect(await WorkspaceSourceOffload.rows(inWorkspaceAt: workspace).first?.state == .onTheServer)
+        try #require(await controller.sync(library: receiver.library))
+        #expect(!receiver.isHere(path))
+        #expect(controller.destinationIsLocked)
+
+        try await WorkspaceContextFileStore.fetchSource(relativePath: path, in: workspace)
+        await controller.refreshSourcesOnlyOnTheServer(library: receiver.library)
+        #expect(controller.destinationIsLocked)
+        #expect(await WorkspaceSourceOffload.rows(inWorkspaceAt: workspace).first?.state == .comingBack)
+        try #require(await controller.sync(library: receiver.library))
+        #expect(try Data(contentsOf: receiver.contextFile(path)) == bytes)
+        #expect(LampWorkspaceFileLedger.load(in: workspace).contextActs().isEmpty)
+        #expect(!controller.destinationIsLocked)
+    }
+
+    @Test(arguments: ["history.pdf", "Context/a\\b.pdf"])
     func anUnrepresentableActAloneEstablishesTheLock(_ key: String) async throws {
         let harness = try SyncHarness()
         defer { harness.tearDown() }

@@ -190,6 +190,59 @@ struct LibrarySyncControllerPassTests {
         #expect(harness.server.writes.count == written, "\(harness.server.writes.dropFirst(written))")
     }
 
+    @Test(arguments: [false, true])
+    func aMarkedSkillReferenceIsRemovedOnBothMacs(legacyQueue: Bool) async throws {
+        let first = try SyncHarness()
+        defer { first.tearDown() }
+        let second = try SyncHarness(server: first.server)
+        defer { second.tearDown() }
+        let skill = "series-planner"
+        let reference = "references/\u{301}notes.md"
+        let path = "Workspaces/Skills/\(skill)/" + reference
+        let header = "Workspaces/Skills/\(skill)/SKILL.md"
+        try await LampWorkspaceSkillStore.saveSkill(
+            name: skill, description: "Plans a series", instructions: "Plan.", in: first.root, defaults: first.defaults
+        )
+        try await LampWorkspaceSkillStore.saveReference(
+            ofSkill: skill, relativePath: reference, text: "Notes", in: first.root, creating: true, defaults: first.defaults
+        )
+        let files = try await LampWorkspaceSkillStore.markdownFiles(ofSkill: skill, in: first.root)
+        #expect(files.map(\.path) == ["SKILL.md", reference])
+        let marks = LampSyncLocalWork.workspaceMarks(inLibraryAt: first.root, includingWorkspaceFiles: true)
+        #expect(marks["AgentSkills/\(skill)/" + reference] != nil)
+        try #require(await first.controller.sync(library: first.library))
+        let bundle = try #require(first.server.data(at: LampSyncFolderLayout.bundlePath))
+        let manifest = try LampSyncSettingsBundle.decode(bundle).manifest
+        let entry = try #require(manifest.entry(at: path))
+        #expect(entry.isMember)
+        try #require(await second.controller.sync(library: second.library))
+        let received = LampWorkspaceSkillStore.catalogDirectory(in: second.root).appendingPathComponent(skill)
+        #expect(try Data(contentsOf: received.appendingPathComponent(reference)) == Data("Notes".utf8))
+
+        let stamp = try #require(entry.presentSince) + 10_000
+        if legacyQueue {
+            try FileManager.default.removeItem(at: LampWorkspaceSkillStore.catalogDirectory(in: first.root)
+                .appendingPathComponent(skill))
+            let old = #"{"removedAt":{"\#(header)":\#(stamp),"\#(path)":\#(stamp)}}"#
+            try Data(old.utf8).write(to: LampSyncRemovedModules.url(inLibraryAt: first.root))
+        } else {
+            try await LampWorkspaceSkillStore.deleteSkill(
+                named: skill, in: first.root, now: Date(timeIntervalSince1970: Double(stamp) / 1000),
+                defaults: first.defaults
+            )
+        }
+        let queued = LampSyncRemovedModules.load(fromLibraryAt: first.root).removedAt
+        #expect(Set(queued.keys) == [header, path])
+        let plan = LampSyncFilePlan.plan(manifest: manifest, local: [], deletedLocally: queued, listing: [:])
+        #expect(plan.tombstone == queued)
+        #expect(plan.reap[path] == entry.revision)
+        try #require(await first.controller.sync(library: first.library))
+        #expect(first.server.data(at: path) == nil)
+        try #require(await second.controller.sync(library: second.library))
+        #expect(!FileManager.default.fileExists(atPath: received.appendingPathComponent(reference).path))
+        #expect(!FileManager.default.fileExists(atPath: received.path))
+    }
+
     /// With workspace sync off, a pass publishes a writing's documents and
     /// nothing else of its workspace (`decisions/0024`): the setting reaches
     /// core's pass through the participant.
