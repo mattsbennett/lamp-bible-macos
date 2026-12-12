@@ -1,7 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import Testing
 @testable import LampBibleMacSupport
@@ -11,8 +11,7 @@ import Testing
 /// workspace and store, onto the disk. Every fixture is made up, and every
 /// library is in a scratch folder.
 struct WritingImportWorkspaceTests {
-    /// Whether a stand-in Trash was asked.
-    final class Trashed: @unchecked Sendable {
+    private final class Flag: @unchecked Sendable {
         private let lock = NSLock()
         private var asked = false
         func mark() { lock.withLock { asked = true } }
@@ -179,10 +178,29 @@ struct WritingImportWorkspaceTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         let plan = try await plan(f)
         let watch = LampDocumentPublication.watch(f.workspaceURL.appendingPathComponent("outline.md"))
+        let readers = DispatchGroup()
         let result = try await WritingImportWorkspaceFiles.$beforeDocumentPlacement.withValue({ url in
+            let attempted = DispatchSemaphore(value: 0)
+            let contended = Flag()
+            DispatchQueue.global().async(group: readers) {
+                defer { attempted.signal() }
+                FileLocks.$onContention.withValue({ destination in
+                    #expect(destination == url)
+                    contended.mark()
+                    attempted.signal()
+                }) {
+                    let observed = try? WorkspaceTextFileStore.observeOpened(at: url, in: url.deletingLastPathComponent())
+                    #expect(observed?.text == "Won the name" && observed?.generation == 0)
+                }
+            }
+            attempted.wait()
+            #expect(contended.done)
             try Data("Won the name".utf8).write(to: url, options: .withoutOverwriting)
         }) {
             try await importAll(f, plan)
+        }
+        await withCheckedContinuation { continuation in
+            readers.notify(queue: .global()) { continuation.resume() }
         }
         #expect(result.outcomes.last?.workspace?.first?.state == .nameTaken)
         let url = f.workspaceURL.appendingPathComponent("outline.md")
@@ -566,6 +584,31 @@ struct WritingImportWorkspaceTests {
         #expect(LampSyncRemovedModules.load(fromLibraryAt: f.libraryRoot).removedAt.isEmpty)
     }
 
+    @Test func anEditAfterTheUndoDigestCheckSurvivesTrash() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let original = "Caf\u{e9} e\u{301}"
+        let edited = "Cafe\u{301} \u{e9}"
+        try write(original, to: "talks/noah/outline.md", in: f.folder)
+        let result = try await importAll(f, plan(f))
+        let entry = try #require(result.undo.workspaceFiles?.first { $0.kind == .document })
+        let file = f.workspaceURL.appendingPathComponent(entry.name)
+        let watch = LampDocumentPublication.watch(file)
+        // Undo has matched the size and digest by the time Trash takes the
+        // lock. Simulate an external edit with equal text and byte count.
+        let answer = try await FileLocks.$onAcquisition.withValue({ url in
+            guard url == file else { return }
+            do { try Data(edited.utf8).write(to: url, options: .atomic) }
+            catch { Issue.record(error) }
+        }) {
+            try await f.workspace.removeImportedWorkspaceFile(entry)
+        }
+        #expect(answer == .changed)
+        #expect(try Data(contentsOf: file) == Data(edited.utf8))
+        #expect(watch.latest == nil)
+        #expect(!FileManager.default.fileExists(atPath: f.trashFolder.path))
+    }
+
     @Test func aDocumentIsTrashedOnlyByteForByte() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-trash-bytes-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
@@ -578,7 +621,7 @@ struct WritingImportWorkspaceTests {
         await #expect(throws: WorkspaceTextFileStore.TrashRefusal.self) {
             try await WorkspaceTextFileStore.moveToTrash(file, in: workspace, expectingBytes: Data("Caf\u{E9}".utf8), trash: { _ in })
         }
-        let trashed = Trashed()
+        let trashed = Flag()
         try await WorkspaceTextFileStore.moveToTrash(file, in: workspace, expectingBytes: Data("Cafe\u{301}".utf8), trash: { _ in trashed.mark() })
         #expect(trashed.done)
     }

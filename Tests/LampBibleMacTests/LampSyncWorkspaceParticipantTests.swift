@@ -1,6 +1,6 @@
 import Foundation
 import LampBibleMacSupport
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import Testing
 @testable import LampBibleMac
@@ -168,6 +168,45 @@ struct LampSyncWorkspaceParticipantTests {
             .documents(writingID: "w")
         #expect(documents.first { $0.name == "outline.md" }?.text == "theirs, again")
         #expect(documents.contains { $0.isKeptCopy && $0.text == "mine" })
+    }
+
+    @Test func trashAfterIntakeBeforeReviewIsFoundByTheNextGather() async throws {
+        let (library, root, staging) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await library.savePersonalDevotional(LampDevotional(
+            id: "w", moduleID: "personal-devotionals", moduleName: "My Writing", title: "Writing", content: "Draft"
+        ))
+        let folder = LampWritingWorkspace.url(libraryRootURL: root, writingID: "w")
+        let path = try LampWritingWorkspaceLayout.documentPath(writingID: "w", name: "outline.md")
+        let held = "Alpha BETA gamma."
+        let arrived = "First paragraph.\n\n" + held
+        let outline = try WorkspaceTextFileStore.createMarkdownDocument(named: "outline", in: folder, initialContents: held)
+        let reviews = LampWritingReviewStore(rootURL: root)
+        try reviews.save(LampWritingReview(writingID: "w", document: outline.id).markingAssistantChange(
+            from: "Alpha beta gamma.", to: held
+        ))
+        let incoming = try documentFile(arrived, in: staging)
+        let pass = passLibrary(library, workspace: staging)
+        let watch = LampDocumentPublication.watch(outline.url)
+        _ = try await LampSyncLibrarySide.$afterDocumentIntake.withValue({ intake in
+            #expect(intake.observed.data == Data(held.utf8))
+            let copy = try #require(intake.copy)
+            #expect(try Data(contentsOf: copy.url) == Data(held.utf8))
+            try WorkspaceTextFileStore.moveToTrash(outline.url, in: folder, expecting: arrived) {
+                try FileManager.default.removeItem(at: $0)
+            }
+        }) {
+            try await pass.install(path, from: incoming, agreedDigest: nil)
+        }
+        #expect(watch.latest?.source == .trash)
+        #expect(try reviews.review(writingID: "w", document: outline.id).anchors == [LampWritingReview.digest(of: arrived)])
+        let key = WorkspaceFileLedger.documentKey(outline.id)
+        let landed = try #require(WorkspaceFileLedger.load(in: folder).synced?[key])
+        let participant = LampSyncWorkspaceParticipant(libraryRoot: root)
+        let gathered = try await participant.workspaceCandidates(stagingIn: staging.appendingPathComponent("export"))
+        #expect(!gathered.contains { $0.path == path })
+        #expect(WorkspaceFileLedger.load(in: folder).deletedAt[key] == landed)
+        #expect(LampSyncRemovedModules.load(fromLibraryAt: root).removedAt[path] != nil)
     }
 
     /// Deleted on another device: removed here, unless edited here since
