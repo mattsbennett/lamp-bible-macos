@@ -184,35 +184,20 @@ struct WorkspaceDocumentSave: Sendable {
         try WorkspaceTextFileStore.writeOpened(request.text, to: url, in: workspace, expecting: request.expectation)
     }
 
-    struct Write {
-        typealias Outcome = Result<WorkspaceTextFileStore.Save, Error>
-        let task: Task<Outcome, Never>
-        private let done = DispatchSemaphore(value: 0)
-        private let answer = OSAllocatedUnfairLock<Outcome?>(initialState: nil)
-
-        init(_ request: WorkspaceDocumentSave, at url: URL, in workspace: URL, editor: WorkspaceDocumentsTakenIn? = nil) {
-            task = Task.detached(priority: .userInitiated) { @WritingWorkspaceFiles [answer, done] in
-                let result = WorkspaceDocumentsTakenIn.$editing.withValue(editor) {
-                    Result { try WorkspaceDocumentSave.write(request, to: url, in: workspace) }
-                }
-                answer.withLock { $0 = result }
-                done.signal()
-                return result
-            }
-        }
-
-        /// Only a close, quit or page hand-off needs the answer before
-        /// the next event. The file task never waits on the editor.
-        @MainActor
-        func wait() -> Outcome {
-            done.wait()
-            return answer.withLock { $0! }
-        }
-    }
-
+    /// Close, quit and page hand-off need the decision before the editor
+    /// can accept another event. Only the synchronous file operation runs
+    /// on the owner. It never calls back to the editor or waits for history.
     @MainActor
     func perform(at url: URL, in workspace: URL) throws -> WorkspaceTextFileStore.Save {
-        try Write(self, at: url, in: workspace).wait().get()
+        let done = DispatchSemaphore(value: 0)
+        let answer = OSAllocatedUnfairLock<Result<WorkspaceTextFileStore.Save, Error>?>(initialState: nil)
+        Task.detached(priority: .userInitiated) { @WritingWorkspaceFiles in
+            let result = Result { try Self.write(self, to: url, in: workspace) }
+            answer.withLock { $0 = result }
+            done.signal()
+        }
+        done.wait()
+        return try answer.withLock { $0! }.get()
     }
 }
 
@@ -2005,7 +1990,7 @@ struct DevotionalEditorView: View, Equatable {
         // view of their own, which is all a surface's report draws; so do
         // the documents' saves, and what the assistant is told is open.
         .background(textFollower)
-        .background(WorkspaceSaveFollower(workspace: workspace) { await saveDirtyWorkspaceDocuments() })
+        .background(WorkspaceSaveFollower(workspace: workspace) { saveDirtyWorkspaceDocuments() })
         // Only while the assistant is open to be told: it is worked out
         // afresh as it opens, and a message is sent with the focus as it
         // is then (`currentFocus`).
@@ -4003,7 +3988,7 @@ struct DevotionalEditorView: View, Equatable {
             // nothing of the document's, which is why the obligation is
             // kept rather than dropped when this returns.
             if let restoredDocument {
-                await saveWorkspaceEdit(restoredDocument)?.value
+                saveWorkspaceDocument(restoredDocument)
             } else {
                 _ = await saveAndWait()
             }
@@ -4993,17 +4978,15 @@ struct DevotionalEditorView: View, Equatable {
         afterPageText {
             guard documentCanSave(documentID) else { return }
             if let documentID {
-                _ = saveWorkspaceEdit(documentID)
+                saveWorkspaceDocument(documentID)
             } else {
                 save()
             }
         }
     }
 
-    private func saveDirtyWorkspaceDocuments() async {
-        for document in workspace.all where document.isDirty && !document.hasExternalConflict {
-            await saveWorkspaceEdit(document.id)?.value
-        }
+    private func saveDirtyWorkspaceDocuments() {
+        workspace.saveDirty { saveWorkspaceDocument($0) }
     }
 
     private func createWorkspaceDocument(named proposedName: String) -> String? {
@@ -5289,15 +5272,6 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
-    private func saveWorkspaceEdit(_ id: String) -> Task<Void, Never>? {
-        guard !editorIsGone, !isLeaving else { return nil }
-        prepareObservations()
-        return workspace.saveEdit(id, in: workspaceURL, closed: closedTabs.contains(id), turn: agentChatTurn) {
-            document, saved in
-            didSaveWorkspaceDocument(document, saved)
-        }
-    }
-
     @discardableResult
     private func saveWorkspaceDocument(
         _ documentID: String, intent: WorkspaceDocumentSave.Intent = .edit
@@ -5314,14 +5288,6 @@ struct DevotionalEditorView: View, Equatable {
             }
             return nil
         }
-        didSaveWorkspaceDocument(document, saved)
-        return saved
-    }
-
-    private func didSaveWorkspaceDocument(
-        _ document: DevotionalWorkspaceEditorDocument, _ saved: WritingWorkspaceDocuments.Save
-    ) {
-        let documentID = document.id
         let submittedText = saved.text
         let persistedText = saved.previous ?? document.persistedText
         carryReviewMarks(ofDocument: documentID, to: submittedText, from: persistedText)
@@ -5341,6 +5307,7 @@ struct DevotionalEditorView: View, Equatable {
                 held: submittedText
             )
         }
+        return saved
     }
 
     private func acceptExternalWorkspaceDocument(_ documentID: String) {
@@ -5398,7 +5365,7 @@ struct DevotionalEditorView: View, Equatable {
     private func pollWorkspace() {
         guard !diskLookWaitsOnPage, !workspacePoll.isReading else { return }
         let workspace = workspaceURL
-        guard var known = WorkspaceKnown.of(
+        guard self.workspace.observations?.needsListing != true, var known = WorkspaceKnown.of(
             workspaceDocuments, closed: closedTabs,
             in: workspace, available: workspaceIsAvailable,
             initialized: workspaceDocumentsInitialized, trashing: !trashing.isEmpty
@@ -7528,8 +7495,7 @@ final class WritingWorkspaceDocuments {
         set(next)
     }
 
-    func saveDirtyForExit(_ save: (String) -> Void) {
-        for id in Array(edits.keys) { finishEditNow(id) }
+    func saveDirty(_ save: (String) -> Void) {
         for document in all where document.isDirty && !document.hasExternalConflict {
             save(document.id)
         }
@@ -7601,62 +7567,9 @@ final class WritingWorkspaceDocuments {
         let wrote: Bool
     }
 
-    private struct Edit {
-        let write: WorkspaceDocumentSave.Write
-        let finish: (Result<WorkspaceTextFileStore.Save, Error>) -> Void
-    }
-    @ObservationIgnored private var edits: [String: Edit] = [:]
-
-    /// Two saves of one tab must not both expect the same old file.
-    /// A close can finish the very same write before its await resumes.
-    func saveEdit(
-        _ id: String, in workspace: URL, closed: Bool, turn: UUID?,
-        saved: @escaping (DevotionalWorkspaceEditorDocument, Save) -> Void
-    ) -> Task<Void, Never>? {
-        let observer = observations
-        guard let before = all.first(where: { $0.id == id }),
-              let request = WorkspaceDocumentSave(.edit, for: before) else { return nil }
-        if let edit = edits[id] {
-            return Task {
-                edit.finish(await edit.write.task.value)
-                guard observations === observer, let current = all.first(where: { $0.id == id }),
-                      current.url == before.url, current.isDirty else { return }
-                await saveEdit(id, in: workspace, closed: closed, turn: turn, saved: saved)?.value
-            }
-        }
-        let write = WorkspaceDocumentSave.Write(request, at: before.url, in: workspace, editor: observer?.publications)
-        let edit = Edit(write: write) { result in
-            guard self.edits[id]?.write.task == write.task else { return }
-            self.edits[id] = nil
-            guard self.observations === observer, let current = self.all.first(where: { $0.id == id }),
-                  current.url == before.url, current.unreadable == before.unreadable else { return }
-            // The poll can reach our own publication first. Settle it only
-            // while that exact version still stands.
-            if let landed = try? result.get(), let position = observer?.position(at: before.url),
-               position.generation > landed.observed.generation {
-                guard position.generation == landed.publication?.generation,
-                      WorkspaceObservation.same(position.text, request.text) else { return }
-            } else {
-                guard !current.hasExternalConflict,
-                      WorkspaceObservation.same(current.persistedText, before.persistedText) else { return }
-            }
-            if let applied = self.apply(result, request: request, before: before, in: workspace, closed: closed, turn: turn) {
-                saved(before, applied)
-            }
-        }
-        edits[id] = edit
-        return Task { edit.finish(await write.task.value) }
-    }
-
-    private func finishEditNow(_ id: String) {
-        guard let edit = edits[id] else { return }
-        edit.finish(edit.write.wait())
-    }
-
     /// Close and Trash both wait for the page, then ask here. The save
     /// itself may discover a conflict or fail, leaving the tab in place.
     func indexReadyToLeave(_ id: String, save: () -> Void) -> Int? {
-        finishEditNow(id)
         guard let before = all.first(where: { $0.id == id }), !before.hasExternalConflict else { return nil }
         if before.isDirty { save() }
         guard let index = all.firstIndex(where: { $0.id == id }),
@@ -7672,8 +7585,8 @@ final class WritingWorkspaceDocuments {
             try $0.perform(at: $1, in: $2)
         }
     ) -> Save? {
-        finishEditNow(document.id)
-        guard let before = all.first(where: { $0.id == document.id }) else { return nil }
+        guard let index = all.firstIndex(where: { $0.id == document.id }) else { return nil }
+        let before = all[index]
         guard let request = WorkspaceDocumentSave(intent, for: before) else {
             if case .restore = intent {
                 operationError = "The document changed. Save your edits or answer the conflict before restoring a version."
@@ -7681,21 +7594,10 @@ final class WritingWorkspaceDocuments {
             }
             return nil
         }
-        return apply(
-            Result { try write(request, before.url, workspace) }, request: request,
-            before: before, in: workspace, closed: closed, turn: turn
-        )
-    }
-
-    private func apply(
-        _ outcome: Result<WorkspaceTextFileStore.Save, Error>, request: WorkspaceDocumentSave,
-        before: DevotionalWorkspaceEditorDocument, in workspace: URL, closed: Bool, turn: UUID?
-    ) -> Save? {
-        guard let index = all.firstIndex(where: { $0.id == before.id }) else { return nil }
         var next = all
         let result: WorkspaceTextFileStore.Save
         do {
-            result = try outcome.get()
+            result = try write(request, before.url, workspace)
         } catch {
             let reason = request.text.utf8.contains(0)
                 ? "Remove the null character (U+0000) before saving this file." : error.localizedDescription
@@ -7743,7 +7645,7 @@ final class WritingWorkspaceDocuments {
         }
         if failedOperationDocument == before.id { operationError = nil }
         if closed || !before.text.utf8.elementsEqual(saved.text.utf8) {
-            if WorkspaceObservation.same(next[index].text, before.text) { next[index].text = saved.text }
+            next[index].text = saved.text
             next[index].persistedText = saved.text
             next[index].externalText = nil
             next[index].wasRemovedExternally = false
@@ -7905,7 +7807,7 @@ struct WritingFocusFollower: View {
 /// (`WritingWorkspaceDocuments`).
 private struct WorkspaceSaveFollower: View {
     let workspace: WritingWorkspaceDocuments
-    let save: () async -> Void
+    let save: () -> Void
 
     var body: some View {
         let documents = workspace.documents
@@ -7918,7 +7820,7 @@ private struct WorkspaceSaveFollower: View {
                 guard workspace.all.contains(where: { $0.isDirty && !$0.hasExternalConflict }) else { return }
                 try? await Task.sleep(for: .milliseconds(900))
                 guard !Task.isCancelled else { return }
-                await save()
+                save()
             }
             .accessibilityHidden(true)
     }

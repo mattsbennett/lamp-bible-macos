@@ -52,16 +52,11 @@ final class WorkspaceBodies: @unchecked Sendable {
 /// A subscription begins before the opening read. Each editor retains its
 /// own outstanding changes, even while another editor finishes leaving.
 final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
-    // Reservation runs in the publishing task. If a poll beats the save
-    // reply, only the submitting editor files the edit in that chain.
-    @TaskLocal static var editing: WorkspaceDocumentsTakenIn?
-
     struct Change {
         let id: UUID
         let url: URL
         let generation: UInt64
         let source: LampDocumentPublication.Source
-        let ownEdit: Bool
         let bodies: WorkspaceBodies
     }
 
@@ -91,8 +86,7 @@ final class WorkspaceDocumentsTakenIn: @unchecked Sendable {
             guard companion || watched.contains(change.route) else { return nil }
             let bodies = WorkspaceBodies(change.before.data, change.installed)
             pending[change.route, default: []].append(Change(
-                id: change.id, url: change.url, generation: change.generation, source: change.source,
-                ownEdit: Self.editing === self, bodies: bodies
+                id: change.id, url: change.url, generation: change.generation, source: change.source, bodies: bodies
             ))
             recent.append(Recent(pair: bodies))
             return recent.count > WorkspaceBodies.residentLimit ? recent.removeFirst().pair : nil
@@ -207,22 +201,29 @@ final class WorkspaceHistoryWriter {
 
     func aliases(of path: String) -> Set<String> { spellings[path] ?? [] }
 
+    enum Obstruction: Hashable {
+        case document(Data)
+        case listing(UUID)
+    }
+
     private var failures: [UUID: String] = [:]
-    private var unreadable: [Data: Set<UUID>] = [:]
+    private var unreadable: [Obstruction: Set<UUID>] = [:]
     var beforeWrite: (() async throws -> Void)?
     var waiting: (() -> Void)?
 
     private init(_ workspace: URL) { self.workspace = workspace }
 
-    func obstruct(_ url: URL, turn: UUID?) {
-        if let turn { unreadable[LampDocumentPublication.route(url), default: []].insert(turn) }
+    func obstruct(_ key: Obstruction, turn: UUID?) {
+        if let turn { unreadable[key, default: []].insert(turn) }
     }
 
-    func resolved(_ url: URL, changed: Bool) {
-        let turns = unreadable.removeValue(forKey: LampDocumentPublication.route(url)) ?? []
-        if changed {
+    func isObstructed(_ key: Obstruction) -> Bool { unreadable[key] != nil }
+
+    func resolved(_ key: Obstruction, changedFile: URL? = nil) {
+        let turns = unreadable.removeValue(forKey: key) ?? []
+        if let changedFile {
             for turn in turns {
-                failures[turn] = "The file \(url.lastPathComponent) changed while it could not be read."
+                failures[turn] = "The file \(changedFile.lastPathComponent) changed while it could not be read."
             }
         }
     }
@@ -340,6 +341,9 @@ final class WorkspaceObservation {
     private var positions: [Data: Position] = [:]
     private var routes: [URL: Data] = [:]
     private var unreadable: [Data: URL] = [:]
+    // Only this editor can compare a fresh listing with its own positions.
+    fileprivate let listingKey = WorkspaceHistoryWriter.Obstruction.listing(UUID())
+    var needsListing: Bool { history.isObstructed(listingKey) }
     var outstanding: [URL] { publications.outstanding + Array(unreadable.values) }
     fileprivate(set) var initialized = false
     var review: WritingReviewChanges?
@@ -356,8 +360,16 @@ final class WorkspaceObservation {
     }
 
     func failed(_ url: URL, turn: UUID?) {
-        unreadable[LampDocumentPublication.route(url)] = url
-        history.obstruct(url, turn: turn)
+        let route = LampDocumentPublication.route(url)
+        unreadable[route] = url
+        history.obstruct(.document(route), turn: turn)
+    }
+
+    fileprivate func finishedListing(_ listing: WorkspaceListing, read: WorkspaceRead) {
+        guard needsListing, read.available, unreadable.isEmpty, read.unreadable.isEmpty,
+              listing.files.count + listing.omitted.count == listing.documents.count,
+              listing.omitted.allSatisfy({ read.omitted[listing.documents[$0].url] != nil }) else { return }
+        history.resolved(listingKey)
     }
 
     func release(_ url: URL) {
@@ -376,11 +388,14 @@ final class WorkspaceObservation {
     }
 
     func open(_ file: WorkspaceTextFileSnapshot) {
-        publications.watch(file.url)
-        let url = file.url
-        let changes = publications.changes(at: url, after: 0, through: file.generation)
+        open(file.url, text: file.contents, generation: file.generation)
+    }
+
+    fileprivate func open(_ url: URL, text: String?, generation: UInt64) {
+        publications.watch(url)
+        let changes = publications.changes(at: url, after: 0, through: generation)
         guard !changes.isEmpty else {
-            advance(url, text: file.contents, generation: file.generation)
+            advance(url, text: text, generation: generation)
             return
         }
         var batch: [ReviewWork] = []
@@ -388,7 +403,7 @@ final class WorkspaceObservation {
             changes, at: url, route: LampDocumentPublication.route(url),
             path: LampPath.relativePath(of: url, under: workspace)
                 ?? WorkspaceTextFileStore.relativePath(of: url, in: workspace),
-            read: Position(url: url, text: file.contents, generation: file.generation),
+            read: Position(url: url, text: text, generation: generation),
             turn: nil, opening: true, into: &batch
         )
         mark(batch)
@@ -407,7 +422,6 @@ final class WorkspaceObservation {
         }
         accept(document, text: before, generation: observed.generation, turn: turn)
         guard let publication, let text = publication.installed.flatMap(WorkspaceTextFileStore.editableText) else { return }
-        guard (position(at: document.url)?.generation ?? 0) < publication.generation else { return }
         advance(document.url, text: text, generation: publication.generation)
         if !answering, let path = document.revisionPath, !Self.same(before, text) {
             record([.init(.init(kind: restoring ? .restoration : .userEdit, before: before ?? "", after: text), path: path)])
@@ -566,8 +580,6 @@ final class WorkspaceObservation {
                 switch change.source {
                 case .download, .remoteRemoval, .keptCopy, .imported:
                     append(.incomingChange, to: installed, event: change.id)
-                case .localSave where change.ownEdit:
-                    append(.userEdit, to: installed)
                 case .creation, .localSave, .localRemoval, .trash:
                     previous = installed
                 }
@@ -579,8 +591,12 @@ final class WorkspaceObservation {
             return
         }
 
+        // A save or partial look can account for the edit before a full
+        // listing succeeds. Its turn during the gap is still uncertain.
+        let changed = entries.contains { $0.kind == .agentEdit }
+        if changed && needsListing { history.resolved(listingKey, changedFile: url) }
         if read != nil, unreadable.removeValue(forKey: route) != nil {
-            history.resolved(url, changed: entries.contains { $0.kind == .agentEdit })
+            history.resolved(.document(route), changedFile: changed ? url : nil)
         }
         if !entries.isEmpty {
             record(entries)
@@ -667,7 +683,7 @@ extension WritingWorkspaceDocuments {
         let files: [WorkspaceTextFileSnapshot]
         do { files = try read.companions.get() }
         catch {
-            if initialized { observer.history.obstruct(workspace, turn: turn) }
+            if initialized { observer.history.obstruct(observer.listingKey, turn: turn) }
             throw error
         }
         let listing = WorkspaceListing(
@@ -676,7 +692,10 @@ extension WritingWorkspaceDocuments {
         reconcile(listing)
         observer.initialized = true
         var batch: [WorkspaceObservation.ReviewWork] = []
-        defer { observer.mark(batch) }
+        defer {
+            observer.mark(batch)
+            if ignoring.isEmpty { observer.finishedListing(listing, read: read) }
+        }
         for url in read.unreadable { observer.failed(url, turn: initialized ? turn : nil) }
         for (index, file) in listing.files {
             if !initialized {
@@ -695,8 +714,12 @@ extension WritingWorkspaceDocuments {
         if read.omitted.isEmpty { return listing }
         let managed = Set(listing.documents.map { LampDocumentPublication.route($0.url) })
         for (url, value) in read.omitted where !managed.contains(LampDocumentPublication.route(url)) {
-            guard value.text == nil, initialized, !ignoring.contains(url.lastPathComponent),
+            guard value.text == nil, !ignoring.contains(url.lastPathComponent),
                   LampWritingWorkspaceLayout.isDocumentName(url.lastPathComponent) else { continue }
+            if !initialized {
+                observer.open(url, text: nil, generation: value.generation)
+                continue
+            }
             let missing = DevotionalWorkspaceEditorDocument(url: url, text: "", persistedText: "")
             observer.collect(missing, text: nil, generation: value.generation, turn: turn, into: &batch)
         }
@@ -742,11 +765,12 @@ extension WritingWorkspaceDocuments {
                 documents[index].errorMessage = nil
             }
             if index < all.count {
+                let mayHoldTyping = pageMayHoldTyping(id)
                 switch WorkspaceDiskChange.of(
                     disk: snapshot.contents,
                     persisted: document.persistedText,
                     text: document.text,
-                    pageMayHoldTyping: pageMayHoldTyping(id)
+                    pageMayHoldTyping: mayHoldTyping
                 ) {
                 case .none:
                     // Canonical equality authorizes saving. Keep the actual
@@ -758,7 +782,7 @@ extension WritingWorkspaceDocuments {
                         text: document.text,
                         externalText: document.externalText,
                         disk: snapshot.contents,
-                        pageMayHoldTyping: pageMayHoldTyping(id)
+                        pageMayHoldTyping: mayHoldTyping
                     ) {
                     case .keep:
                         break
@@ -768,6 +792,10 @@ extension WritingWorkspaceDocuments {
                         needsPage = true
                     }
                 case .caughtUp:
+                    if document.hasExternalConflict && mayHoldTyping {
+                        needsPage = true
+                        continue
+                    }
                     documents[index].persistedText = snapshot.contents
                     documents[index].externalText = nil
                     documents[index].wasRemovedExternally = false

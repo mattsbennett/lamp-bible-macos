@@ -283,7 +283,7 @@ final class WorkspaceExit {
         queue.retry()
         func saveCompanions() {
             let before = documents.all
-            documents.saveDirtyForExit(save)
+            documents.saveDirty(save)
             capture(documents.all, before: before, files: files, queue: queue)
         }
         queue.writes.leave(

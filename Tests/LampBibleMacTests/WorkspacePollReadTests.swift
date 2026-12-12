@@ -960,6 +960,48 @@ extension WorkspacePollReadTests {
         #expect(try await f.history().map(\.afterMarkdown) == ["B", "C", "D"])
     }
 
+    @Test func openingAccountsForARemovalBeforeTheFirstListing() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("outline.md")
+        let editor = WritingWorkspaceDocuments()
+        let observer = editor.observe(in: root)
+        _ = try await LampWritingDocumentStore.removeDownloaded(at: file, fileManager: .default)
+        let read = WorkspaceRead.of(root, handOpened: [], observing: editor.watchedURLs)
+        let omission = try #require(read.omitted[file])
+        let listing = try editor.account(read, in: root, initialized: false, turn: UUID())
+        #expect(listing.documents.isEmpty)
+        #expect(observer.position(at: file)?.generation == omission.generation)
+        #expect(await !observer.drainForExit(turn: UUID()))
+        let history = try await WorkspaceListing.history(for: "outline.md", in: root)
+        #expect(history.map(\.kind) == [.incomingChange])
+        #expect(history.first?.beforeMarkdown == "An outline." && history.first?.afterMarkdown == "")
+    }
+
+    @Test(arguments: ["unchanged", "download", "edit", "save"])
+    func aFailedListingNeedsACompleteLookBeforeUndo(_ mode: String) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let failure = WorkspaceRead(
+            available: true, companions: .failure(CocoaError(.fileReadUnknown)), reopened: [], omitted: [:], unreadable: []
+        )
+        #expect(throws: CocoaError.self) { try f.poll(failure, turn: f.turn) }
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
+        if mode == "download" { try await f.install("B") }
+        if mode == "edit" || mode == "save" { try f.write("Other") }
+        if mode == "save" { try await f.conditional(turn: nil) }
+
+        let extra = f.root.appendingPathComponent("extra.md")
+        try Data([0xff]).write(to: extra)
+        try f.poll(turn: nil)
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
+        try FileManager.default.removeItem(at: extra)
+        let read = WorkspaceRead.of(f.root, handOpened: [], observing: f.editor.watchedURLs)
+        try f.poll(read, turn: nil)
+        let refusal = await f.observer.history.refusal(for: [f.turn])
+        #expect((refusal != nil) == (mode == "edit" || mode == "save"))
+    }
+
     @Test func aNewUnreadableFileDisappearingWakesThePollAndUnblocksUndo() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }

@@ -316,54 +316,6 @@ extension WorkspaceConditionalSaveTests {
 
 extension WorkspaceConditionalSaveTests {
     @Test(arguments: [false, true])
-    func anEditReturnsBeforeApplyingAndPreservesLaterTyping(close: Bool) async throws {
-        let f = try ObservationFixture()
-        defer { f.remove() }
-        let id = "outline.md"
-        f.editor.takeFromSurface("First", in: id)
-        var saved: [String] = []
-        let edit = try #require(f.editor.saveEdit(id, in: f.root, closed: true, turn: f.turn) {
-            _, result in saved.append(result.text)
-        })
-        // Still in the submitting main-actor event. Even an immediate
-        // write must leave the editor free to take the next report.
-        #expect(saved.isEmpty && f.editor.all[0].persistedText == "A")
-        f.editor.takeFromSurface("Second", in: id)
-        if close {
-            let index = f.editor.indexReadyToLeave(id) {
-                _ = f.editor.save(f.editor.all[0], in: f.root, closed: true)
-            }
-            #expect(index == 0)
-        }
-        await edit.value
-        #expect(saved == ["First"])
-        #expect(f.editor.all[0].text == "Second")
-        #expect(f.editor.all[0].isDirty == !close)
-        let expected = close ? "Second" : "First"
-        #expect(f.editor.all[0].persistedText == expected)
-        #expect(try Data(contentsOf: f.file) == Data(expected.utf8))
-        #expect(try await f.history().last?.afterMarkdown == expected)
-    }
-
-    @Test func anEditCannotSettleAReplacementTab() async throws {
-        let f = try ObservationFixture()
-        defer { f.remove() }
-        f.editor.takeFromSurface("Mine", in: "outline.md")
-        let edit = try #require(f.editor.saveEdit("outline.md", in: f.root, closed: false, turn: nil) { _, _ in
-            Issue.record("Settled a different document")
-        })
-        var replacement = f.editor.all[0]
-        replacement.url = f.root.appendingPathComponent("Outline.md")
-        replacement.relativePath = "Outline.md"
-        replacement.text = "Other typing"
-        f.editor.set([replacement])
-        await edit.value
-        #expect(f.editor.all == [replacement])
-        #expect(try Data(contentsOf: f.file) == Data("Mine".utf8))
-        await f.observer.history.wait()
-    }
-
-    @Test(arguments: [false, true])
     func aRefusedEditCanSaveWhenTheOriginalReturns(pollWhileChanged: Bool) async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
@@ -373,50 +325,58 @@ extension WorkspaceConditionalSaveTests {
             let look = try f.editor.look(f.read(), in: f.root, turn: nil, pageMayHoldTyping: { _ in false })
             f.editor.set(look.documents)
         }
-        await f.editor.saveEdit("outline.md", in: f.root, closed: false, turn: nil) { _, _ in
-            Issue.record("A refused edit reported success")
-        }?.value
+        #expect(f.editor.save(f.editor.all[0], in: f.root, closed: false) == nil)
         if pollWhileChanged { try look() }
         #expect(f.editor.all[0].externalText == "B" && f.editor.all[0].persistedText == "A")
         #expect(f.observer.position(at: f.file)?.text == "B")
         try await f.install("A")
         try look()
         #expect(!f.editor.all[0].hasExternalConflict && f.editor.all[0].isDirty)
-        await f.editor.saveEdit("outline.md", in: f.root, closed: false, turn: nil) { _, _ in }?.value
+        #expect(f.editor.save(f.editor.all[0], in: f.root, closed: false)?.wrote == true)
         #expect(try Data(contentsOf: f.file) == Data("Mine".utf8))
         #expect(try await f.history().map(\.afterMarkdown) == ["B", "A", "Mine"])
     }
-}
 
-extension WorkspaceConditionalSaveTests {
-    @Test(arguments: [false, true])
-    func aPollCanReadTheWriteBeforeTheSaveResumes(replaced: Bool) async throws {
+    @Test func anOrdinarySavePublishesAndSettlesBeforeTheNextPoll() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
-        let id = "outline.md"
-        f.editor.takeFromSurface("First", in: id)
-        let published = DispatchSemaphore(value: 0)
-        let route = LampDocumentPublication.route(f.file)
-        let listener = LampDocumentPublication.Subscription { change in
-            guard change.route == route, change.source == .localSave else { return nil }
-            return { published.signal() }
+        let watch = LampDocumentPublication.watch(f.file)
+        f.editor.takeFromSurface("First", in: "outline.md")
+        f.editor.saveDirty { id in
+            #expect(id == "outline.md")
+            #expect(f.editor.save(f.editor.all[0], in: f.root, closed: false, turn: f.turn)?.wrote == true)
         }
-        var settled = false
-        let edit = try #require(f.editor.saveEdit(id, in: f.root, closed: false, turn: nil) { _, _ in settled = true })
-        f.editor.takeFromSurface("Second", in: id)
-        // Hold the main actor through the poll. The owner signals after
-        // releasing the file lock, independently of the save continuation.
-        withExtendedLifetime(listener) { published.wait() }
-        if replaced { try f.write("Other") }
-        let look = try f.editor.look(f.read(), in: f.root, turn: nil, pageMayHoldTyping: { _ in false })
-        f.editor.set(look.documents)
-        await edit.value
-        #expect(settled == !replaced)
-        #expect(f.editor.all[0].text == "Second")
-        #expect(f.editor.all[0].externalText == (replaced ? "Other" : nil))
-        #expect(f.observer.position(at: f.file)?.text == (replaced ? "Other" : "First"))
+        let publication = try #require(watch.latest)
+        #expect(publication.source == .localSave && publication.installed == Data("First".utf8))
+        #expect(f.observer.position(at: f.file)?.generation == publication.generation)
+        #expect(f.editor.all[0].persistedText == "First" && !f.editor.all[0].isDirty)
+        try f.poll(turn: f.turn)
         let history = try await f.history()
-        #expect(history.map(\.kind) == (replaced ? [.userEdit, .agentEdit] : [.userEdit]))
-        #expect(history.map(\.afterMarkdown) == (replaced ? ["First", "Other"] : ["First"]))
+        #expect(history.map(\.kind) == [.userEdit])
+        #expect(history.first?.beforeMarkdown == "A" && history.first?.afterMarkdown == "First")
+    }
+
+    @Test(arguments: [false, true])
+    func aCaughtUpConflictWaitsForThePage(moreTyping: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        func look(pagePending: Bool) throws -> Bool {
+            let look = try f.editor.look(f.read(), in: f.root, turn: nil, pageMayHoldTyping: { _ in pagePending })
+            f.editor.set(look.documents)
+            return look.needsPage
+        }
+        f.editor.takeFromSurface("Mine", in: "outline.md")
+        try await f.install("B")
+        _ = try look(pagePending: false)
+        f.editor.takeFromSurface("B", in: "outline.md")
+        #expect(try look(pagePending: true))
+        #expect(f.editor.all[0].externalText == "B" && f.editor.all[0].persistedText == "A")
+        if moreTyping { f.editor.takeFromSurface("More", in: "outline.md") }
+        #expect(try !look(pagePending: false))
+        #expect(f.editor.all[0].hasExternalConflict == moreTyping)
+        #expect(f.editor.all[0].persistedText == (moreTyping ? "A" : "B"))
+        if moreTyping { #expect(f.editor.save(f.editor.all[0], in: f.root, closed: false) == nil) }
+        #expect(try Data(contentsOf: f.file) == Data("B".utf8))
+        await f.observer.history.wait()
     }
 }
