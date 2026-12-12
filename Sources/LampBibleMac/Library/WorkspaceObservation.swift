@@ -172,6 +172,43 @@ struct PendingWorkspaceRevision: Sendable {
 }
 
 enum WorkspaceHistoryStore {
+    // Local to this workspace, outside the revisions exported by sync.
+    // A new writer has no baseline with which to clear an older writer's evidence.
+    @WritingWorkspaceFiles
+    static func updateRefusals(in workspace: URL, writer: UUID, turns: Set<UUID>) throws {
+        let files = FileManager.default
+        let directory = workspace.appendingPathComponent(".lamp/unverified-turns")
+        guard files.fileExists(atPath: workspace.path) else { throw CocoaError(.fileNoSuchFile) }
+        for folder in [directory.deletingLastPathComponent(), directory] {
+            if !files.fileExists(atPath: folder.path) {
+                try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            }
+            guard try files.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType == .typeDirectory
+            else { throw CocoaError(.fileWriteNoPermission) }
+        }
+        // Reconcile against disk so a partial write can also be retried.
+        let suffix = "." + writer.uuidString
+        let wanted = Set(turns.map { $0.uuidString + suffix })
+        let current = Set(try files.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(suffix) })
+        for name in wanted.subtracting(current) {
+            try Data().write(to: directory.appendingPathComponent(name), options: .atomic)
+        }
+        for name in current.subtracting(wanted) {
+            try files.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
+    @WritingWorkspaceFiles
+    static func hasRefusal(for turns: [UUID], in workspace: URL) throws -> Bool {
+        let directory = workspace.appendingPathComponent(".lamp/unverified-turns")
+        let wanted = Set(turns.map(\.uuidString))
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: directory.path).contains {
+                wanted.contains(($0 as NSString).deletingPathExtension)
+            }
+        } catch CocoaError.fileReadNoSuchFile { return false }
+    }
+
     @WritingWorkspaceFiles
     static func record(_ revision: PendingWorkspaceRevision, path: String, in workspace: URL) throws {
         guard FileManager.default.fileExists(atPath: workspace.path) else { throw CocoaError(.fileNoSuchFile) }
@@ -216,25 +253,51 @@ final class WorkspaceHistoryWriter {
     func aliases(of path: String) -> Set<String> { spellings[path] ?? [] }
 
     enum Obstruction: Hashable {
-        case document(Data)
+        case document(UUID, Data)
         case listing(UUID)
     }
 
     private var failures: [UUID: String] = [:]
     private var retry: [Entry] = []
     private var unreadable: [Obstruction: Set<UUID>] = [:]
+    private let writerID = UUID()
+    private var marked = Set<UUID>()
+    private var pendingMarkers: Task<Void, Never>?
+    private var retryMarkers = false
     var beforeWrite: (() async throws -> Void)?
     var waiting: (() -> Void)?
 
     private init(_ workspace: URL) { self.workspace = workspace }
 
+    // Keep the markers ordered independently of any stalled revision write.
+    private func updateMarkers() {
+        guard pendingMarkers == nil else { return }
+        pendingMarkers = Task {
+            defer { pendingMarkers = nil }
+            while true {
+                let turns = unreadable.values.reduce(into: Set(failures.keys)) { $0.formUnion($1) }
+                    .union(retry.compactMap(\.turn))
+                guard retryMarkers || turns != marked else { return }
+                do {
+                    try await WorkspaceHistoryStore.updateRefusals(in: workspace, writer: writerID, turns: turns)
+                    marked = turns
+                    retryMarkers = false
+                } catch {
+                    retryMarkers = true
+                    return
+                }
+            }
+        }
+    }
+
     func obstruct(_ key: Obstruction, turn: UUID?) {
-        if let turn { unreadable[key, default: []].insert(turn) }
+        if let turn, unreadable[key, default: []].insert(turn).inserted { updateMarkers() }
     }
 
     func missingBaseline(for turn: UUID?) {
         if let turn {
             failures[turn] = "The workspace could not be read before this turn began."
+            updateMarkers()
         }
     }
 
@@ -242,23 +305,29 @@ final class WorkspaceHistoryWriter {
 
     func resolved(_ key: Obstruction, changedFile: URL? = nil) {
         let turns = unreadable.removeValue(forKey: key) ?? []
+        guard !turns.isEmpty else { return }
         if let changedFile {
             for turn in turns {
                 failures[turn] = "The file \(changedFile.lastPathComponent) changed while it could not be read."
             }
         }
+        updateMarkers()
     }
 
     func wait() async {
         retryIfNeeded()
-        while let task = last {
-            waiting?()
-            _ = await task.result
+        while last != nil || pendingMarkers != nil {
+            if let task = last {
+                waiting?()
+                _ = await task.result
+            }
+            await pendingMarkers?.value
         }
     }
 
     // One attempt per idle poll or barrier, even if storage stays unavailable.
     func retryIfNeeded() {
+        if retryMarkers { updateMarkers() }
         if last == nil, !retry.isEmpty { record([]) }
     }
 
@@ -266,10 +335,18 @@ final class WorkspaceHistoryWriter {
         await wait()
         for turn in turns {
             if let error = failures[turn] { return "Couldn’t verify this turn’s history. " + error }
+            if retry.contains(where: { $0.turn == turn }) {
+                return "Couldn’t verify this turn’s history. Nothing was changed."
+            }
             if unreadable.values.contains(where: { $0.contains(turn) }) {
                 return "A document from this turn could not be read. Nothing was changed."
             }
         }
+        do {
+            if try await WorkspaceHistoryStore.hasRefusal(for: turns, in: workspace) {
+                return "Couldn’t verify this turn’s history. Nothing was changed."
+            }
+        } catch { return "Couldn’t verify this turn’s history. " + error.localizedDescription }
         return nil
     }
 
@@ -289,10 +366,7 @@ final class WorkspaceHistoryWriter {
             do {
                 try await beforeWrite?()
             } catch {
-                if let entries {
-                    retry.append(contentsOf: entries.filter { $0.event != nil })
-                    for turn in entries.compactMap(\.turn) { failures[turn] = error.localizedDescription }
-                }
+                if let entries { try await write(entries, unavailable: error) }
                 throw error
             }
             if let entries { try await write(entries) }
@@ -302,26 +376,34 @@ final class WorkspaceHistoryWriter {
         return task
     }
 
-    // Only publications have stable IDs for an idempotent retry. A failed
-    // arrival holds back later arrivals for the same document.
-    private func write(_ entries: [Entry]) async throws {
+    // Only publications can safely retry an attempted write. Later entries
+    // for that route wait behind it without attempting their first write.
+    private func write(_ entries: [Entry], unavailable: Error? = nil) async throws {
         let pending = retry
-        retry = []
-        var blocked: [String: Error] = [:]
+        var remaining: [Entry] = []
+        var blocked: [Data: Error] = [:]
         var failure: Error?
         for (index, entry) in (pending + entries).enumerated() {
+            let route = LampDocumentPublication.route(workspace.appendingPathComponent(entry.path))
+            let retrying = index < pending.count
+            let deferred = blocked[route] != nil || (retrying && unavailable != nil)
             do {
-                if entry.event != nil, let error = blocked[entry.path] { throw error }
+                if let error = blocked[route] ?? unavailable { throw error }
                 try await entry.write(in: workspace)
+                if retrying { entry.report?(entry.path, nil) }
             } catch {
-                if entry.event != nil {
-                    retry.append(entry)
-                    blocked[entry.path] = error
+                if entry.event != nil || deferred {
+                    remaining.append(entry)
+                    blocked[route] = error
+                } else if let turn = entry.turn {
+                    failures[turn] = error.localizedDescription
                 }
-                if let turn = entry.turn { failures[turn] = error.localizedDescription }
-                if index >= pending.count { failure = error }
+                entry.report?(entry.path, "Revision history could not be updated. " + error.localizedDescription)
+                if !retrying { failure = error }
             }
         }
+        retry = remaining
+        if failure != nil || !pending.isEmpty { updateMarkers() }
         if let failure { throw failure }
     }
 
@@ -333,6 +415,7 @@ final class WorkspaceHistoryWriter {
         let turn: UUID?
         let event: UUID?
         let bodies: WorkspaceBodies
+        var report: ((String, String?) -> Void)?
 
         init(_ revision: PendingWorkspaceRevision, path: String, spilled: WorkspaceBodies? = nil) {
             self.path = path
@@ -393,13 +476,14 @@ final class WorkspaceObservation {
     private var routes: [URL: Data] = [:]
     private var unreadable: [Data: URL] = [:]
     // Only this editor can compare a fresh listing with its own positions.
-    fileprivate let listingKey = WorkspaceHistoryWriter.Obstruction.listing(UUID())
+    private let observerID = UUID()
+    fileprivate var listingKey: WorkspaceHistoryWriter.Obstruction { .listing(observerID) }
     var needsListing: Bool { history.isObstructed(listingKey) }
     var outstanding: [URL] { publications.outstanding + Array(unreadable.values) }
     fileprivate(set) var initialized = false
     fileprivate var openingFailed = false
     var review: WritingReviewChanges?
-    var report: ((String, String) -> Void)?
+    var report: ((String, String?) -> Void)?
 
     init(in workspace: URL) {
         self.workspace = workspace
@@ -414,7 +498,7 @@ final class WorkspaceObservation {
     func failed(_ url: URL, turn: UUID?) {
         let route = LampDocumentPublication.route(url)
         unreadable[route] = url
-        history.obstruct(.document(route), turn: turn)
+        history.obstruct(.document(observerID, route), turn: turn)
     }
 
     fileprivate func finishedListing(_ listing: WorkspaceListing, read: WorkspaceRead) {
@@ -640,7 +724,9 @@ final class WorkspaceObservation {
                     let reuse = !change.bodies.isResident
                         && (pair.before ?? Data()).elementsEqual((previous ?? "").utf8)
                         && (pair.after ?? Data()).elementsEqual((installed ?? "").utf8)
-                    append(.incomingChange, to: installed, event: change.id, spilled: reuse ? change.bodies : nil)
+                    let kind: DevotionalAgentRevisionKind = change.source == .imported ? .imported
+                        : change.source == .keptCopy ? .keptCopy : .incomingChange
+                    append(kind, to: installed, event: change.id, spilled: reuse ? change.bodies : nil)
                 case .creation, .localSave, .localRemoval, .trash:
                     previous = installed
                 }
@@ -657,7 +743,7 @@ final class WorkspaceObservation {
         let changed = entries.contains { $0.kind == .agentEdit }
         if changed && needsListing { history.resolved(listingKey, changedFile: url) }
         if read != nil, unreadable.removeValue(forKey: route) != nil {
-            history.resolved(.document(route), changedFile: changed ? url : nil)
+            history.resolved(.document(observerID, route), changedFile: changed ? url : nil)
         }
         if !entries.isEmpty {
             record(entries, staged: true)
@@ -671,12 +757,9 @@ final class WorkspaceObservation {
     }
 
     private func record(_ entries: [WorkspaceHistoryWriter.Entry], staged: Bool = false) {
-        let task = history.record(entries, staged: staged)
-        let path = entries[0].path
-        Task { [report] in
-            do { try await task.value }
-            catch { report?(path, "Revision history could not be updated. " + error.localizedDescription) }
-        }
+        var entries = entries
+        for index in entries.indices { entries[index].report = report }
+        history.record(entries, staged: staged)
     }
 
     private func mark(_ entries: [WorkspaceHistoryWriter.Entry], external: [Int], evidence: AgentDeclaredWrites.Evidence?) {
@@ -726,8 +809,12 @@ extension WritingWorkspaceDocuments {
     func observe(in workspace: URL) -> WorkspaceObservation {
         if let observations, observations.workspace == workspace { return observations }
         let observer = WorkspaceObservation(in: workspace)
+        var reported: [String: String] = [:]
         observer.report = { [weak self] path, reason in
-            guard let self, let index = all.firstIndex(where: { $0.relativePath == path }) else { return }
+            guard let self, let index = all.firstIndex(where: { $0.relativePath == path || $0.id == path }) else { return }
+            let previous = reported[path]
+            reported[path] = reason
+            guard all[index].errorMessage == nil || all[index].errorMessage == previous else { return }
             var copy = all
             copy[index].errorMessage = reason
             set(copy)

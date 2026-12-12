@@ -4285,7 +4285,7 @@ struct DevotionalAgentRevisionHistoryView: View {
         let hasNull = text.utf8.contains(0)
         let needsCopy = hasNull || text.unicodeScalars.first == "\u{FEFF}"
         if snapshot == .before {
-            guard revision.kind == .recoveredTyping || revision.kind == .conflictAnswer, needsCopy else { return (nil, text) }
+            guard revision.kind.isProtected, needsCopy else { return (nil, text) }
             // Copy and Save read the after snapshot. Give them the baseline
             // for this export only, leaving both sides of the revision intact.
             let copy = DevotionalAgentRevision(
@@ -4294,7 +4294,7 @@ struct DevotionalAgentRevisionHistoryView: View {
             )
             return (copy, hasNull ? nil : text)
         }
-        guard revision.kind == .recoveredTyping || (revision.kind == .conflictAnswer && needsCopy)
+        guard revision.kind == .recoveredTyping || (revision.kind.isProtected && needsCopy)
         else { return (nil, text) }
         return (revision, hasNull ? nil : text)
     }
@@ -4305,6 +4305,8 @@ struct DevotionalAgentRevisionHistoryView: View {
         case .userEdit: "Saved edit"
         case .restoration: "Restored revision"
         case .incomingChange: "From another device"
+        case .imported: "Added here"
+        case .keptCopy: "Kept copy"
         case .conflictAnswer: "Your answer to a conflict"
         case .recoveredTyping: "Recovered typing"
         }
@@ -4316,6 +4318,8 @@ struct DevotionalAgentRevisionHistoryView: View {
         case .userEdit: "square.and.pencil"
         case .restoration: "clock.arrow.circlepath"
         case .incomingChange: "arrow.down.circle"
+        case .imported: "doc.badge.plus"
+        case .keptCopy: "doc.on.doc"
         case .conflictAnswer: "checkmark.circle"
         case .recoveredTyping: "keyboard"
         }

@@ -833,6 +833,70 @@ extension DevotionalAgentDraftReconcilerTests {
         #expect(try history(in: f.root).first?.beforeMarkdown == page)
     }
 
+    @Test(arguments: ["unreadable", "changed", "verified", "history", "listing", "baseline"])
+    func undoAfterRelaunchRequiresACompleteTurn(_ mode: String) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try await changedDraft(f)
+        let writer = f.observer.history
+        switch mode {
+        case "history":
+            writer.beforeWrite = { throw CocoaError(.fileWriteNoPermission) }
+            try f.write("B")
+            try f.poll(turn: f.turn)
+        case "listing":
+            let failure = WorkspaceRead(
+                available: true, companions: .failure(CocoaError(.fileReadUnknown)), reopened: [], omitted: [:], unreadable: []
+            )
+            #expect(throws: CocoaError.self) { try f.poll(failure, turn: f.turn) }
+        case "baseline":
+            writer.missingBaseline(for: f.turn)
+        default:
+            try Data([255]).write(to: f.file)
+            try f.poll(turn: f.turn)
+            await writer.wait()
+            #expect(try await WorkspaceHistoryStore.hasRefusal(for: [f.turn], in: f.root))
+            try f.write(mode == "verified" ? "A" : "B")
+            if mode != "unreadable" { try f.poll(turn: nil) }
+        }
+        await writer.wait()
+        _ = try await f.marks()
+        // Copy the workspace as it stood on exit to start with a fresh
+        // writer and no editor positions or failures in memory.
+        let reopened = f.root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.copyItem(at: f.root, to: reopened)
+        defer { try? FileManager.default.removeItem(at: reopened) }
+        let fresh = WorkspaceHistoryWriter.writer(in: reopened)
+        #expect(fresh !== writer)
+        #expect(await fresh.refusal(for: [UUID()]) == nil)
+        let outcome = try await reconciler(reopened).undo(turns: [f.turn], writing: "The agent's").outcome
+        if mode == "verified" {
+            #expect(outcome == .restored("Mine"))
+        } else {
+            guard case .refused = outcome else { Issue.record("Partial undo after relaunch"); return }
+            #expect(try await draft(in: reopened) == "The agent's")
+        }
+    }
+
+    @Test func aReopenedEditorCannotVerifyTheDepartingEditorsBaseline() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        try Data([255]).write(to: f.file)
+        try f.poll(turn: f.turn)
+        try f.write("B")
+        let reopened = WritingWorkspaceDocuments()
+        let opening = try reopened.account(f.read(), in: f.root, initialized: false, turn: nil)
+        reopened.set(opening.documents)
+        #expect(reopened.all.first?.text == "B")
+        let later = UUID()
+        try Data([255]).write(to: f.file)
+        _ = try reopened.account(f.read(), in: f.root, initialized: true, turn: later)
+        try f.write("B")
+        _ = try reopened.account(f.read(), in: f.root, initialized: true, turn: nil)
+        #expect(await f.observer.history.refusal(for: [later]) == nil)
+        #expect(await f.observer.history.refusal(for: [f.turn]) != nil)
+    }
+
     @Test func eachTurnThatSawTheUnreadableRouteIsObstructed() async throws {
         let f = try ObservationFixture()
         defer { f.remove() }
@@ -857,13 +921,14 @@ extension DevotionalAgentDraftReconcilerTests {
         #expect(after.restore == nil && after.recovery?.afterMarkdown == "c\0d")
     }
 
-    @Test func conflictSnapshotsBeginningWithALiteralSignatureCanBeCopied() throws {
+    @Test(arguments: [DevotionalAgentRevisionKind.conflictAnswer, .incomingChange])
+    func protectedSnapshotsBeginningWithALiteralSignatureCanBeCopied(_ kind: DevotionalAgentRevisionKind) throws {
         let answer = DevotionalAgentRevision(
-            kind: .conflictAnswer, beforeMarkdown: "\u{FEFF}Mine", afterMarkdown: "\u{FEFF}File"
+            kind: kind, beforeMarkdown: "\u{FEFF}Mine", afterMarkdown: "\u{FEFF}File"
         )
         for side in [DevotionalAgentRevisionHistoryView.Snapshot.before, .after] {
             let actions = DevotionalAgentRevisionHistoryView.versionActions(for: answer, snapshot: side)
-            let copy = try #require(actions.recovery)
+            guard let copy = actions.recovery else { Issue.record("Missing copy for \(side)"); continue }
             var issues = [String]()
             let expected = side == .before ? answer.beforeMarkdown : answer.afterMarkdown
             WorkspaceRecoverySheet.copyText(copy, issues: &issues) { $0.utf8.elementsEqual(expected.utf8) }

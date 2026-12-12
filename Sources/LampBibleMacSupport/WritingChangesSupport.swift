@@ -14,6 +14,8 @@ public enum LampWritingChanges {
         case agent
         case restoration
         case incomingChange = "from another device"
+        case imported = "added here"
+        case keptCopy = "kept copy"
         case conflictAnswer = "your answer to a conflict"
         case recoveredTyping = "recovered typing"
 
@@ -23,6 +25,8 @@ public enum LampWritingChanges {
             case .agentEdit: self = .agent
             case .restoration: self = .restoration
             case .incomingChange: self = .incomingChange
+            case .imported: self = .imported
+            case .keptCopy: self = .keptCopy
             case .conflictAnswer: self = .conflictAnswer
             case .recoveredTyping: self = .recoveredTyping
             }

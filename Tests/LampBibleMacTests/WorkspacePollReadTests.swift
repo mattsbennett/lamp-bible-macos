@@ -1005,6 +1005,83 @@ extension WorkspacePollReadTests {
         #expect(try DevotionalAgentRevisionStore.stateBefore(turn: turn, in: root).isEmpty)
     }
 
+    @Test(arguments: [LampDocumentPublication.Source.imported, .keptCopy])
+    func localArrivalsNameTheirSourceInBothHistories(_ source: LampDocumentPublication.Source) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let url = f.root.appendingPathComponent("added.md")
+        let data = Data("Here".utf8)
+        let event = try LampWritingDocumentStore.placeExclusively(data, at: url, source: source) {
+            try data.write(to: url, options: .withoutOverwriting)
+        }
+        try f.poll(turn: f.turn)
+        let records = try await WorkspaceListing.history(for: "added.md", in: f.root)
+        #expect(records.map(\.id) == [event.id])
+        let record = try #require(records.first)
+        #expect(record.kind.isProtected && record.turnID == nil)
+        let title = source == .imported ? "Added here" : "Kept copy"
+        #expect(DevotionalAgentRevisionHistoryView.revisionKindTitle(record.kind) == title)
+        let changes = try LampWritingChanges.changes(in: f.root, documentPath: "added.md")
+        #expect(changes.map(\.source.rawValue) == [title.lowercased()])
+    }
+
+    @Test func aFailedArrivalHoldsBackEditsAndConflictAnswersOnlyOnItsDocument() async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writer = f.observer.history
+        try await f.install("B")
+        let event = try #require(f.observer.publications.changes(at: f.file, after: 0, through: .max).first)
+        // Refuse just this installation. Other writes to the store can succeed.
+        try DevotionalAgentRevisionStore.record(
+            kind: .incomingChange, documentPath: "collision.md", before: "", after: "Other", eventID: event.id, in: f.root
+        )
+        try f.write("C")
+        try f.poll(turn: f.turn)
+        _ = await writer.record([
+            .init(.init(kind: .conflictAnswer, before: "C", after: "D"), path: "outline.md"),
+            .init(.init(kind: .userEdit, before: "E", after: "F"), path: "other.md")
+        ]).result
+        await writer.wait()
+        #expect(try DevotionalAgentRevisionStore.revisions(in: f.root, documentPath: "outline.md").isEmpty)
+        #expect(try DevotionalAgentRevisionStore.revisions(in: f.root, documentPath: "other.md").count == 1)
+        #expect(await writer.refusal(for: [f.turn]) != nil)
+        let folder = f.root.appendingPathComponent(".lamp/revisions")
+        let collision = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.contains(event.id.uuidString) })
+        try FileManager.default.removeItem(at: collision)
+        let history = try await f.history()
+        #expect(history.map(\.afterMarkdown) == ["B", "C", "D"])
+        #expect(history.map(\.kind) == [.incomingChange, .agentEdit, .conflictAnswer])
+        #expect(history.map(\.turnID) == [nil, f.turn, nil])
+        #expect(await writer.refusal(for: [f.turn]) == nil)
+        _ = try await f.marks()
+    }
+
+    @Test(arguments: [false, true])
+    func aSuccessfulRetryClearsOnlyItsOwnHistoryError(_ saveError: Bool) async throws {
+        let f = try ObservationFixture()
+        defer { f.remove() }
+        let writer = f.observer.history
+        writer.beforeWrite = { throw CocoaError(.fileWriteNoPermission) }
+        try await f.install("B")
+        let look = try f.editor.look(f.read(), in: f.root, turn: nil, pageMayHoldTyping: { _ in false })
+        f.editor.set(look.documents)
+        await writer.wait()
+        let id = f.editor.all[0].id
+        #expect(f.editor.all[0].errorMessage?.contains("history") == true)
+        #expect(f.editor.indexReadyToLeave(id, save: {}) == nil)
+        if saveError {
+            var document = f.editor.all[0]
+            document.errorMessage = "Save failed"
+            f.editor.set([document])
+        }
+        writer.beforeWrite = nil
+        writer.retryIfNeeded()
+        await writer.wait()
+        #expect(f.editor.all[0].errorMessage == (saveError ? "Save failed" : nil))
+        #expect(f.editor.indexReadyToLeave(id, save: {}) == (saveError ? nil : 0))
+    }
+
     @Test(arguments: [false, true])
     func failedIncomingHistoryRetriesWithTheOriginalIDs(_ duringWrite: Bool) async throws {
         let f = try ObservationFixture()
