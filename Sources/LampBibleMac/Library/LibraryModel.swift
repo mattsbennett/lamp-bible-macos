@@ -833,8 +833,11 @@ final class LibraryModel: ObservableObject {
         Task {
             do {
                 do {
-                    _ = try await library.importPersonalDevotional(from: url)
+                    let result = try await library.importPersonalDevotional(from: url)
                     await refreshLibrary()
+                    if !result.skippedIDs.isEmpty {
+                        errorMessage = "Skipped writings held by another module: " + result.skippedIDs.joined(separator: ", ")
+                    }
                 } catch {
                     _ = try await library.importPersonalStudyData(from: url)
                     reloadCurrentChapterStudyData()
@@ -2258,7 +2261,7 @@ final class LibraryModel: ObservableObject {
         // sweep, but until it ran they would sit in Slide Studio pointing at
         // a writing that is gone.
         try? LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: try await library.personalDevotionalIDs(),
+            heldWritingIDs: Set(try await library.heldWritingIDs()),
             deletedWritings: try await library.personalDeletionLedger(),
             in: library.rootURL
         )

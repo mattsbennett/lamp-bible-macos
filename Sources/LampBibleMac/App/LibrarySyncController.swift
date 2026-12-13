@@ -899,7 +899,7 @@ final class LibrarySyncController: ObservableObject {
         let libraryRoot = library.rootURL
         let writings: [(id: String, modified: Date)]
         do {
-            writings = try await library.personalDevotionalModificationDates()
+            writings = try await library.heldWritingModificationDates()
         } catch {
             Self.log.error("Offload sweep could not read the writings: \(error.localizedDescription, privacy: .public)")
             return 0
