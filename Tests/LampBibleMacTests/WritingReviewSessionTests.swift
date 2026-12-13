@@ -16,30 +16,19 @@ struct WritingReviewSessionTests {
 
     @MainActor
     private final class Clock {
-        struct Wait: Sendable {
-            let duration: Duration
-            let wake: AsyncStream<Void>.Continuation
-            func release() { wake.finish() }
-        }
-
-        private let waits = AsyncStream<Wait>.makeStream()
         private(set) var registered: [Duration] = []
-        var rejectFurtherWaits = false
+        private var checked = 0
 
+        // Stop at the poll and let settles run to completion. Check the
+        // registration after the operation returns, even if it never slept.
         func sleep(_ duration: Duration) async throws {
-            let (stream, wake) = AsyncStream<Void>.makeStream()
             registered.append(duration)
-            if rejectFurtherWaits { throw CancellationError() }
-            waits.continuation.yield(Wait(duration: duration, wake: wake))
-            for await _ in stream {}
-            try Task.checkCancellation()
+            guard duration == .milliseconds(300) else { throw CancellationError() }
         }
 
-        func next(_ duration: Duration) async -> Wait {
-            var iterator = waits.stream.makeAsyncIterator()
-            let wait = await iterator.next()!
-            #expect(wait.duration == duration)
-            return wait
+        func expectWait(_ duration: Duration, sourceLocation: SourceLocation) {
+            #expect(Array(registered.dropFirst(checked)) == [duration], sourceLocation: sourceLocation)
+            checked = registered.count
         }
     }
 
@@ -59,13 +48,12 @@ struct WritingReviewSessionTests {
             )
         }
 
-        func start(_ text: String, id: String = "w", document: String? = nil) async {
-            let following = Task {
-                await session.follow(writingID: id, document: document, text: text, libraryRootURL: root, isShown: true)
-            }
-            _ = await clock.next(.seconds(1))
-            following.cancel()
-            await following.value
+        func start(
+            _ text: String, id: String = "w", document: String? = nil,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async {
+            await session.follow(writingID: id, document: document, text: text, libraryRootURL: root, isShown: true)
+            clock.expectWait(.seconds(1), sourceLocation: sourceLocation)
             await session.engine.drawn()
         }
 
@@ -74,9 +62,9 @@ struct WritingReviewSessionTests {
             await session.engine.drawn()
         }
 
-        func settle() async {
-            await clock.next(.milliseconds(300)).release()
+        func settle(sourceLocation: SourceLocation = #_sourceLocation) async {
             await session.engine.settled()
+            clock.expectWait(.milliseconds(300), sourceLocation: sourceLocation)
         }
     }
 
@@ -570,7 +558,6 @@ struct WritingReviewSessionTests {
         session.marksRejected()
         await fixture.settle()
         #expect(sent == before + 3)
-        fixture.clock.rejectFurtherWaits = true
         session.marksRejected()
         await session.engine.settled()
         #expect(fixture.clock.registered == [.seconds(1)] + Array(repeating: .milliseconds(300), count: 3))
@@ -669,7 +656,6 @@ struct WritingReviewSessionTests {
         #expect(sentFor == other)
         session.onMarksChanged = { [weak session] _, _ in #expect(session?.markedKey == current) }
         await fixture.start(text, document: current.document)
-        fixture.clock.rejectFurtherWaits = true
         session.marksRejected(askedIn: sentFor)
         session.marksPartlyDrawn(askedIn: sentFor, drawn: 1)
         #expect(!session.isUnshown && !session.isPartlyShown)
