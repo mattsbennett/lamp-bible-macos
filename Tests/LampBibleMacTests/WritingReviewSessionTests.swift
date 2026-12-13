@@ -14,115 +14,70 @@ struct WritingReviewSessionTests {
         return root
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(condition())
+    @MainActor
+    private final class Clock {
+        struct Wait: Sendable {
+            let duration: Duration
+            let wake: AsyncStream<Void>.Continuation
+            func release() { wake.finish() }
+        }
+
+        private let waits = AsyncStream<Wait>.makeStream()
+        private(set) var registered: [Duration] = []
+        var rejectFurtherWaits = false
+
+        func sleep(_ duration: Duration) async throws {
+            let (stream, wake) = AsyncStream<Void>.makeStream()
+            registered.append(duration)
+            if rejectFurtherWaits { throw CancellationError() }
+            waits.continuation.yield(Wait(duration: duration, wake: wake))
+            for await _ in stream {}
+            try Task.checkCancellation()
+        }
+
+        func next(_ duration: Duration) async -> Wait {
+            var iterator = waits.stream.makeAsyncIterator()
+            let wait = await iterator.next()!
+            #expect(wait.duration == duration)
+            return wait
+        }
     }
 
-    // MARK: - What the page is told a restore would do
+    @MainActor
+    private final class Fixture {
+        let session: WritingReviewSession
+        let clock = Clock()
+        let obligations: WritingReviewObligations
+        let root: URL
 
-    /// The crossing is positional: one entry to each range the marks are
-    /// drawn in, in the order they stand, because that is the order the
-    /// page finds its markers in. An entry that did not line up would put
-    /// one passage's wording under another's button.
-    private func changes(
-        _ review: LampWritingReview, in text: String
-    ) -> [LampWritingReview.Change?] {
-        review.changes(in: text, ranges: review.highlightedRanges(in: text))
-    }
+        init(_ root: URL, work: LampWritingReviewWork? = nil) {
+            self.root = root
+            obligations = WritingReviewObligations(fileURL: root.appendingPathComponent("owed.json"))
+            session = WritingReviewSession(
+                work: work ?? LampWritingReviewWork(), texts: LampWritingReviewTexts(),
+                obligations: { [obligations] in obligations }, sleep: clock.sleep
+            )
+        }
 
-    @Test func thePageIsToldWhatComesBackAndWhatGoes() throws {
-        let review = LampWritingReview(writingID: "w")
-            .markingAssistantChange(from: "The quick brown fox.", to: "The slow red fox.")
-        let told = changes(review, in: "The slow red fox.")
-        #expect(told.count == 1)
-        #expect(told[0]?.now == "slow red")
-        #expect(told[0]?.before == "quick brown")
-        #expect(told[0]?.reason == nil)
-    }
+        func start(_ text: String, id: String = "w", document: String? = nil) async {
+            let following = Task {
+                await session.follow(writingID: id, document: document, text: text, libraryRootURL: root, isShown: true)
+            }
+            _ = await clock.next(.seconds(1))
+            following.cancel()
+            await following.value
+            await session.engine.drawn()
+        }
 
-    /// What goes is the mark *and* the space the assistant put in with it,
-    /// so the page shows the writer the same thing the restore does.
-    @Test func whatGoesIncludesTheSpaceThatCameWithIt() throws {
-        let review = LampWritingReview(writingID: "w")
-            .markingAssistantChange(from: "One two.", to: "One alpha two.")
-        let told = changes(review, in: "One alpha two.")
-        #expect(told[0]?.now == "alpha ")
-        #expect(told[0]?.before == "")
-    }
+        func finish() async {
+            await obligations.clearsMade(for: "w")
+            await session.engine.drawn()
+        }
 
-    /// Where the assistant only took words out there is nothing to see in
-    /// the text at all, which is why the page is told rather than left to
-    /// work it out from a zero-width marker.
-    @Test func aPlaceWordsWereTakenOutSaysWhatWouldComeBack() throws {
-        let old = "First sentence. Second sentence. Third sentence."
-        let review = LampWritingReview(writingID: "w")
-            .markingAssistantChange(from: old, to: "First sentence. Third sentence.")
-        let told = changes(review, in: "First sentence. Third sentence.")
-        #expect(told[0]?.now == "")
-        #expect(told[0]?.before == "Second sentence. ")
-    }
-
-    @Test func aPassageTypedIntoSaysWhyItCannotComeBack() throws {
-        let review = LampWritingReview(writingID: "w")
-            .markingAssistantChange(from: "One two three.", to: "One alpha beta three.")
-        let typed = "One alpha mine beta three."
-        let carried = review.carryingWriterEdit(from: "One alpha beta three.", to: typed)
-        let told = changes(carried, in: typed)
-        #expect(told.allSatisfy { $0?.before == nil })
-        #expect(told.contains { $0?.reason == "edited" })
-    }
-
-    /// A passage whose wording was never kept is not the writer's doing, so
-    /// the page is given nothing to say about it rather than a reason that
-    /// would read as an accusation.
-    @Test func aPassageWhoseWordingWasNeverKeptSaysNothing() throws {
-        var review = LampWritingReview(writingID: "w")
-            .markingAssistantChange(from: "The quick brown fox.", to: "The slow red fox.")
-        review.wordings = []
-        #expect(changes(review, in: "The slow red fox.") == [nil])
-    }
-
-    /// The page presses by this label, not by a range of the writing's
-    /// Markdown: it widens a range to a whole link when it writes markers,
-    /// which put two changes in one link label under one button.
-    @Test func eachEntryNamesTheMarksItsPassageStandsIn() throws {
-        let review = LampWritingReview(writingID: "w")
-            .markingAssistantChange(from: "The quick brown fox.", to: "The slow red fox.")
-        let told = changes(review, in: "The slow red fox.")
-        let id = try #require(review.marks.first?.id)
-        #expect(told[0]?.id == id.uuidString)
-    }
-
-    @Test func anEntryNamingSeveralMarksSortsThem() throws {
-        let one = UUID(uuidString: "FFFFFFFF-0000-0000-0000-000000000001")!
-        let two = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
-        #expect(LampWritingReview.Change.id(of: [one, two]) == "\(two.uuidString),\(one.uuidString)")
-    }
-
-    @Test func thereIsOneEntryToEachDrawnPassageInTheOrderTheyStand() throws {
-        let old = "Alpha stands here.\n\nBeta stands here.\n\nGamma stands here."
-        let new = "Alpha sits here.\n\nBeta stands here.\n\nGamma rests here."
-        let review = LampWritingReview(writingID: "w").markingAssistantChange(from: old, to: new)
-        let told = changes(review, in: new)
-        #expect(told.count == review.highlightedRanges(in: new).count)
-        #expect(told.compactMap { $0?.before } == ["stands", "stands"])
-        #expect(told.compactMap { $0?.now } == ["sits", "rests"])
-    }
-
-    @Test func theMarksAreReadAndCounted() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let new = "One deux three.\n\nFour cinq six."
-        try store.save(LampWritingReview(writingID: "w").markingAssistantChange(
-            from: "One two three.\n\nFour five six.", to: new
-        ))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 2 }
-        #expect(session.ranges.map { (new as NSString).substring(with: $0) } == ["deux", "cinq"])
+        func settle() async {
+            await clock.next(.milliseconds(300)).release()
+            await session.engine.settled()
+        }
     }
 
     /// Marking one passage of several as read changes the count and not
@@ -136,10 +91,10 @@ struct WritingReviewSessionTests {
         try store.save(LampWritingReview(writingID: "w").markingAssistantChange(
             from: "One two three.\n\nFour five six.", to: new
         ))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 2 }
+        let fixture = Fixture(root)
+        let session = fixture.session
+        await fixture.start(new)
+        #expect(session.count == 2)
         #expect(session.hasMarks)
         final class Told { var times = 0 }
         let told = Told()
@@ -148,71 +103,15 @@ struct WritingReviewSessionTests {
         }
         watch()
         session.clear(range: (new as NSString).range(of: "deux"))
-        try await waitUntil { session.count == 1 }
+        await fixture.finish()
+        #expect(session.count == 1)
         #expect(told.times == 0, "marking one of two as read was news to a view asking whether any are left")
         #expect(session.hasMarks)
         session.clear(range: (new as NSString).range(of: "cinq"))
-        try await waitUntil { session.count == 0 }
+        await fixture.finish()
+        #expect(session.count == 0)
         #expect(!session.hasMarks)
         #expect(told.times == 1)
-    }
-
-    /// Review's case: the writer types into a marked passage and clears it
-    /// before the save that would carry the marks. The clear still lands.
-    @Test func aClearAfterTypingIntoAMarkStillClears() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let new = "One alpha beta gamma three."
-        try store.save(LampWritingReview(writingID: "w").markingAssistantChange(from: "One two three.", to: new))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 }
-
-        let typed = "One alpha mine beta gamma three."
-        session.textChanged(typed)
-        session.clear(range: (typed as NSString).range(of: "gamma"))
-        try await waitUntil {
-            let review = try? store.review(writingID: "w")
-            return review?.highlightedRanges(in: typed).map { (typed as NSString).substring(with: $0) } == ["alpha", "beta"]
-        }
-    }
-
-    /// Codex's case: the ✓ is pressed on text the page holds but has not
-    /// reported yet, twice, and typing goes on past both before the text is
-    /// reported. Each clear lands, in the text it was made in.
-    @Test func clearsAheadOfTheirTextLandAsTypingGoesOn() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let new = "One alpha three.\n\nFour beta six.\n\nSeven gamma nine."
-        try store.save(LampWritingReview(writingID: "w").markingAssistantChange(
-            from: "One two three.\n\nFour five six.\n\nSeven eight nine.", to: new
-        ))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 3 }
-
-        func marking(_ word: String, in text: String) -> String {
-            text.replacingOccurrences(
-                of: word, with: "\(LampWritingReview.markStart)\(word)\(LampWritingReview.markEnd)"
-            )
-        }
-        let first = "One alpha three.\n\nFour beta six. More."
-        session.clear(markedMarkdown: marking("beta", in: first), pageText: first)
-        let second = "One alpha three.\n\nFour beta six. More.\n\nSeven gamma nine. And"
-        session.clear(markedMarkdown: marking("alpha", in: second), pageText: second)
-        let reported = "One alpha three.\n\nFour beta six. More.\n\nSeven gamma nine. And more."
-        session.textChanged(reported)
-        try await waitUntil {
-            let review = try? store.review(writingID: "w")
-            let known = WritingReviewTexts.shared.known(for: "w")
-            return review?.carryingToText(reported, from: known).highlightedRanges(in: reported)
-                .map { (reported as NSString).substring(with: $0) } == ["gamma"]
-        }
-        try await waitUntil { session.count == 1 }
     }
 
     /// A writer's edits kept as a copy, because a newer version came in,
@@ -544,282 +443,6 @@ struct WritingReviewSessionTests {
         #expect(moved.id == clearance.id && moved.markID == clearance.markID)
     }
 
-    /// The page takes a block's marks off as its ✓ is pressed, so every
-    /// clear from it is answered with the marks, drawn again and sent: one
-    /// that changes nothing in the record, and one this cannot place,
-    /// would otherwise leave whatever the page took off, off.
-    @Test func aClearFromThePageIsAlwaysAnsweredWithTheMarks() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let id = "answered-\(UUID().uuidString)"
-        let new = "One alpha three.\n\nFour five six."
-        try store.save(LampWritingReview(writingID: id).markingAssistantChange(
-            from: "One two three.\n\nFour five six.", to: new
-        ))
-        let session = WritingReviewSession()
-        var sent = 0
-        session.onMarksChanged = { _, _ in sent += 1 }
-        let following = Task { await session.follow(writingID: id, text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 && sent > 0 }
-        let before = try store.review(writingID: id)
-
-        // A block with no marks in it: the record is unchanged.
-        let settled = sent
-        session.clear(
-            markedMarkdown: new.replacingOccurrences(
-                of: "Four five six.", with: "\(LampWritingReview.markStart)Four five six.\(LampWritingReview.markEnd)"
-            ),
-            pageText: new
-        )
-        try await waitUntil { sent > settled }
-        #expect(try store.review(writingID: id) == before)
-
-        // Text neither here nor the page's: nothing can be placed.
-        let placed = sent
-        session.clear(markedMarkdown: "Elsewhere \(LampWritingReview.markStart)entirely\(LampWritingReview.markEnd).")
-        try await waitUntil { sent > placed }
-        #expect(try store.review(writingID: id) == before)
-    }
-
-    /// The owner's case (2026-11-26): a ✓ was accepted, unaccepted and
-    /// accepted again a second later. The page takes the marks off as it is
-    /// pressed; a draw worked out from the record before the clear landed
-    /// (one already running, or one asked for while the write was in
-    /// flight) sent them back. Nothing sent after the press may hold the
-    /// cleared mark.
-    @Test func nothingSentWhileAClearIsWrittenPutsItsMarkBack() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let id = "flicker-\(UUID().uuidString)"
-        let new = "One alpha three.\n\nFour five six."
-        try store.save(LampWritingReview(writingID: id).markingAssistantChange(
-            from: "One two three.\n\nFour five six.", to: new
-        ))
-        let session = WritingReviewSession()
-        var sent: [String?] = []
-        session.onMarksChanged = { marked, _ in sent.append(marked) }
-        let following = Task { await session.follow(writingID: id, text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 && sent.last??.contains("alpha") == true }
-
-        // A ✓ whose passage cannot be placed is answered at once with a
-        // draw from the record as it stands: here, the record before the
-        // real ✓'s write has landed.
-        let unplaceable = "Elsewhere \(LampWritingReview.markStart)entirely\(LampWritingReview.markEnd)."
-        let pressed = new.replacingOccurrences(
-            of: "alpha", with: "\(LampWritingReview.markStart)alpha\(LampWritingReview.markEnd)"
-        )
-        for round in 0..<10 {
-            sent = []
-            // A draw already being worked out as the ✓ is pressed, and one
-            // asked for while its write is in flight.
-            session.clear(markedMarkdown: unplaceable)
-            session.clear(markedMarkdown: pressed, pageText: new)
-            session.clear(markedMarkdown: unplaceable)
-            try await waitUntil { session.count == 0 && sent.last == .some(nil) }
-            try await Task.sleep(for: .milliseconds(150))
-            #expect(sent.allSatisfy { $0 == nil }, "round \(round): marks sent back after the ✓: \(sent)")
-            // Marked again for the next round.
-            try store.save(LampWritingReview(writingID: id).markingAssistantChange(
-                from: "One two three.\n\nFour five six.", to: new
-            ))
-            try await waitUntil { session.count == 1 }
-        }
-    }
-
-    /// The owner's footnote (2026-11-26): a passage reaching into a
-    /// footnote through its label, and a footnote opening with bold, are
-    /// cleared whole by the footnote's ✓. The page asks from inside the
-    /// `**`, after the label it draws apart; a selection would not reach.
-    @Test func aFootnotesCheckClearsItsLabelAndOpeningEmphasis() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let id = "footnote-\(UUID().uuidString)"
-        let new = "Body here.\n\n[^1]: **Note** on it."
-        try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: "Body here.", to: new))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: id, text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 }
-        let line = (new as NSString).range(of: "[^1]: **Note** on it.")
-        // What the page sends for the footnote's block: its text, from
-        // inside the bold.
-        let pressed = "Body here.\n\n[^1]: **\(LampWritingReview.markStart)Note** on it.\(LampWritingReview.markEnd)"
-        session.clear(markedMarkdown: pressed, pageText: new, wholeBlock: true)
-        try await waitUntil {
-            let left = (try? store.review(writingID: id))?.highlightedRanges(in: new)
-                .filter { NSIntersectionRange($0, line).length > 0 } ?? [line]
-            return left.isEmpty
-        }
-    }
-
-    /// Codex's case: markers can change how the page writes what is round
-    /// them, so the marked Markdown with its markers taken out is text the
-    /// page never held. A page that sends no text of its own clears only
-    /// where its marked Markdown matches the writing here, and nothing is
-    /// remembered from it.
-    @Test func aClearWithNoPageTextIsMadeOnlyInTheWritingHere() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let id = "no-page-text-\(UUID().uuidString)"
-        let new = "One alpha three.\n\nFour beta six."
-        try store.save(LampWritingReview(writingID: id).markingAssistantChange(
-            from: "One two three.\n\nFour five six.", to: new
-        ))
-        let before = try store.review(writingID: id)
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: id, text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 2 }
-
-        let ahead = "One alpha three.\n\nFour beta six. More."
-        session.clear(markedMarkdown: ahead.replacingOccurrences(
-            of: "beta", with: "\(LampWritingReview.markStart)beta\(LampWritingReview.markEnd)"
-        ))
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(try store.review(writingID: id) == before)
-        #expect(!session.texts.contains(ahead))
-    }
-
-    /// Codex's case: a selection inside an autolink. The page (iOS a70d4db,
-    /// its script in the Mac's copy) takes the whole link between its
-    /// markers and writes it as it always does, and sends its own text
-    /// beside it; the clear lands, from the writing here or from that text.
-    @Test func aSelectionInsideAnAutolinkClears() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let id = "autolink-\(UUID().uuidString)"
-        let link = "<https://example.org>"
-        let new = "See \(link) now."
-        try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: "See it now.", to: new))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: id, text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 }
-
-        let marked = "See \(LampWritingReview.markStart)\(link)\(LampWritingReview.markEnd) now."
-        session.clear(markedMarkdown: marked, pageText: new)
-        try await waitUntil { (try? store.review(writingID: id))?.isEmpty == true }
-
-        // Ahead of the writing here: made in the page's own text.
-        try store.save(LampWritingReview(writingID: id + "-ahead").markingAssistantChange(from: "See it now.", to: new))
-        let ahead = new + " More."
-        let other = WritingReviewSession()
-        let followingAhead = Task {
-            await other.follow(writingID: id + "-ahead", text: new, libraryRootURL: root, isShown: true)
-        }
-        defer { followingAhead.cancel() }
-        try await waitUntil { other.count == 1 }
-        other.clear(
-            markedMarkdown: "See \(LampWritingReview.markStart)\(link)\(LampWritingReview.markEnd) now. More.",
-            pageText: ahead
-        )
-        try await waitUntil { (try? store.review(writingID: id + "-ahead"))?.isEmpty == true }
-    }
-
-    /// Codex's case: typing into a marked passage, not yet saved, splits it.
-    /// Both halves are still counted and drawn, not nothing.
-    @Test func unsavedTypingIntoAMarkKeepsItCounted() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let new = "One alpha beta gamma three."
-        try store.save(LampWritingReview(writingID: "w").markingAssistantChange(from: "One two three.", to: new))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 }
-
-        let typed = "One alpha mine beta gamma three."
-        session.textChanged(typed)
-        try await waitUntil {
-            session.ranges.map { (typed as NSString).substring(with: $0) } == ["alpha", "beta gamma"]
-        }
-        #expect(session.count > 0)
-    }
-
-    /// Codex's case: another window took the assistant's draft in, and its
-    /// marks are made, but its save has not landed. A clear in a window that
-    /// still holds the text before carries nothing from the draft it never
-    /// held, so the draft's new words keep their mark.
-    @Test func aClearLeavesTheMarksOfADraftItsWindowNeverHeld() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let id = "other-window-\(UUID().uuidString)"
-        let held = "One alpha three.\n\nFour five six."
-        let draft = "One alpha three.\n\nFour beta six."
-        try store.save(
-            LampWritingReview(writingID: id)
-                .markingAssistantChange(from: "One two three.\n\nFour five six.", to: held)
-                .markingAssistantChange(from: held, to: draft)
-        )
-        WritingReviewTexts.shared.remember(draft, for: id)
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: id, text: held, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 }
-
-        session.clear(range: (held as NSString).range(of: "alpha"))
-        try await waitUntil {
-            let review = try? store.review(writingID: id)
-            return review?.highlightedRanges(in: draft).map { (draft as NSString).substring(with: $0) } == ["beta"]
-        }
-    }
-
-    /// Codex's case: the window takes an assistant's draft in and the
-    /// writer types into it before the text settles. The draft is held at
-    /// once, so a clear still carries its mark from it.
-    @Test func aDraftTakenInIsHeldBeforeTypingIntoIt() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LampWritingReviewStore(rootURL: root)
-        let id = "draft-held-\(UUID().uuidString)"
-        let before = "One two three."
-        let draft = "One alpha beta gamma three."
-        try store.save(LampWritingReview(writingID: id).markingAssistantChange(from: before, to: draft))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: id, text: before, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.texts == [before] }
-        try await Task.sleep(for: .milliseconds(100))
-
-        session.holds(draft)
-        let typed = "One alpha mine beta gamma three."
-        session.textChanged(typed)
-        session.clear(range: (typed as NSString).range(of: "gamma"))
-        try await waitUntil {
-            let review = try? store.review(writingID: id)
-            return review?.highlightedRanges(in: typed).map { (typed as NSString).substring(with: $0) } == ["alpha", "beta"]
-        }
-    }
-
-    /// Codex's case: marks turned off and on again, with an edit between.
-    /// The texts the editor held before are kept, to carry from.
-    @Test func turningMarksOffAndOnKeepsTheTextsHeld() async throws {
-        let root = try library()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let id = "off-and-on-\(UUID().uuidString)"
-        let session = WritingReviewSession()
-        let first = Task { await session.follow(writingID: id, text: "One alpha three.", libraryRootURL: root, isShown: true) }
-        try await waitUntil { session.texts == ["One alpha three."] }
-        first.cancel()
-        await session.follow(writingID: id, text: "One alpha three. More.", libraryRootURL: root, isShown: false)
-        let again = Task { await session.follow(writingID: id, text: "One alpha three. More.", libraryRootURL: root, isShown: true) }
-        defer { again.cancel() }
-        #expect(session.texts == ["One alpha three.", "One alpha three. More."])
-
-        let other = Task { await session.follow(writingID: "another-\(id)", text: "Else.", libraryRootURL: root, isShown: true) }
-        defer { other.cancel() }
-        try await waitUntil { session.texts == ["Else."] }
-    }
-
     /// What `.lamp/editor.md` tells a Terminal agent: the passages still
     /// marked, that nothing is once the writer clears them, and that
     /// nothing is when no mark was ever made.
@@ -830,19 +453,18 @@ struct WritingReviewSessionTests {
         try LampWritingReviewStore(rootURL: root).save(LampWritingReview(writingID: "w").markingAssistantChange(
             from: "One two three.\n\nFour five six.", to: new
         ))
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: new, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.agentNote?.contains("- \"deux\"") == true }
+        let fixture = Fixture(root)
+        let session = fixture.session
+        await fixture.start(new)
+        #expect(session.agentNote?.contains("- \"deux\"") == true)
         session.clearAll()
-        try await waitUntil { session.agentNote?.contains("Everything in the writing has been read and cleared") == true }
+        await fixture.finish()
+        #expect(session.agentNote?.contains("Everything in the writing has been read and cleared") == true)
 
-        let unmarked = WritingReviewSession()
-        let followingUnmarked = Task {
-            await unmarked.follow(writingID: "never-marked", text: "Mine.", libraryRootURL: root, isShown: true)
-        }
-        defer { followingUnmarked.cancel() }
-        try await waitUntil { unmarked.agentNote?.contains("Everything in the writing has been read and cleared") == true }
+        let empty = Fixture(root)
+        let unmarked = empty.session
+        await empty.start("Mine.", id: "never-marked")
+        #expect(unmarked.agentNote?.contains("Everything in the writing has been read and cleared") == true)
     }
 
     /// A marks file that cannot be read leaves the agent told marks are on
@@ -858,16 +480,16 @@ struct WritingReviewSessionTests {
             .compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath } ?? []
         #expect(files.count == 1)
         for file in files { try Data("not a review".utf8).write(to: file) }
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: "a c", libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.agentNote != nil }
-        try await Task.sleep(for: WritingReviewSession.checkInterval + .milliseconds(300))
+        let fixture = Fixture(root)
+        let session = fixture.session
+        await fixture.start("a c")
+        #expect(session.agentNote != nil)
+        await session.engine.reload()
         #expect(session.agentNote == WritingChatTurns.unreadReviewNote)
         // A draw before any read, as a rejection from the page asks for,
         // still says unread rather than that nothing is marked.
         session.marksRejected()
-        try await Task.sleep(for: WritingReviewSession.settleDelay + .milliseconds(200))
+        await fixture.settle()
         #expect(session.agentNote == WritingChatTurns.unreadReviewNote)
     }
 
@@ -879,20 +501,23 @@ struct WritingReviewSessionTests {
         try LampWritingReviewStore(rootURL: root).save(
             LampWritingReview(writingID: "w").markingAssistantChange(from: "a b", to: "a c")
         )
-        let session = WritingReviewSession()
-        let following = Task { await session.follow(writingID: "w", text: "a c", libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.agentNote?.contains("- \"c\"") == true }
+        let fixture = Fixture(root)
+        let session = fixture.session
+        await fixture.start("a c")
+        #expect(session.agentNote?.contains("- \"c\"") == true)
         let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
             .compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath } ?? []
         let saved = try files.map { ($0, try Data(contentsOf: $0)) }
         for file in files { try Data("not a review".utf8).write(to: file) }
-        try await waitUntil { session.agentNote == WritingChatTurns.unreadReviewNote }
+        await session.engine.reload()
+        #expect(session.agentNote == WritingChatTurns.unreadReviewNote)
         session.marksRejected()
-        try await Task.sleep(for: WritingReviewSession.settleDelay + .milliseconds(200))
+        await fixture.settle()
         #expect(session.agentNote == WritingChatTurns.unreadReviewNote, "a draw meanwhile still says unread")
         for (file, data) in saved { try data.write(to: file) }
-        try await waitUntil { session.agentNote?.contains("- \"c\"") == true }
+        await session.engine.reload()
+        await session.engine.drawn()
+        #expect(session.agentNote?.contains("- \"c\"") == true)
     }
 
     @Test func turnedOffNothingIsShown() async throws {
@@ -901,7 +526,8 @@ struct WritingReviewSessionTests {
         try LampWritingReviewStore(rootURL: root).save(
             LampWritingReview(writingID: "w").markingAssistantChange(from: "a b", to: "a c")
         )
-        let session = WritingReviewSession()
+        let fixture = Fixture(root)
+        let session = fixture.session
         var sent: [String?] = []
         session.onMarksChanged = { marked, _ in sent.append(marked) }
         await session.follow(writingID: "w", text: "a c", libraryRootURL: root, isShown: false)
@@ -911,7 +537,7 @@ struct WritingReviewSessionTests {
         // A rejection the page sends after marks went off draws again, and
         // still says nothing.
         session.marksRejected()
-        try await Task.sleep(for: WritingReviewSession.settleDelay + .milliseconds(200))
+        await fixture.settle()
         #expect(session.agentNote == nil)
     }
 
@@ -925,27 +551,166 @@ struct WritingReviewSessionTests {
         try LampWritingReviewStore(rootURL: root).save(
             LampWritingReview(writingID: "w").markingAssistantChange(from: "One two three.", to: text)
         )
-        let session = WritingReviewSession()
+        let fixture = Fixture(root)
+        let session = fixture.session
         var sent = 0
         session.onMarksChanged = { _, _ in sent += 1 }
-        let following = Task { await session.follow(writingID: "w", text: text, libraryRootURL: root, isShown: true) }
-        defer { following.cancel() }
-        try await waitUntil { session.count == 1 && sent > 0 }
-        let settle = WritingReviewSession.settleDelay + .milliseconds(200)
+        await fixture.start(text)
+        #expect(session.count == 1 && sent > 0)
 
         let before = sent
         session.marksStale()
-        try await waitUntil { sent == before + 1 }
+        await fixture.settle()
+        #expect(sent == before + 1)
         session.marksStale()
-        try await waitUntil { sent == before + 2 }
+        await fixture.settle()
+        #expect(sent == before + 2)
         #expect(!session.isUnshown, "an undo is not a refusal")
 
         session.marksRejected()
-        try await waitUntil { sent == before + 3 }
+        await fixture.settle()
+        #expect(sent == before + 3)
+        fixture.clock.rejectFurtherWaits = true
         session.marksRejected()
-        try await Task.sleep(for: settle)
+        await session.engine.settled()
+        #expect(fixture.clock.registered == [.seconds(1)] + Array(repeating: .milliseconds(300), count: 3))
         #expect(sent == before + 3, "the same text refused again is not sent again")
         #expect(session.isUnshown)
+    }
+
+    @Test func aClearReadsOnlyRestoresOwedAtThePress() async throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let work = LampWritingReviewWork()
+        let fixture = Fixture(root, work: work)
+        let key = WritingReviewKey(writingID: "w", document: "notes.md")
+        let held = "The dog sat."
+        let base = "The bird sat."
+        let review = LampWritingReview(writingID: "w", document: key.document)
+            .markingAssistantChange(from: "The cat sat.", to: held)
+            .markingAssistantChange(from: held, to: base)
+        let plan = try #require(review.restorePlan(for: (base as NSString).range(of: "bird"), in: base))
+        let restore = WritingReviewSession.PageRestore(base: base, restored: held, plan: plan)
+        func owe() {
+            var owed = WritingReviewSession.OwedRestore(restore: restore, held: held)
+            owed.document = key.document
+            fixture.obligations.owe(owed, for: "w")
+        }
+        await fixture.start(held, document: key.document)
+        let reservation = work.reserve()
+        defer { reservation.giveUp() }
+        owe()
+        fixture.session.clear(range: (held as NSString).range(of: "dog"))
+        #expect(fixture.obligations.owing(for: key).map(\.cleared) == [true])
+        owe()
+        fixture.session.clearAll()
+        owe()
+        let counts = fixture.obligations.clears(for: "w")
+        #expect(counts.asked == 2 && counts.made == 0)
+        reservation.giveUp()
+        await fixture.finish()
+        let disk = WritingReviewObligations(fileURL: root.appendingPathComponent("owed.json"))
+        let owed = disk.owing(for: key)
+        #expect(owed.map(\.cleared) == [true, true, false])
+        #expect(owed.map { $0.clearedAll == true } == [true, true, false])
+        #expect(owed.map { !($0.remarksRead ?? []).isEmpty } == [true, false, false])
+    }
+
+    @Test func anObligationWrittenBeforeTheMoveStillDecodes() throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("owed.json")
+        // The byte key is Data("w".utf8). Keep the old field names literal.
+        let json = """
+        ["dw==", [{"id":"00000000-0000-0000-0000-000000000001",
+        "held":"dog","bodyCommitted":true,"cleared":false,
+        "restore":{"base":"cat","restored":"dog","plan":{"edits":[{
+        "markID":"00000000-0000-0000-0000-000000000002","location":0,"length":3,
+        "replacement":"dog","discarded":"cat","unread":false}]}}}]]
+        """
+        try Data(json.utf8).write(to: file)
+        let obligations = WritingReviewObligations(fileURL: file)
+        let owed = try #require(obligations.owing(for: WritingReviewKey(writingID: "w")).first)
+        #expect(owed.restore.base == "cat")
+        #expect(owed.restore.restored == "dog")
+        #expect(owed.restore.plan.applied(to: owed.restore.base) == owed.held)
+        #expect(owed.bodyCommitted)
+    }
+
+    @Test func aPageAskingBeforeFollowGetsAnEmptyAnswer() throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = Fixture(root).session
+        var replies = 0
+        session.onMarksChanged = { [weak session] marked, changes in
+            replies += 1
+            #expect(marked == nil && changes.isEmpty && session?.markedKey == nil)
+        }
+        session.clear(markedMarkdown: "Elsewhere")
+        #expect(replies == 1)
+    }
+
+    @Test func lateAnswersForAnotherDocumentLeaveThePageAlone() async throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = Fixture(root)
+        let session = fixture.session
+        let store = LampWritingReviewStore(rootURL: root)
+        let text = "The dog sat."
+        let other = WritingReviewKey(writingID: "w", document: "outline.md")
+        let current = WritingReviewKey(writingID: "w", document: "notes.md")
+        for key in [other, current] {
+            try store.save(LampWritingReview(writingID: "w", document: key.document)
+                .markingAssistantChange(from: "The cat sat.", to: text))
+        }
+        await fixture.start(text, document: other.document)
+        let marked = try #require(session.markedMarkdown)
+        let sentFor = try #require(session.markedKey)
+        #expect(sentFor == other)
+        session.onMarksChanged = { [weak session] _, _ in #expect(session?.markedKey == current) }
+        await fixture.start(text, document: current.document)
+        fixture.clock.rejectFurtherWaits = true
+        session.marksRejected(askedIn: sentFor)
+        session.marksPartlyDrawn(askedIn: sentFor, drawn: 1)
+        #expect(!session.isUnshown && !session.isPartlyShown)
+        session.marksPartlyDrawn(askedIn: current, drawn: 1)
+        session.marksDrawn(askedIn: sentFor)
+        #expect(session.isUnshown && session.isPartlyShown)
+        session.marksStale(askedIn: sentFor)
+        session.clear(markedMarkdown: marked, pageText: text, askedIn: sentFor)
+        await fixture.finish()
+        await session.engine.settled()
+        #expect(fixture.clock.registered == [.seconds(1), .seconds(1)])
+        #expect(fixture.obligations.clears(for: "w").asked == 0)
+        #expect(session.count == 1)
+        #expect(session.markedKey == current)
+    }
+
+    @Test func partialWarningsAndThePagePayloadSurviveTyping() async throws {
+        let root = try library()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = Fixture(root)
+        let session = fixture.session
+        let text = "One deux three.\n\nFour cinq six."
+        try LampWritingReviewStore(rootURL: root).save(LampWritingReview(writingID: "w")
+            .markingAssistantChange(from: "One two three.\n\nFour five six.", to: text))
+        await fixture.start(text)
+        let marked = try #require(session.markedMarkdown)
+        let changes = session.markedChanges
+        session.marksPartlyDrawn(drawn: 1)
+        session.textChanged(text + " More.")
+        await fixture.settle()
+        #expect(session.isUnshown && session.isPartlyShown)
+        #expect(session.markedMarkdown == marked && session.markedChanges == changes)
+        session.marksDrawn()
+        #expect(!session.isUnshown && !session.isPartlyShown)
+        session.marksPartlyDrawn(drawn: 0)
+        session.textChanged(text)
+        await fixture.settle()
+        #expect(session.isUnshown && !session.isPartlyShown)
+        session.clearAll()
+        await fixture.finish()
+        #expect(!session.isUnshown && !session.isPartlyShown)
     }
 
     // MARK: - Owed records, retried

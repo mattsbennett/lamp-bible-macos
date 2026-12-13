@@ -418,118 +418,61 @@ final class WritingReviewSession {
     /// they stand — which is the order the page finds its markers in.
     @ObservationIgnored private(set) var markedChanges: [LampWritingReview.Change?] = []
 
-    @ObservationIgnored private var writingID: String?
-    /// The document beside the writing whose marks these are, or nil for
-    /// the writing's own prose. The session follows whichever document the
-    /// editor has open.
-    @ObservationIgnored private var document: String?
-    /// What the session is following, for the holders that are keyed by it.
-    private var key: WritingReviewKey? {
-        writingID.map { WritingReviewKey(writingID: $0, document: document) }
+    @ObservationIgnored let engine: LampWritingReviewSession
+    private var key: WritingReviewKey? { engine.key }
+    var texts: [String] { engine.texts }
+
+    static let checkInterval = LampWritingReviewSession.checkInterval
+    static let settleDelay = LampWritingReviewSession.settleDelay
+
+    convenience init() {
+        self.init(work: WritingReviewWork.shared, texts: WritingReviewTexts.shared,
+                  obligations: { WritingReviewObligations.shared })
     }
-    @ObservationIgnored private var store: LampWritingReviewStore?
-    /// Where the records are, kept whether or not this session is reading
-    /// them: a restore made in one document is still owed its record when
-    /// the writer opens something that has none.
-    @ObservationIgnored private var libraryRoot: URL?
-    @ObservationIgnored private var review: LampWritingReview?
-    @ObservationIgnored private var text = ""
-    @ObservationIgnored private var fileDate: Date?
-    /// Whether the marks file has been read since the writing was followed:
-    /// the first read is drawn even when it finds nothing, so the agent is
-    /// told that nothing is marked.
-    @ObservationIgnored private var hasRead = false
-    @ObservationIgnored private var settleTask: Task<Void, Never>?
-    @ObservationIgnored private var drawGeneration = 0
-    /// Changes to each document's marks file being written. Its marks are
-    /// not drawn meanwhile: drawn from the record as it was before the
-    /// change, they put back on the page what a ✓ had just taken off, and
-    /// the change's own draw took it off again a second later (owner,
-    /// 2026-11-26). A draw asked for meanwhile waits for the last write.
-    @ObservationIgnored private var writesInFlight: [WritingReviewKey: Int] = [:]
-    /// A draw was asked for while a write was in flight.
-    @ObservationIgnored private var drawWaiting = false
-    /// Writes to the marks files begun, ever: a read that began before one
-    /// may have read the record from before it.
-    @ObservationIgnored private var writesBegun = 0
-    /// The page refused the last marks sent (its text was a moment ahead of
-    /// this one's), so the next draw sends them again.
-    @ObservationIgnored private var needsResend = false
-    /// The text a refused set of marks was last sent again for. Refused
-    /// again for the same text, they wait for the text to change rather
-    /// than going round every few hundred milliseconds.
-    @ObservationIgnored private var resentFor: String?
-    /// The texts this editor has held, newest last: what its clears and its
-    /// saves' carries take marks from.
-    @ObservationIgnored private(set) var texts: [String] = []
 
-    static let checkInterval: Duration = .seconds(1)
-    static let settleDelay: Duration = .milliseconds(300)
+    init(
+        work: LampWritingReviewWork, texts: LampWritingReviewTexts,
+        obligations: @escaping @MainActor () -> WritingReviewObligations,
+        sleep: @escaping LampWritingReviewSession.Sleep = { try await Task.sleep(for: $0) }
+    ) {
+        engine = LampWritingReviewSession(work: work, texts: texts, hold: {
+            LampPendingWrites.shared.begin()
+            return { LampPendingWrites.shared.end() }
+        }, clearing: { key, clear in
+            let obligations = obligations()
+            // The restores owed as the clear is made: the only ones it reads.
+            let owedNow = Set(obligations.owing(for: key).map(\.id))
+            obligations.wasCleared(for: key)
+            return { written in
+                // After the write to the writing's record, what the clear read of the
+                // marks its owed restores make again, which that record does not
+                // hold: one after another, so a keep can wait for them. Not for a
+                // clear whose write did not land: it read nothing in the writing.
+                obligations.clearing(key.writingID) {
+                    guard await written.value else { return }
+                    switch clear {
+                    case .passages(let range, let text):
+                        await obligations.read(range, in: text, for: key, among: owedNow)
+                    case .all:
+                        // That it read every mark is said once its write has landed: a Mark
+                        // All that did not land read nothing in the writing, and must not be
+                        // taken to have read the marks a copy holds.
+                        obligations.markedAll(for: key, among: owedNow)
+                    }
+                }
+            }
+        }, sleep: sleep)
+        engine.onShown = { [weak self] in self?.publish($0) }
+    }
 
-    /// Keeps the writing's marks current until the task is cancelled: the
-    /// editor's `.task(id:)`, keyed on the writing and on whether marks are
-    /// shown at all. Shown off, everything is cleared and nothing is read.
-    /// `hasMarks` false is a file that is none of the writing's
-    /// documents — one opened by hand from a subdirectory — which is not
-    /// the same as marks being turned off. Marks off still holds the
-    /// texts, so an edit made while they were hidden is carried back to
-    /// them when they return; a file that is nothing of the writing's
-    /// must leave no trace at all, or its words are offered as a source
-    /// when the writing's own marks are carried.
     func follow(
         writingID: String, document: String? = nil, text: String,
         libraryRootURL: URL, isShown: Bool, hasMarks: Bool = true
     ) async {
-        // Nothing drawn for what was followed before may land now.
-        settleTask?.cancel()
-        drawGeneration += 1
-        // The texts held are kept while the same thing is followed (marks
-        // turned off and on again): an edit made meanwhile is carried from
-        // them back to the marks. A different document is a different set
-        // of marks made of different words, so nothing carries across.
-        if self.writingID != writingID || self.document != document { texts = [] }
-        self.writingID = writingID
-        self.document = document
-        // Before the guard: a restore owed in a document must be
-        // recordable while the writer has something open that has none,
-        // and that must not depend on a previous follow having set it.
-        libraryRoot = libraryRootURL
-        guard hasMarks else {
-            self.text = text
-            review = nil
-            fileDate = nil
-            hasRead = false
-            needsResend = false
-            resentFor = nil
-            store = nil
-            publish(
-                ranges: [], count: 0, restorable: [], marked: nil, changes: [],
-                note: nil, sendsMarks: true
-            )
-            return
-        }
-        self.text = text
-        remember(text)
-        review = nil
-        fileDate = nil
-        hasRead = false
-        needsResend = false
-        resentFor = nil
-        store = isShown ? LampWritingReviewStore(rootURL: libraryRootURL) : nil
-        publish(
-            ranges: [], count: 0, restorable: [], marked: nil, changes: [],
-            note: isShown ? WritingChatTurns.unreadReviewNote : nil, sendsMarks: true
-        )
-        guard isShown else { return }
-        while !Task.isCancelled {
-            await reloadIfMoved()
-            try? await Task.sleep(for: Self.checkInterval)
-        }
+        await engine.follow(writingID: writingID, document: document, text: text,
+                            libraryRootURL: libraryRootURL, isShown: isShown, hasMarks: hasMarks)
     }
 
-    /// The writing's text moved: what to draw is worked out again once it
-    /// settles. The visual page is not sent the marks again for it, unless
-    /// it refused the last ones.
     func textChanged(_ text: String) {
         // A new text is a new question. The page may well take the
         // marks for it, and until it has answered there is nothing to
@@ -539,15 +482,10 @@ final class WritingReviewSession {
         //
         // Not where only some were drawn: the page keeps those through
         // typing and is not asked again, so the rest are still missing.
-        if isUnshown, !isUnplaceable, text != self.text { isUnshown = false }
-        guard text != self.text else { return }
-        self.text = text
-        guard review != nil else { return }
-        scheduleDraw()
+        if isUnshown, !isUnplaceable, text != engine.text { isUnshown = false }
+        engine.textChanged(text)
     }
 
-    /// The page could not place the marks it was sent: its text was not
-    /// this one. They go again once the text settles.
     /// The page would not draw the marks it was sent.
     ///
     /// `askedIn` is what it was sent for. The page answers after a turn
@@ -556,7 +494,6 @@ final class WritingReviewSession {
     /// notes, which may be perfectly well marked.
     func marksRejected(askedIn: WritingReviewKey? = nil) {
         if let askedIn, askedIn != key { return }
-        needsResend = true
         // Said on the first refusal, not the second.
         //
         // A refusal schedules another draw, and that draw makes the
@@ -571,21 +508,12 @@ final class WritingReviewSession {
         if !isUnshown, count > 0 { isUnshown = true }
         if isPartlyShown { isPartlyShown = false }
         isUnplaceable = false
-        guard resentFor != text else { return }
-        resentFor = text
-        scheduleDraw()
+        engine.marksRejected()
     }
 
-    /// An undo or a redo in the page changed what its marks describe, and
-    /// may have taken them all off: they are drawn again, every time. Not
-    /// a refusal, so neither warned of nor held back by `resentFor`, which
-    /// keeps a page that refuses one text from being sent it for ever. The
-    /// same text can come back by one undo and go again by its redo, and
-    /// each wants its marks.
     func marksStale(askedIn: WritingReviewKey? = nil) {
         if let askedIn, askedIn != key { return }
-        needsResend = true
-        scheduleDraw()
+        engine.marksStale()
     }
 
     /// The page drew them, so there is nothing to warn about.
@@ -613,349 +541,48 @@ final class WritingReviewSession {
         isUnplaceable = count > 0
     }
 
-    /// Something else wants the marks sent again — a restore the page
-    /// refused, whose marks it may no longer agree with. Not a sign
-    /// that the marks cannot be drawn: they may be on the screen as
-    /// this is called, and refusing an edit says nothing about them.
     func marksNeedResend() {
-        needsResend = true
-        guard resentFor != text else { return }
-        resentFor = text
-        scheduleDraw()
+        engine.marksNeedResend()
     }
 
-    // MARK: - Clearing
-
-    /// Clears what of the marks `range` of the writing covers. A caret with
-    /// nothing selected clears the mark it stands in.
-    ///
-    /// The marks are carried to the text as it is now first: typed into
-    /// since they were read, a marked passage would otherwise not be found
-    /// and the clear would do nothing.
     func clear(range: NSRange) {
-        clear(range: range, in: text)
+        engine.clear(range: range)
     }
 
-    /// Made in `text` with the marks carried there, changing only the marks
-    /// it touches: `text` can be a moment behind the latest marks (the
-    /// page's, pressed before a turn's draft reached it), and carried whole
-    /// into it, a mark with no words there would be retired by a clear of
-    /// some other passage.
-    private func clear(range: NSRange, in text: String, drawsAnyway: Bool = false, wholeBlock: Bool = false) {
-        guard let writingID else { return }
-        remember(text)
-        let known = texts
-        // Reaching back over a line's own block syntax where the range
-        // begins just after it. Not outward over emphasis delimiters:
-        // see the note on the other call site. a change to that syntax alone is drawn
-        // as a point after it while the mark sits on it, so a clear
-        // from that point touches nothing and the writer watches the
-        // mark stay (core's `takingInSyntax`).
-        //
-        // A block's own ✓ asks for the block's words, which the page draws
-        // apart from its line's syntax: it reaches to the line's ends over
-        // that syntax, a footnote's `[^1]:` and the emphasis the words open
-        // and close with among it, or a passage running through the label
-        // kept a sliver no ✓ could clear (owner, 2026-11-26). A selection
-        // never reaches: see `restoring(_:in:)` on why.
-        let asked = wholeBlock
-            ? LampWritingReviewMarkdown.wholeBlock(range, of: text)
-            : LampWritingReviewMarkdown.takingInSyntax(range, of: text)
-        // The restores owed as the clear is made: the only ones it reads.
-        let owedNow = key.map { Set(WritingReviewObligations.shared.owing(for: $0).map(\.id)) } ?? []
-        if let key { WritingReviewObligations.shared.wasCleared(for: key) }
-        let landed = Landed()
-        let written = change(drawsAnyway: drawsAnyway, { $0.clearing(asked, in: text, carryingFrom: known) }) {
-            landed.value = $0
-        }
-        guard let key else { return }
-        // After the write to the writing's record, what the clear read of the
-        // marks its owed restores make again, which that record does not
-        // hold: one after another, so a keep can wait for them. Not for a
-        // clear whose write did not land: it read nothing in the writing.
-        WritingReviewObligations.shared.clearing(writingID) {
-            await written?.value
-            guard landed.value else { return }
-            await WritingReviewObligations.shared.read(asked, in: text, for: key, among: owedNow)
-        }
-    }
-
-    /// Clears the range the visual page marked in the Markdown it sent.
-    ///
-    /// Where that is the writing as held here, give or take spelling, the
-    /// clear is made in it. Otherwise the page was ahead or behind (typed
-    /// into within the settle before its text is reported, or pressed
-    /// before a turn's draft reached it), and the clear is made in the
-    /// page's own text, `pageText`, which it sends unmarked beside the
-    /// marked: that text is then known, so the next draw and save carry the
-    /// clear on from it. Never held back for a text typing may already have
-    /// passed.
-    ///
-    /// Never made in the marked Markdown with its markers taken out: a
-    /// marker can change how the page writes what is round it (inside an
-    /// autolink, `<url>` becomes `[url](url)`), so that is text the page
-    /// never held. A page that sends no text of its own clears only where
-    /// it matches the writing here.
     /// `askedIn` is the document the page was asked about. The page
     /// answers after a turn of its own, and the writer can open another
     /// meanwhile: an answer let through then clears a passage of a file
     /// nobody touched, which matching the text does not catch — two
     /// documents can begin with the same words.
-    ///
-    /// The page takes the block's marks off as it is pressed, before this
-    /// answers, so it is always answered with the marks drawn again: where
-    /// the record comes back unchanged, the write fails, or the range
-    /// cannot be placed, nothing else would put back what the page took off.
-    ///
-    /// `wholeBlock` is a block's own ✓, as against a selection.
     func clear(
         markedMarkdown marked: String, pageText: String? = nil, askedIn: WritingReviewKey? = nil,
         wholeBlock: Bool = false
     ) {
         if let askedIn, askedIn != key { return }
-        if let range = LampWritingReview.markedRange(in: marked, of: text) {
-            clear(range: range, in: text, drawsAnyway: true, wholeBlock: wholeBlock)
-        } else if let pageText, let range = LampWritingReview.markedRange(in: marked, of: pageText) {
-            clear(range: range, in: pageText, drawsAnyway: true, wholeBlock: wholeBlock)
-        } else {
-            draw(sendsMarks: true)
-        }
+        engine.clear(markedMarkdown: marked, pageText: pageText, wholeBlock: wholeBlock)
     }
 
-    func clearAll() {
-        // The restores owed as Mark All is pressed: the only ones it reads.
-        let owedNow = key.map { Set(WritingReviewObligations.shared.owing(for: $0).map(\.id)) } ?? []
-        if let key { WritingReviewObligations.shared.wasCleared(for: key) }
-        let landed = Landed()
-        let written = change({ $0.clearingAll() }) { landed.value = $0 }
-        guard let writingID else { return }
-        // That it read every mark is said once its write has landed: a Mark
-        // All that did not land read nothing in the writing, and must not be
-        // taken to have read the marks a copy holds.
-        WritingReviewObligations.shared.clearing(writingID) { [key] in
-            await written?.value
-            guard landed.value, let key else { return }
-            WritingReviewObligations.shared.markedAll(for: key, among: owedNow)
-        }
-    }
+    func clearAll() { engine.clearAll() }
 
-    // MARK: - Putting a wording back
-
-    /// The restore `range` of the writing asks for, or nil where it cannot
-    /// be made exactly: every marked passage it touches whole, and nothing
-    /// unless all of them can be put back.
-    ///
-    /// Worked out here rather than taken from `restorable` so that the
-    /// refusal is the record's own: a selection holding one passage the
-    /// writer has typed into is refused, and that is not a thing the drawn
-    /// list can say, holding only what can be put back.
-    ///
-    /// Worked out off the main actor: it carries the marks into `text`,
-    /// which compares whole drafts, and on a long writing that was the
-    /// better part of a second each time the writer asked. Nil where the
-    /// record changed meanwhile — a clear landed, say — so that the answer
-    /// is about marks that are no longer these.
     func restoring(_ range: NSRange, in text: String? = nil) async -> LampWritingReview.RestoreOutcome? {
-        let text = text ?? self.text
-        guard let review else { return .nothingTouched }
-        let texts = texts
-        let outcome = await Task.detached(priority: .userInitiated) {
-            Self.restoring(range, in: text, review: review, texts: texts)
-        }.value
-        return self.review == review ? outcome : nil
+        await engine.restoring(range, in: text)
     }
 
-    private nonisolated static func restoring(
-        _ range: NSRange, in text: String, review: LampWritingReview, texts: [String]
-    ) -> LampWritingReview.RestoreOutcome {
-        // The same reach back over a line's block syntax as a clear's.
-        //
-        // Not outward over emphasis delimiters. What the assistant
-        // changed to make `red dog` bold is the two runs of `**`, so a
-        // selection of the words does not cover them and the marks on
-        // them stay — a sliver a second clear or a caret clear
-        // removes. That is the small cost.
-        //
-        // Reaching for them cost more. Six rounds of the iOS session's
-        // codex found six ways a hand-written pairing takes in a
-        // delimiter belonging to a word the writer never selected,
-        // which partly clears that word's mark and leaves its change
-        // unrestorable: a run that merely matches, a literal run in a
-        // code span, an escaped run, a caret, a list bullet, and a
-        // nested emphasis. Each fix was one case narrower than the
-        // problem.
-        //
-        // The rule behind all of them is CommonMark's delimiter-run
-        // algorithm — flanking runs and the emphasis-processing pass —
-        // which is what the editor page itself follows, through
-        // markdown-it, and so what decides what the writer sees as
-        // bold. Matching it means parsing with cmark, or porting that
-        // pass faithfully and testing against the spec's own emphasis
-        // examples. Until one of those is done, this reaches only for
-        // block syntax. Do not add emphasis back by hand.
-        let asked = LampWritingReviewMarkdown.takingInSyntax(range, of: text)
-        // Planned against the marks carried into `text`, as drawing
-        // carries them. Against the stored record a restore can put words
-        // back in the wrong place: a mark whose own words the writer has
-        // typed into is not found where it stands, and the same words
-        // standing somewhere else — an untouched sentence that happens to
-        // repeat them — are found instead, where they pass the digest and
-        // are replaced. The carry is what ties a mark to its own place.
-        return review.carryingToText(text, from: texts).restoring(asked, in: text)
-    }
-
-    /// Records a restore the editor's own surface has just made, the text
-    /// going from what it held to `restored`.
-    ///
-    /// The surface makes the edits, not this: in the visual page they are a
-    /// transaction of its own, so the writer's ⌘Z takes them back, and in
-    /// the Markdown view they are the text view's edit for the same reason.
     func restored(_ plan: LampWritingReview.RestorePlan, in from: String, to restored: String) {
-        guard writingID != nil else { return }
-        remember(from)
-        remember(restored)
-        text = restored
-        let known = texts
-        change { $0.restoringWording(plan, from: from, to: restored, carryingFrom: known) }
+        engine.restored(plan, in: from, to: restored)
     }
 
-    /// A restore the visual page has asked for: the Markdown it sent with
-    /// markers at the edges of the passage, and its own text beside it.
-    ///
-    /// Worked out and handed back rather than recorded, because the page
-    /// makes the edit — as one transaction of its own, so the writer's ⌘Z
-    /// takes it back — and it may refuse. Recorded by `recordRestore` once
-    /// the page says what it now holds.
-    ///
-    /// The page's own text is tried first: it is the text the press was
-    /// made in. A page that sends none is answered against the writing as
-    /// held here.
-    ///
-    /// By id rather than by a range of text: the page widens a range to a
-    /// whole link when it writes its markers, so two changes inside one
-    /// link label came back under the first one's button.
-    ///
-    /// Off the main actor: carrying the marks into the page's text and
-    /// planning reads every mark, a quarter of a second on a long writing,
-    /// and on the main actor that held the whole window still after the
-    /// press. Worked out from the record and texts as they stand when it is
-    /// asked; the page makes the edit only if it still holds `base`.
     func pageRestore(ids: String, pageText: String?) async -> PageRestore? {
-        guard let review else { return nil }
-        let text = text
-        let texts = texts
-        return await Task.detached(priority: .userInitiated) {
-            Self.pageRestore(ids: ids, pageText: pageText, review: review, text: text, texts: texts)
-        }.value
+        await engine.pageRestore(ids: ids, pageText: pageText)
     }
 
-    private nonisolated static func pageRestore(
-        ids: String, pageText: String?, review: LampWritingReview, text: String, texts: [String]
-    ) -> PageRestore? {
-        let wanted = Set(ids.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
-        guard !wanted.isEmpty else { return nil }
-        // The marks carried into a text, as drawing carries them (`restoring`).
-        func live(in text: String) -> LampWritingReview { review.carryingToText(text, from: texts) }
-        // The page's own text first, since a plan made in it needs no
-        // carrying at all.
-        if let pageText, case .plan(let plan) = live(in: pageText).restoring(marks: wanted, in: pageText) {
-            return PageRestore(base: pageText, restored: plan.applied(to: pageText), plan: plan)
-        }
-        guard case .plan(let plan) = live(in: text).restoring(marks: wanted, in: text)
-        else { return nil }
-        // Then the writing as it is held, carried into the page's own
-        // spelling of it.
-        //
-        // The page writes its own Markdown — `*firmly*` where the file
-        // says `_firmly_` — and carrying marks into that text reads the
-        // difference as the writer's edits, so no plan is made there.
-        // Sent as the file spells it, the page rightly refuses an edit
-        // against text it is not holding, and a passage nobody has
-        // touched cannot be put back at all. This was written to run
-        // after the plan in the file failed, which is never: the file's
-        // plan is exactly what succeeds in that case.
-        if let pageText, let carried = plan.carried(from: text, to: pageText) {
-            return PageRestore(
-                base: pageText, restored: carried.applied(to: pageText), plan: carried
-            )
-        }
-        return PageRestore(base: text, restored: plan.applied(to: text), plan: plan)
-    }
-
-    /// A restore the page has made, recorded against the text it now holds.
-    ///
-    /// `held` is the page's own Markdown afterwards, not what the plan
-    /// worked out: the page writes its own spelling, and a word of it may
-    /// come back another way. Only the marks put back change either way.
-    /// `for` is what the restore was made in, which is not always what
-    /// this session is following now: the proof of a restore is worked
-    /// out off the main actor, and the writer can open another document
-    /// while it runs. Written through the session regardless, the
-    /// outline's restorations and marks would land in the notes.
     func recordRestore(
         _ restore: PageRestore, held: String, for key: WritingReviewKey,
         only marks: Set<UUID>? = nil,
         remarkingUnread: Bool = true, then: @escaping (Bool) -> Void = { _ in }
     ) {
-        guard key != self.key else {
-            guard store != nil else { return then(false) }
-            return recordRestoreHere(
-                restore, held: held, only: marks, remarkingUnread: remarkingUnread, then: then
-            )
-        }
-        do {
-            // Something else is open. The record is written straight to
-            // its own file, off the actor as `change` does, and nothing
-            // of this session's state is touched: none of it is that
-            // document's.
-            //
-            // Its own store, not this session's, which is nil whenever
-            // the writer has something open that has no marks at all. A
-            // restore already made is owed its record whatever they look
-            // at next, and nothing else would come back for it.
-            guard let root = libraryRoot else { return then(false) }
-            let store = LampWritingReviewStore(rootURL: root)
-            let known = WritingReviewTexts.shared.known(for: key)
-            WritingReviewTexts.shared.remember(restore.base, for: key)
-            WritingReviewTexts.shared.remember(held, for: key)
-            LampPendingWrites.shared.begin()
-            let write = WritingReviewWork.shared.writing(document: key.document) {
-                try? store.update(writingID: key.writingID, document: key.document) {
-                    $0.restoringWording(
-                        restore.plan, from: restore.base, to: held, only: marks,
-                        remarkingUnread: remarkingUnread, carryingFrom: known
-                    )
-                }
-            }
-            Task {
-                let written = await write.value
-                LampPendingWrites.shared.end()
-                then(written != nil)
-            }
-            return
-        }
-    }
-
-    /// The same for the document this session is following, which can use
-    /// everything it holds.
-    private func recordRestoreHere(
-        _ restore: PageRestore, held: String, only marks: Set<UUID>?,
-        remarkingUnread: Bool, then: @escaping (Bool) -> Void
-    ) {
-        remember(restore.base)
-        remember(held)
-        // Not `text = held`: this runs after the writing was saved, and
-        // the writer may have typed since. Setting it back would draw the
-        // marks in a text nobody is holding, and tell the assistant about
-        // that one. The editor reports its text as it settles.
-        let known = texts
-        change(
-            { $0.restoringWording(
-                restore.plan, from: restore.base, to: held, only: marks,
-                remarkingUnread: remarkingUnread, carryingFrom: known
-            ) },
-            then: then
-        )
+        engine.recordRestore(restore, held: held, for: key, only: marks,
+                             remarkingUnread: remarkingUnread, then: then)
     }
 
     /// The record a copy of a writing's edits is filed with: the writing's
@@ -1093,9 +720,6 @@ final class WritingReviewSession {
         return (carried, waiting, dormant)
     }
 
-    /// Whether a write landed, said by `change` after it returns its task.
-    private final class Landed { var value = false }
-
     /// A clearance worked out in the writing's own text (`owed.held`, whose
     /// picture links name the writing), rewritten for the copy's: its words
     /// and their context relinked, its place moved by what relinking
@@ -1217,226 +841,27 @@ final class WritingReviewSession {
         }
     }
 
-    /// A restore worked out for the page, before the page has made it.
-    struct PageRestore: Codable {
-        let base: String
-        let restored: String
-        let plan: LampWritingReview.RestorePlan
-    }
+    typealias PageRestore = LampWritingReviewSession.PageRestore
 
-    // MARK: - Internals
-
-    /// A text the editor is about to hold, an assistant's draft it takes
-    /// in: remembered at once rather than as the text settles, since the
-    /// writer may type into it first.
-    func holds(_ text: String) {
-        remember(text)
-    }
-
-    /// Remembers a text this editor holds, here and among every window's.
-    private func remember(_ text: String) {
-        guard let writingID else { return }
-        WritingReviewTexts.shared.remember(
-            text, for: WritingReviewKey(writingID: writingID, document: document)
-        )
-        guard texts.last != text else { return }
-        texts.append(text)
-        texts = Array(texts.suffix(WritingReviewTexts.kept))
-    }
-
-    /// Changes the marks file off the main actor — another writer can hold
-    /// its lock for as long as a long manuscript takes to compare — and
-    /// takes up what was written, with the file's date read under the same
-    /// lock. Counted as a pending write, so quitting waits for a clear.
-    /// `drawsAnyway` draws the marks again and sends them however the write
-    /// goes, for a change the page has already shown (`clear(markedMarkdown:)`).
-    @discardableResult
-    private func change(
-        drawsAnyway: Bool = false,
-        _ edit: @escaping @Sendable (LampWritingReview) -> LampWritingReview,
-        then: @escaping (Bool) -> Void = { _ in }
-    ) -> Task<Void, Never>? {
-        guard let store, let writingID else {
-            then(false)
-            return nil
-        }
-        let document = document
-        let place = WritingReviewKey(writingID: writingID, document: document)
-        LampPendingWrites.shared.begin()
-        // A draw already being worked out read the record before this
-        // change: it is dropped, and one is owed in its place once the write
-        // lands, whether or not the write changes anything. The marks it
-        // was to send go with that one.
-        writesInFlight[place, default: 0] += 1
-        writesBegun += 1
-        drawGeneration += 1
-        drawWaiting = true
-        let write = WritingReviewWork.shared.writing(document: document) {
-            try? store.updating(writingID: writingID, document: document, edit)
-        }
-        return Task { [weak self] in
-            let written = await write.value
-            LampPendingWrites.shared.end()
-            // Said either way, and said here: the caller may be waiting to
-            // tell the writer that the writing took their restore and the
-            // marks file would not.
-            then(written != nil)
-            guard let self else { return }
-            self.writesInFlight[place, default: 1] -= 1
-            if self.writesInFlight[place] == 0 { self.writesInFlight[place] = nil }
-            // The draw that waited, once the last write has landed, if what
-            // follows did not draw already.
-            defer {
-                if self.drawWaiting, let key = self.key, self.writesInFlight[key] == nil {
-                    self.draw(sendsMarks: false)
-                }
-            }
-            // Not for a writing or document left since, nor once marks
-            // were turned off.
-            guard self.writingID == writingID,
-                  self.document == document, self.store != nil
-            else { return }
-            guard let written else {
-                if drawsAnyway { self.draw(sendsMarks: true) }
-                return
-            }
-            self.apply(written.review, date: written.modified, drawsAnyway: drawsAnyway)
-        }
-    }
-
-    /// Reads the marks file again if its date has moved since it was last
-    /// read: the record and its date together, under the file's lock, so a
-    /// write can never be taken for the one before it. Off the main actor,
-    /// for the same reason as `change`.
-    private func reloadIfMoved() async {
-        guard let store, let writingID else { return }
-        let document = document
-        let place = WritingReviewKey(writingID: writingID, document: document)
-        // Not while a write is being made: the read could take the record
-        // from before it and be taken up after it. The next look reads.
-        guard writesInFlight[place] == nil else { return }
-        let begun = writesBegun
-        let read = await Task.detached(priority: .utility) {
-            try? store.snapshot(writingID: writingID, document: document)
-        }.value
-        guard self.writingID == writingID, self.document == document, !Task.isCancelled
-        else { return }
-        // Not a read that a write of this session's began during, or is still
-        // being made across: it can hold the record from before the write,
-        // with a date other than the one the write left, and taken up it put
-        // back a mark a ✓ had just cleared. The next look reads again.
-        guard writesBegun == begun, writesInFlight[place] == nil else { return }
-        guard let read else {
-            // Unreadable now, though it was read before: the agent is told
-            // so rather than what was read then, until a read succeeds.
-            hasRead = false
-            if agentNote != nil, agentNote != WritingChatTurns.unreadReviewNote {
-                agentNote = WritingChatTurns.unreadReviewNote
-            }
-            return
-        }
-        guard read.modified != fileDate || !hasRead else { return }
-        apply(read.modified == nil ? nil : read.review, date: read.modified)
-    }
-
-    private func apply(_ review: LampWritingReview?, date: Date?, drawsAnyway: Bool = false) {
-        fileDate = date
-        let isFirstRead = !hasRead
-        hasRead = true
-        guard review != self.review || isFirstRead || drawsAnyway else { return }
-        self.review = review
-        draw(sendsMarks: true)
-    }
-
-    private func scheduleDraw() {
-        settleTask?.cancel()
-        settleTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.settleDelay)
-            guard !Task.isCancelled, let self else { return }
-            self.remember(self.text)
-            // Sent too while none are shown but some stand: marks that placed
-            // nowhere in the text before (a newer body arrived) may place in
-            // this one.
-            let unplaced = self.markedMarkdown == nil && !(self.review?.isEmpty ?? true)
-            self.draw(sendsMarks: self.needsResend || unplaced)
-        }
-    }
-
-    private func draw(sendsMarks asked: Bool) {
-        // Owed until a draw that sends them lands: a later draw supersedes
-        // this one (a typing settle while it is worked out), and the marks
-        // it was to send are then that draw's to send.
-        if asked { needsResend = true }
-        if let key, writesInFlight[key, default: 0] > 0 {
-            drawWaiting = true
-            return
-        }
-        drawWaiting = false
-        drawGeneration += 1
-        let generation = drawGeneration
-        let sendsMarks = needsResend
-        guard let review, !review.isEmpty else {
-            needsResend = false
-            publish(
-                ranges: [], count: 0, restorable: [], marked: nil, changes: [],
-                note: noteForAgent(ranges: []), sendsMarks: sendsMarks
-            )
-            return
-        }
-        let text = self.text
-        // Drawn from the marks carried into the text as it is now, each from
-        // the text it is anchored in: typed into since they were saved, a
-        // marked passage would otherwise be found nowhere, and not counted,
-        // until the next save carries it.
-        let known = key.map { WritingReviewTexts.shared.known(for: $0) } ?? []
-        Task { [weak self] in
-            let drawn = await Task.detached(priority: .userInitiated) {
-                let live = review.carryingToText(text, from: known)
-                // Everything drawn, from one finding of the marks, each
-                // piece anchored in this text first so it is placed at a
-                // look: asked one by one, each found every mark again, and
-                // on a writing gone over many times a clear took seconds to
-                // show.
-                let drawing = live.drawing(in: text, forPlacing: sendsMarks)
-                // The page places the marks by where it writes each
-                // character of its document (its review-trace.js), each
-                // passage carrying its own place, which pairs it with its
-                // change whatever order the page finds them in.
-                let placed = drawing.markedMarkdown.map { LampWritingReviewMarkdown.drawable($0) }
-                return (
-                    drawing.ranges,
-                    // Passages as drawn, not marks: see `passageCount`.
-                    drawing.passageCount,
-                    placed,
-                    drawing.restorable,
-                    drawing.changes
-                )
-            }.value
-            guard let self, self.drawGeneration == generation else { return }
-            if sendsMarks { self.needsResend = false }
-            self.publish(
-                ranges: drawn.0, count: drawn.1, restorable: drawn.3, marked: drawn.2,
-                changes: drawn.4, note: self.noteForAgent(ranges: drawn.0, in: text),
-                sendsMarks: sendsMarks
-            )
-        }
-    }
+    func holds(_ text: String) { engine.holds(text) }
 
     /// The note for what is drawn, as the session stands: nothing once marks
     /// are off, though a draw asked for before (a rejection the page sends
     /// late) still lands; unread until the file has been read.
-    private func noteForAgent(ranges: [NSRange], in text: String? = nil) -> String? {
-        guard store != nil else { return nil }
-        guard hasRead else { return WritingChatTurns.unreadReviewNote }
-        return WritingChatTurns.reviewNote(
-            ranges: ranges, in: text ?? self.text, restorations: review?.restorations ?? []
-        )
+    private func noteForAgent(_ shown: LampWritingReviewSession.Shown) -> String? {
+        switch shown.status {
+        case .off: return nil
+        case .unread: return WritingChatTurns.unreadReviewNote
+        case .read:
+            return WritingChatTurns.reviewNote(
+                ranges: shown.ranges, in: shown.text, restorations: shown.restorations
+            )
+        }
     }
 
-    private func publish(
-        ranges: [NSRange], count: Int, restorable: [LampWritingReview.Restorable],
-        marked: String?, changes: [LampWritingReview.Change?], note: String?, sendsMarks: Bool
-    ) {
+    private func publish(_ shown: LampWritingReviewSession.Shown) {
+        let (ranges, count, restorable) = (shown.ranges, shown.count, shown.restorable)
+        let note = noteForAgent(shown)
         if self.ranges != ranges { self.ranges = ranges }
         // Nothing marked at all: there is nothing that could not be
         // shown. Anything else waits for the page to say it drew them.
@@ -1449,11 +874,11 @@ final class WritingReviewSession {
         if hasMarks != (count > 0) { hasMarks = count > 0 }
         if self.restorable != restorable { self.restorable = restorable }
         if agentNote != note { agentNote = note }
-        if sendsMarks {
-            markedMarkdown = marked
-            markedChanges = changes
-            markedKey = key
-            onMarksChanged?(marked, changes)
+        if let delivery = shown.delivery {
+            markedMarkdown = delivery.markedMarkdown
+            markedChanges = delivery.changes
+            markedKey = shown.place
+            onMarksChanged?(delivery.markedMarkdown, delivery.changes)
         }
     }
 }
