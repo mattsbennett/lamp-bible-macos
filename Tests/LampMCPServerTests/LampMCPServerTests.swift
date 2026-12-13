@@ -25,7 +25,7 @@ struct LampMCPServerTests {
     /// `write_writing_draft` existed.
     @Test func onlyTheWriteToolsSayTheyWrite() {
         let all = LampMCPToolCatalog.tools(workspace: true)
-        #expect(LampMCPToolCatalog.tools.count == 18)
+        #expect(LampMCPToolCatalog.tools.count == 19)
         #expect(LampMCPToolCatalog.deckTools(workspace: false).count == 5)
         #expect(LampMCPToolCatalog.deckTools(workspace: true).count == 5)
         #expect(LampMCPToolCatalog.animationTools.count == 3)
@@ -39,7 +39,7 @@ struct LampMCPServerTests {
         #expect(LampMCPToolCatalog.writingImportTools.count == 3)
         // Both read-only: chats are read, never changed.
         #expect(LampMCPToolCatalog.chatTools.count == 2)
-        #expect(all.count == 37)
+        #expect(all.count == 38)
         #expect(Set(all.map(\.name)).count == all.count)
 
         // import_writings asks Lamp to show files for review, and what the
@@ -330,6 +330,15 @@ struct LampMCPServerTests {
         )
         let response = try await handler.call(name: tool, arguments: arguments)
         #expect(response.structuredContent?.objectValue != nil, "\(tool) must answer with an object")
+    }
+
+    @Test func dictionaryArticleTakesAModuleAndKeyAndAnOptionalCursor() throws {
+        let tool = try #require(LampMCPToolCatalog.tools.first { $0.name == "read_dictionary_article" })
+        let schema = try #require(tool.inputSchema.objectValue)
+        let properties = try #require(schema["properties"]?.objectValue)
+        #expect(Set(properties.keys) == ["module_id", "key", "from"])
+        #expect(properties.values.allSatisfy { $0.objectValue?["type"]?.stringValue == "string" })
+        #expect(schema["required"]?.arrayValue?.compactMap(\.stringValue).sorted() == ["key", "module_id"])
     }
 
     /// Antigravity's permission rule allows Lamp's tools by exact name, so

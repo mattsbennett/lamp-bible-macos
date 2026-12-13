@@ -189,6 +189,15 @@ public actor LampMCPToolHandler {
                 moduleIDs: stringSet(arguments["module_ids"])
             ))
 
+        case "read_dictionary_article":
+            return try result(try await library.readDictionaryArticle(
+                moduleID: try requiredString("module_id", in: arguments),
+                key: try requiredString("key", in: arguments),
+                from: arguments["from"]?.stringValue.flatMap {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+                }
+            ))
+
         case "analyze_strongs":
             return try result(try await library.analyzeStrongs(
                 key: try requiredString("key", in: arguments),

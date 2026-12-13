@@ -37,6 +37,54 @@ struct StudyLanguageEvidenceTests {
             .map { try #require($0.objectValue) }
     }
 
+    private func articleHandler(in root: URL) async throws -> LampMCPToolHandler {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("../lamp-bible-core/Schemas/lexicon_article_example.json")
+        let json = try String(contentsOf: source, encoding: .utf8)
+            .replacingOccurrences(of: "A. Writer\"", with: String(repeating: "Writer ", count: 90) + "\"")
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        try await install(json, id: "example-articles", root: root, library: library)
+        let agent = LampAgentLibrary(library: library, policy: .init(maximumItemCharacters: 1_000))
+        return LampMCPToolHandler(library: agent, applicationSupportURL: nil)
+    }
+
+    @Test(arguments: [Value.null, .string(""), .string(" \t\n")])
+    func blankArticleCursorReturnsTheFirstPage(from: Value) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handler = try await articleHandler(in: root)
+        let response = try await handler.call(name: "read_dictionary_article", arguments: [
+            "module_id": .string("example-articles"), "key": .string("synagogue"), "from": from,
+        ])
+        let page = try #require(response.structuredContent?.objectValue)
+        #expect(page["headings"] != nil && page["next"] != nil)
+    }
+
+    @Test func aLibraryHitOpensAndContinuesItsArticle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let handler = try await articleHandler(in: root)
+        let hits = try await rows("search_library", ["query": .string("Nazareth")], handler: handler)
+        let hit = try #require(hits.first)
+        var arguments = ["module_id": try #require(hit["moduleID"]), "key": try #require(hit["entryKey"])]
+        let first = try await handler.call(name: "read_dictionary_article", arguments: arguments)
+        guard case .text(let text, _, _) = first.content.first else {
+            Issue.record("Expected the article as text")
+            return
+        }
+        #expect(text.utf16.count <= 1_000)
+        let page = try #require(first.structuredContent?.objectValue)
+        #expect(page["title"]?.stringValue == "Synagogue")
+        #expect(page["headings"]?.arrayValue?.first?.objectValue?["title"]?.stringValue == "Reading and Teaching")
+        arguments["from"] = try #require(page["next"])
+        let second = try await handler.call(name: "read_dictionary_article", arguments: arguments)
+        let end = try #require(second.structuredContent?.objectValue)
+        #expect(end["parts"]?.arrayValue?.last?.objectValue?["text"]?.stringValue?.contains("Writer Writer") == true)
+        #expect(end["headings"] == nil && end["next"] == nil)
+    }
+
     @Test func extendedKeysAndUnnumberedHebrewRemainReachableThroughTheStudyTools() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("lamp-study-evidence-\(UUID().uuidString)")

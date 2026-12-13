@@ -46,6 +46,12 @@ struct SolaScripturaGuardrailTests {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    @Test func dictionaryArticlesCanBeFoundAndContinued() throws {
+        let text = try instructions()
+        #expect(text.contains("`entryKey` or an entry with `hasArticle`"))
+        #expect(text.contains("`read_dictionary_article` with `module_id` and `key`, passing `next` as `from`"))
+    }
+
     @Test func commentaryIsNotTheFrameButSourceQuestionsRemainAllowed() throws {
         let text = try instructions()
         #expect(text.contains("Do not open one first to find out what a passage means"))

@@ -2533,7 +2533,7 @@ public enum AgentACPRun {
         "add_reading_plan", "analyze_strongs", "build_deck", "draft_reading_plan", "find_place", "import_writings",
         "list_book_sections", "list_books", "list_chats", "list_modules", "list_quiz_modules",
         "list_reading_plans", "list_writings", "lookup_dictionary_keys", "plan_writing_import",
-        "read_book_section", "read_chat", "read_commentary", "read_devotional", "read_passage",
+        "read_book_section", "read_chat", "read_commentary", "read_devotional", "read_dictionary_article", "read_passage",
         "prepare_video", "read_plan_day", "read_quiz_questions", "read_skill", "read_study_material", "read_writing",
         "render_animation", "render_deck", "render_design", "search_dictionary", "search_library", "start_writing", "survey_backdrop",
         "validate_deck",

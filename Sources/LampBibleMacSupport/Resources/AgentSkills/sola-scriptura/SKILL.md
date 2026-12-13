@@ -127,6 +127,9 @@ compatible translations, not an entire library by default.
   `mappedFrom`, and one key can lead to several. Strong's glosses and
   `analyze_strongs` rendering counts describe tagging/rendering, not the sense in
   this sentence.
+- For a `search_library` hit with `entryKey` or an entry with `hasArticle`, call
+  `read_dictionary_article` with `module_id` and `key`, passing `next` as `from`
+  to continue.
 
 Verify every citation in an audit. For an uncited load-bearing claim, read the
 passage's context, relevant cross-references and a targeted search; test any known

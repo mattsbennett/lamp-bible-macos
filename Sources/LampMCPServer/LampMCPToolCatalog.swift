@@ -100,6 +100,20 @@ public enum LampMCPToolCatalog {
             required: ["keys"]
         ),
         tool(
+            "read_dictionary_article",
+            """
+            Read a dictionary article by module and key. Use entryKey from search_library or \
+            the key of an entry with hasArticle. The first page lists headings. Pass next \
+            back as from until absent. A part marked wasTruncated has a shortened line.
+            """,
+            properties: [
+                "module_id": string("The dictionary's moduleID."),
+                "key": string("The article's entry key."),
+                "from": string("The previous page's next value. Omit for the first page."),
+            ],
+            required: ["module_id", "key"]
+        ),
+        tool(
             "analyze_strongs",
             """
             Analyse how one Strong's key is used across the translations that \
