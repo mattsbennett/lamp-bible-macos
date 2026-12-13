@@ -18,11 +18,13 @@ struct WritingReviewSessionTests {
     private final class Clock {
         private(set) var registered: [Duration] = []
         private var checked = 0
+        var onPoll: (@MainActor () async throws -> Void)?
 
         // Stop at the poll and let settles run to completion. Check the
         // registration after the operation returns, even if it never slept.
         func sleep(_ duration: Duration) async throws {
             registered.append(duration)
+            if duration == .seconds(1), let onPoll { return try await onPoll() }
             guard duration == .milliseconds(300) else { throw CancellationError() }
         }
 
@@ -50,9 +52,22 @@ struct WritingReviewSessionTests {
 
         func start(
             _ text: String, id: String = "w", document: String? = nil,
+            betweenPolls steps: [@MainActor () async throws -> Void] = [],
             sourceLocation: SourceLocation = #_sourceLocation
         ) async {
+            var remaining = steps[...]
+            clock.onPoll = { [clock, session] in
+                guard let step = remaining.popFirst() else { throw CancellationError() }
+                clock.expectWait(.seconds(1), sourceLocation: sourceLocation)
+                await session.engine.drawn()
+                do { try await step() } catch {
+                    Issue.record(error, sourceLocation: sourceLocation)
+                    throw error
+                }
+            }
+            defer { clock.onPoll = nil }
             await session.follow(writingID: id, document: document, text: text, libraryRootURL: root, isShown: true)
+            #expect(remaining.isEmpty, sourceLocation: sourceLocation)
             clock.expectWait(.seconds(1), sourceLocation: sourceLocation)
             await session.engine.drawn()
         }
@@ -470,9 +485,9 @@ struct WritingReviewSessionTests {
         for file in files { try Data("not a review".utf8).write(to: file) }
         let fixture = Fixture(root)
         let session = fixture.session
-        await fixture.start("a c")
-        #expect(session.agentNote != nil)
-        await session.engine.reload()
+        await fixture.start("a c", betweenPolls: [{
+            #expect(session.agentNote != nil)
+        }])
         #expect(session.agentNote == WritingChatTurns.unreadReviewNote)
         // A draw before any read, as a rejection from the page asks for,
         // still says unread rather than that nothing is marked.
@@ -491,20 +506,22 @@ struct WritingReviewSessionTests {
         )
         let fixture = Fixture(root)
         let session = fixture.session
-        await fixture.start("a c")
-        #expect(session.agentNote?.contains("- \"c\"") == true)
         let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
             .compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath } ?? []
         let saved = try files.map { ($0, try Data(contentsOf: $0)) }
-        for file in files { try Data("not a review".utf8).write(to: file) }
-        await session.engine.reload()
-        #expect(session.agentNote == WritingChatTurns.unreadReviewNote)
-        session.marksRejected()
-        await fixture.settle()
-        #expect(session.agentNote == WritingChatTurns.unreadReviewNote, "a draw meanwhile still says unread")
-        for (file, data) in saved { try data.write(to: file) }
-        await session.engine.reload()
-        await session.engine.drawn()
+        await fixture.start("a c", betweenPolls: [
+            {
+                #expect(session.agentNote?.contains("- \"c\"") == true)
+                for file in files { try Data("not a review".utf8).write(to: file) }
+            },
+            {
+                #expect(session.agentNote == WritingChatTurns.unreadReviewNote)
+                session.marksRejected()
+                await fixture.settle()
+                #expect(session.agentNote == WritingChatTurns.unreadReviewNote, "a draw meanwhile still says unread")
+                for (file, data) in saved { try data.write(to: file) }
+            }
+        ])
         #expect(session.agentNote?.contains("- \"c\"") == true)
     }
 
