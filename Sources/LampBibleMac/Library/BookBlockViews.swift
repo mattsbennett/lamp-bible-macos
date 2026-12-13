@@ -166,21 +166,16 @@ struct BookContentBlockView: View {
         )
     }
 
-    /// In a commentary, the pictures and recordings a media block's caption
-    /// places when its own item does not draw, missing or of another kind:
-    /// drawn under the box, as `BookMediaBlockView` draws them under a file
-    /// missing from the Mac. A book's block draws only the box, as it did.
+    /// A commentary or dictionary caption can still place its own pictures
+    /// when the block's item is missing or of another kind.
     var unavailableCaptionMedia: [BookReaderMedia] {
-        guard document.containingKind == "commentary", let caption = block.caption?.annotatedText else { return [] }
+        guard document.containingKind != "book", let caption = block.caption?.annotatedText else { return [] }
         return document.placedMedia(BookFigureParts.mediaPlacements(in: caption).filter { $0.id != block.mediaID })
     }
 
-    /// A picture or recording block whose `mediaId` the book has no item
-    /// for, or, in a commentary, one of another kind: said so, its caption
-    /// styled under it, links and markers live.
+    /// Keep the caption and its links when the item cannot be drawn.
     func missingMedia() -> BookUnavailableMediaView {
-        // There, but not of the block's kind: a commentary's lookup refuses it.
-        let other = block.mediaID.map { document.mediaByID[$0] != nil && document.media(id: $0, declaredKind: block.type) == nil } == true
+        let other = block.mediaID.flatMap { document.media(id: $0, declaredKind: nil) } != nil
         // A caption with words always draws, so the label is never them.
         return BookUnavailableMediaView(
             label: block.type == "image" ? "Image" : "Audio",

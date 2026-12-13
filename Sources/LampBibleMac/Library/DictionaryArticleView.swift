@@ -21,24 +21,58 @@ struct DictionaryArticlePage: Sendable {
         let entry = destination.entry
         let stored = DictionaryArticlePlace(moduleID: entry.moduleID, key: entry.key, anchor: place.anchor?.string)
         let landing = DictionaryArticlePlace.landing(destination.anchor)
+        let media = destination.article?.media ?? []
+        let folders: LampBookMediaFiles.Folders?
+        do {
+            folders = media.isEmpty ? nil : try await library.articleMediaFolders(moduleID: entry.moduleID)
+        } catch {
+            // The article still names its pictures. A nil folder list would search a book's folders.
+            folders = LampBookMediaFiles.Folders(
+                read: [], install: library.rootURL.appendingPathComponent("Media/Dictionaries", isDirectory: true),
+                anchor: library.rootURL, kind: .dictionary
+            )
+        }
+        try Task.checkCancellation()
         let build = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let json = destination.article?.blocksJSON
             let title = destination.article?.summary.title ?? entry.lemma
-            // A replacement file can move an anchor while the entry is open.
-            if let current, stored.sameEntry(as: current.place), LampExactID.same(json, current.blocksJSON) {
+            let mediaByID = mediaIndex(media)
+            // A new file or a folder clash can change the pictures alone.
+            if let current, stored.sameEntry(as: current.place), LampExactID.same(json, current.blocksJSON),
+               current.document.mediaByID == mediaByID, current.document.mediaFolders == folders {
                 return Self(place: stored, entry: entry, title: title, blocksJSON: json,
                             document: current.document, landing: landing)
             }
             let document = BookSectionReaderDocument(
                 sectionID: entry.key, moduleID: entry.moduleID,
                 decoded: BookReaderDecodedBlocks(blocks: destination.article?.blocks ?? [], discardedBlockCount: 0),
-                footnotes: [], footnoteNumbers: [:], mediaByID: [:], containingKind: "dictionary", mediaFolders: nil
+                footnotes: [], footnoteNumbers: [:], mediaByID: mediaByID, containingKind: "dictionary", mediaFolders: folders
             )
             return Self(place: stored, entry: entry, title: title, blocksJSON: json,
                         document: document, landing: landing)
         }
         return try await withTaskCancellationHandler { try await build.value } onCancel: { build.cancel() }
+    }
+
+    // A damaged row must not alias another name in the reader's String index or cache.
+    static func mediaIndex(_ media: [LampBookMedia]) -> [String: LampBookMedia] {
+        BookSectionReaderDocument.index(media.filter {
+            LampBookMediaFiles.relativePath(forFilename: $0.id, kind: .dictionary) != nil &&
+            LampBookMediaFiles.relativePath(forFilename: $0.filename, kind: .dictionary) != nil
+        })
+    }
+}
+
+private extension LampLibrary {
+    func articleMediaFolders(moduleID: String) throws -> LampBookMediaFiles.Folders {
+        // The merged list includes bundled dictionaries but can fold two local spellings into one.
+        let all = try installedModules().filter { $0.kind == .dictionary }.map(\.id)
+        try Task.checkCancellation()
+        let local = try installedModuleFiles().filter { $0.module.kind == .dictionary }.map(\.module.id)
+        return LampBookMediaFiles.libraryFolders(
+            libraryRootURL: rootURL, moduleID: moduleID, kind: .dictionary, otherModulesOfKind: all + local
+        )
     }
 }
 
@@ -174,6 +208,7 @@ struct DictionaryArticleView: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(\.readerReferenceActions) private var referenceActions
     @Environment(\.bookLinkActions) private var hostActions
+    @State private var presentedImage: PresentedBookImage?
     @AppStorage("commentary.fontSize") private var fontSize = LampTextScale.commentaryText.defaultValue
     @AppStorage("commentary.lineSpacing") private var lineSpacing = LampTextScale.commentaryLineSpacing.defaultValue
     @AppStorage("commentary.typeface") private var typeface = ProseTypeface.commentaryDefault
@@ -199,7 +234,9 @@ struct DictionaryArticleView: View {
                     block: page.document.decoded.blocks[index], document: page.document,
                     moduleID: page.entry.moduleID, libraryRootURL: model.library.rootURL,
                     fontSize: size, lineSpacing: spacing, typeface: typeface,
-                    selectFootnote: { _ in }, presentImage: { _, _ in }
+                    selectFootnote: { _ in }, presentImage: { image, caption in
+                        presentedImage = PresentedBookImage(image: image, caption: caption)
+                    }
                 )
                 .environment(\.bookAnchorBlockIndex, index)
                 .id(index)
@@ -207,6 +244,7 @@ struct DictionaryArticleView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+        .sheet(item: $presentedImage) { $0 }
         .environment(\.bookLinkActions, pane == nil ? hostActions : BookLinkActions(open: { link, otherwise in
             guard let pane else { otherwise(); return }
             if let place = DictionaryArticlePlace(link: link) {

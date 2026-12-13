@@ -141,6 +141,126 @@ struct DictionaryArticleSupportTests {
         #expect(changed?.document.decoded.blocks.first?.content?.text == "Revised body")
     }
 
+    @MainActor private func courtsPicture(in page: DictionaryArticlePage, library: LampLibrary) throws -> BookMediaBlockView {
+        let figure = try #require(page.document.decoded.blocks.first { $0.type == "figure" })
+        if case .caption(let caption) = BookFigureParts.parts(of: figure).first {
+            #expect(caption.text == "A schematic view of the courts.")
+        } else {
+            Issue.record("Missing figure caption")
+        }
+        let view = BookFigureView(
+            figure: figure, document: page.document, moduleID: page.entry.moduleID,
+            libraryRootURL: library.rootURL, fontSize: 16, lineSpacing: 5, typeface: .serif,
+            selectFootnote: { _ in }, presentImage: { _, _ in }
+        )
+        try #require(figure.children.count == 1)
+        return try #require(view.childView(at: 0).mediaBlockView())
+    }
+
+    @discardableResult
+    private func putPicture(in kind: String, library: LampLibrary) throws -> URL {
+        let folder = library.rootURL.appendingPathComponent("Media/\(kind)/example-articles")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("courts.png")
+        try Data("fixture".utf8).write(to: file)
+        return file
+    }
+
+    @MainActor @Test func aFigureFindsOnlyItsDictionaryPictureAndKeepsItsCaptionWithoutIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try await installExamples(at: root)
+        let place = Place(moduleID: "example-articles", key: "temple")
+        let page = try #require(try await DictionaryArticlePage.read(place, library: library))
+        let picture = try courtsPicture(in: page, library: library)
+        try putPicture(in: "Books", library: library)
+        try putPicture(in: "Commentaries", library: library)
+        #expect(picture.url == nil)
+        let file = try putPicture(in: "Dictionaries", library: library)
+        #expect(picture.url?.resolvingSymlinksInPath() == file.resolvingSymlinksInPath())
+    }
+
+    @MainActor @Test func anUnreadableInventoryLeavesTheLocalArticleOpenWithoutPictures() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let installed = try await installExamples(at: root)
+        let bundle = root.appendingPathComponent("broken.zlib")
+        try Data("broken".utf8).write(to: bundle)
+        let library = LampLibrary(rootURL: installed.rootURL, bundledModulesArchiveURL: bundle)
+        try putPicture(in: "Books", library: library)
+        let place = Place(moduleID: "example-articles", key: "temple")
+        let page = try #require(try await DictionaryArticlePage.read(place, library: library))
+        #expect(page.document.mediaByID["courts"]?.filename == "courts.png")
+        #expect(page.document.mediaFolders == LampBookMediaFiles.Folders(
+            read: [], install: library.rootURL.appendingPathComponent("Media/Dictionaries", isDirectory: true),
+            anchor: library.rootURL, kind: .dictionary
+        ))
+        let picture = try courtsPicture(in: page, library: library)
+        #expect(picture.url == nil)
+    }
+
+    @Test func dictionaryPicturesRequirePlainNamesExactReferencesAndMatchingKinds() throws {
+        func picture(_ id: String, _ filename: String) -> LampBookMedia {
+            LampBookMedia(id: id, type: "image", filename: filename, mimeType: "image/png")
+        }
+        // The Kelvin sign compares equal to K as a Swift string.
+        let valid = picture("K", "K.png")
+        let index = DictionaryArticlePage.mediaIndex([valid, picture("\u{212A}", "other.png"), picture("bad", "\u{212A}.png")])
+        #expect(index.count == 1)
+        let document = BookSectionReaderDocument(
+            sectionID: "town", moduleID: "atlas", decoded: BookReaderJSON.decodeBlocks("[]"),
+            footnotes: [], footnoteNumbers: [:], mediaByID: index, containingKind: "dictionary", mediaFolders: nil
+        )
+        #expect(document.media(id: "K", declaredKind: "image") == valid)
+        #expect(document.media(id: "\u{212A}", declaredKind: "image") == nil)
+        #expect(document.media(id: "K", declaredKind: "audio") == nil)
+    }
+
+    private func installPicture(in library: LampLibrary, id: String, filename: String) async throws {
+        let source = #"""
+        {"meta":{"schemaVersion":"3.1","id":"\#(id)","type":"dictionary","name":"Atlas","keyType":"headword","language":"english"},
+         "media":[{"id":"map","type":"image","filename":"\#(filename)","mimeType":"image/png"}],
+         "entries":[{"key":"town","lemma":"Town","blocks":[{"type":"image","mediaId":"map"}]}]}
+        """#
+        let folder = library.rootURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = try LampModuleCompiler().compile(
+            data: Data(source.utf8), sourceFilename: "atlas.json", destinationURL: folder.appendingPathComponent(id + ".lamp")
+        )
+        _ = try await library.install(from: file.outputURL)
+    }
+
+    @Test func aCachedArticleFollowsAChangedMediaListWithTheSameBlocks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let place = Place(moduleID: "atlas", key: "town")
+        try await installPicture(in: library, id: "atlas", filename: "old.png")
+        let old = try #require(try await DictionaryArticlePage.read(place, library: library))
+        #expect(old.document.mediaByID["map"]?.filename == "old.png")
+        try await installPicture(in: library, id: "atlas", filename: "new.png")
+        let new = try #require(try await DictionaryArticlePage.read(place, library: library, current: old))
+        #expect(new.document.mediaByID["map"]?.filename == "new.png")
+    }
+
+    @Test func aCachedArticleLosesItsFolderWhenAnotherSpellingArrives() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let first = Place(moduleID: "café", key: "town")
+        let second = Place(moduleID: "cafe\u{301}", key: "town")
+        try await installPicture(in: library, id: first.moduleID.string, filename: "map.png")
+        let old = try #require(try await DictionaryArticlePage.read(first, library: library))
+        #expect(old.document.mediaFolders?.read.count == 1)
+        try await installPicture(in: library, id: second.moduleID.string, filename: "map.png")
+        for place in [first, second] {
+            let page = try #require(try await DictionaryArticlePage.read(place, library: library, current: old))
+            #expect(page.document.mediaFolders?.read == [])
+        }
+    }
+
     @MainActor @Test func backResolvesReplacedAndRemovedDictionaries() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

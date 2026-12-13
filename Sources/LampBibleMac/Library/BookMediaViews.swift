@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ImageIO
 #if canImport(LampBibleMacSupport)
 import LampBibleMacSupport
 #endif
@@ -284,16 +285,30 @@ struct BookImageView: View {
                     .controlSize(.small)
             }
         }
-        .task(id: url) {
+        .task(id: url, priority: .utility) {
+            guard !Task.isCancelled else { return }
             image = nil
             didFail = false
-            let data = try? await Task.detached(priority: .utility) {
-                try Data(contentsOf: url, options: [.mappedIfSafe])
-            }.value
+            let loaded = await Self.readImage(at: url)
             guard !Task.isCancelled else { return }
-            image = data.flatMap(NSImage.init(data:))
-            didFail = image == nil
+            image = loaded
+            didFail = loaded == nil
         }
+    }
+
+    nonisolated static func readImage(at url: URL) async -> NSImage? {
+        // Decode once for both the 720-point pane and the 780-point sheet at 2x.
+        // Caching immediately keeps the decode off the main thread at first draw.
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              !Task.isCancelled,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 2 * 780,
+                  kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary),
+              !Task.isCancelled else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 }
 

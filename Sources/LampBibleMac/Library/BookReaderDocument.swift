@@ -19,8 +19,7 @@ struct BookSectionReaderDocument: Sendable {
     /// the section's headings.
     let index: LampBookSectionIndex
     let mediaByID: [String: BookReaderMedia]
-    /// What the text is part of, a "book" or a "commentary": what a link
-    /// target in it that names no kind means (`LampLinkTarget`).
+    /// The default kind for a link in this book, commentary or dictionary.
     let containingKind: String
     /// Where the module's pictures are kept, or nil for a book's library
     /// folders (`LampBookMediaFiles.libraryFolders`), which the book reader
@@ -55,8 +54,7 @@ struct BookSectionReaderDocument: Sendable {
     }
 
     /// Blocks already decoded, with their notes numbered as the module
-    /// numbers them, its media, and what they are part of: a book section,
-    /// or a commentary unit's body.
+    /// numbers them, its media and the kind of module they belong to.
     init(
         sectionID: String,
         moduleID: String,
@@ -111,15 +109,12 @@ struct BookSectionReaderDocument: Sendable {
         return mediaByID
     }
 
-    /// The one lookup of a picture or recording a text or block names: the
-    /// item of that id, and in a commentary only where its kind is the one
-    /// declared — a picture block naming a recording, or an annotation
-    /// declaring `image` over one, draws nothing, as the commentary compiler
-    /// warns. A book's reader draws the item whatever its kind, as it always
-    /// has.
+    /// Commentaries and dictionaries require the declared kind. Books
+    /// have always drawn the item whatever its kind.
     func media(id: String, declaredKind: String?) -> BookReaderMedia? {
         guard let item = mediaByID[id] else { return nil }
-        if containingKind == "commentary", let declaredKind, !declaredKind.isEmpty, declaredKind != item.type {
+        if containingKind == "dictionary", !LampExactID.same(item.id, id) { return nil }
+        if containingKind != "book", let declaredKind, !declaredKind.isEmpty, declaredKind != item.type {
             return nil
         }
         return item

@@ -573,6 +573,20 @@ struct BookFigureTests {
         #expect(try #require(outside.mediaBlockView()).captionText == "ALTWORD outline map")
     }
 
+    @Test func aLargePictureIsDecodedAtRetinaSheetSizeBeforeDrawing() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 3_120, pixelsHigh: 780, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        let image = try #require(await BookImageView.readImage(at: url))
+        let decoded = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        #expect(decoded.width == 1_560)
+        #expect(decoded.height == 390)
+    }
+
     /// A picture's caption holding a passage and a footnote marker, in a
     /// figure and outside one, then a picture with none.
     static let captionedSectionJSON = #"""

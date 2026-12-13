@@ -499,6 +499,26 @@ struct CommentaryBlockAttachmentTests {
         #expect(view(kind: "book").mediaBlockView() != nil)
     }
 
+    @Test func aCommentaryCaptionCannotReplayTheRecordingItsPictureBlockRefused() throws {
+        let block = try JSONDecoder().decode(LampBookContentBlock.self, from: Data(#"""
+        {"type":"image","mediaId":"café","caption":{"text":"Listen","annotations":[
+          {"type":"media","start":0,"end":6,"data":{"mediaId":"cafe\u0301","mediaType":"audio"}}]}}
+        """#.utf8))
+        let document = BookSectionReaderDocument(
+            sectionID: "s", moduleID: "ESVSB", decoded: BookReaderDecodedBlocks(blocks: [block], discardedBlockCount: 0),
+            footnotes: [], footnoteNumbers: [:], mediaByID: ["café": try Self.recording("café")],
+            containingKind: "commentary", mediaFolders: nil
+        )
+        let view = BookContentBlockView(
+            block: block, document: document, moduleID: "ESVSB", libraryRootURL: FileManager.default.temporaryDirectory,
+            fontSize: 15, lineSpacing: 4, typeface: .serif, selectFootnote: { _ in }, presentImage: { _, _ in }
+        )
+        #expect(view.mediaBlockView() == nil)
+        let caption = try #require(block.caption?.annotatedText)
+        #expect(document.placedMedia(BookFigureParts.mediaPlacements(in: caption)).map(\.id) == ["café"])
+        #expect(view.unavailableCaptionMedia.isEmpty)
+    }
+
     // MARK: Review round 4
 
     /// One lookup for every place a commentary names media: a table cell's
@@ -628,7 +648,7 @@ struct CommentaryBlockAttachmentTests {
         #expect(linked == 2, "A's link in its text, and B's appended: \(linked)")
     }
 
-    /// A commentary media block whose own item does not draw still draws
+    /// A commentary or dictionary block whose own item does not draw still draws
     /// the pictures its caption places; a book's draws only the box.
     @Test func aCaptionsPicturesDrawWhenItsBlocksItemDoesNot() throws {
         let block = try JSONDecoder().decode(LampBookContentBlock.self, from: Data(#"""
@@ -646,8 +666,10 @@ struct CommentaryBlockAttachmentTests {
                 fontSize: 15, lineSpacing: 4, typeface: .serif, selectFootnote: { _ in }, presentImage: { _, _ in }
             )
         }
-        #expect(try view("commentary").mediaBlockView() == nil)
-        #expect(try view("commentary").unavailableCaptionMedia.map(\.id) == ["map-1"])
+        for kind in ["commentary", "dictionary"] {
+            #expect(try view(kind).mediaBlockView() == nil)
+            #expect(try view(kind).unavailableCaptionMedia.map(\.id) == ["map-1"])
+        }
         #expect(try view("book").unavailableCaptionMedia.isEmpty)
     }
 

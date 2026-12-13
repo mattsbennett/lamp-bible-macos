@@ -1404,27 +1404,7 @@ private struct BookSectionReaderView: View {
                 )
             }
         }
-        .sheet(item: $presentedImage) { item in
-            VStack(spacing: 14) {
-                // A sheet with nothing to press is a sheet nobody can leave:
-                // this one had no Done and no key to close it, so opening a
-                // picture meant being stuck with it.
-                HStack {
-                    Spacer()
-                    Button("Done") { presentedImage = nil }
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.lampProminent)
-                }
-                Image(nsImage: item.image)
-                    .resizable()
-                    .scaledToFit()
-                if !item.caption.isEmpty {
-                    Text(item.caption).font(.headline)
-                }
-            }
-            .padding(24)
-            .frame(minWidth: 780, minHeight: 600)
-        }
+        .sheet(item: $presentedImage) { $0 }
     }
 
     private func reader(_ document: BookSectionReaderDocument) -> some View {
@@ -2043,10 +2023,33 @@ private struct BookInformationView: View {
     }
 }
 
-private struct PresentedBookImage: Identifiable {
+struct PresentedBookImage: Identifiable, View {
     let id = UUID()
     let image: NSImage
     let caption: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 14) {
+            // A sheet with nothing to press is a sheet nobody can leave:
+            // this one had no Done and no key to close it, so opening a
+            // picture meant being stuck with it.
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.lampProminent)
+            }
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFit()
+            if !caption.isEmpty {
+                Text(caption).font(.headline)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 780, minHeight: 600)
+    }
 }
 
 extension EnvironmentValues {
