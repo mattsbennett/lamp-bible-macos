@@ -470,13 +470,10 @@ struct WritingListSpliceTests {
         let file = root.appendingPathComponent("writing.lamp")
         try LampPersonalWritingFile.archive(incoming, moduleID: "writing", name: "Writing").write(to: file)
 
-        model.openDataFile(file)
-        let completion = model.$isImportingStudyData
-            .filter { !$0 }
-            .first()
-            .timeout(.seconds(10), scheduler: DispatchQueue.main)
-        var iterator = completion.values.makeAsyncIterator()
-        try #require(await iterator.next() == false, "The hand import did not finish.")
+        let task = try #require(model.openDataFile(file))
+        #expect(model.openDataFile(file) == nil)
+        await task.value
+        #expect(!model.isImportingStudyData)
 
         let expected = count == 1
             ? "Skipped 1 writing another module already holds: Advent"

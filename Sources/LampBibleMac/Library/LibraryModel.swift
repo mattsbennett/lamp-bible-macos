@@ -827,10 +827,11 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    func openDataFile(_ url: URL) {
-        guard !isImportingStudyData else { return }
+    @discardableResult
+    func openDataFile(_ url: URL) -> Task<Void, Never>? {
+        guard !isImportingStudyData else { return nil }
         isImportingStudyData = true
-        Task {
+        return Task {
             do {
                 do {
                     let result = try await library.importPersonalDevotional(from: url)
