@@ -132,6 +132,7 @@ final class StudyPaneState {
     /// Analyses apart, and fewer: one holds the verses of a common key,
     /// about a megabyte.
     @ObservationIgnored let recentAnalyses: StudyPaneRecents
+    @ObservationIgnored let recentArticles: StudyPaneRecents
     /// Where this tab's dictionary entry or analysis was scrolled, for when
     /// it opens again after it was let go.
     @ObservationIgnored let scrollMemory = ReaderScrollMemory(keyPrefix: "reader.tabs.studyScroll.")
@@ -139,16 +140,24 @@ final class StudyPaneState {
     /// `ReaderTabPool`. A pane out of sight is kept as it was, never handed a
     /// new view, so this is read live: what the window shares — a word looked
     /// up, the reader's scrolling — belongs to the pane on screen alone.
-    @ObservationIgnored var isOnScreen = true
+    @ObservationIgnored var isOnScreen = true {
+        didSet { if !isOnScreen { cancelArticleRead() } }
+    }
 
-    init(recents: StudyPaneRecents? = nil, recentAnalyses: StudyPaneRecents? = nil) {
+    init(recents: StudyPaneRecents? = nil, recentAnalyses: StudyPaneRecents? = nil, recentArticles: StudyPaneRecents? = nil) {
         self.recents = recents ?? StudyPaneRecents(capacity: 24)
         self.recentAnalyses = recentAnalyses ?? StudyPaneRecents(capacity: 4)
+        self.recentArticles = recentArticles ?? StudyPaneRecents(capacity: 4)
     }
     var tool = "commentary" {
         // Another tool shown: the dictionary no longer stands beside the
         // words, and coming back to it does not mark them again.
-        didSet { if tool != "dictionary" { lookupMark = nil } }
+        didSet {
+            if tool != "dictionary" {
+                lookupMark = nil
+                cancelArticleRead()
+            }
+        }
     }
     /// A verse whose note was asked for from the reader (Add Note), opened
     /// ready to write rather than as the one-line prompt an empty note is.
@@ -159,6 +168,18 @@ final class StudyPaneState {
         let text: String
     }
     var noteQuote: NoteQuote?
+    enum ArticleState {
+        case page(DictionaryArticlePage)
+        case notFound
+    }
+    var articleState: ArticleState?
+    var article: DictionaryArticlePage? {
+        guard case .page(let page) = articleState else { return nil }
+        return page
+    }
+    var articleTrail: [DictionaryArticlePlace] = []
+    var articleSerial = 0
+    @ObservationIgnored var articleTask: Task<Void, Never>?
     var dictionaryQuery = ""
     var dictionaryLookup: DictionaryLookup?
     /// The reader's words the entry showing was looked up from
@@ -193,9 +214,15 @@ final class StudyPaneState {
     /// One overtaken lands nowhere.
     @ObservationIgnored private var linkLookups = BookPlaceLookups()
 
-    /// A commentary link begun in this tab: it overtakes the ones before.
+    func cancelArticleRead() {
+        articleTask?.cancel()
+        articleTask = nil
+    }
+
+    /// A place link begun in this tab overtakes the ones before.
     func beginLink() -> BookPlaceLookups.Lookup {
-        linkLookups.begin()
+        cancelArticleRead()
+        return linkLookups.begin()
     }
 
     /// Whether `link` is still the latest followed in this tab.
@@ -212,6 +239,7 @@ final class StudyPaneState {
 
     /// Any link still being read lands nowhere.
     func supersedeLinks() {
+        cancelArticleRead()
         linkLookups.supersede()
     }
 
@@ -342,6 +370,7 @@ final class StudyPaneState {
     func adopt(_ sidebar: ReaderTabSidebar, defaultTool: String) {
         let chosen = sidebar.studyTool ?? defaultTool
         tool = StudyToolPicker.toolIDs.contains(chosen) ? chosen : "commentary"
+        clearArticles()
         dictionaryQuery = sidebar.dictionaryQuery
         dictionaryLookup = sidebar.dictionaryKeys.isEmpty
             ? nil
@@ -354,6 +383,7 @@ final class StudyPaneState {
     /// one: a word clicked in the reader is asked about from the start.
     /// `mark` is the reader's words it was clicked on, where it was.
     func lookUp(_ lookup: DictionaryLookup, mark: ReaderLookupMark? = nil) {
+        clearArticles()
         dictionaryLookup = lookup
         analysisKeys = []
         tool = "dictionary"
@@ -464,9 +494,14 @@ struct StudyInspectorView: View {
                         lookup: $pane.dictionaryLookup,
                         analyse: { pane.analysisKeys = [$0] }
                     )
-                    .opacity(pane.analysisKeys.isEmpty ? 1 : 0)
-                    .allowsHitTesting(pane.analysisKeys.isEmpty)
-                    .accessibilityHidden(!pane.analysisKeys.isEmpty)
+                    .opacity(pane.analysisKeys.isEmpty && pane.articleState == nil ? 1 : 0)
+                    .disabled(pane.articleState != nil)
+                    .allowsHitTesting(pane.analysisKeys.isEmpty && pane.articleState == nil)
+                    .accessibilityHidden(!pane.analysisKeys.isEmpty || pane.articleState != nil)
+                    if pane.articleState != nil {
+                        DictionaryArticleReader(page: pane.article)
+                            .id(pane.article?.place.scrollPassage)
+                    }
                     if !pane.analysisKeys.isEmpty {
                         StudyAnalysisView(
                             keys: $pane.analysisKeys,
@@ -567,7 +602,7 @@ enum StudyPaneMetrics {
     static let contentInset: CGFloat = 16
 }
 
-private extension View {
+extension View {
     /// Pins a study pane's empty or loading state to the top of the column.
     ///
     /// `ContentUnavailableView` and a labelled `ProgressView` both take all the
@@ -1817,7 +1852,15 @@ struct DictionaryLookup: Equatable {
 
 private struct DictionarySearchRequest: Hashable {
     let query: String
-    let moduleIDs: Set<String>
+    let plan: DictionaryPaneSearch.Plan
+}
+
+extension DictionaryPaneSearch {
+    static func defaults(for terms: [String], dictionary: (BiblicalOriginalLanguage) -> String?) -> [String] {
+        let languages = Set(terms.compactMap(BiblicalOriginalLanguage.inferred(from:)))
+        let requestedLanguages = languages.isEmpty ? Set(BiblicalOriginalLanguage.allCases) : languages
+        return requestedLanguages.compactMap(dictionary)
+    }
 }
 
 private struct DictionaryLookupRequestKey: Hashable {
@@ -1881,6 +1924,10 @@ private struct DictionaryPickLanding: Equatable {
     }
 }
 
+private extension LampInstalledModule {
+    var exactDictionaryID: LampExactID { LampExactID(id) }
+}
+
 private struct DictionaryInspectorView: View {
     @EnvironmentObject private var model: LibraryModel
     @Environment(StudyPaneState.self) private var studyPane
@@ -1894,8 +1941,10 @@ private struct DictionaryInspectorView: View {
     @AppStorage("commentary.previewContextAmount") private var previewContextAmount = ScripturePreviewContextAmount.oneVerse
     @AppStorage("studyInspector.greekDictionaryModuleID") private var preferredGreekModuleID = ""
     @AppStorage("studyInspector.hebrewDictionaryModuleID") private var preferredHebrewModuleID = ""
-    @State private var moduleID: String?
-    @State private var results: [LampDictionaryResult] = []
+    @State private var moduleID: LampExactID?
+    @State private var results: [DictionaryPaneSearch.Row] = []
+    @State private var singleBrowsableID: DictionaryArticleBrowse.Key?
+
     @State private var sections: [DictionaryKeySection] = []
     @State private var errorMessage: String?
     /// The lookup `sections` belongs to, which is not always the one being asked
@@ -1917,7 +1966,12 @@ private struct DictionaryInspectorView: View {
     @State private var pickLanding: DictionaryPickLanding?
 
     private var searchRequest: DictionarySearchRequest {
-        DictionarySearchRequest(query: query, moduleIDs: activeDictionaryIDs(for: [query]))
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plan = DictionaryPaneSearch.plan(
+            query: trimmed, picked: overrideModuleID, visible: model.dictionaries.map(\.id),
+            defaults: DictionaryPaneSearch.defaults(for: [trimmed], dictionary: defaultDictionaryID(for:))
+        )
+        return DictionarySearchRequest(query: query, plan: plan)
     }
 
     private var lookupRequest: DictionaryLookupRequestKey? {
@@ -1930,10 +1984,14 @@ private struct DictionaryInspectorView: View {
         }
     }
 
+    private var singleDictionary: DictionaryArticleBrowse.Key? {
+        guard lookup == nil, model.dictionaries.count == 1, let only = model.dictionaries.first else { return nil }
+        return model.dictionaryBrowseKey(only.id)
+    }
+
     private var overrideModuleID: String? {
-        model.dictionaries.contains(where: { $0.id == moduleID })
-            ? moduleID
-            : nil
+        guard let moduleID, model.dictionaries.contains(where: { LampExactID($0.id) == moduleID }) else { return nil }
+        return moduleID.string
     }
 
     var body: some View {
@@ -1948,14 +2006,17 @@ private struct DictionaryInspectorView: View {
                     }
 
                 HStack(spacing: 8) {
-                    if model.dictionaries.count > 1 {
+                    if model.dictionaries.count > 1 || (singleBrowsableID != nil && singleBrowsableID == singleDictionary) {
                         Picker("Dictionary", selection: Binding(
-                            get: { overrideModuleID },
-                            set: { moduleID = $0 }
+                            get: { overrideModuleID.map(LampExactID.init) },
+                            set: {
+                                studyPane.cancelArticleRead()
+                                moduleID = $0
+                            }
                         )) {
-                            Text("Default Dictionaries").tag(String?.none)
-                            ForEach(model.dictionaries) { dictionary in
-                                Text(dictionary.name).tag(Optional(dictionary.id))
+                            Text("Default Dictionaries").tag(LampExactID?.none)
+                            ForEach(model.dictionaries, id: \.exactDictionaryID) { dictionary in
+                                Text(dictionary.name).tag(Optional(dictionary.exactDictionaryID))
                             }
                         }
                         .pickerStyle(.menu)
@@ -1998,6 +2059,7 @@ private struct DictionaryInspectorView: View {
             // Typing is a search, and a search replaces whatever word was looked up.
             // Emptying the field for a lookup is not typing.
             guard newValue != seededQuery else { return }
+            studyPane.cancelArticleRead()
             clearLookup(keepingQuery: true)
         }
         // A tab chosen again shows its entry in this update, from the recent
@@ -2007,6 +2069,15 @@ private struct DictionaryInspectorView: View {
         }
         .onChange(of: searchRequest, initial: true) { _, request in
             showRecentSearch(request)
+        }
+        .task(id: singleDictionary) { [singleDictionary] in
+            // Even the only dictionary needs a picker if it has a browse list.
+            guard let singleDictionary else { singleBrowsableID = nil; return }
+            let page = try? await DictionaryArticleBrowse.page(
+                library: model.library, moduleID: singleDictionary.moduleID.string, after: nil
+            )
+            guard !Task.isCancelled else { return }
+            singleBrowsableID = page?.divisions.isEmpty == false ? singleDictionary : nil
         }
         .task(id: lookupRequest) {
             await loadLookup()
@@ -2260,10 +2331,11 @@ private struct DictionaryInspectorView: View {
                         .padding(StudyPaneMetrics.contentInset)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         // A tab chosen again goes back to where its entry was read.
-                        .background(ScrollMemoryLink(
-                            memory: studyPane.scrollMemory,
-                            passage: scrollPassage(displayedLookup ?? lookup)
-                        ))
+                        .background {
+                            if studyPane.articleState == nil {
+                                ScrollMemoryLink(memory: studyPane.scrollMemory, passage: scrollPassage(displayedLookup ?? lookup))
+                            }
+                        }
                     }
                     .modifier(SupersededContent(isSuperseded: isAwaitingLookup))
                     .task(id: pickLanding) {
@@ -2281,12 +2353,12 @@ private struct DictionaryInspectorView: View {
                 }
             }
         } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ContentUnavailableView(
-                "Dictionary Lookup",
-                systemImage: "character.book.closed",
-                description: Text("Click a linked word in the reader, or search by English word, lemma, transliteration, or key such as G3056.")
-            )
-            .studyPaneState()
+            if let overrideModuleID {
+                DictionaryBrowseList(moduleID: overrideModuleID) { emptyDictionary }
+                    .id(model.dictionaryBrowseKey(overrideModuleID))
+            } else {
+                emptyDictionary
+            }
         } else if isAwaitingSearch, results.isEmpty {
             // Same reasoning as the lookup above: "no results" is only true once a
             // search has actually run, and this one is debounced by 200 ms. With
@@ -2300,16 +2372,34 @@ private struct DictionaryInspectorView: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(results) { result in
-                        dictionaryResult(result)
-                            .contextMenu {
-                                if let key = LampStrongsKey.typedKey(result.key),
-                                   !key.hasPrefix("TH") {
-                                    Button("Analyse \(key)", systemImage: "chart.bar.xaxis") {
-                                        analyse(key)
+                    ForEach(results) { row in
+                        switch row {
+                        case .article(let hit, let place):
+                            Button {
+                                studyPane.openArticle(place, library: model.library)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(hit.title).font(.headline)
+                                    Text(hit.moduleName).font(.caption).foregroundStyle(.secondary)
+                                    Text.lampMarked(hit.snippet)
+                                        .font(.system(size: dictionaryFontSize, design: typeface.design))
+                                        .lineSpacing(dictionaryLineSpacing)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        case .entry(let result):
+                            dictionaryResult(result)
+                                .contextMenu {
+                                    if let key = LampStrongsKey.typedKey(result.key),
+                                       !key.hasPrefix("TH") {
+                                        Button("Analyse \(key)", systemImage: "chart.bar.xaxis") {
+                                            analyse(key)
+                                        }
                                     }
                                 }
-                            }
+                        }
                     }
                 }
                 .padding(StudyPaneMetrics.contentInset)
@@ -2317,6 +2407,15 @@ private struct DictionaryInspectorView: View {
             }
             .modifier(SupersededContent(isSuperseded: isAwaitingSearch))
         }
+    }
+
+    private var emptyDictionary: some View {
+        ContentUnavailableView(
+            "Dictionary Lookup",
+            systemImage: "character.book.closed",
+            description: Text("Click a linked word in the reader, or search by English word, lemma, transliteration, or key such as G3056.")
+        )
+        .studyPaneState()
     }
 
     /// True while the pane has been asked for something it has not answered yet.
@@ -2371,11 +2470,7 @@ private struct DictionaryInspectorView: View {
     private func activeDictionaryIDs(for terms: [String]) -> Set<String> {
         if let overrideModuleID { return [overrideModuleID] }
 
-        let languages = Set(terms.compactMap(BiblicalOriginalLanguage.inferred(from:)))
-        let requestedLanguages = languages.isEmpty
-            ? Set(BiblicalOriginalLanguage.allCases)
-            : languages
-        let defaults = requestedLanguages.compactMap(defaultDictionaryID(for:))
+        let defaults = DictionaryPaneSearch.defaults(for: terms, dictionary: defaultDictionaryID(for:))
         return defaults.isEmpty ? Set(model.dictionaries.map(\.id)) : Set(defaults)
     }
 
@@ -2387,7 +2482,7 @@ private struct DictionaryInspectorView: View {
         case .greek: preferredGreekModuleID
         case .hebrew: preferredHebrewModuleID
         }
-        return compatibleModules.contains(where: { $0.id == preferredID })
+        return compatibleModules.contains(where: { LampExactID.same($0.id, preferredID) })
             ? preferredID
             : LampModuleSelection.ordered(
                 compatibleModules, preferredIDs: language.preferredDictionaryIDs, id: \.id
@@ -2557,7 +2652,7 @@ private struct DictionaryInspectorView: View {
     /// Puts a search made lately back on screen at once.
     private func showRecentSearch(_ request: DictionarySearchRequest) {
         guard lookup == nil, completedSearchRequest != request,
-              let recent = studyPane.recents.value(for: request, as: [LampDictionaryResult].self)
+              let recent = studyPane.recents.value(for: request, as: [DictionaryPaneSearch.Row].self)
         else { return }
         errorMessage = nil
         results = recent
@@ -2578,7 +2673,7 @@ private struct DictionaryInspectorView: View {
         }
         let request = searchRequest
         if completedSearchRequest == request,
-           studyPane.recents.value(for: request, as: [LampDictionaryResult].self) != nil {
+           studyPane.recents.value(for: request, as: [DictionaryPaneSearch.Row].self) != nil {
             return
         }
         errorMessage = nil
@@ -2586,19 +2681,89 @@ private struct DictionaryInspectorView: View {
             try await Task.sleep(for: .milliseconds(200))
             // Assigned only once there is an answer, so the rows already up stay
             // put between keystrokes instead of flashing away and back.
-            results = try await model.library.searchDictionaries(
-                query: trimmedQuery,
-                moduleIDs: activeDictionaryIDs(for: [trimmedQuery]),
-                limit: 100
-            )
-            studyPane.recents.keep(results, for: request)
+            let rows = try await DictionaryPaneSearch.search(trimmedQuery, plan: request.plan, library: model.library)
+            guard !Task.isCancelled, lookup == nil, request == searchRequest else { return }
+            results = rows
+            studyPane.recents.keep(rows, for: request)
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled, lookup == nil, request == searchRequest else { return }
             errorMessage = error.localizedDescription
             results = []
         }
-        completedSearchRequest = searchRequest
+        completedSearchRequest = request
+    }
+}
+
+private struct DictionaryBrowseList<Empty: View>: View {
+    let moduleID: String
+    @ViewBuilder let empty: () -> Empty
+    @EnvironmentObject private var model: LibraryModel
+    @Environment(StudyPaneState.self) private var pane
+    @State private var browse = DictionaryArticleBrowse()
+    @State private var requested: LampDictionaryReader.BrowseCursor?
+    @State private var started = false
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let error {
+                ContentUnavailableView("Browse Failed", systemImage: "exclamationmark.triangle", description: Text(error))
+                    .studyPaneState()
+            } else if !started {
+                ProgressView().studyPaneState()
+            } else if browse.divisions.isEmpty {
+                empty()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(browse.divisions) { division in
+                            Section {
+                                ForEach(division.rows) { row in
+                                    Button {
+                                        pane.openArticle(DictionaryArticlePlace(row), library: model.library)
+                                    } label: {
+                                        Text(row.title)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.vertical, 6)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onAppear {
+                                        if row.id == browse.divisions.last?.rows.last?.id, let next = browse.next {
+                                            requested = next
+                                        }
+                                    }
+                                }
+                            } header: {
+                                if let name = division.id {
+                                    Text(name.string)
+                                        .font(.headline)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 6)
+                                        .background(.bar)
+                                }
+                            }
+                        }
+                    }
+                    .padding(StudyPaneMetrics.contentInset)
+                }
+            }
+        }
+        .task(id: requested) {
+            let cursor = requested
+            guard !started || (cursor != nil && cursor == browse.next) else { return }
+            do {
+                let page = try await DictionaryArticleBrowse.page(library: model.library, moduleID: moduleID, after: cursor)
+                guard !Task.isCancelled, requested == cursor else { return }
+                browse.append(page)
+                started = true
+            } catch {
+                guard !Task.isCancelled, requested == cursor else { return }
+                self.error = error.localizedDescription
+            }
+        }
     }
 }
 

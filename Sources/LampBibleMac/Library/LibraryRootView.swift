@@ -145,6 +145,7 @@ struct LibraryRootView: View {
     @State private var isReaderSidebarContentReady = false
     @State private var isReaderSidebarTransitioning = false
     @State private var planReadingMode: PlanReadingMode?
+    @State private var pendingArticle: DictionaryArticlePlace?
     /// The order this window's commentary links arrived in.
     @State private var commentaryLinkArrivals = CommentaryLinkArrivals()
     // Keep hover mutations out of this view's observation graph. Only the small
@@ -419,6 +420,12 @@ struct LibraryRootView: View {
         }
         .environment(\.readerReferenceActions, windowReferenceActions)
         .onOpenURL { handleOpenURL($0) }
+        .onChange(of: model.hasReadLibrary && hasRestoredReaderTabs) { _, ready in
+            if ready, let pendingArticle {
+                self.pendingArticle = nil
+                go(to: .dictionaryArticle(pendingArticle.link))
+            }
+        }
         .confirmationDialog(
             "Open this passage in which Bible?",
             isPresented: Binding(
@@ -468,10 +475,8 @@ struct LibraryRootView: View {
             showSearch(SearchTab(query: key, kind: .translation, strongsKey: key))
             workspace.requestedStrongsKey = nil
         }
-        .onChange(of: selection) { _, newValue in
-            // The study or chat column stays open out of sight, and is open
-            // when the reader comes back. Closing it on the way out looked
-            // like losing the chat in it (user, 2026-11-05).
+        .onChange(of: selection) { _, _ in
+            cancelArticleNavigation()
         }
         .onChange(of: workspace.currentLocation) { _, location in
             if hasRestoredReaderTabs, let location {
@@ -590,6 +595,7 @@ struct LibraryRootView: View {
             return
         }
         guard let deepLink = LampDeepLink(url: url) else { return }
+        cancelArticleNavigation()
         switch deepLink {
         case .reader(let reference, let translationID):
             workspace.openReference(reference, translationID: translationID)
@@ -615,6 +621,8 @@ struct LibraryRootView: View {
                 workspace.openReference(reference, translationID: nil)
                 selection = .section(.reader)
             }
+        case .dictionaryArticle(let link):
+            go(to: .dictionaryArticle(link))
         case .strongs(let key):
             go(to: .dictionary(key, word: nil))
         case .book(let moduleID, let sectionID, let anchor):
@@ -1294,6 +1302,8 @@ struct LibraryRootView: View {
                 case .book(let moduleID?, let sectionID, let anchor):
                     // A book's section, from a commentary's link: Books, here.
                     go(to: .book(moduleID: moduleID, sectionID: sectionID, anchor: anchor))
+                case .dictionaryEntry:
+                    go(to: .dictionaryArticle(link))
                 case .commentaryPassage, .commentaryFrontMatter:
                     // A commentary's place, from a book's link: this
                     // window's reader and commentary pane.
@@ -1903,6 +1913,13 @@ struct LibraryRootView: View {
                 openDictionaryEntry: { key, word in go(to: .dictionary(key, word: word)) },
                 openCommentary: { go(to: .commentary(.link($0))) }
             )
+            .environment(\.bookLinkActions, BookLinkActions(open: { link, otherwise in
+                if let place = DictionaryArticlePlace(link: link) {
+                    openArticle(place, otherwise: otherwise)
+                } else {
+                    studyPane.openArticleReference(link, model: model, openPlace: windowReferenceActions.openPlace, otherwise: otherwise)
+                }
+            }, followed: { studyPane.supersedeLinks() }))
         case .section(.modules):
             InstalledModulesView(showImporter: { showingImporter = true })
         case nil:
@@ -2043,6 +2060,7 @@ fileprivate enum LibraryRoute {
     case location(ReaderLocation, placement: CommandPalettePlacement)
     case analysis(String)
     case dictionary(String, word: String?)
+    case dictionaryArticle(LampApplicationLink)
     /// A commentary's note or front matter, or a block in either: the
     /// reader at its passage, the commentary pane at the place.
     case commentary(CommentaryLinkRoute.Target)
@@ -2064,7 +2082,20 @@ extension LibraryRootView {
         selection = .section(.devotionals)
     }
 
+    private func openArticle(_ place: DictionaryArticlePlace, otherwise: @escaping @MainActor () -> Void = {}) {
+        studyPane.openArticle(place, library: model.library, show: {
+            readerSidebar = .study
+            selection = .section(.reader)
+        }, otherwise: otherwise)
+    }
+
+    private func cancelArticleNavigation() {
+        pendingArticle = nil
+        studyPane.cancelArticleRead()
+    }
+
     fileprivate func go(to route: LibraryRoute) {
+        cancelArticleNavigation()
         switch route {
         case .passage(let start, let end, let translationID, let placement):
             let translation = translationID ?? workspace.selectedTranslationID
@@ -2089,6 +2120,11 @@ extension LibraryRootView {
             }
         case .analysis(let key):
             workspace.requestedStrongsKey = key
+        case .dictionaryArticle(let link):
+            guard let place = DictionaryArticlePlace(link: link) else { return }
+            // A launch URL can precede the window's first reader tab.
+            guard model.hasReadLibrary && hasRestoredReaderTabs else { pendingArticle = place; return }
+            openArticle(place)
         case .dictionary(let key, let word):
             model.requestDictionaryLookup(keys: [key], word: word)
             studyPane.tool = "dictionary"
@@ -2212,6 +2248,7 @@ extension LibraryRootView {
                 sectionID: result.id.hasPrefix(prefix) ? String(result.id.dropFirst(prefix.count)) : result.id
             )
         case .dictionary:
+            if let place = DictionaryArticlePlace(searchHit: result) { return .dictionaryArticle(place.link) }
             if let key = result.entryKey { return .dictionary(key, word: result.title) }
             return .search(result.title)
         default:
@@ -2299,6 +2336,7 @@ extension LibraryRootView {
             query: words, kinds: kinds, moduleIDs: searchable,
             preferredTranslationID: kind == nil ? model.readingTranslationID : nil,
             includesCommentaryFrontMatter: CommentaryFrontMatterSearch.includesFrontMatter,
+            includesDictionaryArticles: DictionaryArticleSearch.includesArticles,
             limit: kind == nil ? Self.paletteMainPage : Self.paletteKindPage
         )) ?? []
         // Sections in the order Search shelves them, which both apps follow.

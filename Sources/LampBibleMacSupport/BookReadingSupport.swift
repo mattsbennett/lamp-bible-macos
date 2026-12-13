@@ -24,6 +24,12 @@ public struct BookReaderDecodedBlocks: Equatable, Sendable {
     }
 }
 
+public enum BookListMarker {
+    public static func text(label: String?, numbered: Bool, index: Int) -> String {
+        label ?? (numbered ? "\(index + 1)." : "•")
+    }
+}
+
 public enum BookReaderJSON {
     public static func decodeBlocks(_ json: String) -> BookReaderDecodedBlocks {
         let decoded = LampPortableBookJSON.decodeArray(

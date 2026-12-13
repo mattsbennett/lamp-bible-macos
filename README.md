@@ -26,6 +26,8 @@ This repository intentionally contains Mac-specific application lifecycle and UI
 - Personal study export to canonical JSON or installable `.lamp` notes/highlight modules
 - Editable study-data import from canonical JSON or `.lamp`, with newer-note wins and exact-span highlight deduplication
 - Dictionary search by word, lemma, transliteration, or Strong's key across installed modules
+- Choose a 3.1 dictionary in the Dictionary pane with the search field empty to browse its articles by division. Follow links to entries or blocks and use Back to retrace them. Search and the command palette also find words in articles.
+- With Default Dictionaries selected, a typed word searches entries in the default lexicons and articles in every visible dictionary. If neither language has a default, entries come from all visible dictionaries. Strong's keys search entries alone.
 - One-click Strong's links from translation annotations into installed dictionaries
 - A translation's notes and cross-references marked in the text, a note by its number and a cross-reference by its letter or †; each opens under its verse, a note in its own styles (italic, bold, small capitals, its passages and links) as the Verse inspector shows it too, a cross-reference with its passages to preview in its own translation; Appearance ▸ Cross-Reference Markers hides the cross-references' marks
 - Native Today and Reading Plans screens with date navigation, plan selection, and reader deep links

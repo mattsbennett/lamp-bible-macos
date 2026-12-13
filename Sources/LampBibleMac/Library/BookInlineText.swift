@@ -6,7 +6,40 @@ import LampCore
 import LampModuleKit
 import SwiftUI
 
+/// SwiftUI's Font doesn't expose its size on macOS 15.
+struct BookTextFont {
+    var size: CGFloat
+    var weight: Font.Weight = .regular
+    var design: Font.Design = .default
+
+    func font(scale: CGFloat = 1) -> Font {
+        .system(size: size * scale, weight: weight, design: design)
+    }
+
+    /// Media captions and reader notes can override an enclosing book font.
+    func resolved(for font: Font?) -> Self {
+        switch font {
+        case .caption: Self(size: NSFont.preferredFont(forTextStyle: .caption1).pointSize)
+        case .callout: Self(size: NSFont.preferredFont(forTextStyle: .callout).pointSize)
+        case .body: Self(size: NSFont.preferredFont(forTextStyle: .body).pointSize)
+        default: self
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var bookTextFont = BookTextFont(size: NSFont.preferredFont(forTextStyle: .body).pointSize)
+}
+
+extension View {
+    func bookFont(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design) -> some View {
+        let style = BookTextFont(size: size, weight: weight, design: design)
+        return font(style.font()).environment(\.bookTextFont, style)
+    }
+}
+
 struct BookInlineText: View {
+    @Environment(\.bookTextFont) private var bookFont
     let attributedText: AttributedString
     let footnotes: [BookReaderFootnote]
     let selectFootnote: (BookReaderFootnote) -> Void
@@ -17,7 +50,7 @@ struct BookInlineText: View {
     @State private var previewAnchor = CGRect.zero
 
     var body: some View {
-        Text(Self.drawingSmallCaps(attributedText, in: font))
+        Text(Self.drawingSmallCaps(Self.drawingSuperscripts(attributedText, in: bookFont, font: font), in: font))
             // References, web links and footnote markers in the text carry no
             // colour of their own, so they are drawn in the tint. Without this
             // they would take the app's accent and read as controls. A run
@@ -126,6 +159,22 @@ struct BookInlineText: View {
     /// SwiftUI's font by name: AppKit's is also `font`, and only one of the
     /// two draws in a `Text`.
     typealias SwiftUIFont = AttributeScopes.SwiftUIAttributes.FontAttribute
+
+    static func drawingSuperscripts(_ text: AttributedString, in bookFont: BookTextFont, font: Font? = nil) -> AttributedString {
+        let runs = text.runs.filter { $0.bookSuperscript == true && $0[SwiftUIFont.self] == nil }
+        guard !runs.isEmpty else { return text }
+        let style = bookFont.resolved(for: font)
+        var value = text
+        for run in runs {
+            var font = style.font(scale: 0.68)
+            if run.bookSmallCaps == true { font = font.smallCaps() }
+            if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { font = font.bold() }
+            if run.inlinePresentationIntent?.contains(.emphasized) == true { font = font.italic() }
+            value[run.range][SwiftUIFont.self] = font
+            value[run.range].baselineOffset = (style.size * 0.36).rounded()
+        }
+        return value
+    }
 
     static func drawingSmallCaps(_ text: AttributedString, in font: Font?) -> AttributedString {
         let ranges = text.runs[\.bookSmallCaps].compactMap { isSmallCaps, range in

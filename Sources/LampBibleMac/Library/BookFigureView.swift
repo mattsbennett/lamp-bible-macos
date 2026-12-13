@@ -64,7 +64,7 @@ struct BookFigureView: View {
             presentImage: presentImage,
             showsAltAsCaption: false
         )
-        .font(.system(size: fontSize, design: typeface.design))
+        .bookFont(size: fontSize, design: typeface.design)
         .lineSpacing(lineSpacing)
     }
 
@@ -73,15 +73,15 @@ struct BookFigureView: View {
         switch part {
         case .title(let text):
             inline(text)
-                .font(.system(size: fontSize * 1.1, weight: .semibold, design: typeface.design))
+                .bookFont(size: fontSize * 1.1, weight: .semibold, design: typeface.design)
                 .accessibilityAddTraits(.isHeader)
         case .subtitle(let text):
             inline(text)
-                .font(.system(size: max(fontSize - 1, 11), design: typeface.design))
+                .bookFont(size: max(fontSize - 1, 11), design: typeface.design)
                 .foregroundStyle(.secondary)
         case .caption(let text):
             inline(text)
-                .font(.system(size: max(fontSize - 1, 11), design: typeface.design))
+                .bookFont(size: max(fontSize - 1, 11), design: typeface.design)
                 .lineSpacing(lineSpacing)
         case .child(let index, _):
             // A child with an `id` is where an anchor naming it scrolls to,
@@ -101,7 +101,7 @@ struct BookFigureView: View {
             }
         case .note(let text):
             inline(text)
-                .font(.system(size: max(fontSize - 2, 11), design: typeface.design))
+                .bookFont(size: max(fontSize - 2, 11), design: typeface.design)
                 .lineSpacing(lineSpacing)
                 .foregroundStyle(.secondary)
         case .legend(let entries):

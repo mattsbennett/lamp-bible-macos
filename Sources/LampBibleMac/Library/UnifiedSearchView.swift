@@ -1323,7 +1323,12 @@ struct UnifiedSearchView: View {
                     openReference(reference, translationID(of: result))
                 }
             }
-            if result.kind == .dictionary, let key = lexiconKey(of: result) {
+            if result.opensDictionaryArticle {
+                Button("Open Article") {
+                    saveSearch()
+                    openKind(result)
+                }
+            } else if result.kind == .dictionary, let key = lexiconKey(of: result) {
                 Button("Look Up \(key)") {
                     saveSearch()
                     openDictionaryEntry(key, result.title)
@@ -1353,7 +1358,7 @@ struct UnifiedSearchView: View {
                     Label(result.kind.displayName, systemImage: icon(for: result.kind))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.tint)
-                    if result.kind == .dictionary, let key = lexiconKey(of: result) {
+                    if !result.opensDictionaryArticle, let key = lexiconKey(of: result) {
                         SearchDictionaryTitle(key: key, moduleID: result.moduleID, title: result.title)
                             .id(result.id)
                     } else {
@@ -1380,7 +1385,7 @@ struct UnifiedSearchView: View {
                         context: previewContext
                     )
                     .id("\(result.id)|\(previewContext)")
-                } else if result.kind == .dictionary, let key = lexiconKey(of: result) {
+                } else if result.kind == .dictionary, result.opensDictionaryArticle || lexiconKey(of: result) != nil {
                     // Where the words stand in the entry, before the entry:
                     // a long article can hold them pages down, and without
                     // this the hit looked unrelated to what was searched.
@@ -1399,14 +1404,19 @@ struct UnifiedSearchView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.lampCardFill))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.lampCardStroke))
-                    SearchDictionaryEntry(key: key, moduleID: result.moduleID) {
-                        snippetText(for: result)
-                            .font(.system(size: detailFontSize - 1, design: detailDesign(for: result.kind)))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if let place = DictionaryArticlePlace(searchHit: result) {
+                        SearchDictionaryArticle(place: place)
+                            .id(place)
+                    } else if let key = lexiconKey(of: result) {
+                        SearchDictionaryEntry(key: key, moduleID: result.moduleID) {
+                            snippetText(for: result)
+                                .font(.system(size: detailFontSize - 1, design: detailDesign(for: result.kind)))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .environment(\.lampSearchHighlight, query)
+                        .id(result.id)
                     }
-                    .environment(\.lampSearchHighlight, query)
-                    .id(result.id)
                 } else if result.kind == .commentary {
                     SearchCommentaryHit(result: result, query: query, fontSize: detailFontSize) {
                         snippetText(for: result)
@@ -1471,6 +1481,13 @@ struct UnifiedSearchView: View {
                 Button("Open Book", systemImage: "book.closed") {
                     saveSearch()
                     openBook(result)
+                }
+                .buttonStyle(.lampProminent)
+                .controlSize(.small)
+            } else if result.opensDictionaryArticle {
+                Button("Open Article", systemImage: "character.book.closed") {
+                    saveSearch()
+                    openKind(result)
                 }
                 .buttonStyle(.lampProminent)
                 .controlSize(.small)
@@ -1822,7 +1839,7 @@ struct UnifiedSearchView: View {
     /// stands in scripture and how it is rendered. An entry keyed some other
     /// way, as BDB's are, has no analysis to open.
     private func analysableKey(of result: LampModuleSearchResult) -> String? {
-        lexiconKey(of: result).flatMap(LampStrongsKey.typedKey)
+        result.opensDictionaryArticle ? nil : lexiconKey(of: result).flatMap(LampStrongsKey.typedKey)
     }
 
     /// The translation a result should open in.
@@ -2366,6 +2383,31 @@ private extension View {
             .frame(height: 30)
             .background(Capsule().fill(Color.lampTileFill))
             .overlay(Capsule().strokeBorder(Color.lampCardStroke))
+    }
+}
+
+private struct SearchDictionaryArticle: View {
+    let place: DictionaryArticlePlace
+    @EnvironmentObject private var model: LibraryModel
+    @State private var page: DictionaryArticlePage?
+    @State private var loading = true
+
+    var body: some View {
+        Group {
+            if let page {
+                DictionaryArticleView(page: page)
+            } else if loading {
+                ProgressView()
+            } else {
+                Text("Article unavailable").foregroundStyle(.secondary)
+            }
+        }
+        .task(id: place) {
+            let read = try? await DictionaryArticlePage.read(place, library: model.library)
+            guard !Task.isCancelled else { return }
+            page = read
+            loading = false
+        }
     }
 }
 

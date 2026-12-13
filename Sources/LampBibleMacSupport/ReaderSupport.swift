@@ -869,6 +869,7 @@ public enum LampDeepLink: Equatable, Sendable {
     /// translation has it (`readerOpens`), and the commentary pane at the
     /// place (`CommentaryLinkOpening`).
     case commentary(LampApplicationLink)
+    case dictionaryArticle(LampApplicationLink)
     case writing(id: String)
     case section(LampDeepLinkSection)
     case moduleFile(URL)
@@ -895,10 +896,7 @@ public enum LampDeepLink: Equatable, Sendable {
         case .commentaryPassage, .commentaryFrontMatter:
             self = .commentary(link)
         case .dictionaryEntry:
-            // A dictionary article's link to another (core's lexicon 3.1,
-            // `LexiconArticlesPlan.md`): opened once the Mac draws articles
-            // (M2). Until then nothing opens, as on a build that predates it.
-            return nil
+            self = .dictionaryArticle(link)
         case .writing(let id):
             self = .writing(id: id)
         case .section(let section):

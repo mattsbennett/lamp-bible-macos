@@ -711,6 +711,11 @@ final class ReaderScrollMemory {
         pending = nil
     }
 
+    /// A fresh link takes precedence over the offset saved for this tab.
+    func cancelRestore() {
+        pending = nil
+    }
+
     /// Readies a tab being shown to go back to where it was left: chosen in
     /// the bar, or opened with the window. False when it has no place yet.
     @discardableResult
@@ -879,6 +884,7 @@ final class ReaderTabPool: ObservableObject {
     private var studyPanes: [UUID: StudyPaneState]
     private let studyRecents = StudyPaneRecents(capacity: 24)
     private let studyRecentAnalyses = StudyPaneRecents(capacity: 4)
+    private let studyRecentArticles = StudyPaneRecents(capacity: 4)
     private var lastShown: [UUID: Date] = [:]
     /// The size each kept tab was laid out at when it was hidden, so a
     /// window resized meanwhile lays out only the tab on screen.
@@ -909,7 +915,7 @@ final class ReaderTabPool: ObservableObject {
     var currentStudyPane: StudyPaneState { studyPanes[currentID] ?? newStudyPane() }
 
     private func newStudyPane() -> StudyPaneState {
-        StudyPaneState(recents: studyRecents, recentAnalyses: studyRecentAnalyses)
+        StudyPaneState(recents: studyRecents, recentAnalyses: studyRecentAnalyses, recentArticles: studyRecentArticles)
     }
 
     /// Names the workspace the window started with after the tab it turns

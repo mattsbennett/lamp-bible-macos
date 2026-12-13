@@ -1526,10 +1526,10 @@ private struct BookSectionReaderView: View {
                                                 selectFootnote: { selectedFootnote = $0 }
                                             )
                                         }
-                                        .font(.system(
+                                        .bookFont(
                                             size: max(fontSize - 2, 11),
                                             design: typeface.design
-                                        ))
+                                        )
                                         .lineSpacing(lineSpacing)
                                     }
                                 }
@@ -1845,7 +1845,7 @@ private struct BookFootnoteSheet: View {
                 footnotes: document.footnotes,
                 selectFootnote: selectFootnote
             )
-            .font(.system(size: fontSize, design: typeface.design))
+            .bookFont(size: fontSize, design: typeface.design)
             .lineSpacing(5)
             .textSelection(.enabled)
             Spacer()

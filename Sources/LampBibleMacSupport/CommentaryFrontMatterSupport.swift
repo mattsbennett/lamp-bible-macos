@@ -56,6 +56,10 @@ public enum CommentaryFrontMatterSearch {
     public static let includesFrontMatter = true
 }
 
+public enum DictionaryArticleSearch {
+    public static let includesArticles = true
+}
+
 /// What the commentary pane shows: a place it was sent to, apart from the
 /// reader (a front-matter section, or a note's page that the reader's
 /// chapter does not show), or the commentary on the reader's chapter, which

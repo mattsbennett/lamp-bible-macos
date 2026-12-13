@@ -12,6 +12,41 @@ import Testing
 /// and what the reader reads back from it — and the small capitals drawn on
 /// the main thread in the reader's font.
 struct BookTextLinkTests {
+    @Test func printedMarkersOverrideNumbersAndBullets() {
+        #expect(BookListMarker.text(label: "1.2.", numbered: true, index: 2) == "1.2.")
+        #expect(BookListMarker.text(label: "(a)", numbered: false, index: 0) == "(a)")
+        #expect(BookListMarker.text(label: nil, numbered: true, index: 2) == "3.")
+        #expect(BookListMarker.text(label: nil, numbered: false, index: 0) == "•")
+    }
+
+    @MainActor @Test func superscriptsUseTheCaptionOrReaderNoteSize() {
+        let paragraph = BookTextFont(size: 17, design: .serif)
+        var exponent = AttributedString("2")
+        exponent.bookSuperscript = true
+        let styles: [(Font?, NSFont.TextStyle)] = [(.caption, .caption1), (.callout, .callout), (nil, .body)]
+        for (font, style) in styles {
+            let base = NSFont.preferredFont(forTextStyle: style).pointSize
+            let inherited = font == nil ? EnvironmentValues().bookTextFont : paragraph
+            let drawn = BookInlineText.drawingSuperscripts(exponent, in: inherited, font: font)
+            #expect(drawn[BookInlineText.SwiftUIFont.self] == Font.system(size: base * 0.68, weight: .regular, design: .default))
+            #expect(drawn.baselineOffset == (base * 0.36).rounded())
+        }
+        #expect(paragraph.resolved(for: paragraph.font()).font() == paragraph.font())
+    }
+
+    @MainActor @Test func superscriptsKeepTheReadersFontAndEmphasis() throws {
+        let style = BookTextFont(size: 20, weight: .semibold, design: .serif)
+        var text = AttributedString("x2")
+        let exponent = try #require(text.range(of: "2"))
+        text[exponent].inlinePresentationIntent = .emphasized
+        #expect(BookInlineText.drawingSuperscripts(text, in: style) == text)
+        text[exponent].bookSuperscript = true
+        let drawn = BookInlineText.drawingSuperscripts(text, in: style)
+        let expected = Font.system(size: 20 * 0.68, weight: .semibold, design: .serif).italic()
+        #expect(drawn[exponent][BookInlineText.SwiftUIFont.self] == expected)
+        #expect(drawn[exponent].baselineOffset == 7)
+    }
+
     /// Characters a declared module ID may hold that a query would otherwise
     /// read as another parameter, a space or an escape.
     private static let awkwardModule = "My Book & Co 100% = +1"
@@ -122,6 +157,19 @@ struct BookTextLinkTests {
         let range = try #require(text.range(of: word))
         let url = text[range].runs.first?.link
         return url.flatMap(BookTextLink.init(url:))
+    }
+
+    @Test func anEntryTargetOpensOnlyInADictionary() throws {
+        let target = LampLinkTarget(kind: "dictionary", anchor: "part", entry: "other")
+        let content = LampBookAnnotatedText(text: "See", annotations: [
+            LampBookAnnotation(type: "link", start: 0, end: 3, data: LampBookAnnotationData(target: target))
+        ])
+        let styled = BookReaderTextStyling.styled(
+            LampBookTextResolver.resolve(content, footnoteNumbers: [:], containingKind: "dictionary"),
+            moduleID: "D", containingKind: "dictionary"
+        )
+        #expect(try Self.link(on: "See", in: styled) == .place(.dictionaryEntry(moduleID: "D", key: "other", anchor: "part"), web: nil))
+        #expect(try Self.link(on: "See", in: Self.styled(content)) == nil)
     }
 
     private static func noteTarget(start: Int = 1_001_001) -> LampLinkTarget {

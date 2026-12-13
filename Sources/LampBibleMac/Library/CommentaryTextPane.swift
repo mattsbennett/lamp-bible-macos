@@ -973,21 +973,35 @@ struct CommentaryTextWriter {
                 }
             }
         }
+        // Children of different parents still share the hang of their level.
+        var hangs: [Int: CGFloat] = [:]
+        func measureLabels(_ items: [LampBookListItem], depth: Int, font: NSFont) {
+            for item in items {
+                if let label = item.label {
+                    let width = (label as NSString).size(withAttributes: [.font: font]).width
+                    hangs[depth] = max(hangs[depth] ?? Self.listStep, ceil(width) + 6)
+                }
+                measureLabels(item.children, depth: depth + 1, font: font)
+            }
+        }
+
         /// A list's items, each its own paragraph, its marker hanging in
         /// the indent; then each picture or recording its words place, set
         /// in under it, as the book reader draws an item's; then its own
         /// items, one step in.
-        func listItems(_ items: [LampBookListItem], numbered: Bool, depth: Int, first: inout Bool) {
+        func listItems(_ items: [LampBookListItem], numbered: Bool, depth: Int, indent: CGFloat, first: inout Bool) {
+            let inset = indent + (hangs[depth] ?? Self.listStep)
             for (index, item) in items.enumerated() {
-                pieces.append(.text(listItemText(item, marker: numbered ? "\(index + 1).\t" : "•\t", depth: depth,
+                let marker = BookListMarker.text(label: item.label, numbered: numbered, index: index)
+                pieces.append(.text(listItemText(item, marker: marker, indent: indent, inset: inset,
                                                  marks: marks), spacing: first ? 10 : 0, block: current))
                 first = false
                 for media in placedMedia(item.content) {
                     if let attachment = attachment(.media(media), spoken: media.alt ?? media.filename) {
-                        pieces.append(.attachment(attachment, spacing: 6, indent: CGFloat(depth + 1) * Self.listStep, block: current))
+                        pieces.append(.attachment(attachment, spacing: 6, indent: inset, block: current))
                     }
                 }
-                listItems(item.children, numbered: false, depth: depth + 1, first: &first)
+                listItems(item.children, numbered: false, depth: depth + 1, indent: inset, first: &first)
             }
         }
         for (index, block) in drawn {
@@ -1008,7 +1022,9 @@ struct CommentaryTextWriter {
                 }
             case "list":
                 var first = true
-                listItems(block.items, numbered: block.listType == "numbered", depth: 0, first: &first)
+                hangs.removeAll(keepingCapacity: true)
+                measureLabels(block.items, depth: 0, font: proseFont(size: fontSize))
+                listItems(block.items, numbered: block.listType == "numbered", depth: 0, indent: 0, first: &first)
             case "thematic-break":
                 // A paragraph of its own, so a divider ending the chapter,
                 // or two together, each draw.
@@ -1079,13 +1095,13 @@ struct CommentaryTextWriter {
 
     /// A list item's own paragraph: its marker hanging in the indent of its
     /// level, then its words.
-    func listItemText(_ item: LampBookListItem, marker: String, depth: Int, marks: CommentaryNoteMarks) -> NSAttributedString {
+    func listItemText(_ item: LampBookListItem, marker: String, indent: CGFloat, inset: CGFloat,
+                      marks: CommentaryNoteMarks) -> NSAttributedString {
         let font = proseFont(size: fontSize)
-        let step = Self.listStep
-        let paragraph = paragraphStyle(font: font, headIndent: CGFloat(depth + 1) * step).mutableCopy() as! NSMutableParagraphStyle
-        paragraph.firstLineHeadIndent = CGFloat(depth) * step
-        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: CGFloat(depth + 1) * step)]
-        let result = NSMutableAttributedString(string: marker, attributes: [
+        let paragraph = paragraphStyle(font: font, headIndent: inset).mutableCopy() as! NSMutableParagraphStyle
+        paragraph.firstLineHeadIndent = indent
+        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: inset)]
+        let result = NSMutableAttributedString(string: marker + "\t", attributes: [
             .font: font, .foregroundColor: NSColor.lampSecondaryText, .paragraphStyle: paragraph,
         ])
         result.append(blockText(item.content, font: font, color: .lampProse, paragraph: paragraph, marks: marks))
@@ -1174,6 +1190,9 @@ struct CommentaryTextWriter {
                 attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize * 0.68, 9), weight: .medium)
                 attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
                 attributes[.foregroundColor] = NSColor.lampLink
+            } else if run.bookSuperscript == true {
+                attributes[.font] = NSFont(descriptor: runFont.fontDescriptor, size: max(font.pointSize * 0.68, 9)) ?? runFont
+                attributes[.baselineOffset] = (font.pointSize * 0.36).rounded()
             } else if run.bookPage != nil {
                 attributes[.font] = NSFont.systemFont(ofSize: max(font.pointSize - 3, 9))
                 attributes[.foregroundColor] = NSColor.lampSecondaryText

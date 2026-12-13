@@ -236,11 +236,11 @@ struct BookTableCellView: View {
             footnotes: document.footnotes,
             selectFootnote: selectFootnote
         )
-        .font(.system(
+        .bookFont(
             size: max(fontSize - 1, 11),
             weight: cell.isHeader ? .semibold : .regular,
             design: typeface.design
-        ))
+        )
         .lineSpacing(max(lineSpacing - 1, 0))
         .multilineTextAlignment(textAlignment)
         .frame(maxWidth: .infinity, alignment: frameAlignment)

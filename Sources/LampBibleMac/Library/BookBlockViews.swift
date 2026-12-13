@@ -32,11 +32,11 @@ struct BookContentBlockView: View {
         switch block.type {
         case "heading":
             prose(block.content)
-                .font(.system(
+                .bookFont(
                     size: headingSize,
                     weight: (block.level ?? 2) <= 2 ? .bold : .semibold,
                     design: typeface.design
-                ))
+                )
                 .padding(.top, 6)
         case "blockquote":
             // Some books quote more than they write: in christadelphian-instructor
@@ -50,7 +50,7 @@ struct BookContentBlockView: View {
                     .fill(.tint.opacity(0.7))
                     .frame(width: 3)
                 prose(block.content)
-                    .font(.system(size: fontSize - 1, design: typeface.design))
+                    .bookFont(size: fontSize - 1, design: typeface.design)
                     .lineSpacing(lineSpacing)
             }
         case "list":
@@ -58,7 +58,7 @@ struct BookContentBlockView: View {
                 ForEach(Array(block.items.enumerated()), id: \.offset) { index, item in
                     BookListItemView(
                         item: item,
-                        marker: block.listType == "numbered" ? "\(index + 1)." : "•",
+                        marker: BookListMarker.text(label: item.label, numbered: block.listType == "numbered", index: index),
                         document: document,
                         fontSize: fontSize,
                         lineSpacing: lineSpacing,
@@ -126,7 +126,7 @@ struct BookContentBlockView: View {
             }
         default:
             prose(block.content)
-                .font(.system(size: fontSize, design: typeface.design))
+                .bookFont(size: fontSize, design: typeface.design)
                 .lineSpacing(lineSpacing)
         }
     }
@@ -241,7 +241,7 @@ struct BookListItemView: View {
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.system(size: fontSize, design: typeface.design))
+            .bookFont(size: fontSize, design: typeface.design)
             .lineSpacing(lineSpacing)
             ForEach(inlineMedia) { media in
                 BookMediaBlockView(
@@ -262,7 +262,7 @@ struct BookListItemView: View {
             ForEach(Array(item.children.enumerated()), id: \.offset) { _, child in
                 BookListItemView(
                     item: child,
-                    marker: "•",
+                    marker: BookListMarker.text(label: child.label, numbered: false, index: 0),
                     document: document,
                     fontSize: fontSize,
                     lineSpacing: lineSpacing,

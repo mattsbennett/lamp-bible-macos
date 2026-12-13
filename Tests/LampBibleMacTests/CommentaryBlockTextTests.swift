@@ -74,6 +74,33 @@ struct CommentaryBlockTextTests {
         #expect(string.range(of: "[1]").location == NSNotFound)
     }
 
+    @Test func printedListLabelsSetTheHangForTheirLevel() throws {
+        let document = build([unit(blocks: #"""
+        [{"type":"list","items":[{"content":{"text":"First"},"children":[
+            {"label":"1.2.","content":{"text":"Second"}}]},
+            {"content":{"text":"Parent"},"children":[{"label":"1.23456.","content":{"text":"Third"}}]}]}]
+        """#)])
+        let position = try range(of: "1.2.\tSecond", in: document).location
+        let font = try #require(document.text.attribute(.font, at: position, effectiveRange: nil) as? NSFont)
+        let paragraph = try #require(document.text.attribute(.paragraphStyle, at: position, effectiveRange: nil) as? NSParagraphStyle)
+        let width = ("1.23456." as NSString).size(withAttributes: [.font: font]).width
+        #expect(paragraph.firstLineHeadIndent == 22)
+        #expect(paragraph.headIndent - paragraph.firstLineHeadIndent >= width)
+        #expect(paragraph.tabStops.first?.location == paragraph.headIndent)
+    }
+
+    @Test func superscriptsAreRaisedInTheProseFace() throws {
+        let document = build([unit(blocks: #"""
+        [{"type":"paragraph","content":{"text":"Area2","annotations":[{"type":"superscript","start":4,"end":5}]}}]
+        """#)])
+        let i = try range(of: "Area2", in: document).location
+        let body = try #require(document.text.attribute(.font, at: i, effectiveRange: nil) as? NSFont)
+        let exponent = try #require(document.text.attribute(.font, at: i + 4, effectiveRange: nil) as? NSFont)
+        #expect(exponent.fontName == body.fontName)
+        #expect(abs(exponent.pointSize - body.pointSize * 0.68) < 0.01)
+        #expect(document.text.attribute(.baselineOffset, at: i + 4, effectiveRange: nil) as? CGFloat == 5)
+    }
+
     /// A list's items with their markers, an item's items under it; a
     /// divider a rule over what follows; a quotation set in.
     @Test func listsDividersAndQuotationsAreDrawn() throws {
@@ -93,7 +120,17 @@ struct CommentaryBlockTextTests {
         let pishon = try range(of: "Pishon", in: document)
         let inner = try #require(document.text.attribute(.paragraphStyle, at: havilah.location, effectiveRange: nil) as? NSParagraphStyle)
         let outer = try #require(document.text.attribute(.paragraphStyle, at: pishon.location, effectiveRange: nil) as? NSParagraphStyle)
-        #expect(inner.headIndent > outer.headIndent)
+        #expect(outer.headIndent == 22)
+        #expect(inner.firstLineHeadIndent == 22)
+        #expect(inner.headIndent == 44)
+        // An explicit bullet fits the old indent and draws exactly like the default.
+        let unlabeled = #"[{"type":"list","items":[{"content":{"text":"Plain"}}]}]"#
+        let labeled = #"[{"type":"list","items":[{"label":"•","content":{"text":"Plain"}}]}]"#
+        let plain = build([unit(blocks: unlabeled)])
+        let printed = build([unit(blocks: labeled)])
+        let item = try range(of: "•\tPlain", in: plain)
+        let explicit = try range(of: "•\tPlain", in: printed)
+        #expect(plain.text.attributedSubstring(from: item).isEqual(to: printed.text.attributedSubstring(from: explicit)))
         let quotation = try range(of: "A river", in: document)
         // The divider before it is a paragraph of its own.
         let divider = (document.text.string as NSString).range(of: "\u{FFFC}")

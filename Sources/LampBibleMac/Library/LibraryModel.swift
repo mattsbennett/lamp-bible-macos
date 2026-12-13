@@ -158,6 +158,7 @@ final class LibraryModel: ObservableObject {
     /// commentary pane a translation installed again under the same id has
     /// a numbering to read again (`CommentaryNumberings`).
     @Published private(set) var translationRevisions: [LampExactID: CommentaryModuleRevision] = [:]
+    @Published private var dictionaryRevisions: [LampExactID: LampModuleRevision] = [:]
     /// Each translation's own book names, by translation and book number,
     /// read with the modules: a Spanish translation's Génesis rather than
     /// the app's Genesis.
@@ -1301,6 +1302,7 @@ final class LibraryModel: ObservableObject {
                         listsHighlights: listsHighlights,
                         devotionalCriteria: devotionalCriteria,
                         includesCommentaryFrontMatter: CommentaryFrontMatterSearch.includesFrontMatter,
+                        includesDictionaryArticles: DictionaryArticleSearch.includesArticles,
                         limit: 250
                     )
                     kindsWithMore = []
@@ -1322,6 +1324,7 @@ final class LibraryModel: ObservableObject {
                         devotionalCriteria: devotionalCriteria,
                         preferredTranslationID: reading,
                         includesCommentaryFrontMatter: CommentaryFrontMatterSearch.includesFrontMatter,
+                        includesDictionaryArticles: DictionaryArticleSearch.includesArticles,
                         limit: 60
                     )
                     results = groups.flatMap(\.results)
@@ -2330,22 +2333,30 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    /// The revision of each installed commentary's file, read with the
+    /// The revisions of the installed files, read with the
     /// modules every time the library is read again: after every install,
     /// removal, and sync pass that brought something in.
-    private func readCommentaryRevisions() async {
+    private func readModuleRevisions() async {
         let files = (try? await library.installedModuleFiles()) ?? []
         var revisions: [LampExactID: CommentaryModuleRevision] = [:]
         var translations: [LampExactID: CommentaryModuleRevision] = [:]
+        var dictionaries: [LampExactID: LampModuleRevision] = [:]
         for file in files {
             switch file.module.kind {
             case .commentary: revisions[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
             case .translation: translations[LampExactID(file.module.id)] = CommentaryModuleRevision(fileAt: file.fileURL)
+            case .dictionary: dictionaries[LampExactID(file.module.id)] = LampModuleRevision(fileAt: file.fileURL)
             default: break
             }
         }
         if revisions != commentaryRevisions { commentaryRevisions = revisions }
         if translations != translationRevisions { translationRevisions = translations }
+        if dictionaries != dictionaryRevisions { dictionaryRevisions = dictionaries }
+    }
+
+    func dictionaryBrowseKey(_ moduleID: String) -> DictionaryArticleBrowse.Key {
+        let id = LampExactID(moduleID)
+        return DictionaryArticleBrowse.Key(moduleID: id, revision: dictionaryRevisions[id])
     }
 
     /// The revision of the translation `moduleID` names, by its id's bytes;
@@ -2382,7 +2393,7 @@ final class LibraryModel: ObservableObject {
                 modulesChanged = true
             }
             modulesLoaded = true
-            await readCommentaryRevisions()
+            await readModuleRevisions()
             resolveHiddenModules()
             // The reader's own translation first, and the rest after the
             // reader is up (`loadTheRestOfTheLibrary`). Book names for every

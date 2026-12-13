@@ -1,0 +1,219 @@
+import LampCore
+#if canImport(LampBibleMacSupport)
+import LampBibleMacSupport
+#endif
+import LampModuleKit
+import SwiftUI
+
+struct DictionaryArticlePage: Sendable {
+    let place: DictionaryArticlePlace
+    let entry: LampDictionaryResult
+    let title: String
+    private let blocksJSON: String?
+    let document: BookSectionReaderDocument
+    let landing: BookAnchorLanding
+
+    static func read(
+        _ place: DictionaryArticlePlace, library: LampLibrary, current: Self? = nil
+    ) async throws -> Self? {
+        guard let destination = try await library.resolveDictionaryLink(place.link) else { return nil }
+        try Task.checkCancellation()
+        let entry = destination.entry
+        let stored = DictionaryArticlePlace(moduleID: entry.moduleID, key: entry.key, anchor: place.anchor?.string)
+        let landing = DictionaryArticlePlace.landing(destination.anchor)
+        let build = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let json = destination.article?.blocksJSON
+            let title = destination.article?.summary.title ?? entry.lemma
+            // A replacement file can move an anchor while the entry is open.
+            if let current, stored.sameEntry(as: current.place), LampExactID.same(json, current.blocksJSON) {
+                return Self(place: stored, entry: entry, title: title, blocksJSON: json,
+                            document: current.document, landing: landing)
+            }
+            let document = BookSectionReaderDocument(
+                sectionID: entry.key, moduleID: entry.moduleID,
+                decoded: BookReaderDecodedBlocks(blocks: destination.article?.blocks ?? [], discardedBlockCount: 0),
+                footnotes: [], footnoteNumbers: [:], mediaByID: [:], containingKind: "dictionary", mediaFolders: nil
+            )
+            return Self(place: stored, entry: entry, title: title, blocksJSON: json,
+                        document: document, landing: landing)
+        }
+        return try await withTaskCancellationHandler { try await build.value } onCancel: { build.cancel() }
+    }
+}
+
+extension StudyPaneState {
+    /// Only the open page is held here. Older bodies can age out of recents.
+    @discardableResult
+    func openArticle(
+        _ place: DictionaryArticlePlace, library: LampLibrary, goingBack: Bool = false,
+        show: @escaping @MainActor () -> Void = {},
+        otherwise: @escaping @MainActor () -> Void = {}
+    ) -> Task<Void, Never> {
+        let lookup = beginLink()
+        let current = article
+        let task = Task { [weak self] in
+            // Back may reuse the decoded body only after resolving the installed copy.
+            let candidate = goingBack ? self?.recentArticles.value(for: place, as: DictionaryArticlePage.self) : current
+            let page = try? await DictionaryArticlePage.read(place, library: library, current: candidate)
+            guard !Task.isCancelled, let self, isLinkWanted(lookup) else { return }
+            articleTask = nil
+            if goingBack { articleTrail.removeLast() }
+            guard let page else {
+                if goingBack { articleState = .notFound } else { otherwise() }
+                return
+            }
+            if !goingBack, let current, !page.place.sameEntry(as: current.place) {
+                articleTrail.append(current.place)
+            }
+            scrollMemory.cancelRestore()
+            recentArticles.keep(page, for: page.place)
+            articleState = .page(page)
+            articleSerial += 1
+            analysisKeys = []
+            dropLookupMark()
+            tool = "dictionary"
+            show()
+        }
+        articleTask = task
+        return task
+    }
+
+    func backFromArticle(library: LampLibrary) {
+        supersedeLinks()
+        guard let last = articleTrail.last else { articleState = nil; return }
+        openArticle(last, library: library, goingBack: true)
+    }
+
+    func clearArticles() {
+        cancelArticleRead()
+        articleState = nil
+        articleTrail.removeAll()
+    }
+
+    /// Links out of an article, whether read in Search or in the study pane.
+    func openArticleReference(
+        _ link: LampApplicationLink, model: LibraryModel,
+        openPlace: @escaping (LampApplicationLink) -> Void, otherwise: @escaping @MainActor () -> Void
+    ) {
+        let lookup = beginLink()
+        switch link {
+        case .book:
+            let bookIDs = model.modules.filter { $0.kind == .book }.map(\.id)
+            let library = model.library
+            articleTask = Task { [weak self] in
+                let opens = await CommentaryBookLink.opens(link, bookIDs: bookIDs) { try await library.bookSections(moduleID: $0) }
+                guard !Task.isCancelled, let self, isLinkWanted(lookup) else { return }
+                articleTask = nil
+                opens ? openPlace(link) : otherwise()
+            }
+        case .commentaryPassage, .commentaryFrontMatter:
+            openPlace(link)
+        default:
+            otherwise()
+        }
+    }
+}
+
+struct DictionaryArticleReader: View {
+    let page: DictionaryArticlePage?
+    @Environment(StudyPaneState.self) private var pane
+    @EnvironmentObject private var model: LibraryModel
+    @AppStorage("commentary.fontSize") private var fontSize = LampTextScale.commentaryText.defaultValue
+    @AppStorage("commentary.lineSpacing") private var lineSpacing = LampTextScale.commentaryLineSpacing.defaultValue
+    @AppStorage("commentary.typeface") private var typeface = ProseTypeface.commentaryDefault
+    @AppStorage("commentary.previewContextAmount") private var context = ScripturePreviewContextAmount.oneVerse
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("Back", systemImage: "chevron.left") { pane.backFromArticle(library: model.library) }
+                Spacer()
+                TextSizeMenu(
+                    fontSize: $fontSize, lineSpacing: $lineSpacing, typeface: $typeface,
+                    defaultTypeface: .commentaryDefault, previewContextAmount: $context,
+                    fontScale: .commentaryText, lineSpacingScale: .commentaryLineSpacing,
+                    help: "Choose shared text appearance and scripture preview context"
+                )
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .labelStyle(.iconOnly)
+                .frame(width: 24)
+            }
+            .padding(StudyPaneMetrics.contentInset)
+            Divider()
+            if let page {
+                articleBody(page)
+            } else {
+                ContentUnavailableView("Article Not Found", systemImage: "character.book.closed")
+                    .studyPaneState()
+            }
+        }
+    }
+
+    private func articleBody(_ page: DictionaryArticlePage) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                DictionaryArticleView(page: page, pane: pane)
+                    .padding(StudyPaneMetrics.contentInset)
+                    .background(ScrollMemoryLink(memory: pane.scrollMemory, passage: page.place.scrollPassage))
+            }
+            .task(id: pane.articleSerial) {
+                guard !Task.isCancelled, !pane.scrollMemory.isRestoring(page.place.scrollPassage) else { return }
+                proxy.scrollTo(page.landing.blockIndex, anchor: .top)
+                if let child = page.landing.child { proxy.scrollTo(child, anchor: .top) }
+            }
+        }
+    }
+}
+
+/// Shared with Search, which supplies its own title and scroll view.
+struct DictionaryArticleView: View {
+    let page: DictionaryArticlePage
+    var pane: StudyPaneState?
+    @EnvironmentObject private var model: LibraryModel
+    @Environment(\.readerReferenceActions) private var referenceActions
+    @Environment(\.bookLinkActions) private var hostActions
+    @AppStorage("commentary.fontSize") private var fontSize = LampTextScale.commentaryText.defaultValue
+    @AppStorage("commentary.lineSpacing") private var lineSpacing = LampTextScale.commentaryLineSpacing.defaultValue
+    @AppStorage("commentary.typeface") private var typeface = ProseTypeface.commentaryDefault
+
+    var body: some View {
+        let size = LampTextScale.commentaryText.clamped(fontSize)
+        let spacing = LampTextScale.commentaryLineSpacing.clamped(lineSpacing)
+        // A figure's children must already exist when an anchor lands.
+        VStack(alignment: .leading, spacing: 14) {
+            if pane != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(page.title).font(.system(size: size + 7, weight: .bold, design: typeface.design))
+                    Text(page.entry.moduleName).font(.caption).foregroundStyle(.secondary)
+                }
+                .id(-1)
+            }
+            if !page.entry.senses.isEmpty {
+                DictionaryResultView(result: page.entry, showsSummary: false, fontSize: size,
+                                     lineSpacing: spacing, typeface: typeface)
+            }
+            ForEach(page.document.decoded.blocks.indices, id: \.self) { index in
+                BookContentBlockView(
+                    block: page.document.decoded.blocks[index], document: page.document,
+                    moduleID: page.entry.moduleID, libraryRootURL: model.library.rootURL,
+                    fontSize: size, lineSpacing: spacing, typeface: typeface,
+                    selectFootnote: { _ in }, presentImage: { _, _ in }
+                )
+                .environment(\.bookAnchorBlockIndex, index)
+                .id(index)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        .environment(\.bookLinkActions, pane == nil ? hostActions : BookLinkActions(open: { link, otherwise in
+            guard let pane else { otherwise(); return }
+            if let place = DictionaryArticlePlace(link: link) {
+                pane.openArticle(place, library: model.library, otherwise: otherwise)
+            } else {
+                pane.openArticleReference(link, model: model, openPlace: referenceActions.openPlace, otherwise: otherwise)
+            }
+        }, followed: { pane?.supersedeLinks() }))
+    }
+}
