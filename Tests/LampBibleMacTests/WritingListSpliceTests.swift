@@ -423,6 +423,64 @@ struct WritingListSpliceTests {
         #expect(model.errorMessage?.contains("no longer in your library, so it was not exported") == true)
     }
 
+    private func saveModuleWritings(_ ids: [String], in library: LampLibrary) async throws {
+        let module = try await library.createEditableModule(kind: .devotional, name: "Study")
+        for id in ids {
+            try await library.savePersonalDevotional(LampDevotional(
+                id: id, moduleID: module.id, moduleName: "Study", title: "Local title",
+                content: "Held", isEditable: true
+            ))
+        }
+    }
+
+    @Test func aLocalDeleteLeavesAModuleWritingsDeck() async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let held = freshID(), mine = freshID()
+        try await saveModuleWritings([held], in: model.library)
+        try await model.savePersonalDevotional(writing(mine, title: "Mine"))
+        // A deletion from another device still names the writing held here.
+        var ledger = LampPersonalDeletionLedger()
+        ledger.recordDeletion(.devotional, held, at: 1_700_000_000_000)
+        try await model.library.mergePersonalDeletionLedger(ledger)
+        let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
+        for id in [held, mine] {
+            var deck = LampPresentationDeck(title: id, slides: [
+                .init(layout: .scripture, blocks: [.init(kind: .title, text: "Title")])
+            ])
+            deck.source = LampPresentationSource(kind: .devotional, id: id)
+            let url = try store.save(deck)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_600_000_000)], ofItemAtPath: url.path
+            )
+        }
+        try #require(store.decks().count == 2)
+
+        try await model.deletePersonalDevotional(id: mine)
+
+        #expect(try store.decks().map(\.title) == [held])
+    }
+
+    @Test(arguments: [1, 2])
+    func handImportNamesSkippedWritingsFromTheFile(count: Int) async throws {
+        let (model, root) = try model()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let incoming = [writing("a", title: "Advent"), writing("b", title: "Bethlehem")]
+        try await saveModuleWritings(incoming.prefix(count).map(\.id), in: model.library)
+        let file = root.appendingPathComponent("writing.lamp")
+        try LampPersonalWritingFile.archive(incoming, moduleID: "writing", name: "Writing").write(to: file)
+
+        model.openDataFile(file)
+        for await importing in model.$isImportingStudyData.values {
+            if !importing { break }
+        }
+
+        let expected = count == 1
+            ? "Skipped 1 writing another module already holds: Advent"
+            : "Skipped 2 writings another module already holds: Advent, Bethlehem"
+        #expect(model.errorMessage == expected)
+    }
+
     /// A Delete of a writing an editor holds closes that editor first, and
     /// deletes once its way out is done: the way out's last save lands,
     /// then the deletion, which stands for sync to carry. No editor opens

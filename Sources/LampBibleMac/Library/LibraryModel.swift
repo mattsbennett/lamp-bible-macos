@@ -835,8 +835,11 @@ final class LibraryModel: ObservableObject {
                 do {
                     let result = try await library.importPersonalDevotional(from: url)
                     await refreshLibrary()
-                    if !result.skippedIDs.isEmpty {
-                        errorMessage = "Skipped writings held by another module: " + result.skippedIDs.joined(separator: ", ")
+                    if !result.skipped.isEmpty {
+                        let count = result.skipped.count
+                        let noun = count == 1 ? "writing" : "writings"
+                        let titles = result.skipped.map(\.title).joined(separator: ", ")
+                        errorMessage = "Skipped \(count) \(noun) another module already holds: \(titles)"
                     }
                 } catch {
                     _ = try await library.importPersonalStudyData(from: url)

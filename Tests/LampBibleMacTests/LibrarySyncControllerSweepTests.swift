@@ -10,12 +10,15 @@ import Testing
 extension LibrarySyncControllerPassTests {
     /// Sources on the server for an old writing, attached long ago, with the
     /// sweep turned on only now, so the setup's passes did not sweep.
-    private func idleWriting(_ names: [String]) async throws -> SyncHarness {
+    private func idleWriting(_ names: [String], inModule: Bool = false) async throws -> SyncHarness {
         let harness = try SyncHarness()
+        let moduleID = inModule
+            ? try await harness.library.createEditableModule(kind: .devotional, name: "Study").id
+            : "personal-devotionals"
         let long = Date(timeIntervalSince1970: 1_600_000_000)
         try await harness.library.savePersonalDevotional(
             LampDevotional(
-                id: SyncHarness.writingID, moduleID: "personal-devotionals", moduleName: "My Writing",
+                id: SyncHarness.writingID, moduleID: moduleID, moduleName: inModule ? "Study" : "My Writing",
                 title: "Advent", content: "x", created: long, lastModified: long, isEditable: true
             ),
             preserveLastModified: true
@@ -43,6 +46,21 @@ extension LibrarySyncControllerPassTests {
         #expect(!harness.isHere("history.pdf"))
         #expect(harness.controller.statusMessage == "1 source put back on the server.")
         #expect(harness.controller.destinationIsLocked)
+    }
+
+    @Test func theSweepChecksAModuleSourceAndKeepsItWhenTheServerDiffers() async throws {
+        let harness = try await idleWriting(["history.pdf"], inModule: true)
+        defer { harness.tearDown() }
+        let path = try #require(harness.serverPath(of: "history.pdf"))
+        let server = harness.server
+        server.onRequest { request in
+            if request.isAReadBack { server.put(Data("Different".utf8), at: path) }
+        }
+
+        #expect(await harness.controller.sync(library: harness.library))
+
+        #expect(server.readBacks == [path])
+        #expect(harness.isHere("history.pdf"))
     }
 
     /// An editor open on the writing keeps its sources: the sweep is not
