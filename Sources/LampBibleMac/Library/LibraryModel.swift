@@ -838,7 +838,10 @@ final class LibraryModel: ObservableObject {
                     if !result.skipped.isEmpty {
                         let count = result.skipped.count
                         let noun = count == 1 ? "writing" : "writings"
-                        let titles = result.skipped.map(\.title).joined(separator: ", ")
+                        let titles = result.skipped.map { item in
+                            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return title.isEmpty ? "Untitled" : title
+                        }.joined(separator: ", ")
                         errorMessage = "Skipped \(count) \(noun) another module already holds: \(titles)"
                     }
                 } catch {

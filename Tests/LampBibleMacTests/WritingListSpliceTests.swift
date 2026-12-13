@@ -465,19 +465,22 @@ struct WritingListSpliceTests {
     func handImportNamesSkippedWritingsFromTheFile(count: Int) async throws {
         let (model, root) = try model()
         defer { try? FileManager.default.removeItem(at: root) }
-        let incoming = [writing("a", title: "Advent"), writing("b", title: "Bethlehem")]
+        let incoming = [writing("a", title: "Advent"), writing("b", title: "   ")]
         try await saveModuleWritings(incoming.prefix(count).map(\.id), in: model.library)
         let file = root.appendingPathComponent("writing.lamp")
         try LampPersonalWritingFile.archive(incoming, moduleID: "writing", name: "Writing").write(to: file)
 
         model.openDataFile(file)
-        for await importing in model.$isImportingStudyData.values {
-            if !importing { break }
-        }
+        let completion = model.$isImportingStudyData
+            .filter { !$0 }
+            .first()
+            .timeout(.seconds(10), scheduler: DispatchQueue.main)
+        var iterator = completion.values.makeAsyncIterator()
+        try #require(await iterator.next() == false, "The hand import did not finish.")
 
         let expected = count == 1
             ? "Skipped 1 writing another module already holds: Advent"
-            : "Skipped 2 writings another module already holds: Advent, Bethlehem"
+            : "Skipped 2 writings another module already holds: Untitled, Advent"
         #expect(model.errorMessage == expected)
     }
 
