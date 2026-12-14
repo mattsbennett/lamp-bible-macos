@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct ModuleExportChoice: Identifiable {
     enum Source {
         case personal(LampPersonalModule)
+        case editable(LampEditableModule)
         case installed(LampInstalledModule)
     }
 
@@ -30,6 +31,16 @@ struct ModuleExportChoice: Identifiable {
         )
     }
 
+    static func editable(_ module: LampEditableModule) -> Self {
+        Self(
+            id: "editable:\(module.id)",
+            name: module.name,
+            kind: module.kind,
+            exportIdentifier: module.id,
+            source: .editable(module)
+        )
+    }
+
     static func installed(_ module: LampInstalledModule) -> Self {
         Self(
             id: "installed:\(module.kind.rawValue):\(module.id)",
@@ -44,10 +55,21 @@ struct ModuleExportChoice: Identifiable {
         switch source {
         case .personal(let module):
             LampLibrary.supportedExportFormats(for: module)
+        case .editable:
+            [.lamp, .markdown]
         case .installed(let module):
             LampLibrary.supportsMarkdownExport(for: module.kind)
                 ? [.lamp, .markdown]
                 : [.lamp]
+        }
+    }
+
+    func export(from library: LampLibrary, format: LampModuleExportFormat, to url: URL) async throws {
+        switch source {
+        case .personal(let module):
+            try await library.exportPersonalModule(module, format: format, to: url)
+        case .editable, .installed:
+            try await library.exportModule(moduleID: exportIdentifier, format: format, to: url)
         }
     }
 }
@@ -60,7 +82,9 @@ struct ModuleExportRequest: Identifiable {
 struct ModuleExportWizard: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: LibraryModel
-    let choices: [ModuleExportChoice]
+    // Keep the selection through a library refresh. If the module goes
+    // away, core reports that at export time.
+    @State private var choices: [ModuleExportChoice]
 
     @State private var selectedChoiceID: String
     @State private var format = LampModuleExportFormat.lamp
@@ -70,7 +94,7 @@ struct ModuleExportWizard: View {
     @State private var media = LampExportWithMedia.SheetState()
 
     init(choices: [ModuleExportChoice], initialChoiceID: String?) {
-        self.choices = choices
+        _choices = State(initialValue: choices)
         let initialID = initialChoiceID.flatMap { requestedID in
             choices.first(where: { $0.id == requestedID })?.id
         } ?? choices.first?.id ?? ""
@@ -250,8 +274,8 @@ struct ModuleExportWizard: View {
         case .lamp:
             if media.exportsMedia {
                 "A copy of the original module with its media files inside, for another library or a phone to install with them."
-            } else if let choice = selectedChoice, case .personal = choice.source {
-                "A portable snapshot of the current personal collection, preserving its structured content and metadata."
+            } else if selectedInstalledModule == nil {
+                "A portable snapshot as it stands now. Pictures and recordings aren’t included."
             } else {
                 "A lossless copy of the original module, including all metadata, annotations, and structured content."
             }
@@ -283,20 +307,7 @@ struct ModuleExportWizard: View {
         media.start(.plain)
         Task {
             do {
-                switch choice.source {
-                case .personal(let module):
-                    try await model.library.exportPersonalModule(
-                        module,
-                        format: format,
-                        to: destinationURL
-                    )
-                case .installed(let module):
-                    try await model.library.exportModule(
-                        moduleID: module.id,
-                        format: format,
-                        to: destinationURL
-                    )
-                }
+                try await choice.export(from: model.library, format: format, to: destinationURL)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

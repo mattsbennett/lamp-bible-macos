@@ -148,6 +148,7 @@ final class LibraryWritings {
 @MainActor
 final class LibraryModel: ObservableObject {
     @Published private(set) var modules: [LampInstalledModule] = []
+    @Published private(set) var editableModules: [LampEditableModule] = []
     /// Each installed commentary's file as it stood when the library was
     /// last read, by id: what tells a commentary installed again over the
     /// same id from the one before, which `modules` may not. Published only
@@ -345,6 +346,14 @@ final class LibraryModel: ObservableObject {
 
     var devotionalModules: [LampInstalledModule] {
         modules.filter { $0.kind == .devotional }
+    }
+
+    var editableNoteModules: [LampEditableModule] {
+        editableModules.filter { $0.kind == .notes }
+    }
+
+    var editableWritingModules: [LampEditableModule] {
+        editableModules.filter { $0.kind == .devotional }
     }
 
     var quizModuleInstallations: [LampInstalledModule] {
@@ -604,6 +613,7 @@ final class LibraryModel: ObservableObject {
                 .flatMap(AgentModuleAccessScope.init(rawValue:)) ?? .enabledModules,
             includesPersonalContent: defaults.bool(forKey: "agent.moduleAccess.personal"),
             modules: modules,
+            editableModuleIDs: editableModules.map(\.id),
             hiddenModuleIDs: hiddenModuleIDs
         )
     }
@@ -1209,6 +1219,7 @@ final class LibraryModel: ObservableObject {
         return Set(modules.filter { !hiddenModuleIDs.contains($0.id) }.map(\.id))
             .union(["personal-notes", "personal-devotionals"])
             .union(personalSetIDs)
+            .union(editableModules.map(\.id))
     }
 
     /// The themes of my highlight sets, one per mark, the first name kept:
@@ -2398,8 +2409,11 @@ final class LibraryModel: ObservableObject {
         var modulesChanged = !quiet
         do {
             let installed = try await library.installedModules()
-            if installed != modules {
-                modules = installed
+            let editable = try await library.editableModules()
+            if editable != editableModules { editableModules = editable }
+            let shown = Self.installedShown(installed, heldEditable: editable.map(\.id))
+            if shown != modules {
+                modules = shown
                 modulesChanged = true
             }
             modulesLoaded = true
@@ -2780,6 +2794,18 @@ final class LibraryModel: ObservableObject {
             chapterNumber: selectedChapterNumber,
             verseReference: selectedVerseReference
         )
+    }
+
+    /// An adopted module can still have its installed file pending removal.
+    /// Only the editable copy belongs on the shelves and in the policy.
+    nonisolated static func installedShown(
+        _ installed: [LampInstalledModule], heldEditable ids: [String]
+    ) -> [LampInstalledModule] {
+        guard !ids.isEmpty else { return installed }
+        let held = Set(ids.map(LampExactID.init))
+        return installed.filter { module in
+            !(module.kind == .notes || module.kind == .devotional) || !held.contains(LampExactID(module.id))
+        }
     }
 
     private func visibleModules(kind: LampModuleKind) -> [LampInstalledModule] {

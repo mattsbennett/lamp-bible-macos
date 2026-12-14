@@ -24,6 +24,7 @@ enum AgentModuleAccessPreferences {
         scope: AgentModuleAccessScope,
         includesPersonalContent: Bool,
         modules: [LampInstalledModule],
+        editableModuleIDs: [String],
         hiddenModuleIDs: Set<String>
     ) -> LampAgentAccessPolicy {
         var allowedModuleIDs: Set<String>?
@@ -32,6 +33,7 @@ enum AgentModuleAccessPreferences {
                 modules.lazy.filter { !hiddenModuleIDs.contains($0.id) }.map(\.id)
             )
             if includesPersonalContent {
+                allowedModuleIDs?.formUnion(editableModuleIDs)
                 allowedModuleIDs?.formUnion([
                     "personal-devotionals", "personal-notes", "personal-highlights",
                 ])

@@ -43,6 +43,7 @@ enum ReaderChatTurns {
             scope: AgentModuleAccessScope(rawValue: moduleAccessScope) ?? .enabledModules,
             includesPersonalContent: personalContentEnabled,
             modules: libraryModel.modules,
+            editableModuleIDs: libraryModel.editableModules.map(\.id),
             hiddenModuleIDs: libraryModel.hiddenModuleIDs
         )
     }

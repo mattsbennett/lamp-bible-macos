@@ -324,36 +324,40 @@ struct UnifiedSearchView: View {
             ?? resultGroups.first?.results.first
     }
 
-    /// What the module filter says it is set to. The pop-up it replaced
-    /// drew this itself from the chosen tag.
-    private var selectedModuleName: String {
-        guard let id = field(\.moduleID).wrappedValue else { return "All Modules" }
-        return availableModules.first { $0.id == id }?.name ?? "All Modules"
+    private var availableModules: [(id: String, name: String)] {
+        Self.moduleChoices(
+            kind: selectedKind, modules: model.modules, hidden: model.hiddenModuleIDs,
+            editable: model.editableModules, translations: model.translations, highlightSets: model.highlightSets
+        )
     }
 
-    private var availableModules: [(id: String, name: String)] {
+    static func moduleChoices(
+        kind: LampModuleKind?, modules: [LampInstalledModule], hidden: Set<String>,
+        editable: [LampEditableModule], translations: [LampInstalledModule], highlightSets: [LampHighlightSet]
+    ) -> [(id: String, name: String)] {
         // Hidden modules are left out: a module the reader has hidden is not
         // searched, so offering it as a filter promises results it can never
         // return.
-        var values: [(id: String, name: String)] = model.modules
-            .filter { selectedKind == nil || $0.kind == selectedKind }
-            .filter { !model.hiddenModuleIDs.contains($0.id) }
+        var values: [(id: String, name: String)] = modules
+            .filter { kind == nil || $0.kind == kind }
+            .filter { !hidden.contains($0.id) }
             .map { (id: $0.id, name: $0.name) }
-        if selectedKind == nil || selectedKind == .notes {
+        if kind == nil || kind == .notes {
             values.append(("personal-notes", "My Notes"))
         }
-        if selectedKind == nil || selectedKind == .highlights {
-            values += model.translations.map {
+        if kind == nil || kind == .highlights {
+            values += translations.map {
                 ("personal-highlights:\($0.id)", "My \($0.abbreviation ?? $0.name) Highlights")
             }
             // A set the reader made. Its module ID is a UUID, so without this
             // it could not be chosen at all — only its translation's default
             // set could.
-            values += model.highlightSets.map { ($0.id, $0.name) }
+            values += highlightSets.map { ($0.id, $0.name) }
         }
-        if selectedKind == nil || selectedKind == .devotional {
+        if kind == nil || kind == .devotional {
             values.append(("personal-devotionals", "My Writing"))
         }
+        values += editable.filter { kind == nil || $0.kind == kind }.map { ($0.id, $0.name) }
         var seen: Set<String> = []
         return values.filter { seen.insert($0.id).inserted }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -1612,19 +1616,36 @@ struct UnifiedSearchView: View {
         }
 
         ToolbarItem {
+            ModuleFilter(selection: field(\.moduleID), selectedKind: selectedKind,
+                         availableModules: availableModules, translations: model.translations)
+        }
+    }
+
+    struct ModuleFilter: View {
+        @Binding var selection: String?
+        let selectedKind: LampModuleKind?
+        let availableModules: [(id: String, name: String)]
+        let translations: [LampInstalledModule]
+
+        private var selectedModuleName: String {
+            guard let selection else { return "All Modules" }
+            return availableModules.first { $0.id == selection }?.name ?? "All Modules"
+        }
+
+        var body: some View {
             // A Lamp menu like the filter beside it. The choices stay the
             // picker they were — translations grouped by language — because
             // a flat list of items cannot say that; the menu only changes
             // what draws them, and the label says what is chosen, as the
             // pop-up did.
             Menu {
-                Picker("Module", selection: field(\.moduleID)) {
+                Picker("Module", selection: $selection) {
                     Text("All Modules").tag(String?.none)
                     if selectedKind == .translation {
                         // By language, as every translation picker lists them.
                         let offered = Set(availableModules.map(\.id))
                         TranslationPickerOptions(
-                            translations: model.translations.filter { offered.contains($0.id) },
+                            translations: translations.filter { offered.contains($0.id) },
                             tag: { Optional($0.id) }
                         )
                     } else {

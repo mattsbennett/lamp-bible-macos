@@ -23,6 +23,7 @@ struct InstalledModulesView: View {
 
     private var exportChoices: [ModuleExportChoice] {
         LampPersonalModule.allCases.map(ModuleExportChoice.personal)
+            + model.editableModules.map(ModuleExportChoice.editable)
             + model.modules.filter { !$0.isBundled }.map(ModuleExportChoice.installed)
     }
 
@@ -46,7 +47,7 @@ struct InstalledModulesView: View {
     /// The kinds the library holds, each with how many: the chips under
     /// the title, and the toolbar's menu.
     private var shelfChoices: [(title: String, count: Int)] {
-        [(Self.personalShelf, LampPersonalModule.allCases.count)]
+        [(Self.personalShelf, LampPersonalModule.allCases.count + model.editableModules.count)]
             + allShelves.map { ($0.title, $0.modules.count) }
     }
 
@@ -74,9 +75,25 @@ struct InstalledModulesView: View {
             .filter { !$0.1.isEmpty }
     }
 
-    private var personalModules: [LampPersonalModule] {
+    private enum PersonalShelfItem: Identifiable {
+        case collection(LampPersonalModule)
+        case editable(LampEditableModule)
+
+        var choice: ModuleExportChoice {
+            switch self {
+            case .collection(let module): .personal(module)
+            case .editable(let module): .editable(module)
+            }
+        }
+
+        var id: String { choice.id }
+    }
+
+    private var personalModules: [PersonalShelfItem] {
         guard isShown(Self.personalShelf) else { return [] }
-        return LampPersonalModule.allCases.filter { matchesFilter(name: $0.name, abbreviation: nil) }
+        let items = LampPersonalModule.allCases.map(PersonalShelfItem.collection)
+            + model.editableModules.map(PersonalShelfItem.editable)
+        return items.filter { matchesFilter(name: $0.choice.name, abbreviation: nil) }
     }
 
     private var trimmedFilter: String {
@@ -99,7 +116,7 @@ struct InstalledModulesView: View {
         GridItem(.adaptive(minimum: coverWidth, maximum: 172), spacing: 28, alignment: .top)
     ]
 
-    /// Three across, one per kind of thing the reader makes.
+    /// The three built-in collections share the first row.
     private let personalColumns = [
         GridItem(.flexible(), spacing: 16, alignment: .top),
         GridItem(.flexible(), spacing: 16, alignment: .top),
@@ -328,37 +345,35 @@ struct InstalledModulesView: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    /// The reader's own writing, notes and highlights, as a row of cards
-    /// across the page rather than three covers at its left edge: they are
-    /// collections that grow, not volumes on a shelf, and the covers left the
-    /// rest of the row empty.
-    private func personalCard(_ personalModule: LampPersonalModule) -> some View {
-        let choice = ModuleExportChoice.personal(personalModule)
+    private func personalCard(_ item: PersonalShelfItem) -> some View {
+        let choice = item.choice
         return HStack(spacing: 14) {
             LibraryCover(
                 monogram: nil,
-                title: personalModule.name,
-                systemImage: icon(for: personalModule.kind),
-                seed: personalModule.id,
+                title: choice.name,
+                systemImage: icon(for: choice.kind),
+                seed: choice.exportIdentifier,
                 width: 40
             )
             VStack(alignment: .leading, spacing: 3) {
-                Text(personalModule.name)
+                Text(choice.name)
                     .font(.system(size: 14, weight: .semibold))
-                Text(personalDescription(personalModule))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(personalDescription(item))
                     .font(.system(size: 12))
                     .foregroundStyle(Color.lampSecondaryText)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Button("Export \(personalModule.name)…", systemImage: "square.and.arrow.up") {
+            Button("Export \(choice.name)…", systemImage: "square.and.arrow.up") {
                 exportRequest = ModuleExportRequest(initialChoiceID: choice.id)
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .foregroundStyle(Color.lampSecondaryText)
-            .help("Export \(personalModule.name)")
+            .help("Export \(choice.name)")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .lampCard(padding: 14)
@@ -478,11 +493,15 @@ struct InstalledModulesView: View {
         }
     }
 
-    private func personalDescription(_ module: LampPersonalModule) -> String {
-        switch module {
-        case .writing: "Everything you have written in Lamp."
-        case .notes: "Your notes on verses and passages."
-        case .highlights: "The verses you have marked."
+    private func personalDescription(_ item: PersonalShelfItem) -> String {
+        switch item {
+        case .collection(.writing): return "Everything you have written in Lamp."
+        case .collection(.notes): return "Your notes on verses and passages."
+        case .collection(.highlights): return "The verses you have marked."
+        case .editable(let module):
+            if let description = module.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !description.isEmpty { return description }
+            return module.kind == .notes ? "A notes module you write in." : "A writing module you write in."
         }
     }
 
