@@ -760,11 +760,12 @@ final class LibraryModel: ObservableObject {
                         selectedTranslationID = translation.id
                     }
                 } catch {
-                    if case LampLibraryError.reservedModuleIdentifier(let id) = error,
+                    if let current, case LampLibraryError.reservedModuleIdentifier(let id) = error,
                        let held = try? await library.editableModules().first(where: {
                            LampBookMediaFiles.fileSystemKey($0.id) == LampBookMediaFiles.fileSystemKey(id)
                        }) {
-                        failure = "You already have an editable module named \(held.name)."
+                        failure = "Couldn't install \(current.lastPathComponent): you already have an editable module named \(held.name)."
+                            + " To replace it, delete that module first."
                     } else {
                         failure = current.map { LampLibraryAddition.installFailure(error, file: $0) }
                             ?? error.localizedDescription

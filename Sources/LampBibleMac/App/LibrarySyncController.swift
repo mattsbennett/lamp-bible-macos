@@ -67,27 +67,40 @@ final class LibrarySyncController: ObservableObject {
     @Published private(set) var missingFiles: [String: LampSyncFilePlan.Missing] = [:]
 
     @Published private(set) var modulesLeftReadOnly: [LampExactID: String] = [:]
-    @Published private(set) var madeEditable: [String]
-    static let noticeKey = "modules.madeEditableOnThisMac"
+    @Published private(set) var adoptionError: String?
+    @Published private(set) var madeEditableIDs: [String]
+    nonisolated static let noticeKey = "modules.madeEditableIDsOnThisMac"
+
+    // Resolve the notice against the same snapshot as the shelf, including
+    // renames and removals made on another device.
+    func madeEditable(in modules: [LampEditableModule]) -> [String] {
+        guard !madeEditableIDs.isEmpty else { return [] }
+        let names = Dictionary(uniqueKeysWithValues: modules.map { (LampExactID($0.id), $0.name) })
+        return madeEditableIDs.compactMap { names[LampExactID($0)] }
+    }
 
     func dismissMadeEditable() {
-        madeEditable = []
+        madeEditableIDs = []
         defaults.removeObject(forKey: Self.noticeKey)
     }
 
-    private func rememberAdoption(_ names: [String]) {
-        guard !names.isEmpty else { return }
-        madeEditable += names
-        defaults.set(madeEditable, forKey: Self.noticeKey)
+    private func rememberAdoption(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        var seen = Set(madeEditableIDs.map(LampExactID.init))
+        let additions = ids.filter { seen.insert(LampExactID($0)).inserted }
+        if !additions.isEmpty {
+            madeEditableIDs += additions
+            defaults.set(madeEditableIDs, forKey: Self.noticeKey)
+        }
         libraryChanges &+= 1
     }
 
     static func wording(_ reason: LampLibrary.EditableModuleAdoption.Reason) -> String {
         switch reason {
-        case .readOnly: "file says read-only"
+        case .readOnly: "the file is marked read-only"
         case .repeatedVerse: "two notes on one verse"
-        case .itemsHeldElsewhere(let ids): "\(ids.count) \(ids.count == 1 ? "item" : "items") another module holds"
-        case .idRefused: "the name can't be used"
+        case .itemsHeldElsewhere(let ids): "\(ids.count) \(ids.count == 1 ? "item" : "items") held by another module"
+        case .idRefused: "its identifier is already in use"
         case .unreadable: "couldn't be read"
         }
     }
@@ -114,7 +127,7 @@ final class LibrarySyncController: ObservableObject {
         guard !before.names.isEmpty, let modules = try? await library.editableModules() else { return }
         rememberAdoption(modules.compactMap {
             let id = LampExactID($0.id)
-            return before.names[id] != nil && !before.held.contains(id) ? $0.name : nil
+            return before.names[id] != nil && !before.held.contains(id) ? $0.id : nil
         })
     }
 
@@ -122,7 +135,8 @@ final class LibrarySyncController: ObservableObject {
         _ adoption: [(id: String, kind: LampModuleKind, verdict: LampLibrary.EditableModuleAdoption)],
         before: AdoptionSnapshot
     ) -> [String] {
-        var names: [String] = []
+        if adoptionError != nil { adoptionError = nil }
+        var ids: [String] = []
         var reasons: [LampExactID: String] = [:]
         var left: [String] = []
         for item in adoption {
@@ -130,7 +144,7 @@ final class LibrarySyncController: ObservableObject {
             let name = before.names[id] ?? item.id
             switch item.verdict {
             case .adopted, .adoptedInstallPending:
-                if !before.held.contains(id) { names.append(name) }
+                if !before.held.contains(id) { ids.append(item.id) }
             case .leftInstalled(let reason):
                 let text = Self.wording(reason)
                 reasons[id] = text
@@ -138,7 +152,8 @@ final class LibrarySyncController: ObservableObject {
             }
         }
         if modulesLeftReadOnly != reasons { modulesLeftReadOnly = reasons }
-        rememberAdoption(names)
+        rememberAdoption(ids)
+        let names = ids.map { before.names[LampExactID($0)] ?? $0 }
         var parts: [String] = []
         if !names.isEmpty { parts.append("made editable: " + names.joined(separator: ", ")) }
         if !left.isEmpty { parts.append("left read-only: " + left.joined(separator: ", ")) }
@@ -148,14 +163,50 @@ final class LibrarySyncController: ObservableObject {
     // Keep an install out of the gap between a pass reading the module
     // names and core gathering them. Otherwise the pass can convert a
     // new file under the previous file's name before Install gets it back.
-    func installReporting(from url: URL, library: LampLibrary) async throws -> LampModuleInstallation {
-        await beginInstall()
+    func installReporting(
+        from url: URL, library: LampLibrary, onWait: (() -> Void)? = nil
+    ) async throws -> LampModuleInstallation {
+        guard await Self.mayNeedAdoption(url) else {
+            return try await library.installReporting(from: url)
+        }
+        await beginInstall(onWait: onWait)
         defer { releasePassGate() }
         return try await library.installReporting(from: url)
     }
 
-    private func beginInstall() async {
-        while isPassRunning { await waitForPass() }
+    // A .lamp is a compressed SQLite database. Peek at its schema off
+    // the main actor, without inflating a whole Bible or reading its text.
+    // Unknown layouts take the safe path. Core validates the staged copy.
+    private nonisolated static func mayNeedAdoption(_ url: URL) async -> Bool {
+        let scope = LampSecurityScope(url)
+        defer { scope.end() }
+        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return true }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              let bytes = try? file.read(upToCount: 65536) else { return true }
+        let start = LampZlib.decompressedStart(of: bytes, upTo: 65536)
+        // sqlite_schema stores type, name and tbl_name consecutively.
+        // Match the table record so a mention in a verse is insufficient.
+        func hasTable(_ name: String) -> Bool {
+            start.range(of: Data(("table" + name + name).utf8)) != nil
+        }
+        if hasTable("note_entries") || hasTable("devotional_entries") { return true }
+        let legacy = ["translations", "series_meta", "highlight_sets"]
+        if legacy.contains(where: hasTable) { return false }
+        return !LampModuleKind.allCases.contains { kind in
+            kind != .notes && kind != .devotional &&
+                LampModuleCompiledSchema.tables(for: kind).contains { hasTable($0.table) }
+        }
+    }
+
+    private func beginInstall(onWait: (() -> Void)? = nil) async {
+        while isPassRunning {
+            onWait?()
+            await waitForPass()
+        }
         passGate = true
         installingOutsidePass = true
     }
@@ -171,7 +222,7 @@ final class LibrarySyncController: ObservableObject {
             _ = recordAdoption(candidates.map { ($0.module.id, $0.module.kind, $0.verdict) }, before: before)
         } catch {
             await recoverAdoption(before, library: library)
-            errorMessage = error.localizedDescription
+            adoptionError = "Couldn’t make installed modules editable. \(error.localizedDescription)"
         }
         return libraryChanges != changes
     }
@@ -238,7 +289,7 @@ final class LibrarySyncController: ObservableObject {
         }
     ) {
         self.defaults = defaults
-        madeEditable = defaults.stringArray(forKey: Self.noticeKey) ?? []
+        madeEditableIDs = defaults.stringArray(forKey: Self.noticeKey) ?? []
         self.fileManager = fileManager
         self.passwords = passwords
         self.makeWebDAVStore = makeWebDAVStore
@@ -2028,7 +2079,7 @@ extension LibrarySyncController {
         parts += recordAdoption(result.adoption, before: before)
         if !skippedItems.isEmpty {
             let titles = skippedItems.map { $0.title.isEmpty ? "Untitled" : $0.title }
-            parts.append("skipped \(titles.count) another module holds: " + titles.joined(separator: ", "))
+            parts.append("skipped \(titles.count) held by another module: " + titles.joined(separator: ", "))
         }
         if !down.isEmpty {
             parts.append(listed(down.sorted(), "brought down"))

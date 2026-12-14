@@ -198,9 +198,13 @@ struct InstalledModulesView: View {
                     if trimmedFilter.isEmpty {
                         header
                     }
-                    if !syncController.madeEditable.isEmpty {
+                    if let error = syncController.adoptionError {
+                        Text(error).fixedSize(horizontal: false, vertical: true)
+                    }
+                    let names = syncController.madeEditable(in: model.editableModules)
+                    if !names.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 16) {
-                            Text("Made editable: " + syncController.madeEditable.joined(separator: ", "))
+                            Text("Made editable: " + names.joined(separator: ", "))
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                             Button("Dismiss") { syncController.dismissMadeEditable() }

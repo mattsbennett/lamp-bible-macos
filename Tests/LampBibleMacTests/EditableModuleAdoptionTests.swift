@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 import LampBibleMacSupport
-import LampCore
+@testable import LampCore
 import LampModuleKit
 import SwiftUI
 import Testing
@@ -48,20 +48,24 @@ extension LibrarySyncControllerPassTests {
     func refusedNotesStayOnTheShelfWithAReason(twins: Bool) async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
+        h.defaults.set(true, forKey: "sync.automatic")
         let file = try notesFile(h, twins: twins, readOnly: !twins)
         let installed = try await h.library.install(from: file)
-        let reason = twins ? "two notes on one verse" : "file says read-only"
+        let reason = twins ? "two notes on one verse" : "the file is marked read-only"
         #expect(await h.controller.sync(library: h.library))
         #expect(h.controller.modulesLeftReadOnly[LampExactID(installed.id)] == reason)
         #expect(h.controller.statusMessage?.contains("left read-only: Study (\(reason))") == true)
         #expect(try await h.library.installedModuleFiles().map(\.module.id) == [installed.id])
         #expect(try await h.library.editableModules().isEmpty)
         #expect(h.defaults.object(forKey: LibrarySyncController.noticeKey) == nil)
+        let passes = h.server.passes
+        #expect(await !h.controller.syncLocalWorkIfAppeared(library: h.library))
+        #expect(h.server.passes == passes)
     }
 
     @Test func refusalWordingKeepsInternalDetailsOutOfTheReport() {
-        #expect(LibrarySyncController.wording(.itemsHeldElsewhere(["a", "b"])) == "2 items another module holds")
-        #expect(LibrarySyncController.wording(.idRefused) == "the name can't be used")
+        #expect(LibrarySyncController.wording(.itemsHeldElsewhere(["a", "b"])) == "2 items held by another module")
+        #expect(LibrarySyncController.wording(.idRefused) == "its identifier is already in use")
         #expect(LibrarySyncController.wording(.unreadable("details")) == "couldn't be read")
     }
 
@@ -82,7 +86,7 @@ extension LibrarySyncControllerPassTests {
         defer { h.tearDown() }
         try await sendHeldWriting(to: h)
         #expect(await h.controller.sync(library: h.library))
-        #expect(h.controller.statusMessage?.contains("skipped 1 another module holds: Sunrise") == true)
+        #expect(h.controller.statusMessage?.contains("skipped 1 held by another module: Sunrise") == true)
         #expect(try await h.library.heldWriting(id: "entry")?.title == "Here")
     }
 
@@ -146,7 +150,7 @@ extension LibrarySyncControllerPassTests {
         }
         #expect(await !h.controller.sync(library: h.library))
         #expect(try await h.library.editableModules().map(\.name) == ["Study"])
-        #expect(h.controller.madeEditable == ["Study"])
+        #expect(h.controller.madeEditableIDs == ["study"])
     }
 
     @Test func launchWithSyncOffMakesModulesEditable() async throws {
@@ -156,7 +160,7 @@ extension LibrarySyncControllerPassTests {
         _ = try await h.library.install(from: notesFile(h))
         #expect(await h.controller.syncAutomaticallyIfNeeded(library: h.library))
         #expect(try await h.library.editableModules().map(\.name) == ["Study"])
-        #expect(h.controller.madeEditable == ["Study"])
+        #expect(h.controller.madeEditableIDs == ["study"])
         #expect(h.server.writes.isEmpty)
     }
 
@@ -169,32 +173,143 @@ extension LibrarySyncControllerPassTests {
         await reader.install([file, h.root.appendingPathComponent("missing.lamp")])?.value
         #expect(reader.errorMessage != nil)
         #expect(reader.editableNoteModules.map(\.name) == ["Study"])
-        #expect(h.controller.madeEditable == ["Study"])
+        #expect(h.controller.madeEditableIDs == ["study"])
+        let bible = try ModuleMediaFixture.translation(id: "BIB", in: h.root)
+        await reader.install([bible, file])?.value
+        #expect(reader.errorMessage == "Couldn't install study.lamp: you already have an editable module named Study. To replace it, delete that module first.")
+    }
+
+    @Test(arguments: [LampModuleKind.translation, .book, .notes, .devotional])
+    func onlyAdoptableInstallsWaitForThePass(kind: LampModuleKind) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let file: URL
+        switch kind {
+        case .translation: file = try ModuleMediaFixture.translation(id: "BIB", in: h.root)
+        case .book: file = try ModuleMediaFixture.book(id: "BOOK", pictures: [], in: h.root)
+        case .notes: file = try notesFile(h)
+        case .devotional:
+            file = h.root.appendingPathComponent("daily.lamp")
+            let entry = LampDevotional(id: "entry", moduleID: "daily", moduleName: "Daily",
+                                       title: "Advent", content: "Reading")
+            try LampPersonalWritingFile.archive([entry], moduleID: "daily", name: "Daily").write(to: file)
+        default: return
+        }
+        // Release the server on either outcome, even with a broken gate.
+        var install: Task<LampModuleInstallation, Error>?
+        h.duringThePass {
+            let (events, signal) = AsyncStream<Bool>.makeStream()
+            install = Task {
+                defer { signal.yield(false) }
+                return try await h.controller.installReporting(from: file, library: h.library) {
+                    signal.yield(true)
+                }
+            }
+            var first = events.makeAsyncIterator()
+            let waited = await first.next()
+            #expect(waited == (kind == .notes || kind == .devotional))
+            signal.finish()
+        }
+        #expect(await h.controller.sync(library: h.library))
+        let task = try #require(install)
+        #expect(try await task.value.module.kind == kind)
+    }
+
+    @Test(arguments: [true, false])
+    func adoptionFailureBelongsOnModules(launch: Bool) async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        h.controller.provider = .off
+        let file = try notesFile(h)
+        let lock = h.root.appendingPathComponent(".module-ids.lock")
+        // Let installation finish, then fail the next module lock acquisition.
+        let obstruct: @Sendable () throws -> Void = {
+            try FileManager.default.removeItem(at: lock)
+            try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        }
+        if launch {
+            _ = try await h.library.install(from: file)
+            try obstruct()
+            #expect(await !h.controller.syncAutomaticallyIfNeeded(library: h.library))
+        } else {
+            let reader = model(h)
+            await LampLibrary.$beforeModuleReplacements.withValue(obstruct) {
+                await reader.install([file])?.value
+            }
+            #expect(reader.errorMessage == nil)
+        }
+        #expect(h.controller.adoptionError?.contains("make installed modules editable") == true)
+        #expect(h.controller.errorMessage == nil)
+        try FileManager.default.removeItem(at: lock)
+        #expect(await h.controller.makeInstalledModulesEditable(library: h.library))
+        #expect(h.controller.adoptionError == nil)
+    }
+
+    @Test func noticeFollowsTheModuleAcrossRenameDeletionAndReinstall() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        let reader = model(h)
+        let file = try notesFile(h)
         await reader.install([file])?.value
-        #expect(reader.errorMessage == "You already have an editable module named Study.")
+        let module = try #require(reader.editableModules.first)
+        try await reader.renameEditableModule(module, name: "Revised")
+        #expect(h.controller.madeEditable(in: reader.editableModules) == ["Revised"])
+        try await h.library.deleteEditableModule(id: module.id)
+        await reader.refreshNow()
+        #expect(h.controller.madeEditable(in: reader.editableModules).isEmpty)
+        await reader.install([file])?.value
+        #expect(h.controller.madeEditable(in: reader.editableModules) == ["Study"])
+        #expect(h.controller.madeEditableIDs == ["study"])
+    }
+
+    @Test func pendingInstallCleanupIsNotAnnouncedAgain() async throws {
+        let h = try SyncHarness()
+        defer { h.tearDown() }
+        _ = try await h.library.install(from: notesFile(h))
+        struct Busy: Error {}
+        await LampLibrary.$beforeRemovingAdoptedInstall.withValue({ _ in throw Busy() }) {
+            #expect(await h.controller.makeInstalledModulesEditable(library: h.library))
+        }
+        try #require(try await h.library.installedModuleFiles().count == 1)
+        try #require(h.controller.madeEditableIDs == ["study"])
+        h.controller.dismissMadeEditable()
+        #expect(await h.controller.sync(library: h.library))
+        #expect(try await h.library.installedModuleFiles().isEmpty)
+        #expect(h.controller.madeEditableIDs.isEmpty)
+        #expect(h.controller.statusMessage?.contains("made editable:") == false)
+    }
+
+    private final class NoticeDefaults: UserDefaults, @unchecked Sendable {
+        private let lock = NSLock()
+        private var writes = 0
+        var noticeWrites: Int { lock.withLock { writes } }
+        override func set(_ value: Any?, forKey key: String) {
+            if key == LibrarySyncController.noticeKey { lock.withLock { writes += 1 } }
+            super.set(value, forKey: key)
+        }
     }
 
     @Test func onlyAdoptionWritesTheNoticeAndItStaysUntilDismissed() async throws {
         let h = try SyncHarness()
         defer { h.tearDown() }
+        let defaults = try #require(NoticeDefaults(suiteName: h.suite))
+        let controller = LibrarySyncController(defaults: defaults, passwords: h.passwords.seam,
+            makeWebDAVStore: { [server = h.server] in server.store(at: $0, credentials: $1) })
         let key = LibrarySyncController.noticeKey
         for id in ["first", "second"] {
             _ = try await h.library.install(from: notesFile(h, id: id, name: id.capitalized))
-            #expect(await h.controller.sync(library: h.library))
+            #expect(await controller.sync(library: h.library))
         }
-        #expect(h.defaults.stringArray(forKey: key) == ["First", "Second"])
-        let changes = Counter()
-        let watch = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: h.defaults, queue: nil
-        ) { _ in _ = changes.next() }
-        #expect(await h.controller.sync(library: h.library))
-        NotificationCenter.default.removeObserver(watch)
-        #expect(changes.next() == 1)
-        let reopened = LibrarySyncController(defaults: h.defaults, passwords: h.passwords.seam)
-        #expect(reopened.madeEditable == ["First", "Second"])
+        #expect(defaults.stringArray(forKey: key) == ["first", "second"])
+        #expect(defaults.noticeWrites == 2)
+        #expect(await controller.sync(library: h.library))
+        #expect(defaults.noticeWrites == 2)
+        let reopened = LibrarySyncController(defaults: defaults, passwords: h.passwords.seam)
+        let modules = try await h.library.editableModules()
+        #expect(reopened.madeEditable(in: modules) == ["First", "Second"])
         reopened.dismissMadeEditable()
-        #expect(reopened.madeEditable.isEmpty)
-        #expect(h.defaults.object(forKey: key) == nil)
+        #expect(reopened.madeEditable(in: modules).isEmpty)
+        #expect(defaults.object(forKey: key) == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LAMP_ADOPTION_TIMING"] != nil))
@@ -251,7 +366,7 @@ extension LibrarySyncControllerPassTests {
             await reader.refreshNow()
             let status = try #require(h.controller.statusMessage)
             try #require(status.contains("made editable:") && status.contains("left read-only:")
-                         && status.contains("skipped 1 another module holds: Sunrise"))
+                         && status.contains("skipped 1 held by another module: Sunrise"))
             for dark in [false, true] {
                 let appearance = dark ? "dark" : "light"
                 let shelf = InstalledModulesView(showImporter: {}).environmentObject(reader)
