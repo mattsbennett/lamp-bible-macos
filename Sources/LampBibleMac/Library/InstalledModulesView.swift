@@ -1219,7 +1219,7 @@ struct ModuleInfoWindow: View {
         return rows
     }
 
-    private static func fileRows(_ label: String, _ file: LampModuleRecord.File) -> [(String, String)] {
+    nonisolated static func fileRows(_ label: String, _ file: LampModuleRecord.File) -> [(String, String)] {
         var rows = [("\(label) path", file.url.path)]
         if let bytes = file.byteCount {
             rows.append((
@@ -1227,7 +1227,8 @@ struct ModuleInfoWindow: View {
                 ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
             ))
         }
-        if let modified = file.modifiedAt {
+        // A downloaded or restored archive uses the epoch to mean undated.
+        if let modified = file.modifiedAt, file.url.pathExtension != "lamp" || modified.timeIntervalSince1970 != 0 {
             rows.append(("\(label) modified", modified.formatted(date: .abbreviated, time: .shortened)))
         }
         // Only a module's own file is hashed, and only when it did not change
