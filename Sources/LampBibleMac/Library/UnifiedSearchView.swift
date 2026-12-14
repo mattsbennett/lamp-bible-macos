@@ -324,7 +324,20 @@ struct UnifiedSearchView: View {
             ?? resultGroups.first?.results.first
     }
 
-    private var availableModules: [(id: String, name: String)] {
+    struct ModuleChoice {
+        struct Key: Hashable {
+            let kind: LampModuleKind
+            let id: LampExactID
+        }
+
+        let id: String
+        let name: String
+        let kind: LampModuleKind
+
+        var key: Key { Key(kind: kind, id: LampExactID(id)) }
+    }
+
+    private var availableModules: [ModuleChoice] {
         Self.moduleChoices(
             kind: selectedKind, modules: model.modules, hidden: model.hiddenModuleIDs,
             editable: model.editableModules, translations: model.translations, highlightSets: model.highlightSets
@@ -334,32 +347,34 @@ struct UnifiedSearchView: View {
     static func moduleChoices(
         kind: LampModuleKind?, modules: [LampInstalledModule], hidden: Set<String>,
         editable: [LampEditableModule], translations: [LampInstalledModule], highlightSets: [LampHighlightSet]
-    ) -> [(id: String, name: String)] {
+    ) -> [ModuleChoice] {
         // Hidden modules are left out: a module the reader has hidden is not
         // searched, so offering it as a filter promises results it can never
         // return.
-        var values: [(id: String, name: String)] = modules
+        var values: [ModuleChoice] = modules
             .filter { kind == nil || $0.kind == kind }
             .filter { !hidden.contains($0.id) }
-            .map { (id: $0.id, name: $0.name) }
+            .map { ModuleChoice(id: $0.id, name: $0.name, kind: $0.kind) }
         if kind == nil || kind == .notes {
-            values.append(("personal-notes", "My Notes"))
+            values.append(.init(id: "personal-notes", name: "My Notes", kind: .notes))
         }
         if kind == nil || kind == .highlights {
             values += translations.map {
-                ("personal-highlights:\($0.id)", "My \($0.abbreviation ?? $0.name) Highlights")
+                .init(id: "personal-highlights:\($0.id)", name: "My \($0.abbreviation ?? $0.name) Highlights",
+                      kind: .highlights)
             }
             // A set the reader made. Its module ID is a UUID, so without this
             // it could not be chosen at all — only its translation's default
             // set could.
-            values += highlightSets.map { ($0.id, $0.name) }
+            values += highlightSets.map { ModuleChoice(id: $0.id, name: $0.name, kind: .highlights) }
         }
         if kind == nil || kind == .devotional {
-            values.append(("personal-devotionals", "My Writing"))
+            values.append(.init(id: "personal-devotionals", name: "My Writing", kind: .devotional))
         }
-        values += editable.filter { kind == nil || $0.kind == kind }.map { ($0.id, $0.name) }
-        var seen: Set<String> = []
-        return values.filter { seen.insert($0.id).inserted }
+        values += editable.filter { kind == nil || $0.kind == kind }
+            .map { ModuleChoice(id: $0.id, name: $0.name, kind: $0.kind) }
+        var seen: Set<ModuleChoice.Key> = []
+        return values.filter { seen.insert($0.key).inserted }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -1616,20 +1631,33 @@ struct UnifiedSearchView: View {
         }
 
         ToolbarItem {
-            ModuleFilter(selection: field(\.moduleID), selectedKind: selectedKind,
+            ModuleFilter(selection: field(\.moduleID), selectedKind: field(\.kind),
                          availableModules: availableModules, translations: model.translations)
         }
     }
 
     struct ModuleFilter: View {
         @Binding var selection: String?
-        let selectedKind: LampModuleKind?
-        let availableModules: [(id: String, name: String)]
+        @Binding var selectedKind: LampModuleKind?
+        let availableModules: [ModuleChoice]
         let translations: [LampInstalledModule]
 
-        private var selectedModuleName: String {
-            guard let selection else { return "All Modules" }
-            return availableModules.first { $0.id == selection }?.name ?? "All Modules"
+        private var selectedModule: ModuleChoice? {
+            guard let selection else { return nil }
+            let id = LampExactID(selection)
+            let kind = selectedKind
+            return availableModules.first { $0.key.id == id && (kind == nil || $0.kind == kind) }
+        }
+
+        var choiceSelection: Binding<ModuleChoice.Key?> {
+            Binding(get: { selectedModule?.key }, set: { key in
+                // All Content needs a kind only when the ID alone is ambiguous.
+                if let key, selectedKind == nil,
+                   availableModules.contains(where: { $0.key.id == key.id && $0.kind != key.kind }) {
+                    selectedKind = key.kind
+                }
+                selection = key?.id.string
+            })
         }
 
         var body: some View {
@@ -1639,25 +1667,25 @@ struct UnifiedSearchView: View {
             // what draws them, and the label says what is chosen, as the
             // pop-up did.
             Menu {
-                Picker("Module", selection: $selection) {
-                    Text("All Modules").tag(String?.none)
+                Picker("Module", selection: choiceSelection) {
+                    Text("All Modules").tag(ModuleChoice.Key?.none)
                     if selectedKind == .translation {
                         // By language, as every translation picker lists them.
                         let offered = Set(availableModules.map(\.id))
                         TranslationPickerOptions(
                             translations: translations.filter { offered.contains($0.id) },
-                            tag: { Optional($0.id) }
+                            tag: { Optional(ModuleChoice.Key(kind: .translation, id: LampExactID($0.id))) }
                         )
                     } else {
-                        ForEach(availableModules, id: \.id) { module in
-                            Text(module.name).tag(Optional(module.id))
+                        ForEach(availableModules, id: \.key) { module in
+                            Text(module.name).tag(Optional(module.key))
                         }
                     }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
             } label: {
-                Text(selectedModuleName)
+                Text(selectedModule?.name ?? "All Modules")
             }
             .lampMenu()
             .controlSize(.small)

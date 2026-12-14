@@ -48,6 +48,28 @@ struct EditableModuleListsTests {
         }
     }
 
+    @Test func installedModulesLoadWhenTheUserDatabaseCannotOpen() async throws {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        defaults.set(true, forKey: AIFeatures.key)
+        let library = LampLibrary(rootURL: root.appendingPathComponent("Library"))
+        let url = try ModuleMediaFixture.translation(id: "ONE", in: root)
+        _ = try await library.install(from: url)
+        try FileManager.default.createDirectory(
+            at: library.rootURL.appendingPathComponent("UserData.sqlite"), withIntermediateDirectories: false)
+        await #expect(throws: (any Error).self) { try await library.editableModules() }
+
+        let model = LibraryModel(library: library, defaults: defaults, agentApplicationSupportURL: nil)
+        await model.refreshNow()
+        #expect(model.modules.map(\.id) == ["ONE"])
+        // An enabled-modules policy is published only once modules have loaded.
+        let policy = try LampAgentAccessPolicyFile.read(from: model.agentAccessPolicyURL)
+        #expect(policy == LampAgentAccessPolicy(allowedModuleIDs: ["ONE"], includesPersonalContent: false))
+    }
+
     @Test func anInstallHeldEditableIsListedOnce() {
         let notes = LampInstalledModule(id: "Café", kind: .notes, name: "Notes")
         let writing = LampInstalledModule(id: "Study", kind: .devotional, name: "Writing")
@@ -111,6 +133,30 @@ struct EditableModuleListsTests {
         }
     }
 
+    @Test func allContentOffersBothKindsSharingAnID() async throws {
+        try await withLibrary { _, _, notes, _ in
+            let set = LampHighlightSet(id: notes.id, name: "Psalms", translationID: "ONE")
+            let choices = UnifiedSearchView.moduleChoices(
+                kind: nil, modules: [], hidden: [], editable: [notes],
+                translations: [], highlightSets: [set, set])
+            let shared = choices.filter { $0.id == notes.id }
+            #expect(shared.map(\.name) == [notes.name, set.name])
+            #expect(shared.map(\.kind) == [.notes, .highlights])
+            for choice in choices {
+                var id: String?
+                var kind: LampModuleKind?
+                let filter = UnifiedSearchView.ModuleFilter(
+                    selection: Binding(get: { id }, set: { id = $0 }),
+                    selectedKind: Binding(get: { kind }, set: { kind = $0 }),
+                    availableModules: choices, translations: [])
+                filter.choiceSelection.wrappedValue = choice.key
+                #expect(id == choice.id)
+                #expect(kind == (choice.id == notes.id ? choice.kind : nil))
+                #expect(filter.choiceSelection.wrappedValue == choice.key)
+            }
+        }
+    }
+
     @Test func anEditableChoiceExportsThatModule() async throws {
         try await withLibrary { model, _, notes, _ in
             let choice = ModuleExportChoice.editable(notes)
@@ -159,7 +205,7 @@ struct EditableModuleListsTests {
             // A borderless window has no toolbar. Put its actual module menu above the pane.
             let search = VStack(alignment: .leading) {
                 UnifiedSearchView.ModuleFilter(
-                    selection: .constant(tab.moduleID), selectedKind: tab.kind,
+                    selection: .constant(tab.moduleID), selectedKind: .constant(tab.kind),
                     availableModules: UnifiedSearchView.moduleChoices(
                         kind: tab.kind, modules: model.modules, hidden: model.hiddenModuleIDs,
                         editable: model.editableModules, translations: model.translations,

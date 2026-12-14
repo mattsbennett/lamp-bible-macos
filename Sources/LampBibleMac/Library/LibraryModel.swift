@@ -2409,7 +2409,7 @@ final class LibraryModel: ObservableObject {
         var modulesChanged = !quiet
         do {
             let installed = try await library.installedModules()
-            let editable = try await library.editableModules()
+            let editable = (try? await library.editableModules()) ?? editableModules
             if editable != editableModules { editableModules = editable }
             let shown = Self.installedShown(installed, heldEditable: editable.map(\.id))
             if shown != modules {

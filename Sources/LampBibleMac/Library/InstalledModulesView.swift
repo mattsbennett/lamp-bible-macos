@@ -117,11 +117,7 @@ struct InstalledModulesView: View {
     ]
 
     /// The three built-in collections share the first row.
-    private let personalColumns = [
-        GridItem(.flexible(), spacing: 16, alignment: .top),
-        GridItem(.flexible(), spacing: 16, alignment: .top),
-        GridItem(.flexible(), spacing: 16, alignment: .top),
-    ]
+    private let personalColumns = 3
 
     /// "14 translations": a shelf's chip, the count first, as the line of
     /// counts under the title read before it became the filter.
@@ -201,12 +197,20 @@ struct InstalledModulesView: View {
                     }
                     shelfChips
                 }
-                if !personalModules.isEmpty {
-                    shelfHeading(Self.personalShelf, count: personalModules.count)
+                let personal = personalModules
+                if !personal.isEmpty {
+                    shelfHeading(Self.personalShelf, count: personal.count)
                         .padding(.bottom, -20)
-                    LazyVGrid(columns: personalColumns, alignment: .leading, spacing: 16) {
-                        ForEach(personalModules) { personalModule in
-                            personalCard(personalModule)
+                    Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 16) {
+                        ForEach(Array(stride(from: 0, to: personal.count, by: personalColumns)), id: \.self) { start in
+                            GridRow {
+                                let row = personal[start...].prefix(personalColumns)
+                                ForEach(row) { item in personalCard(item) }
+                                // Keep three columns even when a filter leaves only one short row.
+                                ForEach(row.count..<personalColumns, id: \.self) { _ in
+                                    Color.clear.gridCellUnsizedAxes(.vertical)
+                                }
+                            }
                         }
                     }
                 }
@@ -220,7 +224,7 @@ struct InstalledModulesView: View {
                         }
                     }
                 }
-                if personalModules.isEmpty && shelves.isEmpty {
+                if personal.isEmpty && shelves.isEmpty {
                     // Only the words typed can empty the page: a kind is
                     // offered only while the library holds some of it.
                     ContentUnavailableView.search(text: trimmedFilter)
@@ -347,7 +351,7 @@ struct InstalledModulesView: View {
 
     private func personalCard(_ item: PersonalShelfItem) -> some View {
         let choice = item.choice
-        return HStack(spacing: 14) {
+        return HStack(alignment: .top, spacing: 14) {
             LibraryCover(
                 monogram: nil,
                 title: choice.name,
@@ -375,7 +379,7 @@ struct InstalledModulesView: View {
             .foregroundStyle(Color.lampSecondaryText)
             .help("Export \(choice.name)")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .lampCard(padding: 14)
         .contextMenu {
             Button("Export Module…", systemImage: "square.and.arrow.up") {
