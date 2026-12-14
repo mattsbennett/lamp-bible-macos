@@ -1355,6 +1355,7 @@ struct DevotionalEditorView: View, Equatable {
     /// source surface behind it.
     @State private var editorMode: DevotionalEditorMode = .visual
     @State private var identifier = UUID().uuidString
+    @State private var draftEditors: LibraryModel.ModuleEditors?
     @State private var moduleID = LampPersonalModule.writing.id
     @State private var moduleName = LampPersonalModule.writing.name
     @State private var createdDate: Date?
@@ -2055,6 +2056,7 @@ struct DevotionalEditorView: View, Equatable {
             chrome?.release(chromeToken)
             LampPendingWrites.shared.unregister(pendingWritesID)
             editorIsGone = true
+            draftEditors?.drafts.remove(LampExactID(identifier))
             // A keep running as it leaves, or one the way out's last save
             // starts, leaves the editor clean once it finishes.
             let keepsAtLeaving = keepsBegun
@@ -5577,6 +5579,15 @@ struct DevotionalEditorView: View, Equatable {
                   $0.isEditable && LampExactID($0.id) == LampExactID(devotionalID)
               }) ?? model.devotionals.first(where: { LampExactID($0.id) == LampExactID(devotionalID) }) else {
             let destination = request.draftDestination(in: model.editableWritingModules)
+            if destination.id != LampPersonalModule.writing.id {
+                let group = model.editors(in: destination.id)
+                guard !group.closedHere else {
+                    closeIfDeletedHere(identifier)
+                    return
+                }
+                group.drafts.insert(LampExactID(identifier))
+                draftEditors = group
+            }
             moduleID = destination.id
             moduleName = destination.name
             date = Self.today
@@ -6302,12 +6313,14 @@ struct DevotionalEditorView: View, Equatable {
             }
             do {
                 let outcome = try await model.saveHeldWriting(
-                    devotional, reviewTexts: knownProseTexts, heldAt: heldRevision,
+                    devotional, reviewTexts: knownProseTexts, heldAt: heldRevision, draftEditors: draftEditors,
                     mayPutBack: { [writingHold] in writingHold?.isReleased == false }
                 )
                 if outcome == .discarded {
-                    moduleID = LampPersonalModule.writing.id
-                    moduleName = LampPersonalModule.writing.name
+                    if draftEditors?.closedHere != true {
+                        moduleID = LampPersonalModule.writing.id
+                        moduleName = LampPersonalModule.writing.name
+                    }
                     status.savedFields = submitted
                     status.saveState = .idle
                     return false
@@ -6337,6 +6350,8 @@ struct DevotionalEditorView: View, Equatable {
                     status.saveState = .idle
                     return false
                 }
+                draftEditors?.drafts.remove(LampExactID(identifier))
+                draftEditors = nil
                 if !LampExactID.same(saved.moduleID, moduleID) {
                     if !isLeaving { await readPage() }
                     let copy = !LampExactID.same(saved.id, identifier)

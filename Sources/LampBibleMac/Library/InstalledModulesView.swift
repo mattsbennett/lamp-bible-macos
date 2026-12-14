@@ -15,7 +15,6 @@ struct InstalledModulesView: View {
     @EnvironmentObject private var syncController: LibrarySyncController
     @Environment(\.openWindow) private var openWindow
     @State private var moduleRequest: EditableModuleRequest?
-    @State private var hoveredPersonalCardID: String?
     @State private var deletion: EditableModuleDeletion?
     @State private var deletionError: String?
     @State private var moduleToRemove: LampInstalledModule?
@@ -389,58 +388,57 @@ struct InstalledModulesView: View {
 
     private func personalCard(_ item: PersonalShelfItem) -> some View {
         let choice = item.choice
-        return HStack(alignment: .top, spacing: 14) {
-            LibraryCover(
-                monogram: nil,
-                title: choice.name,
-                systemImage: icon(for: choice.kind),
-                seed: choice.exportIdentifier,
-                width: 40
-            )
-            VStack(alignment: .leading, spacing: 3) {
-                Text(choice.name)
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(personalDescription(item))
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.lampSecondaryText)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Button("Export \(choice.name)…", systemImage: "square.and.arrow.up") {
-                exportRequest = ModuleExportRequest(initialChoiceID: choice.id)
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .foregroundStyle(Color.lampSecondaryText)
-            .help("Export \(choice.name)")
-            if case .editable(let module) = item {
-                Menu {
-                    moduleActions(module)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 14))
-                        .frame(width: 22, height: 16)
-                        .contentShape(Rectangle())
+        return PersonalModuleCard { hovered in
+            HStack(alignment: .top, spacing: 14) {
+                LibraryCover(
+                    monogram: nil,
+                    title: choice.name,
+                    systemImage: icon(for: choice.kind),
+                    seed: choice.exportIdentifier,
+                    width: 40
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(choice.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(personalDescription(item))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.lampSecondaryText)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .foregroundStyle(hoveredPersonalCardID == item.id ? Color.primary : Color.lampSecondaryText)
-                .help("Actions for \(module.name)")
-                .accessibilityLabel("Actions for \(module.name)")
+                Spacer(minLength: 8)
+                Button("Export \(choice.name)…", systemImage: "square.and.arrow.up") {
+                    exportRequest = ModuleExportRequest(initialChoiceID: choice.id)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(Color.lampSecondaryText)
+                .help("Export \(choice.name)")
+                if case .editable(let module) = item {
+                    Menu {
+                        moduleActions(module)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 14))
+                            .frame(width: 22, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(model.isDeletingModule(module.id))
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .foregroundStyle(hovered ? Color.primary : Color.lampSecondaryText)
+                    .help("Actions for \(module.name)")
+                    .accessibilityLabel("Actions for \(module.name)")
+                }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .lampCard(padding: 14)
-        .onHover { hovering in
-            if hovering { hoveredPersonalCardID = item.id }
-            else if hoveredPersonalCardID == item.id { hoveredPersonalCardID = nil }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .lampCard(padding: 14)
         }
         .contextMenu {
-            if case .editable(let module) = item { moduleActions(module) }
+            if case .editable(let module) = item { moduleActions(module).disabled(model.isDeletingModule(module.id)) }
             Button("Export Module…", systemImage: "square.and.arrow.up") {
                 exportRequest = ModuleExportRequest(initialChoiceID: choice.id)
             }
@@ -1317,5 +1315,14 @@ struct ModuleInfoWindow: View {
         case .highlights: "Highlights"
         case .quiz: "Quiz"
         }
+    }
+}
+
+private struct PersonalModuleCard<Content: View>: View {
+    @State private var hovered = false
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        content(hovered).onHover { hovered = $0 }
     }
 }

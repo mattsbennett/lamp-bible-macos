@@ -13,6 +13,33 @@ enum EditableModuleRequest: Identifiable {
         }
     }
 
+    func canSubmit(_ name: String) -> Bool {
+        guard LibraryModel.canNameModule(name) else { return false }
+        if case .rename(let module) = self {
+            return name.trimmingCharacters(in: .whitespacesAndNewlines) != module.name
+        }
+        return true
+    }
+
+    func nameWarning(_ name: String, editable: [LampEditableModule], installed: [LampInstalledModule]) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ other: String) -> Bool { trimmed.localizedCaseInsensitiveCompare(other) == .orderedSame }
+        let kind: LampModuleKind
+        let except: String?
+        switch self {
+        case .new(let requested): kind = requested; except = nil
+        case .rename(let module): kind = module.kind; except = module.id
+        }
+        if LampPersonalModule.allCases.contains(where: { matches($0.name) }) {
+            return "A personal collection already uses this name."
+        }
+        if editable.contains(where: { $0.kind == kind && !LampExactID.same($0.id, except) && matches($0.name) })
+            || installed.contains(where: { $0.kind == kind && matches($0.name) }) {
+            return "Another module of this kind already uses this name."
+        }
+        return nil
+    }
+
     var title: String {
         switch self {
         case .new(let kind): kind == .notes ? "New Notes Module" : "New Writing Module"
@@ -48,8 +75,13 @@ struct EditableModuleSheet: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
                 GridRow {
                     Text("Name")
-                    TextField("Name", text: $name, selection: $selection)
-                        .focused($focused)
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextField("Name", text: $name, selection: $selection)
+                            .focused($focused)
+                        if let warning = request.nameWarning(name, editable: model.editableModules, installed: model.modules) {
+                            Text(warning).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
                 if case .new = request {
                     GridRow {
@@ -72,7 +104,7 @@ struct EditableModuleSheet: View {
                 }
                 .buttonStyle(.lampProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!LibraryModel.canNameModule(name))
+                .disabled(!request.canSubmit(name))
             }
             .controlSize(.large)
         }
@@ -113,7 +145,26 @@ struct EditableModuleSheet: View {
 struct EditableModuleDeletion {
     let module: LampEditableModule
     let writingIDs: [String]
+    let writingRevision: LampLibrary.PersonalRevision?
     let deckTitles: [String]
+    let deckFiles: [LampExactID: DeckFile]
+
+    // Recheck file identities without decoding the decks again.
+    struct DeckFile: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let seconds: Int
+        let nanoseconds: Int
+
+        init(_ url: URL) throws {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+            device = info.st_dev
+            inode = info.st_ino
+            seconds = info.st_ctimespec.tv_sec
+            nanoseconds = info.st_ctimespec.tv_nsec
+        }
+    }
 
     var message: String {
         var items = "all its notes"
@@ -124,6 +175,9 @@ struct EditableModuleDeletion {
                 items += " and \(count) (\(deckTitles.joined(separator: ", ")))"
             }
         }
-        return "This deletes “\(module.name)” and \(items). It also removes the module from your other synced devices."
+        let contents = module.kind == .devotional && writingIDs.isEmpty ? "" : " and \(items)"
+        let open = module.kind == .notes ? "notes" : "writings"
+        return "This deletes “\(module.name)”\(contents). Open \(open) in it close and are deleted with it. "
+            + "It also removes the module from your other synced devices."
     }
 }

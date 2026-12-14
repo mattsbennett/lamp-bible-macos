@@ -169,9 +169,27 @@ final class StudyPaneState {
     }
     var noteQuote: NoteQuote?
 
+    /// The verse whose empty note was opened from its prompt.
+    var composingReference: Int?
     // Pin the editor to this pane's choice, including before the first read.
     // Keep the name for the recovery notice after the module has gone.
-    private(set) var noteTarget: NoteTarget?
+    private(set) var noteTarget: NoteTarget? {
+        didSet {
+            oldValue?.editors.notes.remove(self)
+            noteTarget?.editors.notes.add(self)
+        }
+    }
+
+    func closeNotes(in group: LibraryModel.ModuleEditors, model: LibraryModel) {
+        guard noteTarget?.editors === group else { return }
+        dirtyNoteReference = nil
+        noteQuote = nil
+        noteToCompose = nil
+        composingReference = nil
+        noteNotice = nil
+        noteTarget = NoteTarget(LampPersonalModule.notes.id, in: model)
+    }
+
     var dirtyNoteReference: Int?
     private(set) var noteNotice: String?
 
@@ -182,7 +200,8 @@ final class StudyPaneState {
     func resolveNoteTarget(in model: LibraryModel, firstRead: Bool = false) {
         guard dirtyNoteReference == nil else { return }
         if noteTarget == nil || firstRead {
-            noteTarget = NoteTarget(model.preferredNoteModuleID, in: model)
+            let preferred = model.preferredNoteModuleID
+            noteTarget = NoteTarget(model.editors(in: preferred).closedHere ? LampPersonalModule.notes.id : preferred, in: model)
         } else if let noteTarget {
             self.noteTarget = NoteTarget(noteTarget.pickerID(in: model).string, in: model)
         }
@@ -191,7 +210,7 @@ final class StudyPaneState {
     func chooseNoteModule(_ id: String, in model: LibraryModel, dirty: Bool = false, seed: NoteQuote? = nil) {
         // The picker and Edit both come through here. A flush may report
         // a keystroke before the pane observes the editor's dirty state.
-        guard !dirty, dirtyNoteReference == nil else { return }
+        guard !dirty, dirtyNoteReference == nil, !model.editors(in: id).closedHere else { return }
         noteTarget = NoteTarget(id, in: model)
         model.preferredNoteModuleID = id
         noteNotice = nil
@@ -208,6 +227,7 @@ final class StudyPaneState {
         in model: LibraryModel, to destination: NoteTarget, reference: Int, title: String?, content: String,
         verseReferences: [Int], footnotes: [LampVerseFootnote], mediaJSON: String? = nil
     ) async throws {
+        guard !destination.editors.closedHere else { return }
         do {
             try await model.savePersonalNote(
                 reference: reference, moduleID: destination.id, title: title, content: content,
@@ -215,6 +235,7 @@ final class StudyPaneState {
             noteNotice = nil
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.notes.id
             && LampExactID.same(id, destination.id) {
+            guard !destination.editors.closedHere else { return }
             let recovery = try await model.recoverNote(LampVerseNote(
                 moduleID: id, reference: reference, title: title, content: content,
                 verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON))
@@ -685,12 +706,14 @@ extension View {
 }
 
 struct NoteTarget {
+    let editors: LibraryModel.ModuleEditors
     let id: String
     let name: String
 
     @MainActor init(_ id: String, in model: LibraryModel) {
         self.id = id
         self.name = model.noteModuleName(id)
+        editors = model.editors(in: id)
     }
 
     @MainActor func pickerID(in model: LibraryModel) -> LampExactID {
@@ -742,8 +765,6 @@ private struct NotesInspectorView: View {
     /// another tab's and drop what was written in it.
     @EnvironmentObject private var reader: ReaderWorkspace
     @Environment(StudyPaneState.self) private var studyPane
-    /// The verse whose empty note was opened to write, from its prompt.
-    @State private var composingReference: Int?
     /// The reader's names for colours and styles, by set, for the chapter's
     /// highlights list.
     @State private var themesBySet: [String: [LampHighlightTheme]] = [:]
@@ -862,7 +883,7 @@ private struct NotesInspectorView: View {
                 isReadingNotes = false
             }
         } else if group.id == reader.selectedVerseReference,
-                  !group.needsEditor(composing: composingReference, requested: studyPane.noteToCompose,
+                  !group.needsEditor(composing: studyPane.composingReference, requested: studyPane.noteToCompose,
                                      dirty: studyPane.dirtyNoteReference) {
             // A verse with no note yet: a line offering one, not an empty
             // editor, which stood over the chapter's highlights and pushed
@@ -872,7 +893,7 @@ private struct NotesInspectorView: View {
                     .font(.headline)
                 Spacer()
                 Button("Add a Note", systemImage: "square.and.pencil") {
-                    composingReference = group.id
+                    studyPane.composingReference = group.id
                 }
                 .buttonStyle(.lampSecondary)
                 .controlSize(.small)
@@ -1705,6 +1726,7 @@ private struct PersonalNoteEditor: View {
             if !isLoading { takeQuote() }
         }
         .onChange(of: hasUnsavedEdits, initial: true) { _, dirty in
+            guard !target.editors.closedHere else { return }
             if dirty { studyPane.dirtyNoteReference = reference }
             else if studyPane.dirtyNoteReference == reference { studyPane.dirtyNoteReference = nil }
         }

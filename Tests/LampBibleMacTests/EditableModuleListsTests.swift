@@ -1078,7 +1078,7 @@ extension EditableModuleListsTests {
             reader.open(translationID: "ONE", book: 43, chapter: 1, verse: nil)
             for await loading in reader.$isLoadingChapter.values where !loading { break }
             try #require(model.hasOwnNote(for: reference))
-            let deletion = try await model.deletionOfModule(notes)
+            let deletion = try #require(try await model.deletionOfModule(notes))
             #expect(deletion.message.contains("all its notes"))
             try await model.deleteEditableModule(deletion)
             for await loading in reader.$isLoadingChapter.values where !loading { break }
@@ -1092,8 +1092,8 @@ extension EditableModuleListsTests {
 
     @Test func aNewWritingAfterConfirmationStopsDeletion() async throws {
         try await withLibrary { model, _, _, module in
-            let deletion = try await model.deletionOfModule(module)
-            #expect(deletion.message.contains("0 writings"))
+            let deletion = try #require(try await model.deletionOfModule(module))
+            #expect(deletion.message.hasPrefix("This deletes “\(module.name)”. Open writings in it close and are deleted with it."))
             let id = UUID().uuidString
             _ = try await model.library.savePersonalDevotional(writing(module, id: id))
             await #expect(throws: LampLibraryError.invalidPersonalContent(
@@ -1108,7 +1108,7 @@ extension EditableModuleListsTests {
         try await withLibrary { model, _, _, module in
             let id = UUID().uuidString, token = UUID()
             _ = try await model.library.savePersonalDevotional(writing(module, id: id))
-            let deletion = try await model.deletionOfModule(module)
+            let deletion = try #require(try await model.deletionOfModule(module))
             OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token)
             defer { OpenWritingEditors.unregister(writingID: id, token: token) }
             model.deleteWaitsForEditors = .zero
@@ -1136,20 +1136,33 @@ extension EditableModuleListsTests {
                                                       ofItemAtPath: url.path)
             }
             await model.refreshNow()
-            let deletion = try await model.deletionOfModule(module)
+            let deletion = try #require(try await model.deletionOfModule(module))
             #expect(deletion.message.contains(module.name))
             #expect(deletion.message.contains("2 writings and 2 decks (Talk 0, Talk 1)"))
             #expect(deletion.message.contains("other synced devices"))
             for id in ids { OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token) }
             defer { for id in ids { OpenWritingEditors.unregister(writingID: id, token: token) } }
             var closed: [String] = []
+            var closingIDs = Set<String>()
             var exits: [Task<Void, Error>] = []
             var refreshed = false
             let closing = model.writingsToClose.sink { id in
                 #expect(ids.allSatisfy { WritingChatTurns.isBarred($0) })
                 #expect((try? store.decks().count) == 2)
+                guard closingIDs.insert(id).inserted else {
+                    Issue.record("A second Delete asked the same editor to close again")
+                    return
+                }
                 exits.append(Task<Void, Error> { () async throws -> Void in
                     defer { OpenWritingEditors.unregister(writingID: id, token: token) }
+                    if id == ids.first {
+                        #expect(model.isDeletingModule(module.id))
+                        #expect(try await model.deletionOfModule(module) == nil)
+                        // The first delete is waiting on this editor. A second
+                        // request must return without waiting on it too.
+                        model.deleteWaitsForEditors = .zero
+                        try await model.deleteEditableModule(deletion)
+                    }
                     // Check the stored row, not the model's yet-to-be-refreshed list.
                     #expect(try await model.library.heldWriting(id: id)?.moduleID == module.id)
                     #expect(ids.allSatisfy { WritingChatTurns.isBarred($0) })
@@ -1199,5 +1212,178 @@ extension EditableModuleListsTests {
                 try await draw(InstalledModulesView(showImporter: {}).environmentObject(sync), "module-actions", 1050, 550)
             }
         }
+    }
+}
+
+extension EditableModuleListsTests {
+    @Test func localDeletionClosesDirtyNotesInEveryPaneAndIgnoresLateSaves() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let first = StudyPaneState(), second = StudyPaneState(), other = StudyPaneState()
+            first.chooseNoteModule(notes.id, in: model)
+            second.resolveNoteTarget(in: model)
+            other.chooseNoteModule(LampPersonalModule.notes.id, in: model)
+            other.dirtyNoteReference = reference
+            let target = first.target(in: model)
+            for pane in [first, second] {
+                try #require(pane.target(in: model).id == notes.id)
+                pane.dirtyNoteReference = reference
+                pane.noteToCompose = reference
+                pane.composingReference = reference
+                pane.noteQuote = .init(reference: reference, text: "Unsaved")
+            }
+            let deletion = try #require(try await model.deletionOfModule(notes))
+            #expect(deletion.message.contains("Open notes in it close and are deleted with it."))
+            try await model.deleteEditableModule(deletion)
+            for pane in [first, second] {
+                #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
+                #expect(pane.dirtyNoteReference == nil)
+                #expect(pane.noteToCompose == nil && pane.composingReference == nil && pane.noteQuote == nil)
+                try await pane.saveNote(in: model, to: target, reference: reference, title: nil,
+                                        content: "Unsaved", verseReferences: [reference], footnotes: [])
+                #expect(pane.noteNotice == nil)
+            }
+            #expect(other.dirtyNoteReference == reference)
+            #expect(try await model.personalNote(for: reference) == nil)
+            try await model.createEditableModule(kind: .notes, name: notes.name)
+            try #require(model.editableNoteModules.first?.id == notes.id)
+            try await first.saveNote(in: model, to: target, reference: reference, title: nil,
+                                     content: "Old", verseReferences: [reference], footnotes: [])
+            #expect(try await model.library.verseNotes(reference: reference, moduleID: notes.id).isEmpty)
+        }
+    }
+
+    @Test func localDeletionClosesANeverSavedDraftAndBarsItsFirstSave() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString, token = UUID()
+            let draft = writing(module, id: id)
+            let group = model.editors(in: module.id)
+            group.drafts.insert(LampExactID(id))
+            OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token)
+            defer { OpenWritingEditors.unregister(writingID: id, token: token) }
+            let deletion = try #require(try await model.deletionOfModule(module))
+            try #require(deletion.writingIDs.isEmpty)
+            var closed = false
+            let closing = model.writingsToClose.sink { requested in
+                #expect(requested == id)
+                #expect(model.isDeletingModule(module.id))
+                #expect(WritingChatTurns.isBarred(id))
+                #expect(group.closedHere)
+                OpenWritingEditors.unregister(writingID: id, token: token)
+                closed = true
+            }
+            defer { closing.cancel() }
+            model.deleteWaitsForEditors = .zero
+            try await model.deleteEditableModule(deletion)
+            #expect(closed)
+            #expect(!OpenWritingEditors.isOpen(id))
+            #expect(!model.isDeletingModule(module.id))
+            let outcome = try await model.saveHeldWriting(draft, heldAt: nil, draftEditors: group, mayPutBack: { true })
+            #expect(outcome == .discarded)
+            #expect(try await model.library.heldWriting(id: id) == nil)
+            #expect(try await model.library.editableModule(id: module.id) == nil)
+            try await model.deleteEditableModule(deletion)
+            #expect(try await model.deletionOfModule(module) == nil)
+        }
+    }
+
+    @Test func staleConfirmationLeavesTheEditorOpen() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString, token = UUID()
+            _ = try await model.library.savePersonalDevotional(writing(module, id: id))
+            let deletion = try #require(try await model.deletionOfModule(module))
+            OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token)
+            defer { OpenWritingEditors.unregister(writingID: id, token: token) }
+            model.deleteWaitsForEditors = .zero
+            let closing = model.writingsToClose.sink { _ in Issue.record("Closed before checking the confirmation") }
+            defer { closing.cancel() }
+            _ = try await model.library.savePersonalDevotional(writing(module, id: UUID().uuidString))
+            await #expect(throws: LampLibraryError.invalidPersonalContent(
+                "The module changed. Review its contents and try again.")) {
+                try await model.deleteEditableModule(deletion)
+            }
+            #expect(!model.editors(in: module.id).closedHere)
+        }
+    }
+
+    @Test func aDeckAddedDuringCloseStopsDeletionWithoutDecodingAgain() async throws {
+        try await withLibrary { model, _, _, module in
+            let id = UUID().uuidString, token = UUID()
+            _ = try await model.library.savePersonalDevotional(writing(module, id: id))
+            let reads = Locked(0)
+            model.readModuleDecks = { store in
+                #expect(!Thread.isMainThread)
+                reads.mutate { $0 += 1 }
+                return try store.decks()
+            }
+            let deletion = try #require(try await model.deletionOfModule(module))
+            OpenWritingEditors.register(PaneVisibility(), writingID: id, token: token)
+            defer { OpenWritingEditors.unregister(writingID: id, token: token) }
+            model.deleteWaitsForEditors = .zero
+            let store = LampPresentationDeckStore(rootURL: model.library.rootURL)
+            let closing = model.writingsToClose.sink { _ in
+                var deck = LampPresentationDeck(title: "New", slides: [
+                    .init(layout: .scripture, blocks: [.init(kind: .title, text: "Light")])
+                ])
+                deck.source = LampPresentationSource(kind: .devotional, id: id)
+                do { _ = try store.save(deck) } catch { Issue.record(error) }
+                OpenWritingEditors.unregister(writingID: id, token: token)
+            }
+            defer { closing.cancel() }
+            await #expect(throws: LampLibraryError.invalidPersonalContent(
+                "The module changed. Review its contents and try again.")) {
+                try await model.deleteEditableModule(deletion)
+            }
+            #expect(reads.value == 1)
+            #expect(try await model.library.heldWriting(id: id) != nil)
+        }
+    }
+
+    @Test func failedRemovalRecordReportsLocalDeletion() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let deletion = try #require(try await model.deletionOfModule(notes))
+            try FileManager.default.createDirectory(at: LampSyncRemovedModules.url(inLibraryAt: model.library.rootURL),
+                                                    withIntermediateDirectories: false)
+            await #expect(throws: LampLibraryError.invalidPersonalContent(
+                "Deleted here, but Lamp couldn’t record the deletion for sync. Your other devices may still have the module.")) {
+                try await model.deleteEditableModule(deletion)
+            }
+            #expect(try await model.library.editableModule(id: notes.id) == nil)
+            #expect(model.editableNoteModules.isEmpty)
+        }
+    }
+
+    @Test func duplicateNamesWarnButOnlyUnchangedOrEmptyNamesDisableSubmission() async throws {
+        try await withLibrary { model, _, notes, writing in
+            let new = EditableModuleRequest.new(.notes), rename = EditableModuleRequest.rename(notes)
+            let installed = LampInstalledModule(id: "more", kind: .notes, name: "More")
+            func warns(_ request: EditableModuleRequest, _ name: String) -> Bool {
+                request.nameWarning(name, editable: [notes, writing], installed: [installed]) != nil
+            }
+            for request in [new, rename] {
+                for name in [" my notes ", "My Writing", "My Highlights", "MORE"] {
+                    #expect(warns(request, name))
+                    #expect(request.canSubmit(name))
+                }
+                #expect(!warns(request, writing.name))
+                #expect(!request.canSubmit(" "))
+            }
+            #expect(warns(new, notes.name))
+            #expect(!warns(rename, notes.name))
+            #expect(!rename.canSubmit(" \(notes.name) "))
+            #expect(rename.canSubmit(notes.name.uppercased()))
+        }
+    }
+
+    @Test func personalCardOwnsHoverAndDisablesBothActionMenus() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/LampBibleMac/Library/InstalledModulesView.swift")
+        let view = try String(contentsOf: source, encoding: .utf8)
+        let card = try #require(view.range(of: "private struct PersonalModuleCard"))
+        #expect(!view[..<card.lowerBound].contains("hoveredPersonalCardID"))
+        #expect(view[card.upperBound...].contains("@State private var hovered"))
+        #expect(view[card.upperBound...].contains(".onHover"))
+        #expect(view.components(separatedBy: ".disabled(model.isDeletingModule(module.id))").count == 3)
     }
 }

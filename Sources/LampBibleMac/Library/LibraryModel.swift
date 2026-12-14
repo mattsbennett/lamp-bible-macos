@@ -2050,8 +2050,11 @@ final class LibraryModel: ObservableObject {
     /// or not, writes nothing, as `.newer`.
     func saveHeldWriting(
         _ devotional: LampDevotional, reviewTexts: [String] = [], heldAt revision: Date?,
-        mayPutBack: @escaping () -> Bool
+        draftEditors: ModuleEditors? = nil, mayPutBack: @escaping () -> Bool
     ) async throws -> HeldWritingSave {
+        // The way out can finish reading a draft's page after the module
+        // has gone. That first save belongs to the discarded draft.
+        if revision == nil, draftEditors?.closedHere == true { return .discarded }
         do {
             guard let revision else {
                 return .saved(try await savePersonalDevotional(devotional, reviewTexts: reviewTexts), putBack: false)
@@ -2397,11 +2400,7 @@ final class LibraryModel: ObservableObject {
         // pass would catch them anyway, from the same ledger by the same
         // sweep, but until it ran they would sit in Slide Studio pointing at
         // a writing that is gone.
-        try LampPresentationDeckSync.removeDecksOfDeletedWritings(
-            heldWritingIDs: Set(try await library.heldWritingIDs()),
-            deletedWritings: try await library.personalDeletionLedger(),
-            in: library.rootURL
-        )
+        try await library.sweepWritingDecks()
     }
 
     nonisolated static func canNameModule(_ name: String) -> Bool {
@@ -2450,60 +2449,80 @@ final class LibraryModel: ObservableObject {
         await refreshNow()
     }
 
-    /// Read the rows even if the second stage of a library refresh hasn't landed yet.
-    func deletionOfModule(_ module: LampEditableModule) async throws -> EditableModuleDeletion {
+    @Published private var deletingModules: Set<LampExactID> = []
+    private var moduleEditors: [LampExactID: ModuleEditors] = [:]
+
+    func isDeletingModule(_ id: String) -> Bool { deletingModules.contains(LampExactID(id)) }
+
+    // A late page callback still holds the old group, even if the same
+    // module ID has since been used again.
+    @MainActor
+    final class ModuleEditors {
+        let notes = NSHashTable<StudyPaneState>.weakObjects()
+        var drafts: Set<LampExactID> = []
+        var closedHere = false
+    }
+
+    func editors(in id: String) -> ModuleEditors {
+        let key = LampExactID(id)
+        if let group = moduleEditors[key] { return group }
+        let group = ModuleEditors()
+        moduleEditors[key] = group
+        return group
+    }
+
+    var readModuleDecks: @Sendable (LampPresentationDeckStore) throws -> [LampPresentationDeck] = { try $0.decks() }
+
+    func deletionOfModule(_ module: LampEditableModule) async throws -> EditableModuleDeletion? {
+        guard !isDeletingModule(module.id) else { return nil }
         do {
-            guard let current = try await library.editableModules().first(where: { LampExactID.same($0.id, module.id) }),
-                  current.kind == module.kind, current.created == module.created else {
-                throw LampLibraryError.moduleNotFound(module.id)
-            }
-            guard current.kind == .devotional else {
-                return EditableModuleDeletion(module: current, writingIDs: [], deckTitles: [])
-            }
-            let ids = try await library.devotionals(
-                moduleIDs: [current.id], preferringEditable: [LampExactID(current.id)]
-            ).map(\.id)
-            // The deck sweep also matches writing IDs case-insensitively.
-            let folded = Set(ids.map { $0.lowercased() })
-            let decks = try LampPresentationDeckStore(rootURL: library.rootURL).decks().filter {
-                $0.writingID.map { folded.contains($0.lowercased()) } == true
-            }
-            return EditableModuleDeletion(module: current, writingIDs: ids, deckTitles: decks.map(\.title).sorted())
+            return try await library.deletionPreview(module, readDecks: readModuleDecks)
         } catch {
             throw Self.moduleFailure(error)
         }
     }
 
     func deleteEditableModule(_ deletion: EditableModuleDeletion) async throws {
-        let ids = deletion.writingIDs
+        let module = deletion.module
+        let key = LampExactID(module.id)
+        guard deletingModules.insert(key).inserted else { return }
+        defer { deletingModules.remove(key) }
+        guard try await library.checkDeletion(deletion) else { return }
+        try Task.checkCancellation()
+
+        let group = editors(in: module.id)
+        group.closedHere = true
+        for pane in group.notes.allObjects { pane.closeNotes(in: group, model: self) }
+        let saved = Set(deletion.writingIDs.map { LampExactID($0) })
+        let ids = deletion.writingIDs + group.drafts.subtracting(saved).map(\.string)
         WritingChatTurns.bar(ids)
         defer { WritingChatTurns.lift(ids) }
-        try await closeWritingEditors(ids)
-        // A draft may have landed during confirmation or an editor's last save.
-        let current = try await deletionOfModule(deletion.module)
-        guard current.module == deletion.module, current.deckTitles == deletion.deckTitles,
-              Set(current.writingIDs.map { LampExactID($0) }) == Set(ids.map { LampExactID($0) }) else {
-            throw LampLibraryError.invalidPersonalContent("The module changed. Review its contents and try again.")
-        }
-        try Task.checkCancellation()
+        let recorded: Bool
         do {
-            try await library.deleteEditableModule(id: deletion.module.id)
+            try await closeWritingEditors(ids)
+            guard let result = try await library.deleteIfUnchanged(deletion) else {
+                group.closedHere = false
+                return
+            }
+            recorded = result
         } catch {
-            // The local removal can commit before recording it for sync fails.
-            if let remaining = try? await library.editableModules(),
-               !remaining.contains(where: { LampExactID.same($0.id, deletion.module.id) }) {
-                if deletion.module.kind == .devotional { try? await sweepWritingDecks() }
-                await refreshNow()
-            }
-            throw Self.moduleFailure(error)
+            // A timed-out editor may still be open on a live module.
+            group.closedHere = false
+            throw error
         }
-        if deletion.module.kind == .devotional {
-            do { try await sweepWritingDecks() } catch {
-                await refreshNow()
-                throw LampLibraryError.invalidPersonalContent("The module was deleted, but Lamp couldn’t remove all its decks.")
-            }
+        defer { moduleEditors[key] = nil }
+        var sweepFailed = false
+        if module.kind == .devotional {
+            do { try await sweepWritingDecks() } catch { sweepFailed = true }
         }
         await refreshNow()
+        if !recorded {
+            throw LampLibraryError.invalidPersonalContent(
+                "Deleted here, but Lamp couldn’t record the deletion for sync. Your other devices may still have the module.")
+        }
+        if sweepFailed {
+            throw LampLibraryError.invalidPersonalContent("The module was deleted, but Lamp couldn’t remove all its decks.")
+        }
     }
 
     /// Deletes one of the writer's writings, here. Never while an editor
@@ -3131,6 +3150,82 @@ private extension Array {
 }
 
 private extension LampLibrary {
+    func sweepWritingDecks() throws {
+        try LampPresentationDeckSync.removeDecksOfDeletedWritings(
+            heldWritingIDs: Set(try heldWritingIDs()),
+            deletedWritings: try personalDeletionLedger(),
+            in: rootURL
+        )
+    }
+
+    private func moduleWritingIDs(_ module: LampEditableModule) throws -> [String] {
+        guard module.kind == .devotional else { return [] }
+        return try devotionals(moduleIDs: [module.id], preferringEditable: [LampExactID(module.id)]).map(\.id)
+    }
+
+    private func deckFiles() throws -> [LampExactID: EditableModuleDeletion.DeckFile] {
+        let folder = LampPresentationDeckStore(rootURL: rootURL).decksDirectoryURL
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [:] }
+        var files: [LampExactID: EditableModuleDeletion.DeckFile] = [:]
+        for url in try FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) where url.pathExtension.lowercased() == "lampdeck" {
+            files[LampExactID(url.lastPathComponent)] = try .init(url)
+        }
+        return files
+    }
+
+    func deletionPreview(
+        _ module: LampEditableModule,
+        readDecks: @Sendable (LampPresentationDeckStore) throws -> [LampPresentationDeck]
+    ) throws -> EditableModuleDeletion? {
+        guard let current = try editableModule(id: module.id),
+              current.kind == module.kind, current.created == module.created else { return nil }
+        let revision = current.kind == .devotional ? try personalRevision(of: .devotional) : nil
+        let ids = try moduleWritingIDs(current)
+        let files = ids.isEmpty ? [:] : try deckFiles()
+        // The deck sweep also matches writing IDs case-insensitively.
+        let folded = Set(ids.map { $0.lowercased() })
+        let titles = ids.isEmpty ? [] : try readDecks(.init(rootURL: rootURL)).filter {
+            $0.writingID.map { folded.contains($0.lowercased()) } == true
+        }.map(\.title).sorted()
+        return EditableModuleDeletion(module: current, writingIDs: ids, writingRevision: revision,
+                                      deckTitles: titles, deckFiles: files)
+    }
+
+    func checkDeletion(_ deletion: EditableModuleDeletion) throws -> Bool {
+        guard let current = try editableModule(id: deletion.module.id) else { return false }
+        let changed = LampLibraryError.invalidPersonalContent("The module changed. Review its contents and try again.")
+        guard current == deletion.module else { throw changed }
+        // The revision counts every writing. Only read the rows again when
+        // it moved, and let edits that kept the same membership through.
+        if let revision = deletion.writingRevision, try personalRevision(of: .devotional) != revision {
+            let ids = try moduleWritingIDs(current)
+            guard Set(ids.map { LampExactID($0) }) == Set(deletion.writingIDs.map { LampExactID($0) }) else {
+                throw changed
+            }
+        }
+        if !deletion.writingIDs.isEmpty, try deckFiles() != deletion.deckFiles { throw changed }
+        return true
+    }
+
+    // No suspension between the last check and core's transaction. A missing
+    // module is a no-op. Only a failure after commit leaves the row gone.
+    func deleteIfUnchanged(_ deletion: EditableModuleDeletion) throws -> Bool? {
+        guard try checkDeletion(deletion) else { return nil }
+        try Task.checkCancellation()
+        do {
+            try deleteEditableModule(id: deletion.module.id)
+            return true
+        } catch LampLibraryError.moduleNotFound {
+            return nil
+        } catch {
+            if try editableModule(id: deletion.module.id) == nil { return false }
+            throw LibraryModel.moduleFailure(error)
+        }
+    }
+
+
     // Keep the read and append on the library actor so another window cannot
     // save between them. Never turn an emptied draft into a My Notes deletion.
     func recoverNote(_ draft: LampVerseNote) throws -> (note: LampVerseNote, droppedPictures: Bool)? {
