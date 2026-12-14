@@ -1558,10 +1558,12 @@ final class LibraryModel: ObservableObject {
         recordNote(note, reference: reference, moduleID: moduleID)
     }
 
-    func recoverNote(_ draft: LampVerseNote) async throws {
-        let note = try await library.recoverNote(draft)
+    func recoverNote(_ draft: LampVerseNote) async throws -> (saved: Bool, droppedPictures: Bool) {
+        let recovery = try await library.recoverNote(draft)
         recordNote(nil, reference: draft.reference, moduleID: draft.moduleID)
-        recordNote(note, reference: draft.reference, moduleID: LampPersonalModule.notes.id)
+        guard let recovery else { return (false, false) }
+        recordNote(recovery.note, reference: draft.reference, moduleID: LampPersonalModule.notes.id)
+        return (true, recovery.droppedPictures)
     }
 
     private func recordNote(_ note: LampVerseNote?, reference: Int, moduleID: String) {
@@ -2930,23 +2932,33 @@ private extension Array {
 private extension LampLibrary {
     // Keep the read and append on the library actor so another window cannot
     // save between them. Never turn an emptied draft into a My Notes deletion.
-    func recoverNote(_ draft: LampVerseNote) throws -> LampVerseNote? {
+    func recoverNote(_ draft: LampVerseNote) throws -> (note: LampVerseNote, droppedPictures: Bool)? {
+        func empty(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !empty(draft.title ?? "") || !empty(draft.content)
+                || draft.footnotes.contains(where: { !empty($0.content) }) else { return nil }
+
         let reference = draft.reference
-        let personal = LampPersonalModule.notes.id
-        let notes = try verseNotes(reference: reference)
-        let id = Self.noteID(moduleID: personal, reference: reference)
-        guard let existing = notes.first(where: { LampExactID.same($0.id, id) }) else {
-            return try setPersonalVerseNote(
-                reference: reference, title: draft.title, content: draft.content,
-                verseReferences: draft.verseReferences, footnotes: draft.footnotes, mediaJSON: draft.mediaJSON)
+        let id = Self.noteID(moduleID: LampPersonalModule.notes.id, reference: reference)
+        let original = try verseNotes(reference: reference).first { LampExactID.same($0.id, id) }
+        let media = try RecoveredNoteMedia(draft: draft, original: original, root: rootURL)
+        let title = draft.title.map(media.clean)
+        var body = media.clean(draft.content)
+        let footnotes = draft.footnotes.map { footnote -> LampVerseFootnote in
+            let content = media.clean(footnote.content)
+            guard content != footnote.content else { return footnote }
+            return LampVerseFootnote(id: footnote.id, kind: footnote.kind, content: content)
+        }
+        guard let existing = original else {
+            let note = try setPersonalVerseNote(
+                reference: reference, title: title, content: body,
+                verseReferences: draft.verseReferences, footnotes: footnotes, mediaJSON: media.json)
+            return note.map { ($0, media.dropped) }
         }
 
-        // Keep the original title and pictures. A second title belongs with
-        // its own text below the divider, not in the original title field.
-        var body = draft.content
+        // A second title belongs with its own text below the divider.
         var used = Set(existing.footnotes.map(\.id))
-        var reserved = used.union(draft.footnotes.map(\.id))
-        let recovered = draft.footnotes.map { footnote -> LampVerseFootnote in
+        var reserved = used.union(footnotes.map(\.id))
+        let recovered = footnotes.map { footnote -> LampVerseFootnote in
             guard !used.insert(footnote.id).inserted else { return footnote }
             var label = footnote.id
             repeat { label += "-copy" } while !reserved.insert(label).inserted
@@ -2954,14 +2966,74 @@ private extension LampLibrary {
             return LampVerseFootnote(id: label, kind: footnote.kind, content: footnote.content,
                                      annotatedContent: footnote.annotatedContent)
         }
-        let addition = [draft.title, body].compactMap { $0 }
+        let addition = [title, body].compactMap { $0 }
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n\n")
-        guard !addition.isEmpty || !draft.footnotes.isEmpty else { return existing }
-        return try setPersonalVerseNote(
+        let note = try setPersonalVerseNote(
             reference: reference, title: existing.title,
             content: existing.content + "\n\n---\n\n" + addition,
             verseReferences: Set(existing.verseReferences + draft.verseReferences).sorted(),
-            footnotes: existing.footnotes + recovered)
+            footnotes: existing.footnotes + recovered, mediaJSON: media.json)
+        return note.map { ($0, media.dropped) }
+    }
+}
+
+// Module deletion takes its media folder with it. Only the verse's own
+// files can back links in My Notes. Keep unknown fields on surviving entries.
+private struct RecoveredNoteMedia {
+    private(set) var json: String?
+    private(set) var dropped = false
+    private var kept = Set<LampExactID>()
+
+    init(draft: LampVerseNote, original: LampVerseNote?, root: URL) throws {
+        json = original?.mediaJSON
+        guard let incoming = draft.mediaJSON else { return }
+        guard let entries = try? JSONSerialization.jsonObject(with: Data(incoming.utf8)) as? [[String: Any]] else {
+            dropped = true
+            return
+        }
+        let folder = LampLibrary.noteMediaFolderURL(rootURL: root, reference: draft.reference)
+        var combined: [[String: Any]] = []
+        if let json {
+            guard let existing = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]
+            else { throw LampPortableDevotionalMedia.MetadataError.invalidJSON }
+            combined = existing
+        }
+        let count = combined.count
+        for entry in entries {
+            guard let id = entry["id"] as? String, let filename = entry["filename"] as? String,
+                  LampPortableDevotionalMedia.isSafePathComponent(filename),
+                  let file = folder?.appendingPathComponent(filename),
+                  let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true else {
+                dropped = true
+                continue
+            }
+            if let prior = combined.first(where: { LampExactID.same($0["id"] as? String, id) }) {
+                guard LampExactID.same(prior["filename"] as? String, filename) else {
+                    dropped = true
+                    continue
+                }
+            } else {
+                combined.append(entry)
+            }
+            kept.insert(LampExactID(id))
+        }
+        if combined.count > count {
+            json = String(decoding: try JSONSerialization.data(withJSONObject: combined, options: [.sortedKeys]),
+                          as: UTF8.self)
+        }
+    }
+
+    func clean(_ text: String) -> String {
+        guard dropped else { return text }
+        return text.replacing(#/!?\[([^\]\n]*)\]\(media/([^)]+)\)/#) { match in
+            if kept.contains(LampExactID(String(match.2))) { return String(match.0) }
+            // An uncaptioned picture may be the entire note. Keep a marker
+            // so recovery cannot turn that note into a deletion.
+            let caption = String(match.1)
+            return caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "[Picture unavailable]" : caption
+        }
     }
 }

@@ -173,7 +173,7 @@ final class StudyPaneState {
     // Keep the name for the recovery notice after the module has gone.
     private(set) var noteTarget: NoteTarget?
     var dirtyNoteReference: Int?
-    private(set) var noteNotice: (reference: Int, message: String)?
+    private(set) var noteNotice: String?
 
     func target(in model: LibraryModel) -> NoteTarget {
         noteTarget ?? NoteTarget(model.preferredNoteModuleID, in: model)
@@ -215,13 +215,20 @@ final class StudyPaneState {
             noteNotice = nil
         } catch LampLibraryError.moduleNotFound(let id) where id != LampPersonalModule.notes.id
             && LampExactID.same(id, destination.id) {
-            try await model.recoverNote(LampVerseNote(
+            let recovery = try await model.recoverNote(LampVerseNote(
                 moduleID: id, reference: reference, title: title, content: content,
                 verseReferences: verseReferences, footnotes: footnotes, mediaJSON: mediaJSON))
-            guard LampExactID.same(noteTarget?.id, destination.id), dirtyNoteReference == reference else { return }
-            dirtyNoteReference = nil
-            chooseNoteModule(LampPersonalModule.notes.id, in: model)
-            noteNotice = (reference, "\(destination.name) was deleted, so this note was saved in My Notes.")
+            // Leaving the verse clears its dirty flag while this save is in flight.
+            // Announce recovery even if the pane has since made another choice.
+            if LampExactID.same(target(in: model).id, destination.id),
+               dirtyNoteReference == nil || dirtyNoteReference == reference {
+                dirtyNoteReference = nil
+                chooseNoteModule(LampPersonalModule.notes.id, in: model)
+            }
+            let message = recovery.saved
+                ? "\(destination.name) was deleted, so this note was saved in My Notes."
+                : "\(destination.name) was deleted, so the empty note was discarded."
+            noteNotice = message + (recovery.droppedPictures ? " Its pictures could not be kept." : "")
         }
     }
 
@@ -821,6 +828,13 @@ private struct NotesInspectorView: View {
                     Divider()
                     footer
                 }
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if let notice = studyPane.noteNotice {
+                Text(notice).font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
             }
         }
         // A note editor waiting before a verse is chosen, and after each one,
@@ -1443,7 +1457,18 @@ struct NoteMediaDestination {
     }
 
     func store(_ url: URL, in library: LampLibrary) async throws -> URL {
-        try await library.storePersonalMedia(from: url, scope: .note, ownerID: ownerID)
+        try await library.storeNotePicture(url, destination: self)
+    }
+}
+
+private extension LampLibrary {
+    // Check and copy in one actor turn so deletion cannot slip between them.
+    func storeNotePicture(_ url: URL, destination: NoteMediaDestination) throws -> URL {
+        let id = destination.moduleID
+        if id != LampPersonalModule.notes.id, try editableModule(id: id)?.kind != .notes {
+            throw LampLibraryError.moduleNotFound(id)
+        }
+        return try storePersonalMedia(from: url, scope: .note, ownerID: destination.ownerID)
     }
 }
 
@@ -1527,12 +1552,9 @@ private struct PersonalNoteEditor: View {
                     modules: model.editableNoteModules,
                     selection: Binding(get: { target.pickerID(in: model) }, set: { switchModule($0.string) }),
                     isDirty: hasUnsavedEdits,
-                    showFallback: moduleID != LampPersonalModule.notes.id || studyPane.noteNotice?.reference == reference
+                    showFallback: moduleID != LampPersonalModule.notes.id || studyPane.noteNotice != nil
                 )
                 .disabled(isLoading || isSaving || isAttaching)
-                if let notice = studyPane.noteNotice, notice.reference == reference {
-                    Text(notice.message).font(.callout)
-                }
                 TextField("Title (optional)", text: $title)
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 8)
@@ -1963,6 +1985,8 @@ private struct PersonalNoteEditor: View {
                 editorCoordinator?.insertImage(
                     mediaID: media.id, caption: label, localURL: stored
                 )
+            } catch LampLibraryError.moduleNotFound {
+                errorMessage = "\(target.name) was deleted. Its pictures could not be kept. Save the note in My Notes before attaching a picture."
             } catch {
                 errorMessage = target.message(for: error)
             }

@@ -481,7 +481,7 @@ extension EditableModuleListsTests {
             #expect(saved.content == "Keep me")
             #expect(model.hasPersonalNote(for: reference))
             #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
-            #expect(pane.noteNotice?.message == "Gospel Study was deleted, so this note was saved in My Notes.")
+            #expect(pane.noteNotice == "Gospel Study was deleted, so this note was saved in My Notes.")
         }
     }
 
@@ -581,6 +581,111 @@ extension EditableModuleListsTests {
             try await model.library.setPersonalVerseNote(reference: reference, content: "Three")
             model.absorbChapterContents(try await model.chapterContents(translationID: "ONE", book: 43, chapter: 1))
             #expect(model.personalNoteLoad(reference, token: token) != second)
+        }
+    }
+}
+
+extension EditableModuleListsTests {
+    @Test func recoveryDropsMissingPicturesFromANewNote() async throws {
+        try await recoverPictures(existing: false)
+    }
+
+    @Test func recoveryDropsMissingPicturesBelowTheDivider() async throws {
+        try await recoverPictures(existing: true)
+    }
+
+    private func recoverPictures(existing: Bool) async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            pane.dirtyNoteReference = reference
+            let library = model.library
+            let source = root.appendingPathComponent("light.png")
+            try Data([1, 2, 3]).write(to: source)
+            let module = NoteMediaDestination(reference: reference, moduleID: notes.id)
+            let lost = try await module.store(source, in: library)
+            let personal = NoteMediaDestination(reference: reference, moduleID: LampPersonalModule.notes.id)
+            func picture(_ id: String, _ file: URL, addingTo json: String? = nil) throws -> String {
+                try LampPortableDevotionalMedia.appending(
+                    LampMediaReference(id: id, type: .image, filename: file.lastPathComponent, mimeType: "image/png"),
+                    to: json)
+            }
+            var media = try picture("lost", lost)
+            if existing {
+                let original = try await personal.store(source, in: library)
+                try await library.setPersonalVerseNote(reference: reference, content: "![Original](media/first)",
+                                                       mediaJSON: picture("first", original))
+                let kept = try await personal.store(source, in: library)
+                media = try picture("kept", kept, addingTo: media)
+            }
+            try await library.deleteEditableModule(id: notes.id)
+            #expect(!FileManager.default.fileExists(atPath: lost.path))
+            let extra = existing ? " ![Light](media/kept)" : ""
+            try await pane.saveNote(in: model, to: pane.target(in: model), reference: reference,
+                                    title: nil, content: "See ![Dawn](media/lost)." + extra,
+                                    verseReferences: [reference], footnotes: [], mediaJSON: media)
+            let saved = try #require(try await model.personalNote(for: reference))
+            let prefix = existing ? "![Original](media/first)\n\n---\n\n" : ""
+            #expect(saved.content == prefix + "See Dawn." + extra)
+            let ids = LampMediaReference.list(fromJSON: saved.mediaJSON).map(\.id)
+            #expect(ids == (existing ? ["first", "kept"] : []))
+            #expect(pane.noteNotice?.contains("Its pictures could not be kept.") == true)
+            let gather = LampSyncLocalFiles.noteMedia(for: [saved], remoteModuleID: "notes",
+                                                     inLibraryAt: library.rootURL)
+            #expect(gather.missing.isEmpty)
+        }
+    }
+
+    @Test func attachingAfterDeletionCannotRecreateTheModuleFolder() async throws {
+        try await withLibrary { model, _, notes, _ in
+            let destination = NoteMediaDestination(reference: reference, moduleID: notes.id)
+            let source = root.appendingPathComponent("light.png")
+            try Data([1]).write(to: source)
+            try await model.library.deleteEditableModule(id: notes.id)
+            do {
+                _ = try await destination.store(source, in: model.library)
+                Issue.record("Accepted a picture for a deleted module")
+            } catch LampLibraryError.moduleNotFound(let id) {
+                #expect(id == notes.id)
+            }
+            let folder = try #require(LampPortableDevotionalMedia.folderURL(
+                rootURL: model.library.rootURL, scope: .note, ownerID: destination.ownerID))
+            #expect(!FileManager.default.fileExists(atPath: folder.path))
+        }
+    }
+
+    @Test func emptyRecoveryLeavesThePersonalLedgerAlone() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            pane.dirtyNoteReference = reference
+            try await model.library.deleteEditableModule(id: notes.id)
+            let before = try await model.library.personalDeletionLedger()
+            try await pane.saveNote(in: model, to: pane.target(in: model), reference: reference,
+                                    title: nil, content: " ", verseReferences: [reference], footnotes: [])
+            #expect(try await model.library.personalDeletionLedger() == before)
+            #expect(try await model.personalNote(for: reference) == nil)
+            #expect(pane.noteNotice?.contains("saved in My Notes") != true)
+        }
+    }
+
+    @Test func recoveryAfterLeavingTheVerseStillSwitchesAndExplains() async throws {
+        try await withLibrary { model, _, notes, _ in
+            await model.refreshNow()
+            let pane = StudyPaneState()
+            pane.chooseNoteModule(notes.id, in: model)
+            pane.dirtyNoteReference = reference
+            let submitted = pane.target(in: model)
+            try await model.library.deleteEditableModule(id: notes.id)
+            // onDisappear clears the dirty verse before the submitted task completes.
+            pane.dirtyNoteReference = nil
+            try await pane.saveNote(in: model, to: submitted, reference: reference,
+                                    title: nil, content: content, verseReferences: [reference], footnotes: [])
+            #expect(pane.target(in: model).id == LampPersonalModule.notes.id)
+            #expect(model.preferredNoteModuleID == LampPersonalModule.notes.id)
+            #expect(pane.noteNotice == "Gospel Study was deleted, so this note was saved in My Notes.")
         }
     }
 }
