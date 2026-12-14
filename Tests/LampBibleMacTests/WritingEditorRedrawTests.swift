@@ -211,7 +211,7 @@ struct WritingEditorRedrawTests {
         // Its own row, by exact id: an installed writing can share the id.
         #expect(!editor.contains(".id == identifier"), "a loose match for the editor's own row")
         #expect(editor.components(separatedBy: "done?.gone?()").count == 3, "an editor closed by something else")
-        #expect(editor.contains("WritingGoneElsewhereNotice { done?.gone?() }"))
+        #expect(editor.contains("WritingGoneElsewhereNotice(model: model, moduleID: moduleID) { done?.gone?() }"))
         let model = try source("LibraryModel.swift"), turns = try source("WritingChatTurns.swift")
         let support = try source("WritingPreviewSupport.swift", in: "LampBibleMacSupport")
         for removed in [
@@ -525,7 +525,7 @@ struct WritingEditorRedrawTests {
         let end = try #require(model.range(of: "private func publishDevotionals("))
         let splice = model[start.upperBound..<end.lowerBound]
         #expect(splice.components(separatedBy: "await library.").count == 2)
-        #expect(splice.contains("library.devotional(moduleID: moduleID, id: id)"))
+        #expect(splice.contains("library.heldWriting(id: id)"))
         #expect(!splice.contains("readWritings()"))
     }
 

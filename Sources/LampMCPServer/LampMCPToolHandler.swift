@@ -834,13 +834,10 @@ public actor LampMCPToolHandler {
         let draft = try requiredString("draft", in: arguments)
         let basedOn = try requiredString("based_on", in: arguments)
 
-        // A fingerprint of the whole body, from core: no length limit and no
-        // read policy in the way, and it discloses no text. Nil only when
-        // there is no such writing in the library, which a workspace-only
-        // writing is — then the draft on disk is the one thing to check
-        // against. Any failure propagates, because a check that could not be
-        // made is not a check that passed.
-        let libraryRevision = try await library.personalDevotionalRevision(writingID)
+        // Check the entire body in My Writing or its editable module.
+        // Only a workspace-only draft has no library revision. A refused
+        // read must stop the write too.
+        let libraryRevision = try await library.heldWritingRevision(writingID)
 
         let note = try LampWritingWrite.writeDraft(
             libraryRootURL: root,

@@ -544,6 +544,7 @@ struct LampMCPClientCompatibilityTests {
         let root: URL
         let support: URL
         let content: String
+        let module: LampEditableModule?
         let writingID = "living-hope"
     }
 
@@ -552,6 +553,7 @@ struct LampMCPClientCompatibilityTests {
     /// path until the descriptor's location became injectable.
     private func writingFixture(
         allowsWriting: Bool,
+        inModule: Bool = false,
         allowsReadingPlans: Bool = false,
         allowsWritingStarts: Bool = false
     ) async throws -> WritingFixture {
@@ -564,11 +566,12 @@ struct LampMCPClientCompatibilityTests {
 
         let content = "# Living Hope\n\nIt asks that we hold to it.\n"
         let library = LampLibrary(rootURL: libraryRoot)
+        let module = inModule ? try await library.createEditableModule(kind: .devotional, name: "Studies") : nil
         _ = try await library.savePersonalDevotional(
             LampDevotional(
                 id: "living-hope",
-                moduleID: "personal-devotionals",
-                moduleName: "My Writing",
+                moduleID: module?.id ?? "personal-devotionals",
+                moduleName: module?.name ?? "My Writing",
                 title: "Living Hope",
                 content: content
             )
@@ -600,7 +603,7 @@ struct LampMCPClientCompatibilityTests {
             ),
             root: root,
             support: support,
-            content: content
+            content: content, module: module
         )
     }
 
@@ -657,14 +660,15 @@ struct LampMCPClientCompatibilityTests {
     /// which never touches `draft.md`. The draft on disk still matches what the
     /// agent read, so only the library has moved — and the write must be
     /// refused on that alone.
-    @Test func awriteIsRefusedWhenOnlyTheLibraryHasMoved() async throws {
-        let fixture = try await writingFixture(allowsWriting: true)
+    @Test(arguments: [false, true])
+    func awriteIsRefusedWhenOnlyTheLibraryHasMoved(inModule: Bool) async throws {
+        let fixture = try await writingFixture(allowsWriting: true, inModule: inModule)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         _ = try await fixture.library.savePersonalDevotional(
             LampDevotional(
                 id: fixture.writingID,
-                moduleID: "personal-devotionals",
-                moduleName: "My Writing",
+                moduleID: fixture.module?.id ?? "personal-devotionals",
+                moduleName: fixture.module?.name ?? "My Writing",
                 title: "Living Hope",
                 content: fixture.content + "\nA sentence the writer added in Lamp.\n"
             )
@@ -686,7 +690,7 @@ struct LampMCPClientCompatibilityTests {
         )
     }
 
-    /// Core's `personalDevotionalRevision` and this app's
+    /// Core's `heldWritingRevision` and this app's
     /// `LampWritingWrite.fingerprint` are two implementations of one rule, and
     /// a write is refused when they disagree. Nothing else holds them
     /// together, so this does: if either side's normalisation or digest ever
@@ -699,7 +703,7 @@ struct LampMCPClientCompatibilityTests {
         let fixture = try await writingFixture(allowsWriting: true)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
-        let revision = try await fixture.agent.personalDevotionalRevision(fixture.writingID)
+        let revision = try await fixture.agent.heldWritingRevision(fixture.writingID)
         #expect(revision == LampWritingWrite.fingerprint(fixture.content))
         #expect(
             revision == "50ba0fa9cd13352cd4ca22ea7216cd172d487bd7d217bf44a55e2394c6629636",
@@ -708,7 +712,7 @@ struct LampMCPClientCompatibilityTests {
 
         // A writing that is not there has no revision, which is not the same
         // answer as "unchanged".
-        #expect(try await fixture.agent.personalDevotionalRevision("never-written") == nil)
+        #expect(try await fixture.agent.heldWritingRevision("never-written") == nil)
     }
 
     /// The body stored decomposed still fingerprints as the composed one, so a
@@ -734,7 +738,7 @@ struct LampMCPClientCompatibilityTests {
             )
         )
 
-        let revision = try await fixture.agent.personalDevotionalRevision(fixture.writingID)
+        let revision = try await fixture.agent.heldWritingRevision(fixture.writingID)
         #expect(revision == LampWritingWrite.fingerprint(decomposed))
         #expect(
             revision

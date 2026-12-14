@@ -1821,7 +1821,7 @@ final class LibraryModel: ObservableObject {
         }
         // Saved, and put in its place in the list: a new writing is one row,
         // not a reason to read every writing there is.
-        let listed = await absorbDevotional(moduleID: saved.moduleID, id: saved.id, orElse: saved)
+        let listed = await absorbDevotional(id: saved.id, orElse: saved)
         await refreshManuscriptNotes(for: listed ?? saved)
         if let chatID {
             // What the chat shows of it. A failure costs the chat its line
@@ -1912,10 +1912,7 @@ final class LibraryModel: ObservableObject {
             // already exists would then be started again, overwriting the
             // title and body with the ones the request was made with. Found
             // by a Codex review of the launch change, with a reproduction.
-            let moduleID = devotionals.first {
-                $0.isEditable && LampExactID.same($0.id, request.id)
-            }?.moduleID ?? LampPersonalModule.writing.id
-            let held = try? await library.devotional(moduleID: moduleID, id: request.id)
+            let held = try? await library.heldWriting(id: request.id)
             guard held == nil else {
                 LampWritingStarts.forget(id: request.id, inApplicationSupport: applicationSupportURL)
                 continue
@@ -1983,11 +1980,22 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    var writingModuleIDs: Set<LampExactID> {
+        Set(([LampPersonalModule.writing.id] + devotionalModules.map(\.id)
+            + editableWritingModules.map(\.id)).map { LampExactID($0) })
+    }
+
+    func writingModuleName(_ id: String) -> String? {
+        if id == LampPersonalModule.writing.id { return LampPersonalModule.writing.name }
+        return editableWritingModules.first { LampExactID.same($0.id, id) }?.name
+            ?? devotionalModules.first { LampExactID.same($0.id, id) }?.name
+    }
+
     private func readWritings() async throws -> [LampDevotional] {
-        var ids = Set(devotionalModules.map(\.id))
-        ids.insert(LampPersonalModule.writing.id)
-        ids.formUnion(editableWritingModules.map(\.id))
-        return try await library.devotionals(moduleIDs: ids)
+        try await library.devotionals(
+            moduleIDs: Set(writingModuleIDs.map(\.string)),
+            preferringEditable: Set(editableWritingModules.map { LampExactID($0.id) })
+        )
     }
 
     /// `reviewTexts` are the texts the saver held of the writing (an
@@ -2082,7 +2090,7 @@ final class LibraryModel: ObservableObject {
             // identity so subsequent saves cannot replace that text either.
             recovered = try draft.inMyWriting(id: UUID().uuidString, root: library.rootURL)
             saved = try await savePersonalDevotional(recovered.writing)
-            await absorbDevotional(moduleID: saved.moduleID, id: draft.id, orElse: original)
+            await absorbDevotional(id: draft.id, orElse: original)
         }
         var message = "\(draft.moduleName) was deleted, so “\(saved.title)” was saved in My Writing."
         if !LampExactID.same(saved.id, draft.id) { message += " Both versions were kept." }
@@ -2156,7 +2164,7 @@ final class LibraryModel: ObservableObject {
             slot?.reservation.giveUp()
             if outcome == .notStored {
                 // Gone: one row out of the list, not every writing read again.
-                await absorbDevotional(moduleID: devotional.moduleID, id: devotional.id, orElse: nil)
+                await absorbDevotional(id: devotional.id, orElse: nil)
             } else {
                 publishDevotionals(try await readWritings())
             }
@@ -2166,7 +2174,8 @@ final class LibraryModel: ObservableObject {
             slot.saved(
                 in: carry.store, from: { carry.previous.displayMarkdown }, to: { saved.displayMarkdown },
                 known: reviewTexts, stillStored: { [library] current in
-                    guard let stored = try? await library.devotional(moduleID: saved.moduleID, id: saved.id) else { return false }
+                    guard let stored = try? await library.heldWriting(id: saved.id),
+                          LampExactID.same(stored.moduleID, saved.moduleID) else { return false }
                     return stored.displayMarkdown == current
                 }
             )
@@ -2187,7 +2196,7 @@ final class LibraryModel: ObservableObject {
         // save's if another landed while this one was being put in the list:
         // the refresh keeps the last request it is given, and this one's own
         // copy would have been the older.
-        let listed = await absorbDevotional(moduleID: saved.moduleID, id: saved.id, orElse: saved)
+        let listed = await absorbDevotional(id: saved.id, orElse: saved)
         await refreshManuscriptNotes(for: listed ?? saved)
         return .saved(saved)
     }
@@ -2217,7 +2226,7 @@ final class LibraryModel: ObservableObject {
     /// that will not read is not a writing that was not saved.
     /// The copy put in the list, or nil where the writing is gone.
     @discardableResult
-    private func absorbDevotional(moduleID: String, id: String, orElse fallback: LampDevotional?) async -> LampDevotional? {
+    private func absorbDevotional(id: String, orElse fallback: LampDevotional?) async -> LampDevotional? {
         // The row's summary of the copy just written, worked out away from
         // the main thread, where drawing the list would otherwise work it
         // out. Before the read, not between it and the list being set: two
@@ -2225,9 +2234,7 @@ final class LibraryModel: ObservableObject {
         if let fallback { await WritingRowSummaries.shared.prepare(fallback) }
         let current: LampDevotional?
         do {
-            // One row. For a module core first sorts the installed module
-            // metadata, but never reads the other writings.
-            current = try await library.devotional(moduleID: moduleID, id: id)
+            current = try await library.heldWriting(id: id)
         } catch {
             current = fallback
         }
@@ -2396,7 +2403,12 @@ final class LibraryModel: ObservableObject {
         if moduleID == LampPersonalModule.writing.id {
             try await library.deletePersonalDevotional(id: id)
         } else {
-            try await library.deleteEditableModuleWriting(moduleID: moduleID, id: id)
+            do {
+                try await library.deleteEditableModuleWriting(moduleID: moduleID, id: id)
+            } catch LampLibraryError.moduleNotFound(let missing) where LampExactID.same(missing, moduleID) {
+                await absorbDevotional(id: id, orElse: nil)
+                throw LampLibraryError.invalidPersonalContent("This writing’s module was already deleted.")
+            }
         }
         // Its decks go with it, now rather than at the next sync pass: the
         // pass would catch them anyway, from the same ledger by the same
@@ -2413,7 +2425,7 @@ final class LibraryModel: ObservableObject {
         // writing while the deck sweep above is awaited, and a row put back
         // after the deletion is a row the list has to show. Found by a Codex
         // review.
-        await absorbDevotional(moduleID: moduleID, id: id, orElse: nil)
+        await absorbDevotional(id: id, orElse: nil)
     }
 
     func loadPlanProgress(year: Int) async {

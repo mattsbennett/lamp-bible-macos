@@ -696,6 +696,135 @@ extension EditableModuleListsTests {
                        seriesName: "John", content: text, isEditable: true)
     }
 
+    @Test func writingRowsAndSearchOnlyAddEditableModuleNames() async throws {
+        try await withLibrary { _, _, _, module in
+            let mine = LampPersonalModule.writing
+            let draft = LampDevotional(id: "a", moduleID: mine.id, moduleName: mine.name,
+                                       title: "Light", content: "", isEditable: true)
+            let installed = LampDevotional(id: "b", moduleID: "books", moduleName: "Books",
+                                           title: "Light", seriesName: "John", content: "", isEditable: false)
+            let study = writing(module, id: "c")
+            for sidebar in [false, true] {
+                #expect(draft.writingRowMetadata(date: nil, duration: nil, sidebar: sidebar) == "Empty draft")
+                #expect(study.writingRowMetadata(date: nil, duration: nil, sidebar: sidebar)
+                    == (sidebar ? module.name : module.name + " · John"))
+            }
+            #expect(installed.writingRowMetadata(date: nil, duration: nil) == "John")
+            #expect(!DevotionalsView.matchesWhatTheRowShows(installed, "books"))
+            #expect(!DevotionalsView.matchesWhatTheRowShows(draft, "writing"))
+            #expect(!draft.matchesWritingSidebar("writing"))
+            #expect(DevotionalsView.matchesWhatTheRowShows(study, module.name))
+            #expect(study.matchesWritingSidebar(module.name))
+        }
+    }
+
+    @Test func paneUsesOnlyTheCurrentEditorsLoadedID() {
+        let request = DevotionalEditorRequest(devotionalID: "mine")
+        let previous = DevotionalEditorRequest(devotionalID: "other")
+        let old = WritingEditorLocation(request: previous, loadedID: "other")
+        #expect(old.writingID(for: request) == "mine")
+        #expect(old.writingID(for: DevotionalEditorRequest()) == nil)
+        #expect(WritingEditorLocation(request: request, loadedID: nil).writingID(for: request) == "mine")
+        let copied = WritingEditorLocation(request: request, loadedID: "copy")
+        #expect(copied.writingID(for: request) == "copy")
+        let reopened = DevotionalEditorRequest(opening: "mine", replacing: request)
+        #expect(copied.writingID(for: reopened) == "mine")
+    }
+
+    @Test func recoveredCopyKeepsRestoresAndDirtyCompanionsAwayFromTheOriginal() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let text = "The red fox."
+        let review = LampWritingReview(writingID: "old").markingAssistantChange(from: "The fox.", to: text)
+        let mark = try #require(review.marks.first?.id)
+        guard case .plan(let plan) = review.restoring(marks: [mark], in: text) else {
+            Issue.record("No restore plan"); return
+        }
+        let obligations = WritingReviewObligations(fileURL: root.appendingPathComponent("owed.json"))
+        let owed = WritingReviewSession.OwedRestore(
+            restore: .init(base: text, restored: plan.applied(to: text), plan: plan), held: text)
+        obligations.owe(owed, for: "old")
+        let chatDraft = WritingProse()
+        chatDraft.set(text)
+        let recovered = chatDraft.forRecoveredCopy()
+        #expect(recovered.currentText == text)
+        recovered.set("New edits")
+        #expect(chatDraft.currentText == text)
+        let old = WritingWorkspaceDocuments()
+        let url = root.appendingPathComponent("notes.md")
+        try Data("Other text".utf8).write(to: url)
+        old.set([.init(url: url, text: "Unsaved", persistedText: "Before")])
+        let files = WorkspaceRecoveryFiles(workspace: root.appendingPathComponent("new"), writingID: "new",
+                                           localRoot: root.appendingPathComponent("recovery"))
+        let queue = WorkspaceRecoveryQueue(writes: LampPendingWrites()) { Issue.record(Comment(rawValue: $0)) }
+        let fresh = old.forRecoveredCopy(from: "old", files: files, queue: queue,
+                                         obligations: obligations, restores: [owed.id])
+        await fresh.exit.waitForRecovery()
+        #expect(obligations.isEmpty(for: "old"))
+        #expect(obligations.owing(for: WritingReviewKey(writingID: "new")).map(\.id) == [owed.id])
+        #expect(fresh.all.isEmpty)
+        #expect(try String(contentsOf: url, encoding: .utf8) == "Other text")
+        let copies = await files.copies(for: "notes.md") { Issue.record(Comment(rawValue: $0)) }
+        let entry = try #require(copies.first)
+        #expect(try await entry.load().afterMarkdown == "Unsaved")
+    }
+
+    @Test func autosavePrefersHeldRowDuringInstallRemoval() async throws {
+        try await withLibrary { model, _, _, module in
+            let library = model.library
+            let saved = try await library.savePersonalDevotional(writing(module, id: "entry"))
+            let file = root.appendingPathComponent("study.lamp")
+            try await library.editableModuleArchive(id: module.id).write(to: file)
+            // Recreate an interrupted conversion with the installed database still in place.
+            let other = LampLibrary(rootURL: root.appendingPathComponent("other"))
+            _ = try await other.install(from: file)
+            let db = try #require(other.installedDatabaseURL(moduleID: module.id))
+            let folder = library.rootURL.appendingPathComponent("Databases")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: db, to: folder.appendingPathComponent(db.lastPathComponent))
+            let installed = try await library.devotional(moduleID: module.id, id: saved.id)
+            try #require(installed?.isEditable == false)
+            _ = try await model.saveHeldWriting(writing(module, id: saved.id, text: "Edited"),
+                                                heldAt: saved.lastModified, mayPutBack: { true })
+            #expect(model.devotionals.first?.isEditable == true)
+            #expect(model.devotionals.first?.content == "Edited")
+            await model.refreshNow()
+            #expect(model.devotionals.first?.isEditable == true)
+            #expect(model.devotionals.first?.content == "Edited")
+        }
+    }
+
+    @Test func emptyModuleRemainsAFilterUntilDeleted() async throws {
+        try await withLibrary { model, _, _, module in
+            await model.refreshNow()
+            _ = try await model.savePersonalDevotional(writing(module, id: "entry"))
+            try await model.deletePersonalDevotional(id: "entry", moduleID: module.id)
+            #expect(model.devotionals.isEmpty)
+            #expect(model.writingModuleIDs.contains(LampExactID(module.id)))
+            #expect(model.writingModuleName(module.id) == module.name)
+            #expect(model.writingModuleIDs.contains(LampExactID(LampPersonalModule.writing.id)))
+            try await model.library.deleteEditableModule(id: module.id)
+            await model.refreshNow()
+            #expect(!model.writingModuleIDs.contains(LampExactID(module.id)))
+        }
+    }
+
+    @Test func missingWritingModuleExplainsRecoveryAndDeletion() async throws {
+        try await withLibrary { model, _, _, module in
+            _ = try await model.savePersonalDevotional(writing(module, id: "entry"))
+            try await model.library.deleteEditableModule(id: module.id)
+            #expect(WritingGoneElsewhereNotice.message(moduleGone: true).contains("My Writing"))
+            #expect(WritingGoneElsewhereNotice.message(moduleGone: false).contains("brings it back"))
+            do {
+                try await model.deletePersonalDevotional(id: "entry", moduleID: module.id)
+                Issue.record("Expected a missing module")
+            } catch {
+                #expect(error.localizedDescription.contains("already deleted"))
+                #expect(model.devotionals.isEmpty)
+            }
+        }
+    }
+
     @Test func writingListIncludesPersonalInstalledAndEditableRows() async throws {
         try await withLibrary { model, _, _, module in
             let library = model.library

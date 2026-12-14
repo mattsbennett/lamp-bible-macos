@@ -236,6 +236,31 @@ private struct ChosenRow: Equatable {
     let isEditable: Bool?
 }
 
+extension LampDevotional {
+    var editableWritingModuleName: String? {
+        isEditable && moduleID != LampPersonalModule.writing.id ? moduleName : nil
+    }
+
+    func writingRowMetadata(date: String?, duration: String?, sidebar: Bool = false) -> String {
+        var parts = [editableWritingModuleName].compactMap { $0 }
+        if !sidebar {
+            if let seriesName, !seriesName.isEmpty {
+                parts.append(seriesName)
+            } else if !isEditable {
+                parts.append(moduleName)
+            }
+        }
+        parts += [date, duration].compactMap { $0 }
+        return parts.isEmpty ? "Empty draft" : parts.joined(separator: " · ")
+    }
+
+    func matchesWritingSidebar(_ query: String) -> Bool {
+        query.isEmpty || title.localizedCaseInsensitiveContains(query)
+            || editableWritingModuleName?.localizedCaseInsensitiveContains(query) == true
+            || content.localizedCaseInsensitiveContains(query)
+    }
+}
+
 struct NewWritingControl: View {
     let modules: [LampEditableModule]
     var icon = "square.and.pencil"
@@ -256,6 +281,22 @@ struct NewWritingControl: View {
 }
 
 struct DevotionalsView: View {
+    /// What the search matches without reading a body: everything a row
+    /// shows, which is short.
+    static func matchesWhatTheRowShows(_ devotional: LampDevotional, _ needle: String) -> Bool {
+        [
+            devotional.title,
+            devotional.subtitle,
+            devotional.editableWritingModuleName,
+            devotional.author,
+            devotional.seriesName,
+            devotional.summary,
+        ]
+        .compactMap { $0 }
+        .contains { $0.localizedCaseInsensitiveContains(needle) }
+            || devotional.tags.contains { $0.localizedCaseInsensitiveContains(needle) }
+    }
+
     static let moduleFilterTitle = "Module"
 
     @Environment(\.openWindow) private var openWindow
@@ -362,22 +403,6 @@ struct DevotionalsView: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// What the search matches without reading a body: everything a row
-    /// shows, which is short.
-    private func matchesWhatTheRowShows(_ devotional: LampDevotional, _ needle: String) -> Bool {
-        [
-            devotional.title,
-            devotional.subtitle,
-            devotional.moduleName,
-            devotional.author,
-            devotional.seriesName,
-            devotional.summary,
-        ]
-        .compactMap { $0 }
-        .contains { $0.localizedCaseInsensitiveContains(needle) }
-            || devotional.tags.contains { $0.localizedCaseInsensitiveContains(needle) }
-    }
-
     /// The list as it is shown.
     ///
     /// Bodies are searched off the main actor and the answer kept in
@@ -397,12 +422,12 @@ struct DevotionalsView: View {
             guard categoryFilter == nil
                     || LampWritingCategory.foldedKey(devotional.category)
                         == LampWritingCategory.foldedKey(categoryFilter),
-                  moduleFilter == nil || devotional.moduleID == moduleFilter,
+                  moduleFilter == nil || LampExactID.same(devotional.moduleID, moduleFilter),
                   seriesFilter == nil
                     || LampWritingSeries.foldedKey(devotional.seriesName)
                         == LampWritingSeries.foldedKey(seriesFilter) else { return false }
             guard !needle.isEmpty else { return true }
-            return matchesWhatTheRowShows(devotional, needle)
+            return Self.matchesWhatTheRowShows(devotional, needle)
                 || bodies?.contains(devotional.id) == true
         }
         .sorted(by: devotionalPrecedes)
@@ -588,11 +613,11 @@ struct DevotionalsView: View {
         #endif
         .onChange(of: initialDevotionalID) { _, _ in takeRequestedDevotional() }
         .onChange(of: requestedNewWriting) { _, _ in takeRequestedNewWriting() }
-        .onChange(of: model.devotionals) { _, rows in
-            if let moduleFilter, !rows.contains(where: { $0.moduleID == moduleFilter }) {
+        .onChange(of: model.devotionals) { _, _ in selectFirstIfNeeded() }
+        .onChange(of: model.writingModuleIDs) { _, ids in
+            if let moduleFilter, !ids.contains(LampExactID(moduleFilter)) {
                 self.moduleFilter = nil
             }
-            selectFirstIfNeeded()
         }
         .onChange(of: query) { _, _ in selectFirstIfNeeded() }
         // And again when the bodies have been read: a query that matches no
@@ -629,7 +654,13 @@ struct DevotionalsView: View {
         // pane as it is: the list loses its selection when a draft starts,
         // and writes nil while it lays out.
         .onChange(of: selection) { _, chosen in choose(chosen) }
-        .onChange(of: paneWritingID) { _, id in lastPaneWritingID = id ?? (editing == nil ? nil : lastPaneWritingID) }
+        .onChange(of: paneWritingID) { old, id in
+            lastPaneWritingID = id ?? (editing == nil ? nil : lastPaneWritingID)
+            if let id, let editing, LampExactID.same(selection, old),
+               !LampExactID.same(id, editing.devotionalID) {
+                selection = id
+            }
+        }
         // What kept the chosen writing from opening has ended: another
         // window let it go, its last save landed, or a Delete's bar lifted.
         .onReceive(NotificationCenter.default.publisher(for: WritingChatTurns.mayOpenNotification)) { note in
@@ -702,7 +733,7 @@ struct DevotionalsView: View {
         collections: [(id: String, name: String)], series: [String]
     ) -> some View {
         Menu {
-            if collections.count > 1 {
+            if collections.count > 1 || moduleFilter != nil {
                 Picker(Self.moduleFilterTitle, selection: $moduleFilter) {
                     Text("All Modules").tag(String?.none)
                     ForEach(collections, id: \.id) { collection in
@@ -875,7 +906,7 @@ struct DevotionalsView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                if collections.count > 1 || !series.isEmpty {
+                if collections.count > 1 || moduleFilter != nil || !series.isEmpty {
                     filterMenu(collections: collections, series: series)
                         .labelStyle(.iconOnly)
                         .menuStyle(.borderlessButton)
@@ -1470,23 +1501,11 @@ struct DevotionalsView: View {
     }
 
     private func rowMetadata(for devotional: LampDevotional) -> String {
-        var parts = [collectionName(for: devotional)]
-        if let series = devotional.seriesName, !series.isEmpty {
-            parts.append(series)
-        }
-        if let date = devotional.date, !date.isEmpty {
-            parts.append(formattedDate(date))
-        }
         let statistics = rowSummaries.statistics(for: devotional)
-        if statistics.wordCount > 0 {
-            // A row is not a control, but it answers the same question, so it
-            // answers it at whichever pace was chosen.
-            parts.append(statistics.readingTimeDescription(
-                mode: readingMode,
-                wordsPerMinute: readingWordsPerMinute
-            ))
-        }
-        return parts.isEmpty ? "Empty draft" : parts.joined(separator: " · ")
+        let duration = statistics.wordCount > 0
+            ? statistics.readingTimeDescription(mode: readingMode, wordsPerMinute: readingWordsPerMinute) : nil
+        return devotional.writingRowMetadata(
+            date: devotional.date.flatMap { $0.isEmpty ? nil : formattedDate($0) }, duration: duration)
     }
 
     /// Author, date, series and length. Reading time belongs beside them: these
@@ -1642,7 +1661,7 @@ struct DevotionalsView: View {
         case .nothing: return
         case .edit:
             openElsewhere = nil
-            editing = DevotionalEditorRequest(devotionalID: chosen)
+            editing = DevotionalEditorRequest(opening: chosen, replacing: editing)
         case .readOpenElsewhere:
             openElsewhere = chosen
             editing = nil
@@ -1656,7 +1675,7 @@ struct DevotionalsView: View {
     /// its first save, which the request never learns.
     private var paneWritingID: String? {
         guard let editing else { return nil }
-        return editorChrome.writingID ?? editing.devotionalID
+        return editorChrome.writingID(for: editing)
     }
 
     /// The writing the editor has open, as listed: a draft not yet saved
@@ -1809,8 +1828,13 @@ struct DevotionalsView: View {
     }
 
     private var devotionalCollections: [(id: String, name: String)] {
-        Dictionary(grouping: model.devotionals, by: \.moduleID)
-            .map { (id: $0.key, name: $0.value.first.map(collectionName) ?? $0.key) }
+        var names = Dictionary(grouping: model.devotionals, by: \.moduleID)
+            .mapValues { $0.first.map(collectionName) ?? "" }
+        // Keep the selection visible and clearable after its last row goes.
+        if let moduleFilter, names[moduleFilter] == nil {
+            names[moduleFilter] = model.writingModuleName(moduleFilter)
+        }
+        return names.map { (id: $0.key, name: $0.value) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 

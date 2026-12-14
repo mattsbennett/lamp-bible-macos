@@ -316,7 +316,7 @@ final class WorkspaceExit {
         )
     }
 
-    private func capture(
+    func capture(
         _ documents: [DevotionalWorkspaceEditorDocument], before: [DevotionalWorkspaceEditorDocument],
         files: WorkspaceRecoveryFiles,
         queue: WorkspaceRecoveryQueue

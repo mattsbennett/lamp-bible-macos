@@ -83,14 +83,10 @@ public enum LampWritingWrite {
     /// write is refused rather than merged, because reconciling someone's
     /// prose is not a thing to do without them.
     ///
-    /// `libraryRevision` is `LampAgentLibrary.personalDevotionalRevision`, a
-    /// fingerprint of the whole body — not the body itself. It used to be the
-    /// text from the agent-facing read, which was the wrong source twice over:
-    /// that read is cut to a length limit, so a long writing compared as
-    /// changed when it had not, and it applies the read policy, so it could
-    /// fail for reasons that have nothing to do with whether the writing
-    /// moved. Nil means there is nothing to compare — no such writing — and
-    /// never "do not bother checking".
+    /// `LampAgentLibrary.heldWritingRevision` fingerprints the whole
+    /// stored body, including text past the agent’s read limit. A denied
+    /// read stops the write before it gets here. Nil means the writing
+    /// exists only in the workspace.
     @discardableResult
     public static func writeDraft(
         libraryRootURL: URL,

@@ -28,7 +28,8 @@ struct DevotionalEditorRequest: Codable, Hashable {
     var opensAgentPane = false
     /// Tells one new writing from the next: two asked for in turn were the
     /// same request, so the second kept the first's editor and typed into
-    /// the draft it had saved. Nil for a writing that has an id.
+    /// the draft it had saved. Also distinguishes reopening the original
+    /// after this editor has switched to a recovered copy.
     var draftID: UUID?
 
     init(devotionalID: String? = nil, moduleID: String? = nil, opensAgentPane: Bool = false) {
@@ -36,6 +37,12 @@ struct DevotionalEditorRequest: Codable, Hashable {
         self.moduleID = moduleID
         self.opensAgentPane = opensAgentPane
         self.draftID = devotionalID == nil ? UUID() : nil
+    }
+
+    init(opening id: String, replacing previous: Self?) {
+        self.init(devotionalID: id)
+        // A recovered copy still has the request that opened the original.
+        if LampExactID.same(previous?.devotionalID, id) { draftID = UUID() }
     }
 
     init(from decoder: Decoder) throws {
@@ -56,7 +63,7 @@ struct DevotionalEditorRequest: Codable, Hashable {
     /// What an editor for this request is known by: the writing, or the
     /// new draft.
     var editorIdentity: String {
-        devotionalID ?? draftID?.uuidString ?? "new"
+        draftID?.uuidString ?? devotionalID ?? "new"
     }
 }
 
@@ -908,7 +915,7 @@ struct WritingEditorWindow: View {
             // By width, so the editor beside it moves with it rather than
             // jumping once the list has gone (see `LampPaneWidth`).
             HStack(spacing: 0) {
-                WritingEditorLibrary(request: $request, shown: shown, isShown: showsLibrary)
+                WritingEditorLibrary(request: $request, selectedID: chrome.writingID(for: shown), isShown: showsLibrary)
                     .frame(width: 304)
                     // A side pane, so it recedes one step from the writing,
                     // as the in-place writing list does.
@@ -952,13 +959,22 @@ struct WritingEditorWindow: View {
 /// Said above an editor whose writing was deleted on another device: it
 /// stays open on it, and an edit brings it back (decisions 8 and 9). Close
 /// moves on, as the host does when a writing goes.
-private struct WritingGoneElsewhereNotice: View {
+struct WritingGoneElsewhereNotice: View {
+    @ObservedObject var model: LibraryModel
+    let moduleID: String
+
+    static func message(moduleGone: Bool) -> String {
+        moduleGone
+            ? "This module was deleted on another device. Editing this writing saves it in My Writing."
+            : "This writing was deleted on another device. Editing it brings it back."
+    }
+
     let close: () -> Void
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Label(
-                "This writing was deleted on another device. Editing it brings it back.",
+                Self.message(moduleGone: !model.writingModuleIDs.contains(LampExactID(moduleID))),
                 systemImage: "trash"
             )
                 .fixedSize(horizontal: false, vertical: true)
@@ -1013,7 +1029,7 @@ private struct WritingPutBackNotice: View {
 /// again each time a save changes the list.
 private struct WritingEditorLibrary: View {
     @Binding var request: DevotionalEditorRequest?
-    let shown: DevotionalEditorRequest
+    let selectedID: String?
     /// Whether the list is in view. Hidden, it is still there, at no width,
     /// so that it slides back; it takes no updates then, and is brought up
     /// to date as it comes back. Drawn while hidden, every save of the
@@ -1035,9 +1051,7 @@ private struct WritingEditorLibrary: View {
             .filter(\.isEditable)
             .filter { category == nil
                 || LampWritingCategory.foldedKey($0.category) == LampWritingCategory.foldedKey(category) }
-            .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-                || $0.moduleName.localizedCaseInsensitiveContains(query)
-                || ($0.content.localizedCaseInsensitiveContains(query)) }
+            .filter { $0.matchesWritingSidebar(query) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
@@ -1083,10 +1097,10 @@ private struct WritingEditorLibrary: View {
             Divider()
             categoryChips(all)
             List(selection: Binding(
-                get: { shown.devotionalID },
+                get: { selectedID },
                 set: { id in
-                    if let id, id != shown.devotionalID, !OpenWritingEditors.isShownInKeyWindow(id) {
-                        request = DevotionalEditorRequest(devotionalID: id)
+                    if let id, id != selectedID, !OpenWritingEditors.isShownInKeyWindow(id) {
+                        request = DevotionalEditorRequest(opening: id, replacing: request)
                     }
                 }
             )) {
@@ -1100,7 +1114,7 @@ private struct WritingEditorLibrary: View {
                             .padding(.vertical, 5)
                             .listRowSeparator(.visible)
                             .tag(Optional(writing.id))
-                            .lampListRow(isSelected: shown.devotionalID == writing.id)
+                            .lampListRow(isSelected: selectedID == writing.id)
                     }
                 }
             }
@@ -1207,12 +1221,10 @@ private struct WritingEditorLibraryRow: View, Equatable {
     }
 
     private var metadata: String {
-        var parts = [writing.moduleName, displayDate(writing.date)].compactMap { $0 }
         let statistics = WritingRowSummaries.shared.statistics(for: writing)
-        if statistics.wordCount > 0 {
-            parts.append(statistics.readingTimeDescription(mode: readingMode, wordsPerMinute: wordsPerMinute))
-        }
-        return parts.isEmpty ? "Empty draft" : parts.joined(separator: " · ")
+        let duration = statistics.wordCount > 0
+            ? statistics.readingTimeDescription(mode: readingMode, wordsPerMinute: wordsPerMinute) : nil
+        return writing.writingRowMetadata(date: displayDate(writing.date), duration: duration, sidebar: true)
     }
 
     /// A stored date as the library shows it, or as stored if unreadable.
@@ -1970,7 +1982,9 @@ struct DevotionalEditorView: View, Equatable {
         // said above it in a window of its own: in place, Writing says it.
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                if isGoneElsewhere { WritingGoneElsewhereNotice { done?.gone?() } }
+                if isGoneElsewhere {
+                    WritingGoneElsewhereNotice(model: model, moduleID: moduleID) { done?.gone?() }
+                }
                 if minimumWidth != nil { WritingPutBackNotice(writingID: identifier) }
             }
         }
@@ -2235,7 +2249,8 @@ struct DevotionalEditorView: View, Equatable {
     /// The assistant's pane, drawn inside `OwnObservationScope`: it reads
     /// the writing's text, which the editor's own `body` must not.
     private var agentWorkspacePane: some View {
-        DevotionalAgentWorkspaceView(
+        let owner = identifier
+        return DevotionalAgentWorkspaceView(
             libraryRootURL: model.library.rootURL,
             bundledModulesArchiveURL: LampBundledModules.archiveURL,
             devotionalID: identifier,
@@ -2247,6 +2262,7 @@ struct DevotionalEditorView: View, Equatable {
             currentFocus: { editorFocus },
             reviewNote: reviewSession.agentNote,
             importDraft: { importedDraft in
+                guard LampExactID.same(owner, identifier) else { return }
                 // Held before anything else runs: the turn's marks are
                 // anchored in it, and typing before the next settle would
                 // otherwise keep it from this editor's carries and clears.
@@ -2267,10 +2283,11 @@ struct DevotionalEditorView: View, Equatable {
             // `content` first, and is read from it directly rather than after
             // the pane hears of the change.
             readEditorPage: { await readPage() },
-            editorWriting: { content },
+            editorWriting: { [prose] in prose.currentText },
             chatTurn: Binding(
                 get: { reportedChatTurn },
                 set: { turn in
+                    guard LampExactID.same(owner, identifier) else { return }
                     reportedChatTurn = turn
                     // Joining or leaving a pane is only an attribution
                     // change. It cannot start or finish verification.
@@ -2282,6 +2299,7 @@ struct DevotionalEditorView: View, Equatable {
                 }
             ),
             observeCompanions: { ending, starting in
+                guard LampExactID.same(owner, identifier) else { return }
                 // SwiftUI can coalesce two changes. Look synchronously
                 // before the provider starts and when the model ends it.
                 let observer = workspace.observe(in: workspaceURL)
@@ -3547,7 +3565,7 @@ struct DevotionalEditorView: View, Equatable {
             isEditingVisually: isEditingVisually,
             isEditingPrimaryDocument: isEditingPrimaryDocument,
             canMarkSelectionAsReviewed: canMarkSelectionAsReviewed,
-            writingID: identifier
+            location: WritingEditorLocation(request: request, loadedID: hasLoaded && heldRevision != nil ? identifier : nil)
         )
     }
 
@@ -5532,13 +5550,20 @@ struct DevotionalEditorView: View, Equatable {
         }
     }
 
-    private func load() {
-        workspaceDocuments = []
+    private func resetWorkspace() {
         navigate(to: nil)
         workspaceIsAvailable = false
         workspaceDocumentsInitialized = false
         revisionHistoryRequest = nil
         showingNewWorkspaceDocument = false
+        showingRecoveryCopies = false
+        trashRequest = nil
+        trashing = []
+    }
+
+    private func load() {
+        workspaceDocuments = []
+        resetWorkspace()
         guard let devotionalID = request.devotionalID,
               // The writer's own of that exact id, as every later look for
               // it matches (`isThisWriting`), before any other of it.
@@ -6318,6 +6343,15 @@ struct DevotionalEditorView: View, Equatable {
                         writingHold?.release(leaving: .newerCopy)
                         writingHold = nil
                         identifier = saved.id
+                        workspace = workspace.forRecoveredCopy(
+                            from: devotional.id, files: recoveryFiles, queue: model.writingRecoveries,
+                            obligations: .shared, restores: restoresMadeHere)
+                        resetWorkspace()
+                        // An outstanding chat callback holds the old prose.
+                        prose = prose.forRecoveredCopy()
+                        agentChatTurn = nil
+                        reportedChatTurn = nil
+                        showingAgentWorkspace = false
                     }
                     // Clean the latest text too, retaining edits made during the save.
                     let cleaned = media.clean(content)
@@ -6668,6 +6702,17 @@ private struct WritingDateField: View {
 }
 
 
+/// A toolbar can still belong to the preceding editor as the next one opens.
+struct WritingEditorLocation: Equatable {
+    let request: DevotionalEditorRequest
+    let loadedID: String?
+
+    func writingID(for editing: DevotionalEditorRequest) -> String? {
+        guard LampExactID.same(request.editorIdentity, editing.editorIdentity) else { return editing.devotionalID }
+        return loadedID ?? editing.devotionalID
+    }
+}
+
 // MARK: - The toolbar, kept across writings
 
 /// What the writing editor's toolbar shows, as the editor in front last
@@ -6691,8 +6736,7 @@ fileprivate struct WritingEditorToolbarState: Equatable {
     var isEditingVisually = true
     var isEditingPrimaryDocument = true
     var canMarkSelectionAsReviewed = false
-    /// The writing's id, a new one's from its first save.
-    var writingID: String?
+    var location: WritingEditorLocation?
 
     // What each control reads of it, compared apart, so a change draws only
     // the controls it concerns (`WritingEditorChrome`).
@@ -6795,7 +6839,12 @@ final class WritingEditorChrome {
     fileprivate private(set) var isHeld = false
     /// The writing the editor in front has open, by its id: a new one's
     /// once it is first saved. Nil between editors.
-    private(set) var writingID: String?
+    private var location: WritingEditorLocation?
+
+    func writingID(for request: DevotionalEditorRequest) -> String? {
+        location?.writingID(for: request) ?? request.devotionalID
+    }
+
     @ObservationIgnored fileprivate private(set) var actions = WritingEditorToolbarActions()
     @ObservationIgnored private var holder: UUID?
 
@@ -6822,7 +6871,7 @@ final class WritingEditorChrome {
         update(\.decks, state.deckState)
         update(\.reviewState, state.reviewState)
         update(\.showsReview, state.showsReview)
-        update(\.writingID, state.writingID)
+        update(\.location, state.location)
     }
 
     /// Set only when it differs: a set of an equal value still draws every
@@ -6839,7 +6888,8 @@ final class WritingEditorChrome {
         actions = WritingEditorToolbarActions()
         review = nil
         isHeld = false
-        writingID = nil
+        location = nil
+        state.location = nil
     }
 
     /// The host's Done, run once the editor in front has let its page go.
@@ -7248,6 +7298,13 @@ final class WritingProse {
     @ObservationIgnored private var unwatchedText = ""
     @ObservationIgnored private var unwatchedSelection = NSRange(location: 0, length: 0)
 
+    func forRecoveredCopy() -> WritingProse {
+        let copy = WritingProse()
+        copy.set(currentText)
+        copy.setSelection(currentSelection)
+        return copy
+    }
+
     /// Text from anything but the surface shown.
     func set(_ newText: String) {
         hostRevision += 1
@@ -7354,6 +7411,20 @@ final class WritingProse {
 /// would otherwise be drawn for each report.
 @MainActor @Observable
 final class WritingWorkspaceDocuments {
+    /// A different text owns the old workspace. Preserve unsaved typing
+    /// with the copy, without writing to any of the original files.
+    func forRecoveredCopy(
+        from original: String, files: WorkspaceRecoveryFiles, queue: WorkspaceRecoveryQueue,
+        obligations: WritingReviewObligations, restores: Set<UUID>
+    ) -> WritingWorkspaceDocuments {
+        let pending = obligations.owing(for: WritingReviewKey(writingID: original))
+            .filter { restores.contains($0.id) }
+        obligations.keptAsCopy(restores, of: original, as: files.writingID, waiting: pending)
+        let fresh = WritingWorkspaceDocuments()
+        fresh.exit.capture(all, before: all, files: files, queue: queue)
+        return fresh
+    }
+
     let exit = WorkspaceExit()
     @ObservationIgnored var observations: WorkspaceObservation?
     @ObservationIgnored var waitingForPage = false
